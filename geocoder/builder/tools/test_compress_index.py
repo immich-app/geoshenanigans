@@ -1089,11 +1089,12 @@ class TemplateAttributionTest(unittest.TestCase):
             self.assertEqual([f for f in comp["files"] if f.endswith("attribution.json")], [], tier)
         self.assertEqual(self.components["poi_tier.none"].get("optional_files", []), [])
 
-    def test_each_mode_dir_and_water_dir_lists_its_attribution_json(self):
+    def test_each_mode_and_polygon_layer_lists_its_attribution_json(self):
         holding = {c: f for c, comp in self.components.items() for f in comp.get("files", [])
                    if os.path.basename(f) == "attribution.json"}
-        self.assertEqual(sorted(holding), ["dir.admin-minimal", "dir.admin-minimal-poi", "mode.admin", "mode.full", "mode.no-addresses",
-                                           "water.all", "water.all-exact", "water.major"])
+        self.assertEqual(set(holding), {"dir.admin-minimal", "dir.admin-minimal-poi", "mode.admin", "mode.full", "mode.no-addresses",
+                                        "water.all", "water.all-exact", "water.major", "islands.simplified", "islands.exact",
+                                        "antarctic-land.simplified", "antarctic-land.exact"})
         for c, f in holding.items():
             self.assertEqual({os.path.dirname(g) for g in self.components[c]["files"]}, {os.path.dirname(f)}, c)
 

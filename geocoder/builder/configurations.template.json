@@ -19,7 +19,9 @@
         "dir.*",
         "quality.*",
         "poi_tier.*",
-        "water.*"
+        "water.*",
+        "islands.*",
+        "antarctic-land.*"
       ]
     },
     {
