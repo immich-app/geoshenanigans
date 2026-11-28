@@ -221,8 +221,9 @@ impl Roads {
                 return Some(Parent::Place(e));
             }
         }
-        if let Some(&w) = p.member.and_then(|node| self.gazetteer.members.get(&node)) {
-            return Some(Parent::Way(w));
+        if let Some(node) = p.member {
+            // A flagged node without a named member way belongs to an unnamed road.
+            return self.gazetteer.members.get(&node).copied().map(Parent::Way);
         }
         if !p.envelope.large() && (p.place.is_none() || p.has_street) {
             return self.geometry(geo, p).map(Parent::Way);

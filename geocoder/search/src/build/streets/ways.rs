@@ -77,17 +77,17 @@ impl Roads {
                 let b = bundle(tags.as_ref(), w)?;
                 let b = b.as_ref().ok_or_else(|| invalid(format!("street {w} lacks highway type")))?;
                 let typ = b.get("highway").ok_or_else(|| invalid(format!("street {w} lacks highway type")))?;
-                if let Some(value) = b.get("_road_members") {
-                    for node in value.split(',') {
-                        let id = node.parse::<u64>().map_err(|e| invalid(format!("street {w}: {e}")))?;
-                        roads.gazetteer.members.entry(id).or_insert(w);
-                    }
-                }
                 let highway = types.intern(typ.to_owned());
                 let display = geo.get_string(name_id);
                 let name = b.get("name").unwrap_or(&display);
                 if name.is_empty() {
                     return Ok(());
+                }
+                if let Some(value) = b.get("_road_members") {
+                    for node in value.split(',') {
+                        let id = node.parse::<u64>().map_err(|e| invalid(format!("street {w}: {e}")))?;
+                        roads.gazetteer.members.entry(id).or_insert(w);
+                    }
                 }
                 let analysis = *analyses.entry((name_id, b.as_str().to_owned(), cc)).or_insert_with(|| {
                     let keys = way_keys(b, &display, cc);

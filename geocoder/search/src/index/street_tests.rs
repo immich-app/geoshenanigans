@@ -74,7 +74,7 @@ fn full_streets_keep_their_ways_numbers_and_filed_address_words() {
             &[("highway", "residential"), ("alt_name", "Veterans Way")],
             &[("highway", "residential")],
             &[("highway", "service")],
-            &[("highway", "primary")],
+            &[("highway", "primary"), ("_road_members", "3")],
         ],
     );
     blob(
@@ -213,7 +213,7 @@ fn unmatched_addresses_fall_through_member_place_size_and_road_reach() {
             &[("name", "Remote"), ("addr:street", "Absent")],
             &[("name", "Area"), ("addr:place", "Absent")],
             &[("name", "Short name"), ("addr:place", "Old Mill")],
-            &[("name", "Coincident"), ("addr:place", "Unknown"), ("_road_member", "yes")],
+            &[("name", "Coincident"), ("addr:place", "Unknown")],
             &[("addr:city", "Oude Molen")],
             &[("name", "Translated"), ("addr:street", "Absent"), ("addr:street:en", "First Street")],
         ],
@@ -453,6 +453,36 @@ fn house_number_frequency_counts_only_an_uncovered_address() {
     let t = &full.addr.terms.exact(TermKind::HouseNumber, "12")[0];
     assert_eq!(t.count, 2);
     assert_eq!(full.addr.terms.posting(t.postings[0]).unwrap().ids().count(), 4);
+}
+
+#[test]
+fn unnamed_road_members_do_not_inherit_a_nearby_named_way() {
+    let tmp = TempDir::new("unnamed-road-member");
+    let mut f = Geo::default();
+    let named = f.street("Near Road", &[(0., 0.), (0., 0.01)]);
+    f.street("", &[(0.001, 0.), (0.001, 0.01)]);
+    for _ in 0..3 {
+        f.address("7", 0.001, 0.005, Some("Near Road"), Some(named));
+    }
+    let full = filed_fixture(
+        &tmp.0,
+        f,
+        &[&[("highway", "residential")], &[("highway", "residential"), ("_road_members", "1")]],
+        &[
+            &[("_road_member", "yes"), ("name", "Corner")],
+            &[("_road_member", "yes"), ("name", "Other corner")],
+            &[("_road_member", "yes"), ("addr:street", "Near Road"), ("name", "Explicit")],
+        ],
+    );
+    for i in [0, 1] {
+        assert_eq!(full.addr.filing(EntityRef::new(EntityKind::Address, i).unwrap()).unwrap().parent, None);
+    }
+    let group = EntityRef::new(EntityKind::Street, 0).unwrap();
+    assert_eq!(full.addr.numbers(group, "7").len(), 1);
+    assert_eq!(
+        full.addr.filing(EntityRef::new(EntityKind::Address, 2).unwrap()).unwrap().parent,
+        Some(super::streets::FiledParent::Way(named))
+    );
 }
 
 #[test]

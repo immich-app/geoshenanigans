@@ -91,8 +91,15 @@ impl<'a, 'b> Objects<'a, 'b> {
         if !fallback_number.is_empty() && !values.iter().any(|(k, _)| *k == "addr:housenumber") {
             values.push(("addr:housenumber", fallback_number));
         }
+        let member = osm
+            .filter(|r| r.kind == crate::index::entities::OsmKind::Node && tags.contains(&("_road_member", "yes")))
+            .map(|r| r.id);
         let place_addr = values.iter().any(|(k, _)| matches!(*k, "addr:place" | "addr:substreet"));
-        if !fallback_street.is_empty() && !place_addr && !values.iter().any(|(k, _)| *k == "addr:street") {
+        if !fallback_street.is_empty()
+            && member.is_none()
+            && !place_addr
+            && !values.iter().any(|(k, _)| *k == "addr:street")
+        {
             values.push(("addr:street", fallback_street));
         }
         let place = Place::from_tags(values).sanitized(&cc_string(cc));
@@ -120,9 +127,7 @@ impl<'a, 'b> Objects<'a, 'b> {
             place: place.address.iter().find(|a| a.kind == "place" && a.suffix.is_none()).map(|a| a.name.as_str()),
             named_way: nearest_named.map(|(_, w)| w),
             has_street,
-            member: osm
-                .filter(|r| r.kind == crate::index::entities::OsmKind::Node && tags.contains(&("_road_member", "yes")))
-                .map(|r| r.id),
+            member,
             nearest,
             cc,
         };
