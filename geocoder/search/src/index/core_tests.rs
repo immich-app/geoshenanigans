@@ -726,33 +726,44 @@ fn exported_chains_keep_nested_peers_and_skip_ineligible_rows() {
     let all = poi.join("all");
     fs::create_dir_all(&all).unwrap();
     fs::hard_link(set.join("poi_records.bin"), all.join("poi_records.bin")).unwrap();
-    for (threads, split) in [(1, false), (4, true)] {
-        let out = tmp.0.join(format!("export-{threads}"));
-        crate::build::chain_export::export(
-            f.load(&tmp.0.join(format!("geometry-{threads}"))),
-            &poi,
-            &out,
-            &["all"],
-            split,
-            threads,
-        )
-        .unwrap();
-        let base = if split { out.join("all") } else { out };
-        for file in crate::constants::CORE_CHAIN_FILES.into_iter().chain([crate::constants::CHAIN_DICTIONARY]) {
-            let source = if !split && file == "poi_chains.bin" { &all } else { &base };
-            fs::copy(source.join(file), set.join(file)).unwrap();
+    for split in [false, true] {
+        let mut first = Vec::new();
+        for threads in [1, 4] {
+            let out = tmp.0.join(format!("export-{split}-{threads}"));
+            crate::build::chain_export::export(
+                f.load(&tmp.0.join(format!("geometry-{split}-{threads}"))),
+                &poi,
+                &out,
+                &["all"],
+                split,
+                threads,
+            )
+            .unwrap();
+            let base = if split { out.join("all") } else { out };
+            let mut files = Vec::new();
+            for file in crate::constants::CORE_CHAIN_FILES.into_iter().chain([crate::constants::CHAIN_DICTIONARY]) {
+                let source = if !split && file == "poi_chains.bin" { &all } else { &base };
+                files.push(fs::read(source.join(file)).unwrap());
+                fs::copy(source.join(file), set.join(file)).unwrap();
+            }
+            let dict = fs::read(set.join(crate::constants::CHAIN_DICTIONARY)).unwrap();
+            let mut tuples = Vec::new();
+            let mut offset = 0;
+            while offset < dict.len() {
+                let count = crate::varint::try_get(&dict, &mut offset).unwrap();
+                tuples
+                    .push((0..count).map(|_| crate::varint::try_get(&dict, &mut offset).unwrap()).collect::<Vec<_>>());
+            }
+            let ids = crate::build::sources::side(&set.join("poi_chains.bin"), 3).unwrap().unwrap();
+            assert_eq!(tuples[ids.get(0).unwrap() as usize], [u64::from(outer), u64::from(inner)]);
+            assert!(tuples[ids.get(1).unwrap() as usize].is_empty());
+            assert_eq!(ids.get(2), Some(query_server::NO_DATA));
+            assert_eq!(expected, build(&format!("shipped-{split}-{threads}")));
+            if threads == 1 {
+                first = files;
+            } else {
+                assert_eq!(first, files);
+            }
         }
-        let dict = fs::read(set.join(crate::constants::CHAIN_DICTIONARY)).unwrap();
-        let mut tuples = Vec::new();
-        let mut offset = 0;
-        while offset < dict.len() {
-            let count = crate::varint::try_get(&dict, &mut offset).unwrap();
-            tuples.push((0..count).map(|_| crate::varint::try_get(&dict, &mut offset).unwrap()).collect::<Vec<_>>());
-        }
-        let ids = crate::build::sources::side(&set.join("poi_chains.bin"), 3).unwrap().unwrap();
-        assert_eq!(tuples[ids.get(0).unwrap() as usize], [u64::from(outer), u64::from(inner)]);
-        assert!(tuples[ids.get(1).unwrap() as usize].is_empty());
-        assert_eq!(ids.get(2), Some(query_server::NO_DATA));
-        assert_eq!(expected, build(&format!("shipped-{threads}")));
     }
 }
