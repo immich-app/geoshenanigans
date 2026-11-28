@@ -2662,6 +2662,37 @@ TEST(a_chain_patch_only_sends_inserted_tuples_and_changed_membership_after_row_e
     }
 }
 
+TEST(a_retired_polygon_is_removed_once_across_the_dictionary_and_all_row_columns) {
+    ScratchDir scratch("retired-polygon");
+    BuildDir before, after;
+    constexpr uint32_t count = 4096, retired = count + 1;
+    for (uint32_t i = 0; i < count; ++i) {
+        for (auto* dict : {&before, &after}) {
+            auto& bytes = (*dict)["search_chains.bin"];
+            write_varint(bytes, dict == &before ? 2 : 1);
+            if (dict == &before) write_varint(bytes, retired);
+            write_varint(bytes, i);
+        }
+    }
+    // Both old memberships collapse onto a single new tuple.
+    for (uint32_t i = 0; i < count; ++i) {
+        write_varint(before["search_chains.bin"], 1);
+        write_varint(before["search_chains.bin"], i);
+    }
+    std::mt19937 rng(71);
+    for (uint32_t i = 0; i < count * 8; ++i) {
+        const uint32_t id = rng() % (2 * count);
+        for (auto name : {"place_chains.bin", "admin_chains.bin", "poi_chains.bin"}) {
+            append(before[name], id);
+            append(after[name], id % count);
+        }
+    }
+    const LowMemCase c{scratch.path(), "retirement"};
+    REQUIRE(prepare(c, before, after).empty());
+    CHECK(apply_modes(c, ALL_MODES).bad.empty());
+    CHECK(raw_patch(c).size() < 2048);
+}
+
 TEST(patch_rebuilds_a_chain_dictionary_and_its_columns_in_a_selection_dir) {
     ScratchDir dir("patch-chains");
     BuildDir old_d, new_d;
@@ -2673,6 +2704,22 @@ TEST(patch_rebuilds_a_chain_dictionary_and_its_columns_in_a_selection_dir) {
     }
     const LowMemCase c{dir.path(), "chain-dir"};
     REQUIRE(prepare(c, old_d, new_d).empty());
+    CHECK(apply_modes(c, ALL_MODES).bad.empty());
+}
+
+TEST(chain_edits_keep_the_bytes_of_a_literal_and_the_positions_of_new_slots) {
+    ScratchDir dir("chain-slots");
+    BuildDir before, after;
+    before["search_chains.bin"] = {0, 2, 17, 24, 2, 17, 28};
+    // The common slots stay in place between two newly joined polygons.
+    // An accepted longer varint in the last tuple has to survive a replay.
+    after["search_chains.bin"] = {0, 3, 20, 24, 22, char(0x83), 0, 20, 28, 22};
+    for (const uint32_t i : {1u, 2u, NO_DATA}) {
+        append(before["admin_chains.bin"], i);
+        append(after["admin_chains.bin"], i);
+    }
+    const LowMemCase c{dir.path(), "slots"};
+    REQUIRE(prepare(c, before, after).empty());
     CHECK(apply_modes(c, ALL_MODES).bad.empty());
 }
 

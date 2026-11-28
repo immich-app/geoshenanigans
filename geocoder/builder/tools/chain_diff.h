@@ -4,6 +4,7 @@
 #include "patch_format.h"
 #include "place_files.h"
 #include "poi_files.h"
+#include <deque>
 #include <string_view>
 
 namespace chain_diff {
@@ -26,51 +27,142 @@ inline void run(std::vector<char>& out, MergeOp op, uint32_t count) {
     write_varint(out, count);
 }
 
-// Level separators determine tuple order but are implicit on the wire.
-// Matching complete tuple bytes also handles a polygon changing level.
+inline void unpack(std::string_view row, std::vector<uint32_t>& slots) {
+    size_t at = 0;
+    SectionReader in(row.data(), row.size(), at, "chain tuple");
+    read_chain_tuple(in, slots);
+}
+
+inline std::unordered_set<uint32_t> polygon_slots(const std::vector<std::string_view>& rows) {
+    std::unordered_set<uint32_t> members;
+    std::vector<uint32_t> slots;
+    for (auto row : rows) {
+        unpack(row, slots);
+        members.insert(slots.begin(), slots.end());
+    }
+    return members;
+}
+
+// The surviving slots identify a tuple even when a whole boundary drops out
+// of thousands of memberships, or a new boundary joins them on the next day.
+struct TupleKeys {
+    std::vector<std::string_view> common;
+    std::deque<std::string> storage;
+    std::unordered_map<std::string_view, uint32_t> exact, shortened;
+
+    TupleKeys(const std::vector<std::string_view>& rows, const std::unordered_set<uint32_t>& other_slots) {
+        std::vector<uint32_t> slots;
+        std::vector<char> bytes;
+        for (uint32_t i = 0; i < rows.size(); ++i) {
+            auto raw = rows[i];
+            exact.emplace(raw, i);
+            unpack(raw, slots);
+            const auto end = std::remove_if(slots.begin(), slots.end(), [&](uint32_t s) { return !other_slots.count(s); });
+            if (end == slots.end()) {
+                common.push_back(raw);
+                continue;
+            }
+            bytes.clear();
+            write_varint(bytes, end - slots.begin());
+            for (auto it = slots.begin(); it != end; ++it) write_varint(bytes, *it);
+            common.emplace_back(storage.emplace_back(bytes.begin(), bytes.end()));
+            shortened.emplace(common.back(), i);
+        }
+    }
+
+    uint32_t lookup(std::string_view raw, std::string_view key) const {
+        if (auto it = exact.find(raw); it != exact.end()) return it->second;
+        if (auto it = exact.find(key); it != exact.end()) return it->second;
+        auto it = shortened.find(key);
+        return it == shortened.end() ? NO_DATA : it->second;
+    }
+};
+
+// Two old tuples may name the same new tuple after a polygon retires.
+// The columns need both ids remapped even though the dictionary copies only one.
+inline void write_id_runs(std::vector<char>& out, const std::vector<uint32_t>& remap) {
+    uint32_t old = 0, previous_end = 0;
+    while (old < remap.size()) {
+        const uint32_t begin = old;
+        while (old < remap.size() && remap[old] == NO_DATA) ++old;
+        write_varint(out, old - begin);
+        if (old == remap.size()) break;
+        const uint32_t first = old++, target = remap[first];
+        while (old < remap.size() && remap[old] != NO_DATA && remap[old] == target + (old - first)) ++old;
+        write_varint(out, old - first);
+        write_varint(out, zigzag32(target - previous_end));
+        previous_end = target + (old - first);
+    }
+}
+
+inline void write_dictionary_rows(std::vector<char>& out, const std::vector<std::string_view>& old,
+                                  const std::vector<std::string_view>& next, const TupleKeys& before, const TupleKeys& after,
+                                  const std::unordered_set<uint32_t>& old_slots) {
+    std::vector<uint32_t> source(next.size()), recipe(next.size(), CHAIN_LITERAL), slots;
+    std::map<ChainAdditions, uint32_t> recipe_ids;
+    std::vector<ChainAdditions> recipes;
+    for (uint32_t i = 0; i < next.size(); ++i) {
+        source[i] = before.lookup(next[i], after.common[i]);
+        if (source[i] == NO_DATA) continue;
+        if (old[source[i]] == next[i]) {
+            recipe[i] = CHAIN_COPY;
+            continue;
+        }
+        unpack(next[i], slots);
+        ChainAdditions additions;
+        size_t encoded_size = varint_size(slots.size());
+        for (uint32_t j = 0; j < slots.size(); ++j) {
+            encoded_size += varint_size(slots[j]);
+            if (!old_slots.count(slots[j])) additions.emplace_back(j, slots[j]);
+        }
+        // Re-encoding the slots would shorten a nonminimal varint.
+        if (encoded_size != next[i].size()) continue;
+        auto [it, inserted] = recipe_ids.emplace(additions, recipes.size());
+        if (inserted) recipes.push_back(std::move(additions));
+        if (it->second > UINT32_MAX - CHAIN_FIRST_RECIPE) throw std::runtime_error("Too many chain edits");
+        recipe[i] = CHAIN_FIRST_RECIPE + it->second;
+    }
+    write_varint(out, recipes.size());
+    for (const auto& additions : recipes) {
+        write_varint(out, additions.size());
+        for (auto [position, slot] : additions) {
+            write_varint(out, position);
+            write_varint(out, slot);
+        }
+    }
+    uint32_t previous_end = 0;
+    for (uint32_t i = 0; i < next.size();) {
+        const uint32_t first = i++, kind = recipe[first];
+        while (i < next.size() && recipe[i] == kind &&
+               (kind == CHAIN_LITERAL || source[i] == source[first] + (i - first))) ++i;
+        write_varint(out, kind);
+        write_varint(out, i - first);
+        if (kind == CHAIN_LITERAL) {
+            for (uint32_t j = first; j < i; ++j) out.insert(out.end(), next[j].begin(), next[j].end());
+        } else {
+            write_varint(out, zigzag32(source[first] - previous_end));
+            previous_end = source[first] + (i - first);
+        }
+    }
+}
+
 inline std::vector<uint32_t> dictionary(std::vector<char>& out, MappedFile old_file, MappedFile new_file,
                                         uint32_t max_rows = FILE_RECORDS_MAX) {
-    auto old = tuples(old_file, max_rows), next = tuples(new_file, max_rows);
-    std::unordered_map<std::string_view, uint32_t> old_ids;
-    for (uint32_t i = 0; i < old.size(); ++i) old_ids.emplace(old[i], i);
-    std::vector<uint32_t> old_of_new(next.size(), NO_DATA), remap(old.size(), NO_DATA);
-    for (uint32_t i = 0; i < next.size(); ++i) {
-        auto it = old_ids.find(next[i]);
-        if (it != old_ids.end()) old_of_new[i] = it->second;
-    }
-    auto keep = identity_in_order(old_of_new);
+    const auto old = tuples(old_file, max_rows), next = tuples(new_file, max_rows);
+    const auto old_slots = polygon_slots(old), new_slots = polygon_slots(next);
+    const TupleKeys before(old, new_slots), after(next, old_slots);
+    std::vector<uint32_t> retired;
+    for (uint32_t slot : old_slots) if (!new_slots.count(slot)) retired.push_back(slot);
+    std::sort(retired.begin(), retired.end());
     write_varint(out, old.size());
     write_varint(out, next.size());
-    uint32_t o = 0, n = 0;
-    while (n < next.size()) {
-        uint32_t first = n;
-        while (n < next.size() && !keep[n]) ++n;
-        if (n > first) {
-            run(out, OP_INSERT_RUN, n - first);
-            for (uint32_t i = first; i < n; ++i) out.insert(out.end(), next[i].begin(), next[i].end());
-        }
-        if (n == next.size()) break;
-        if (o < old_of_new[n]) run(out, OP_DELETE_RUN, old_of_new[n] - o);
-        o = old_of_new[n];
-        first = n;
-        while (n < next.size() && keep[n] && old_of_new[n] == o) {
-            remap[o++] = n++;
-        }
-        run(out, OP_MATCH_RUN, n - first);
-    }
-    if (o < old.size()) run(out, OP_DELETE_RUN, old.size() - o);
-    std::vector<RemapPair> moved;
-    for (uint32_t i = 0; i < next.size(); ++i) {
-        if (keep[i] || old_of_new[i] == NO_DATA) continue;
-        remap[old_of_new[i]] = i;
-        moved.push_back({old_of_new[i], i});
-    }
-    std::sort(moved.begin(), moved.end(), [](RemapPair a, RemapPair b) { return a.from < b.from; });
-    write_varint(out, moved.size());
-    for (const auto& pair : moved) {
-        const char* bytes = reinterpret_cast<const char*>(&pair);
-        out.insert(out.end(), bytes, bytes + sizeof(pair));
-    }
+    write_varint(out, retired.size());
+    for (auto slot : retired) write_varint(out, slot);
+
+    write_dictionary_rows(out, old, next, before, after, old_slots);
+    std::vector<uint32_t> remap(old.size());
+    for (uint32_t i = 0; i < old.size(); ++i) remap[i] = after.lookup(old[i], before.common[i]);
+    write_id_runs(out, remap);
     return remap;
 }
 

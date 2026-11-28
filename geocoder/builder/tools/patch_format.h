@@ -307,9 +307,10 @@ static constexpr char GCPATCH_MAGIC[8] = {'G','C','P','A','T','C','H','\0'};
 // a hidden node). File id 40 names admin_own_names.bin, the own name of each
 // polygon that goes by its place node's English name, which merges as a
 // record file of a string field after the admin geometry.
+// v29: tuple source runs share the removal and addition of polygon slots.
 // v28: monotone dictionary edits and remapped chain row merges.
 // v27: the search chain dictionary and its selection-specific row columns.
-static constexpr uint32_t GCPATCH_VERSION = 28;
+static constexpr uint32_t GCPATCH_VERSION = 29;
 // The zstd window a patch is compressed with (8 MiB, level 19's own): a decoder that runs the zstd
 // command holds the window, so the diff pins it and the patcher refuses a larger one.
 static constexpr int PATCH_ZSTD_WINDOW_LOG = 23;
@@ -2165,8 +2166,21 @@ private:
     std::vector<uint32_t> lost_ids_, gained_ids_;  // the current cell's ids, aligned
 };
 
-// A chain edit uses a merge opcode and a varint row count. Kept dictionary
-// rows imply the old-to-new id map used while replaying the columns.
+// Source runs name old tuples, literal runs carry new tuples, and higher
+// recipe ids reuse a source run after removing retired slots and adding slots.
+constexpr uint32_t CHAIN_LITERAL = 0;
+constexpr uint32_t CHAIN_COPY = 1;
+constexpr uint32_t CHAIN_FIRST_RECIPE = 2;
+constexpr size_t CHAIN_SEEK_ROWS = 128;
+using ChainAdditions = std::vector<std::pair<uint32_t, uint32_t>>;
+
+inline void read_chain_tuple(SectionReader& in, std::vector<uint32_t>& slots) {
+    const uint32_t count = in.varint();
+    in.require(count, "polygon slots");
+    slots.clear();
+    for (uint32_t i = 0; i < count; ++i) slots.push_back(in.varint());
+}
+
 inline void skip_chain_tuple(SectionReader& in) {
     const uint32_t slots = in.varint();
     in.require(slots, "polygon slots");

@@ -1172,7 +1172,7 @@ own names beside the admin polygons.
 | 44, 46 | `place_tags.bin`, `poi_tags.bin` | SDB1 bundle offsets, parallel delta along place and POI rows, string remap |
 | 45 | `admin_tags.bin` | SDB1 bundle offsets, sparse delta by polygon slot, string remap |
 | 47–49 | `place_imp.bin`, `admin_imp.bin`, `poi_imp.bin` | SDB1 importance values, zero for absent, no remap |
-| 50 | `search_chains.bin` | monotone tuple inserts and deletes, kept rows remap dictionary ids |
+| 50 | `search_chains.bin` | tuple source runs, inserted tuples and polygon slot edits |
 | 51–53 | `place_chains.bin`, `admin_chains.bin`, `poi_chains.bin` | SDB1 chain ids, remapped row merges |
 
 Each selection takes its dictionary and columns from
@@ -1189,12 +1189,23 @@ store dictionary row numbers in record order, with NO_DATA for excluded
 records. The device sorts on the ids and reads the dictionary in one forward
 pass.
 
-GCPATCH v28 uses stride 0x100 for a chain edit. Dictionary sections give the
-old and new tuple counts as varints. Each run has a one-byte merge opcode
-and a varint row count. MATCH keeps tuples, INSERT carries new tuple bytes
-and DELETE skips old tuples. A varint count of fixed-width (old id, new id)
-pairs follows the runs for tuples whose relative order changed. The reader
-derives every other surviving id from the MATCH runs.
+GCPATCH v29 uses stride 0x100 for chain edits. The dictionary section starts
+with the old and new tuple counts, a list of retired polygon slots, and a list
+of edit recipes. Counts, slots, positions and recipe ids are unsigned varints.
+Each recipe lists newly included slots with their positions in the output tuple.
+The diff matches tuples by their full bytes first and then by the polygon
+slots that occur in both dictionaries. A boundary retiring from thousands
+of tuples is sent once.
+
+Runs follow in target dictionary order. Each gives its recipe id and row
+count. Id 0 carries literal tuples. Id 1 copies a span of old tuples. Higher
+ids copy a span, remove its retired slots, and apply the indexed additions.
+Source spans start at a zigzag delta from the preceding source span's end.
+Old tuples without a target drop out. A separate stream maps old ids to the
+new ids used by the columns, including multiple old ids that now name the
+same tuple. Each run gives the count of unmapped old ids to skip, a count
+of consecutive mapped ids, and a zigzag delta from the previous target end.
+A skip that reaches the end of the old dictionary terminates the stream.
 
 A column carries MATCH, DELETE, INSERT and REPLACE runs. MATCH copies old
 ids through the dictionary remap, preserving NO_DATA. INSERT and REPLACE
