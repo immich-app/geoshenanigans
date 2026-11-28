@@ -12825,6 +12825,11 @@ mod island_answer_tests {
             local.finish_land(Some(*b"AQ"), false);
             assert!(!local.island.unwrap().landmark);
         }
+        let mut named = answer(AddressDetails {
+            country: Some("X".into()), state: Some("Ross Island".into()), ..Default::default()
+        });
+        named.finish_land(None, false);
+        assert!(!named.island.unwrap().landmark);
         let mut mapped = answer(AddressDetails { country: Some("Chile".into()), country_code: Some("CL".into()), ..Default::default() });
         mapped.finish_land(None, false);
         assert_eq!(mapped.address.country_code.as_deref(), Some("CL"));
