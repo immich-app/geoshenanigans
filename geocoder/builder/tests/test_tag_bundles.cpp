@@ -214,6 +214,9 @@ TEST(search_columns_select_the_tags_of_their_own_carrier) {
     selected(Use::Address, {tags[0], tags[2], tags[3], tags[4], {"_road_member", "yes"}}, true);
     selected(Use::PoiAddress, {tags[2], tags[3], tags[4]});
     selected(Use::Street, {tags[0], tags[7]});
+    const std::vector<int64_t> refs{21, 22, 23, 21};
+    CHECK(tag_bundles::street_bundle(each_of(tags), refs.data(), refs.size(), [](int64_t n) { return n != 22; }) ==
+          bundle({tags[0], tags[7], {"_road_members", "21,23,21"}}));
     selected(Use::Interpolation, {tags[3], tags[4]});
     selected(Use::Wiki, {tags[5], tags[6]});
 }

@@ -1124,6 +1124,10 @@ TEST(search_tags_follow_the_pbf_records_and_host_data_is_optional) {
     f.node(30.1, -98, {{"place", "suburb"}, {"name", "West"}, {"alt_name", "Westside"}});
     f.node(30.2, -98, {{"tourism", "museum"}, {"name", "Museum"}, {"brand", "Foundation"}});
     f.line({{30, -98}, {30.1, -98}}, {{"highway", "residential"}, {"name", "Hauptstraße"}, {"name:en", "Main Street"}});
+    const auto member = f.ways.back().refs.front();
+    auto node = std::find_if(f.nodes.begin(), f.nodes.end(), [&](const auto& n) { return n.id == member; });
+    REQUIRE(node != f.nodes.end());
+    node->tags.emplace_back("addr:housenumber", "7");
     f.square(30, -98, 30.01, -97.99, {{"building", "commercial"}, {"name", "FUTO"}, {"addr:housenumber", "1044"}});
     ScratchDir scratch("search-tags");
     const auto pbf = scratch.path() + "/fixture.pbf";
@@ -1174,6 +1178,7 @@ TEST(search_tags_follow_the_pbf_records_and_host_data_is_optional) {
             CHECK(std::filesystem::exists(dir + "place_nodes.osm_ids") == host);
         }
         CHECK(contains(full + "addr_tags.host", "name\x1f" "FUTO") == host);
+        CHECK(contains(full + "street_tags.host", "_road_members\x1f" + std::to_string(member)) == host);
         CHECK(contains(full + "street_tags.host", "name\x1fHauptstraße") == host);
         if (host) {
             for (const auto& entry : std::filesystem::recursive_directory_iterator(scratch.path() + "/client")) {
