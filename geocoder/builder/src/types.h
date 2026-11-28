@@ -7,6 +7,8 @@
 #include <vector>
 #include <string>
 
+#include "country_code.h"
+
 // --- Binary format structs (must match server's index reader) ---
 
 struct WayHeader {
@@ -398,6 +400,19 @@ struct ArcStage {
 inline constexpr ArcStage kAdminArcStage{"Admin", "full", kArcTiers, kArcTierCount, ArcCuts::Junctions, "quality/exact"};
 inline constexpr ArcStage kWaterArcStage{"Water", "water", kWaterArcTiers, kWaterArcTierCount,
                                          ArcCuts::JunctionsAndWayEnds, "water/all/exact"};
+namespace land {
+inline constexpr int32_t kTreatyLatitudeE7 = -600000000;
+inline constexpr int32_t kSouthPoleE7 = -900000000;
+inline constexpr uint16_t kIsland = 1, kIslet = 2, kArchipelago = 3;
+inline constexpr uint8_t kCountryLevel = 2;
+inline constexpr uint16_t kAntarcticaCode = pack_country_code('A', 'Q');
+inline constexpr size_t kSimplified = 0, kExact = 1;
+inline constexpr ArcTier kTiers[] = {
+    {ArcSet::Full, "simplified", kArcSimplifyToleranceM, kArcCapFactor, kSimplifiedGridE7, kSimplifiedGridE7, true, true},
+    {ArcSet::Full, "exact", 0, 0, 1, 1, true},
+};
+inline constexpr ArcStage kStage{"Land", "land", kTiers, std::size(kTiers), ArcCuts::JunctionsAndWayEnds, "."};
+}  // namespace land
 static_assert(kWaterArcTierCount <= kArcTierCount, "the encoded arcs hold kArcTierCount tiers at most");
 
 // The dir beside admin-minimal that holds the minimal set's arcs too, in the
@@ -420,7 +435,7 @@ static constexpr uint64_t kRefChunkCutMask = 7;
 // its arcs (half the 1e-4 degree grid, the coarsest a tier may take).
 static constexpr int32_t kChunkBoxSlackE7 = 500;
 constexpr bool every_tier_snaps_within_the_chunk_slack() {
-    for (const ArcStage* stage : {&kAdminArcStage, &kWaterArcStage})
+    for (const ArcStage* stage : {&kAdminArcStage, &kWaterArcStage, &land::kStage})
         for (size_t t = 0; t < stage->tier_count; t++) {
             const ArcTier& tier = stage->tiers[t];
             if (tier.grid_e7 / 2 > kChunkBoxSlackE7 || tier.fine_grid_e7 > tier.grid_e7) return false;

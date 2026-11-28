@@ -49,10 +49,23 @@ class WaterAxisTest(unittest.TestCase):
             self.assertEqual(component["dir"], "water", value)
             self.assertEqual(component["files"], [f"{{region}}/{d}/{name}" for name in WATER_DIR_FILES], value)
             self.assertNotIn("variants", component, value)
-        # Only the water components land in a dir of their own.
+        # Geometry layers have their own arcs and names.
         for cid, component in cfg["components"].items():
-            if not cid.startswith("water."):
+            if not cid.startswith(("water.", "islands.", "antarctic-land.")):
                 self.assertNotIn("dir", component, cid)
+
+    def test_each_boundary_precision_installs_both_land_layers_in_their_own_dirs(self):
+        cfg = load_template()
+        for quality in cfg["axes"]["quality"]["values"]:
+            parent = cfg["components"]["quality." + quality]
+            for layer in ("islands", "antarctic-land"):
+                cid = f"{layer}.{quality}"
+                self.assertEqual(parent["extends"], cid)
+                component = cfg["components"][cid]
+                self.assertEqual(component["dir"], layer)
+                self.assertEqual(component["files"], [f"{{region}}/{layer}/{quality}/{name}" for name in WATER_DIR_FILES
+                                                       if name not in ("water_meta.json", "water_cut_arcs.bin")])
+                parent = component
 
     def test_the_water_axis_offers_its_dirs_files_answered_in_a_water_field(self):
         description = load_template()["axes"]["water"]["description"]

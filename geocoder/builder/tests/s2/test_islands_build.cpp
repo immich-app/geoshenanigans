@@ -1,0 +1,100 @@
+#include <filesystem>
+#include "pbf_fixture.h"
+
+TEST(named_island_polygons_answer_in_size_order_with_holes) {
+    Fixture f;
+    f.area(8, 20, 9, 21, {{"type", "multipolygon"}, {"place", "archipelago"}, {"name", "Group"}});
+    const auto hole = f.square(8.4, 20.4, 8.6, 20.6);
+    f.area(8.2, 20.2, 8.8, 20.8, {{"type", "multipolygon"}, {"place", "island"}, {"name", "Ile"}, {"name:en", "Island"}},
+           {{OsmType::Way, hole, "inner"}});
+    f.square(8.25, 20.25, 8.35, 20.35, {{"place", "islet"}, {"name", "Rock"}});
+    f.square(8.28, 20.28, 8.32, 20.32, {{"place", "islet"}});
+    f.line({{8.3, 20.29}, {8.31, 20.31}, {8.29, 20.31}}, {{"place", "island"}, {"name", "Open"}});
+    const auto answers = answers_of(f, "island-areas", {{8.1,20.1}, {8.23,20.23}, {8.3,20.3}, {8.5,20.5}, {9.1,21.1}});
+    REQUIRE(answers.size() == 5);
+    const std::vector<std::pair<std::string, std::string>> expected =
+        {{"Group","archipelago"}, {"Island","island"}, {"Rock","islet"}, {"Group","archipelago"}};
+    for (size_t i = 0; i < expected.size(); ++i)
+        CHECK(answers[i].find("\"island\":{\"name\":\"" + expected[i].first + "\",\"class\":\"place\",\"type\":\"" +
+                              expected[i].second + "\"") != std::string::npos);
+    CHECK(answers.back().find("\"island\":") == std::string::npos);
+}
+
+TEST(antarctic_country_uses_only_land_left_of_complete_treaty_coastlines) {
+    Fixture f;
+    const Tags coast = {{"natural", "coastline"}};
+    f.square(-75, 20, -74, 21, coast);
+    auto& first = f.ways.back();
+    TestObject second = first;
+    second.id = f.next_way++;
+    second.refs.erase(second.refs.begin(), second.refs.begin() + 2);
+    first.refs.resize(3);
+    f.ways.push_back(second);
+    f.ring({{-74.7,20.3},{-74.3,20.3},{-74.3,20.7},{-74.7,20.7}}, coast);
+    f.square(-60.1, 20, -59.9, 21, coast);
+    f.line({{-72,20},{-72,21},{-71,21},{-71,20}}, coast);
+    f.country(-75.1, 19.9, -74.8, 20.2, "Mapped country", "XX");
+    const auto answers = answers_of(f, "antarctic-land", {{-74.9,20.8}, {-74.5,20.5}, {-60.05,20.5},
+                                    {-71.5,20.5}, {-75.2,20.5}, {-74.9,20.1}});
+    REQUIRE(answers.size() == 6);
+    CHECK(names(answers[0], "country", "Antarctica"));
+    CHECK(names(answers[0], "country_code", "aq"));
+    CHECK(answers[0].find("display_name") == std::string::npos);
+    for (size_t i = 1; i < 5; ++i) CHECK(answers[i].find("\"country\"") == std::string::npos);
+    CHECK(names(answers[5], "country", "Mapped country"));
+}
+
+TEST(island_and_country_dirs_patch_through_a_coast_edit_and_an_island_birth) {
+    const ScratchDir scratch("land-patch");
+    const auto root = scratch.path();
+    Fixture f;
+    f.square(-75, 20, -74, 21, {{"natural","coastline"}});
+    for (const std::string day : {"old", "new"}) {
+        if (day == "new") {
+            f.nodes.front().lat += 1000;
+            f.square(-74.8, 20.2, -74.6, 20.4, {{"place","islet"},{"name","Rock"}});
+        }
+        const auto pbf = root + "/" + day + ".pbf";
+        write_test_pbf(pbf, f.objects(), 1000);
+        std::vector<std::string> args = {GEOCODER_BUILD_INDEX_BIN, root + "/" + day, pbf, "--multi-output", "--multi-quality"};
+        if (day == "new") args.insert(args.end(), {"--prev-output", root + "/old"});
+        REQUIRE(gctest::run(args, root + "/build.log"));
+    }
+    for (const std::string layer : {"islands", "antarctic-land"}) {
+        for (const std::string tier : {"simplified", "exact"}) {
+            const auto path = "/planet/" + layer + "/" + tier;
+            const auto patch = root + "/" + layer + tier + ".gcpatch";
+            const auto out = root + "/patched-" + layer + tier;
+            REQUIRE(gctest::run({GEOCODER_DIFF_BIN, root + "/old" + path, root + "/new" + path, "-o", patch}, root + "/diff.log"));
+            REQUIRE(gctest::run({GEOCODER_PATCH_BIN, root + "/old" + path, patch, "-o", out}, root + "/patch.log"));
+            for (auto& e : std::filesystem::directory_iterator(root + "/new" + path)) {
+                if (e.path().extension() == ".osm_ids") continue;
+                const auto patched = std::filesystem::path(out) / e.path().filename();
+                REQUIRE(std::filesystem::is_regular_file(patched));
+                CHECK(read_file(patched.string()) == read_file(e.path().string()));
+            }
+        }
+    }
+}
+
+TEST(island_multipolygon_crossing_the_antimeridian_keeps_its_hole) {
+    Fixture f;
+    const auto h = f.square(-17.7, 179.8, -17.5, -179.8);
+    f.area(-18, 179.6, -17, -179.6, {{"place","island"}, {"type","multipolygon"}, {"name","Seam Island"}},
+           {{OsmType::Way, h, "inner"}});
+    const auto got = answers_of(f, "island-seam", {{-17.9,179.9}, {-17.9,-179.9}, {-17.6,180}, {-17.9,0}});
+    REQUIRE(got.size() == 4);
+    CHECK(names(got[0], "name", "Seam Island"));
+    CHECK(names(got[1], "name", "Seam Island"));
+    CHECK(got[2].find("\"island\":") == std::string::npos);
+    CHECK(got[3].find("\"island\":") == std::string::npos);
+}
+
+TEST(the_continent_closes_around_the_south_pole) {
+    Fixture f;
+    f.ring({{-70,160},{-72,70},{-74,-20},{-72,-110}}, {{"natural","coastline"}});
+    const auto got = answers_of(f, "antarctic-pole", {{-80,30}, {-89,-179}, {-90,0}, {-80,180}, {-67,75}});
+    REQUIRE(got.size() == 5);
+    for (size_t i = 0; i < 4; ++i) CHECK(names(got[i], "country_code", "aq"));
+    CHECK(got[4].find("\"country\"") == std::string::npos);
+}

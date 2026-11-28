@@ -79,6 +79,7 @@
 #include "output_dir.h"
 #include "write_schedule.h"
 #include "water_layer.h"
+#include "land_areas.h"
 #include "zlib_blob.h"
 
 // The POI writer reads PoiRecord as the logical record it encodes.
@@ -1964,6 +1965,23 @@ static void collect_water_relations(const PbfBlock& block, std::vector<water::Co
     }
 }
 
+static void collect_island_relations(const PbfBlock& block, std::vector<water::CollectedArea>& areas) {
+    for (const auto& rel : block.relations) {
+        const auto kind = land::island_kind(rel.tag("place"));
+        if (!kind || !rel.tag("type") || std::strcmp(rel.tag("type"), "multipolygon") != 0) continue;
+        const char* name = rel.tag("name:en");
+        if (!name || !*name) name = rel.tag("name");
+        if (!name || !*name) continue;
+        water::CollectedArea area;
+        area.id = rel.id;
+        area.tags.code = kind;
+        area.tags.name = name;
+        for (size_t i = 0; i < rel.members.size(); ++i)
+            if (rel.members[i].type == 'w') area.members.emplace_back(rel.members[i].ref, rel.member_role(i));
+        areas.push_back(std::move(area));
+    }
+}
+
 // Whether an argument reads as the scale list --multi-quality once took
 // (0,0.2,0.5): digits, dots and commas.
 static bool is_scale_list(const char* arg) {
@@ -2155,7 +2173,8 @@ static int run(int argc, char* argv[]) {
         // The last input's way geometries, freed beside the admin linking.
         WayGeometries spent_geometries;
         // What the passes collect for the water layer, over every input.
-        water::Collected water_collected;
+        water::Collected water_collected, island_collected;
+        std::vector<land::CoastWay> coast;
         // Of several inputs, the water relations of all of them, in input
         // order, before any input's ways: a way the layer reads for a
         // relation (an area's member, a river way of no name of its own)
@@ -2168,9 +2187,13 @@ static int run(int argc, char* argv[]) {
                 PbfFile pbf(input_file, num_threads);
                 std::vector<std::pair<std::vector<water::CollectedArea>, std::vector<water::CollectedWaterway>>> found(
                     pbf.thread_count());
+                std::vector<std::vector<water::CollectedArea>> islands(pbf.thread_count());
                 pbf.read_blocks([&](PbfBlock& block, unsigned thread) {
+                    collect_island_relations(block, islands[thread]);
                     collect_water_relations(block, found[thread].first, found[thread].second);
                 });
+                for (auto& v : islands)
+                    std::move(v.begin(), v.end(), std::back_inserter(island_collected.relations));
                 for (auto& [areas, waterways] : found) {
                     std::move(areas.begin(), areas.end(), std::back_inserter(water_collected.relations));
                     std::move(waterways.begin(), waterways.end(), std::back_inserter(water_collected.waterways));
@@ -2189,7 +2212,8 @@ static int run(int argc, char* argv[]) {
         // inputs, every one's relations are read before it. In pages, which
         // only the member ways' ids allocate: an extract without water
         // relations holds none.
-        PagedBits water_way_bits(MAX_WAY_ID);
+        PagedBits water_way_bits(MAX_WAY_ID), island_way_bits(MAX_WAY_ID);
+        std::unordered_set<int64_t> island_ways_past;
         // The member ways of ids the bits don't reach.
         std::unordered_set<int64_t> water_ways_past;
         size_t water_way_count = 0;
@@ -2212,7 +2236,7 @@ static int run(int argc, char* argv[]) {
                     std::vector<CollectedRelation> relations;
                     std::vector<int64_t> label_nodes;
                     std::vector<CollectedPoiRelation> poi_relations;
-                    std::vector<water::CollectedArea> water_areas;
+                    std::vector<water::CollectedArea> water_areas, islands;
                     std::vector<water::CollectedWaterway> waterways;
                     // Relations whose tags make an area kind (RelationKind)
                     // or a POI, left out for not being multipolygon/boundary.
@@ -2560,7 +2584,10 @@ static int run(int argc, char* argv[]) {
                     }
                     // --- Water relations (same pass), unless every input's
                     // were read before the first input's ways ---
-                    if (!water_relations_read) collect_water_relations(block, mine.water_areas, mine.waterways);
+                    if (!water_relations_read) {
+                        collect_water_relations(block, mine.water_areas, mine.waterways);
+                        collect_island_relations(block, mine.islands);
+                    }
                 });
                 // Which thread read a block is down to timing, so this join
                 // order is as arbitrary as the shared lock's was.
@@ -2573,6 +2600,7 @@ static int run(int argc, char* argv[]) {
                     wanted_label_nodes.insert(c.label_nodes.begin(), c.label_nodes.end());
                     std::move(c.poi_relations.begin(), c.poi_relations.end(),
                               std::back_inserter(data.collected_poi_relations));
+                    std::move(c.islands.begin(), c.islands.end(), std::back_inserter(island_collected.relations));
                     std::move(c.water_areas.begin(), c.water_areas.end(), std::back_inserter(water_collected.relations));
                     std::move(c.waterways.begin(), c.waterways.end(), std::back_inserter(water_collected.waterways));
                     for (size_t k = 0; k < not_area_type.size(); k++) not_area_type[k] += c.not_area_type[k];
@@ -2643,11 +2671,25 @@ static int run(int argc, char* argv[]) {
                             water_ways_past.insert(way_id);
                         water_way_count++;
                     }
+                for (const auto& area : island_collected.relations)
+                    for (const auto& member : area.members) {
+                        const auto id = static_cast<size_t>(member.first);
+                        if (id < MAX_WAY_ID) island_way_bits.set(id);
+                        else island_ways_past.insert(member.first);
+                    }
                 water_ways_marked = true;
             }
             auto is_water_way = [&](int64_t id) -> bool {
                 if (id <= 0 || static_cast<size_t>(id) >= MAX_WAY_ID) return water_ways_past.count(id) > 0;
                 return water_way_bits.test(static_cast<uint64_t>(id));
+            };
+            auto island_member = [&](int64_t id) {
+                return static_cast<size_t>(id) < MAX_WAY_ID ? island_way_bits.test(id) : island_ways_past.count(id) != 0;
+            };
+            auto coastline = [](const WayTags& t) { return t.natural && std::strcmp(t.natural, "coastline") == 0; };
+            auto island_way = [](const WayTags& t, const WayRefs& refs) {
+                return land::island_kind(t.place) && t.best_name() && *t.best_name() &&
+                       refs.get().size() >= kMinClosedRing && refs.get().front() == refs.get().back();
             };
             auto in_waterway = [&](int64_t id) { return water_collected.waterway_of_way.count(id) > 0; };
             std::cerr << "  Water: " << water_collected.relations.size() << " area relations ("
@@ -2669,7 +2711,7 @@ static int run(int argc, char* argv[]) {
                     if (refs.empty()) return;
                     bool relation_member = is_admin_way(way_id) || is_poi_way(way_id);
                     const WayTags t = parse_way_tags(tag_keys, tag_vals, ntags, st);
-                    if (!way_needs_nodes(t, relation_member) &&
+                    if (!way_needs_nodes(t, relation_member) && !coastline(t) && !island_way(t, refs) && !island_member(way_id) &&
                         !water_way_wanted(t, is_water_way(way_id), in_waterway(way_id), [&] {
                             const auto& r = refs.get();
                             return r.size() >= 4 && r.front() == r.back();
@@ -3140,7 +3182,9 @@ static int run(int argc, char* argv[]) {
                     std::vector<WayGeomEntry> poi_way_geoms;
                     // The water layer's: its relations' member ways, its
                     // closed ways and the lines that name river areas.
-                    std::vector<WayGeomEntry> water_way_geoms;
+                    std::vector<WayGeomEntry> water_way_geoms, island_geoms;
+                    std::vector<water::ClosedWayArea> island_ways;
+                    std::vector<land::CoastWay> coasts;
                     std::vector<water::ClosedWayArea> water_closed;
                     std::vector<water::LineIn> water_lines;
                 };
@@ -3175,7 +3219,10 @@ static int run(int argc, char* argv[]) {
                             return r.size() >= 4 && r.front() == r.back();
                         });
                     const bool other_layers = way_needs_nodes(t, relation_member);
-                    if (!other_layers && !water_wanted) return;
+                    const bool coast_way = !refs.empty() && coastline(t);
+                    const bool island_rel = !refs.empty() && island_member(way_id);
+                    const bool island = !refs.empty() && island_way(t, refs);
+                    if (!other_layers && !water_wanted && !coast_way && !island_rel && !island) return;
                     const std::vector<int64_t>& ref_list = refs.get();
                     const int64_t* refs_data = ref_list.data();
                     const size_t refs_size = ref_list.size();
@@ -3196,6 +3243,20 @@ static int run(int argc, char* argv[]) {
                     // weren't there. A node the input lacks joins nothing: a
                     // member way short of one is left out, so its relation
                     // is, as for a missing member, and a line breaks there.
+                    if (all_valid && !resolved_locs.empty()) {
+                        if (coast_way && refs_size > 1 &&
+                            std::all_of(resolved_locs.begin(), resolved_locs.end(),
+                                        [](auto p) { return p.lat_e7 < land::kTreatyLatitudeE7; }))
+                            local.coasts.push_back({way_id, ref_list.front(), ref_list.back(), resolved_locs});
+                        if (island_rel)
+                            local.island_geoms.push_back({way_id, resolved_locs, ref_list.front(), ref_list.back()});
+                        if (island) {
+                            water::ObjectTags tags;
+                            tags.name = t.best_name();
+                            tags.code = land::island_kind(t.place);
+                            local.island_ways.push_back({way_id, std::move(tags), resolved_locs});
+                        }
+                    }
                     if (water_wanted) {
                         if (water_member && all_valid)
                             local.water_way_geoms.push_back({way_id, std::vector<PackedLocation>(resolved_locs.begin(), resolved_locs.end()),
@@ -3761,17 +3822,22 @@ static int run(int argc, char* argv[]) {
 
                 // The water layer's ways, in a store of their own.
                 {
-                    auto& wg = water_collected.member_geometries;
                     for (auto& local : tld) {
-                        for (auto& g : local.water_way_geoms) {
-                            // A way an earlier input held keeps that input's geometry.
-                            if (wg.ways.count(g.way_id)) continue;
-                            const size_t at = wg.coords.size();
-                            wg.coords.insert(wg.coords.end(), g.locs.begin(), g.locs.end());
-                            wg.ways.emplace(g.way_id, WayGeometries::Way{at, static_cast<uint32_t>(g.locs.size()),
-                                                                         g.first_node_id, g.last_node_id});
-                        }
-                        free_storage(local.water_way_geoms);
+                        auto collect_geometry = [](auto& wg, auto& geometries) {
+                            for (auto& g : geometries) {
+                                if (wg.ways.count(g.way_id)) continue;
+                                const size_t at = wg.coords.size();
+                                wg.coords.insert(wg.coords.end(), g.locs.begin(), g.locs.end());
+                                wg.ways.emplace(g.way_id, WayGeometries::Way{at, static_cast<uint32_t>(g.locs.size()),
+                                                                             g.first_node_id, g.last_node_id});
+                            }
+                            free_storage(geometries);
+                        };
+                        collect_geometry(water_collected.member_geometries, local.water_way_geoms);
+                        collect_geometry(island_collected.member_geometries, local.island_geoms);
+                        std::move(local.island_ways.begin(), local.island_ways.end(), std::back_inserter(island_collected.closed_ways));
+                        std::move(local.coasts.begin(), local.coasts.end(), std::back_inserter(coast));
+
                         std::move(local.water_closed.begin(), local.water_closed.end(),
                                   std::back_inserter(water_collected.closed_ways));
                         free_storage(local.water_closed);
@@ -4329,6 +4395,12 @@ static int run(int argc, char* argv[]) {
         // The water member ways' marks, read by every input's way passes.
         water_way_bits = PagedBits(0);
         std::unordered_set<int64_t>().swap(water_ways_past);
+
+        island_way_bits = PagedBits(0);
+        land::write_regions(land::assemble_islands(island_collected, num_threads), "islands", output_dir, prev_output_dir,
+                            generate_continents, multi_output, num_threads);
+        land::write_regions(land::assemble_coast(std::move(coast)), "antarctic-land", output_dir, prev_output_dir,
+                            generate_continents, multi_output, num_threads);
 
         // The way geometries ring assembly read, a hash node per way, take
         // one core a second to free. Then the parse threads' freed buffers
