@@ -94,11 +94,35 @@ impl<'a> PostingList<'a> {
     }
     /// Top eligible entities by their stored importance order. The callback returns the
     /// build-time importance for each eligible id. A selective filter may exhaust the head.
-    pub fn best(&self, limit: usize, mut eligible: impl FnMut(u32) -> Option<u32>) -> Vec<u32> {
+    pub fn best(&self, limit: usize, eligible: impl FnMut(u32) -> Option<u32>) -> Vec<u32> {
+        self.best_in(limit, std::slice::from_ref(&(0..self.entities)), eligible)
+    }
+    /// The ranges are sorted, disjoint and half-open. Seek directly to the
+    /// first posting in each range, also when the entire head was excluded.
+    pub fn best_in(
+        &self,
+        limit: usize,
+        ranges: &[std::ops::Range<u32>],
+        eligible: impl FnMut(u32) -> Option<u32>,
+    ) -> Vec<u32> {
+        self.select(limit, ranges, true, eligible)
+    }
+    pub(crate) fn select(
+        &self,
+        limit: usize,
+        ranges: &[std::ops::Range<u32>],
+        stored_order: bool,
+        mut eligible: impl FnMut(u32) -> Option<u32>,
+    ) -> Vec<u32> {
         if limit == 0 {
             return Vec::new();
         }
-        let head: Vec<_> = self.head().collect();
+        let head: Vec<_> = self
+            .head()
+            .filter(|&id| {
+                stored_order && ranges.get(ranges.partition_point(|r| r.end <= id)).is_some_and(|r| r.contains(&id))
+            })
+            .collect();
         let mut out: Vec<_> = head.iter().copied().filter(|&id| eligible(id).is_some()).take(limit).collect();
         if out.len() == limit {
             return out;
@@ -107,7 +131,8 @@ impl<'a> PostingList<'a> {
         seen.sort_unstable();
         let need = limit - out.len();
         let mut heap = BinaryHeap::new();
-        for id in self.ids().filter(|id| seen.binary_search(id).is_err()) {
+        let tail = ranges.iter().flat_map(|r| self.seek(r.start).take_while(move |&id| id < r.end));
+        for id in tail.filter(|id| seen.binary_search(id).is_err()) {
             if let Some(imp) = eligible(id) {
                 heap.push(Reverse((imp, Reverse(id))));
                 if heap.len() > need {

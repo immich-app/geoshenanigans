@@ -121,6 +121,14 @@ fn a_frequent_term_seeks_and_walks_past_its_importance_head() {
         assert_eq!(list.seek(target).collect::<Vec<_>>(), (target..n).collect::<Vec<_>>());
     }
     assert_eq!(list.best(2, |id| (id < 8).then_some(id)), [7, 6]);
+    let mut checked = Vec::new();
+    let limited = list.best_in(3, &[5..7, n - 2..n], |id| {
+        checked.push(id);
+        Some(id)
+    });
+    assert_eq!(limited, [n - 1, n - 2, 6]);
+    assert!(checked.into_iter().all(|id| (5..7).contains(&id) || id >= n - 2));
+    assert!(list.best_in(1, &[], |_| panic!("empty intersection")).is_empty());
     assert_eq!(core.prefix.get("comm")[0], n - 1);
 }
 
@@ -701,11 +709,20 @@ fn capped_completions_keep_the_common_spelling() {
         f.poi(name, 1., 1., 0);
     }
     let geo = f.load(&set);
-    build_core(&geo, &crate::dataset::core_stamps(&set).unwrap(), &set, &tmp.0,
-               Profile::Immich, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    build_core(
+        &geo,
+        &crate::dataset::core_stamps(&set).unwrap(),
+        &set,
+        &tmp.0,
+        Profile::Immich,
+        &BuildOpts::new(tmp.0.join("runs")),
+    )
+    .unwrap();
     let core = CoreIndex::open(&tmp.0).unwrap();
-    for found in [core.terms.prefix(TermKind::Word, "par", 1),
-                  core.terms.fuzzy(TermKind::Word, "park", Fuzz { edits: 1, anchor: 1 }, 1)] {
+    for found in [
+        core.terms.prefix(TermKind::Word, "par", 1),
+        core.terms.fuzzy(TermKind::Word, "park", Fuzz { edits: 1, anchor: 1 }, 1),
+    ] {
         assert_eq!(found[0].word, "parks");
     }
 }
@@ -722,14 +739,22 @@ fn full_importance_uses_the_raster_at_the_boundary_and_the_linked_nodes_rank() {
     f.claim(slot, label);
     f.poi("Booked", 0.5, 0.5, 0);
     let geo = f.load(&set);
-    for (file, value) in [("admin_raster.host", 1234), ("place_raster.host", 8912),
-                          ("poi_imp.bin", 123456), ("poi_raster.host", 100)] {
+    for (file, value) in
+        [("admin_raster.host", 1234), ("place_raster.host", 8912), ("poi_imp.bin", 123456), ("poi_raster.host", 100)]
+    {
         fs::write(set.join(file), query_server::side_blocks::encode(&[value])).unwrap();
     }
     let area = EntityRef::new(EntityKind::Area, slot).unwrap();
     for profile in [Profile::Full, Profile::Immich] {
-        build_core(&geo, &crate::dataset::core_stamps(&set).unwrap(), &set, &tmp.0, profile,
-                   &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+        build_core(
+            &geo,
+            &crate::dataset::core_stamps(&set).unwrap(),
+            &set,
+            &tmp.0,
+            profile,
+            &BuildOpts::new(tmp.0.join("runs")),
+        )
+        .unwrap();
         let core = CoreIndex::open(&tmp.0).unwrap();
         let records = CoreRecords::for_index(&geo, &set, &core).unwrap();
         let row = records.read(area).unwrap();
@@ -738,5 +763,39 @@ fn full_importance_uses_the_raster_at_the_boundary_and_the_linked_nodes_rank() {
         let want = DEFAULT_IMPORTANCE_BASE - f64::from(rank) / IMPORTANCE_RANK_DIVISOR + raster * IMP_UNIT;
         assert!((row.importance - want).abs() <= IMP_UNIT, "{row:?} {want}");
         assert_eq!(records.read(EntityRef::new(EntityKind::Poi, 0).unwrap()).unwrap().importance, 123456. * IMP_UNIT);
+    }
+}
+
+#[test]
+fn only_full_records_expose_the_host_poi_main_tag() {
+    use crate::index::entities::EntityRef;
+    let tmp = TempDir::new("poi-main-tag");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    f.poi("Company", 1., 1., 0);
+    let geo = f.load(&set);
+    let tag = b"office=company";
+    let mut blob = Vec::new();
+    blob.extend(0u32.to_le_bytes());
+    blob.extend((tag.len() as u32).to_le_bytes());
+    blob.extend(tag);
+    blob.extend(0u64.to_le_bytes());
+    blob.extend(1u32.to_le_bytes());
+    fs::write(set.join("poi_class_names.host"), blob).unwrap();
+    fs::write(set.join("poi_classes.host"), query_server::side_blocks::encode(&[0])).unwrap();
+    for profile in [Profile::Full, Profile::Immich] {
+        build_core(
+            &geo,
+            &crate::dataset::core_stamps(&set).unwrap(),
+            &set,
+            &tmp.0,
+            profile,
+            &BuildOpts::new(tmp.0.join("runs")),
+        )
+        .unwrap();
+        let core = CoreIndex::open(&tmp.0).unwrap();
+        let records = CoreRecords::for_index(&geo, &set, &core).unwrap();
+        let row = records.read(EntityRef::new(EntityKind::Poi, 0).unwrap()).unwrap();
+        assert_eq!(row.category.class == "office" && row.category.typ == "company", profile == Profile::Full);
     }
 }

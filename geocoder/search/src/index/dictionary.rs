@@ -89,13 +89,15 @@ impl Dictionary {
             let Some(list) = self.posting(PostingRef { sub: Sub::Core, offset: value }) else { continue };
             if best.len() == max {
                 let Some((Reverse(count), _, _)) = best.peek() else { unreachable!() };
-                if list.count <= *count { continue; }
+                if list.count <= *count {
+                    continue;
+                }
                 best.pop();
             }
             best.push((Reverse(list.count), key.to_vec(), value));
         }
         let mut kept = best.into_vec();
-        kept.sort_unstable_by(|a,b| a.1.cmp(&b.1));
+        kept.sort_unstable_by(|a, b| a.1.cmp(&b.1));
         kept.into_iter().filter_map(|(_, key, value)| self.decode(&key, value)).collect()
     }
 

@@ -120,12 +120,14 @@ impl OsmRows {
 }
 
 pub struct CoreRecords<'a> {
-    pub(super) geo: &'a Index,
+    pub(crate) geo: &'a Index,
     files: crate::dataset::SearchFiles,
     pub(super) sizes: [u32; 3],
     areas: Option<&'a crate::index::areas::AreaRanges>,
     osm: [Option<OsmRows>; 3],
     raster: [Option<SideBlocks>; 3],
+    classes: Option<(SideBlocks, crate::tags::TagBlob)>,
+    poi_addresses: Option<crate::tags::TagBlob>,
     labels: Vec<(u32, u32)>,
 }
 impl<'a> CoreRecords<'a> {
@@ -146,7 +148,12 @@ impl<'a> CoreRecords<'a> {
         Self::with_areas(geo, set, Some(&core.areas), core.areas.profile)
     }
 
-    fn with_areas(geo: &'a Index, set: &Path, areas: Option<&'a crate::index::areas::AreaRanges>, profile: crate::profile::Profile) -> io::Result<Self> {
+    fn with_areas(
+        geo: &'a Index,
+        set: &Path,
+        areas: Option<&'a crate::index::areas::AreaRanges>,
+        profile: crate::profile::Profile,
+    ) -> io::Result<Self> {
         let sizes =
             [geo.place_node_count(), geo.admin_polygon_count(), geo.poi_records.as_ref().map_or(0, |p| p.len())];
         let mut osm = [None, None, None];
@@ -170,7 +177,43 @@ impl<'a> CoreRecords<'a> {
                 *map = OsmRows::open(&set.join(file), n)?;
             }
         }
-        Ok(Self { geo, files: crate::dataset::SearchFiles::open(set, geo).map_err(invalid)?, sizes, areas, osm, raster, labels })
+        let classes = if areas.is_some() && profile == crate::profile::Profile::Full {
+            side(&set.join("poi_classes.host"), sizes[EntityKind::Poi as usize])?
+                .map(|ids| {
+                    let file = set.join("poi_class_names.host");
+                    let bytes =
+                        query_server::mmap_file(file.to_str().ok_or_else(|| invalid("invalid class table path"))?)
+                            .map_err(invalid)?;
+                    Ok::<_, io::Error>((ids, crate::tags::TagBlob::open(bytes).map_err(invalid)?))
+                })
+                .transpose()?
+        } else {
+            None
+        };
+        let addresses = set.join("poi_addr.host");
+        let poi_addresses = if profile == crate::profile::Profile::Full && areas.is_some() && addresses.try_exists()? {
+            let bytes =
+                query_server::mmap_file(addresses.to_str().ok_or_else(|| invalid("invalid address table path"))?)
+                    .map_err(invalid)?;
+            let table = crate::tags::TagBlob::open(bytes).map_err(invalid)?;
+            if table.count() != sizes[EntityKind::Poi as usize] {
+                return Err(invalid("wrong POI address row count"));
+            }
+            Some(table)
+        } else {
+            None
+        };
+        Ok(Self {
+            geo,
+            files: crate::dataset::SearchFiles::open(set, geo).map_err(invalid)?,
+            sizes,
+            areas,
+            osm,
+            raster,
+            labels,
+            classes,
+            poi_addresses,
+        })
     }
     pub(super) fn row(&self, e: EntityRef) -> Option<SourceRow> {
         let i = e.record();
@@ -202,15 +245,23 @@ impl<'a> CoreRecords<'a> {
             _ => unreachable!(),
         }
     }
-    pub(super) fn tags(&self, e: EntityRef) -> Option<TagBundle<'_>> {
+    pub(crate) fn tags(&self, e: EntityRef) -> Option<TagBundle<'_>> {
         self.files.bundle(Self::kind(e), e.record())
+    }
+    pub(crate) fn poi_address(&self, e: EntityRef) -> Option<TagBundle<'_>> {
+        if e.kind() != EntityKind::Poi {
+            return None;
+        }
+        TagBundle::parse(self.poi_addresses.as_ref()?.get(e.record())?)
     }
     pub(super) fn importance(&self, e: EntityRef, row: SourceRow, cc: &str) -> u32 {
         let raster = self.raster[e.kind() as usize].as_ref().and_then(|s| s.get(e.record())).unwrap_or(0);
-        let score = |kind, record, rank| self.files.wiki_importance(kind, record).unwrap_or_else(|| {
-            let base = DEFAULT_IMPORTANCE_BASE - f64::from(rank) / IMPORTANCE_RANK_DIVISOR;
-            ((base / IMP_UNIT).round() as u32).saturating_add(raster)
-        });
+        let score = |kind, record, rank| {
+            self.files.wiki_importance(kind, record).unwrap_or_else(|| {
+                let base = DEFAULT_IMPORTANCE_BASE - f64::from(rank) / IMPORTANCE_RANK_DIVISOR;
+                ((base / IMP_UNIT).round() as u32).saturating_add(raster)
+            })
+        };
         let own = score(Self::kind(e), e.record(), row.ranks(cc).0);
         if e.kind() == EntityKind::Area {
             if let Ok(i) = self.labels.binary_search_by_key(&e.record(), |&(slot, _)| slot) {
@@ -262,10 +313,16 @@ impl Entities for CoreRecords<'_> {
                 ("place", query_server::place_type_to_field(a.place_type_override).unwrap_or("locality"))
             }
             SourceRow::Area(_) => ("boundary", "administrative"),
-            SourceRow::Poi(p) => (
-                query_server::poi_category_to_osm_class(p.category).unwrap_or("place"),
-                self.geo.poi_meta.category_name(p.category),
-            ),
+            SourceRow::Poi(p) => self
+                .classes
+                .as_ref()
+                .and_then(|(ids, names)| names.get(ids.get(e.record())?)?.split_once('='))
+                .unwrap_or_else(|| {
+                    (
+                        query_server::poi_category_to_osm_class(p.category).unwrap_or("place"),
+                        self.geo.poi_meta.category_name(p.category),
+                    )
+                }),
         };
         let name = self.geo.get_string(row.name_id());
         if name.is_empty() {
