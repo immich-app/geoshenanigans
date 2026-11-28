@@ -40,6 +40,17 @@ impl<'a> AreaMatches<'a> {
             .entry(value.to_owned())
             .or_insert_with(|| Analysis { keys: name_keys(&Place::from_tags([("name", value)])), candidates: None })
     }
+    pub fn keys(&mut self, value: &str) -> &[Vec<u8>] {
+        &self.analysis(value).keys
+    }
+    pub fn covered_by(&mut self, names: &mut CoreNames, value: &str, areas: &[u32]) -> bool {
+        self.keys(value).iter().all(|key| {
+            areas.iter().any(|&s| {
+                let area = E::new(K::Area, s).unwrap();
+                names.keys(area).binary_search(key).is_ok()
+            })
+        })
+    }
     pub fn named_place(&mut self, names: &mut CoreNames, value: &str, cc: [u8; 2], envelope: Envelope) -> Option<E> {
         let lookup = self.lookup;
         let found = self.analysis(value);
@@ -67,19 +78,11 @@ impl<'a> AreaMatches<'a> {
         value: &str,
         cc: [u8; 2],
         envelope: Envelope,
-        areas: &[u32],
     ) -> Option<E> {
         let lookup = self.lookup;
         let found = self.analysis(value);
         if found.keys.is_empty() {
             return None;
-        }
-        for &slot in areas {
-            let e = E::new(K::Area, slot)?;
-            let known = names.keys(e);
-            if found.keys.iter().all(|k| known.binary_search(k).is_ok()) {
-                return Some(e);
-            }
         }
         let (_, _, search, address) =
             ADDR_TAG_RANKS.iter().find(|(k, c, _, _)| *k == kind && (c.is_empty() || c.contains(&&cc)))?;

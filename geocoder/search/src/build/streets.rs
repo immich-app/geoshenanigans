@@ -464,12 +464,6 @@ pub(super) fn build(
             }
         }
     }
-    for (&id, &n) in &numbers.totals {
-        for k in hkeys(numbers.form(id)) {
-            let key = emit.keys.intern(k);
-            emit.counts.entry((Sub::Addr, key)).or_default()[0] += n;
-        }
-    }
     let number_rows = numbers.finish(&roads.group_sizes, out, tmp)?;
     for (slots, count) in emit.coverage {
         let mut keys = BTreeSet::new();
@@ -549,7 +543,7 @@ pub(super) fn build(
     for ((sub, id), [c, a]) in emit.counts {
         let sort = if sub == Sub::Addr { &mut addr } else { &mut cross };
         let k = emit.keys.get(id);
-        if c != 0 {
+        if c != 0 || k[0] == T::HouseNumber as u8 {
             sort.push(k, terms::statistic(NAME_COUNT_EVENT, c))?;
         }
         if a != 0 {

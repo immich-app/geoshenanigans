@@ -309,7 +309,7 @@ fn a_number_spanning_restart_blocks_returns_each_target_on_its_way() {
     assert!(fs::metadata(out.join("addr.parents")).unwrap().len() < 5 * n as u64);
     let dict = crate::keys::Keys::new(super::map(&out.join("addr.hnd")).unwrap()).unwrap();
     assert!(dict.get("2") < dict.get("12") && dict.get("12") < dict.get("13"));
-    assert_eq!(full.addr.terms.exact(TermKind::HouseNumber, "12")[0].count, n as u32);
+    assert_eq!(full.addr.terms.exact(TermKind::HouseNumber, "12")[0].count, 0);
     for workers in [1, 4, 16] {
         let other = tmp.0.join(format!("threads-{workers}"));
         let opts = crate::build::BuildOpts { threads: workers, ..crate::build::BuildOpts::new(other.join("tmp")) };
@@ -427,4 +427,52 @@ fn a_street_address_with_a_place_tag_stays_in_its_way_number_list() {
     assert_eq!(full.addr.numbers(group, "8")[0].target, NumberTarget::Address(0));
     assert!(full.addr.terms.exact(TermKind::AddressWord, "ghost").is_empty());
     assert!(!full.addr.terms.exact(TermKind::AddressWord, "mill").is_empty());
+}
+
+#[test]
+fn house_number_frequency_counts_only_an_uncovered_address() {
+    let tmp = TempDir::new("hn-frequency");
+    let mut f = Geo::default();
+    f.street("Main Road", &[(0., 0.), (0., 0.01)]);
+    f.place("Mill Village", 1, 0., 0.);
+    for street in [Some("Main Road"), Some("Main Road"), None, Some("Main Road"), None] {
+        f.address("12", 0., 0., street, None);
+    }
+    let full = filed_fixture(
+        &tmp.0,
+        f,
+        &[&[("highway", "residential")]],
+        &[
+            &[],
+            &[("addr:district", "Far Gardens"), ("addr:conscriptionnumber", "12")],
+            &[("addr:place", "Mill Village")],
+            &[("name", "School")],
+            &[("addr:place", "No Such Place")],
+        ],
+    );
+    let t = &full.addr.terms.exact(TermKind::HouseNumber, "12")[0];
+    assert_eq!(t.count, 2);
+    assert_eq!(full.addr.terms.posting(t.postings[0]).unwrap().ids().count(), 4);
+}
+
+#[test]
+fn address_coverage_uses_the_filed_roads_areas() {
+    let tmp = TempDir::new("parent-area-coverage");
+    let mut f = Geo::default();
+    f.boundary("West Parish", 8, [-0.1, -0.1, 0.1, 0.]);
+    f.boundary("East Parish", 8, [-0.1, 0., 0.1, 0.1]);
+    f.street("West Street", &[(0., -0.04), (0., -0.01)]);
+    for _ in 0..2 {
+        f.address("31", 0., 0.002, Some("West Street"), None);
+    }
+    let full = filed_fixture(
+        &tmp.0,
+        f,
+        &[&[("highway", "residential")]],
+        &[&[("addr:city", "West Parish")], &[("addr:city", "East Parish")]],
+    );
+    let rows = full.addr.numbers(EntityRef::new(EntityKind::Street, 0).unwrap(), "31");
+    assert!(rows.iter().any(|r| r.target == NumberTarget::Address(0)));
+    assert!(rows.iter().any(|r| r.target == NumberTarget::Entity(EntityRef::new(EntityKind::Address, 1).unwrap())));
+    assert_eq!(full.addr.terms.exact(TermKind::HouseNumber, "31")[0].count, 1);
 }

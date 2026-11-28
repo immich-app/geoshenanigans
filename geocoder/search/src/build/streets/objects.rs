@@ -35,6 +35,7 @@ struct Detail {
     extra: BTreeSet<String>,
     parent: u32,
     named: bool,
+    number_is_name: bool,
 }
 impl<'a, 'b> Objects<'a, 'b> {
     pub fn new(
@@ -54,6 +55,29 @@ impl<'a, 'b> Objects<'a, 'b> {
             core_ids,
             normalized: HashMap::new(),
             addr_tags: address_tags::AreaMatches::new(lookup),
+        }
+    }
+    fn parent_areas(&self, parent: Option<Parent>, centre: (f64, f64)) -> Vec<u32> {
+        match parent {
+            Some(Parent::Way(w)) => {
+                let road = &self.roads.rows[w as usize];
+                let mut areas = ranked(self.geo, self.roads.chains.get(road.chain), road.rank);
+                if let Some(ex) = self.roads.exceptions.get(&w) {
+                    areas.extend(ex);
+                }
+                areas
+            }
+            Some(Parent::Place(e)) => {
+                let Some(row) = self.names.records.row(e) else { return Vec::new() };
+                let rank = row.max_rank(self.geo, centre);
+                let id = self.core_ids[e.kind() as usize][e.record() as usize];
+                let mut areas = self.core_chains.of_entity(id).unwrap_or_default();
+                areas.retain(|&s| {
+                    self.geo.admin_polygon(s).is_some_and(|a| a.rank_address > 0 && a.rank_address < rank)
+                });
+                areas
+            }
+            None => Vec::new(),
         }
     }
     pub fn prepare(&mut self, c: Carrier) -> io::Result<Option<Prepared>> {
@@ -110,26 +134,50 @@ impl<'a, 'b> Objects<'a, 'b> {
             _ => None,
         };
         let mut extra = BTreeSet::<String>::new();
-        for a in place
+        let mut components = place
             .address
             .iter()
-            .filter(|a| a.suffix.is_none() && !matches!(a.kind.as_str(), "housenumber" | "postcode" | "street"))
-        {
-            if a.kind == "place" && has_street { continue; }
-            if a.kind != "place" {
-                match self.addr_tags.resolve(&mut self.names, &a.kind, &a.name, cc, envelope, &areas) {
-                    Some(e) if e.kind() == K::Area && areas.contains(&e.record()) => continue,
-                    Some(e) => {
-                        extra.extend(self.names.partials(e));
-                        continue;
-                    }
-                    None => {}
+            .filter(|a| {
+                a.suffix.is_none() && !matches!(a.kind.as_str(), "housenumber" | "postcode" | "street" | "place")
+            })
+            .peekable();
+        let place_address = p.place.filter(|_| !has_street);
+        let own_entity = record.kind() == K::Poi || !place.names.is_empty() || way.is_none() || place_address.is_some();
+        let parent_areas =
+            if own_entity || components.peek().is_some() { self.parent_areas(parent, centre) } else { Vec::new() };
+        for a in components {
+            if self.addr_tags.covered_by(&mut self.names, &a.name, &parent_areas) {
+                continue;
+            }
+            match self.addr_tags.resolve(&mut self.names, &a.kind, &a.name, cc, envelope) {
+                Some(e) if e.kind() == K::Area && parent_areas.contains(&e.record()) => {}
+                Some(e) => {
+                    extra.extend(self.names.partials(e));
+                }
+                None => {
+                    let required = self.addr_tags.keys(&a.name);
+                    extra.extend(required.iter().filter(|k| k[0] == T::Partial as u8).map(|k| token(k).to_owned()));
                 }
             }
-            let text = normalized(&mut self.normalized, &a.name);
-            extra.extend(text.split_whitespace().map(str::to_owned));
         }
-        let direct = record.kind() == K::Poi || !place.names.is_empty() || way.is_none() || !extra.is_empty();
+        let mut number_is_name = !extra.is_empty();
+        if let Some(value) = place_address {
+            let required = self.addr_tags.keys(value);
+            let covered = match parent {
+                Some(Parent::Place(e)) => {
+                    let keys = self.names.keys(e);
+                    required.iter().all(|k| keys.binary_search(k).is_ok())
+                }
+                Some(Parent::Way(w)) => {
+                    let keys = &self.roads.names[self.roads.rows[w as usize].analysis as usize];
+                    required.iter().all(|k| keys.binary_search_by(|&id| self.roads.terms.get(id).cmp(k)).is_ok())
+                }
+                None => required.is_empty(),
+            };
+            number_is_name |= !covered;
+            extra.extend(required.iter().filter(|k| k[0] == T::Partial as u8).map(|k| token(k).to_owned()));
+        }
+        let direct = own_entity || number_is_name;
         let mut prepared = Prepared {
             record,
             address,
@@ -154,7 +202,6 @@ impl<'a, 'b> Objects<'a, 'b> {
             let own = self.names.keys(record);
             keys.retain(|k| own.binary_search(k).is_err());
         }
-        let mut parent_areas = Vec::new();
         let mut add_keys = |keys: &[Vec<u8>]| {
             extra.extend(keys.iter().filter(|k| k[0] == T::Partial as u8).map(|k| token(k).to_owned()));
         };
@@ -167,22 +214,10 @@ impl<'a, 'b> Objects<'a, 'b> {
                         extra.insert(token(k).to_owned());
                     }
                 }
-                parent_areas = ranked(self.geo, self.roads.chains.get(road.chain), road.rank);
-                if let Some(ex) = self.roads.exceptions.get(&w) {
-                    parent_areas.extend(ex);
-                }
                 entity(K::Street, w)?.packed()
             }
             Some(Parent::Place(e)) => {
                 add_keys(self.names.keys(e));
-                let id = self.core_ids[e.kind() as usize][e.record() as usize];
-                if let Some(row) = self.names.records.row(e) {
-                    let rank = row.max_rank(self.geo, centre);
-                    parent_areas = self.core_chains.of_entity(id).unwrap_or_default();
-                    parent_areas.retain(|&s| {
-                        self.geo.admin_polygon(s).is_some_and(|a| a.rank_address > 0 && a.rank_address < rank)
-                    });
-                }
                 e.packed()
             }
             None => NO_DATA,
@@ -191,8 +226,16 @@ impl<'a, 'b> Objects<'a, 'b> {
         for s in parent_areas.into_iter().filter(|s| !areas.contains(s)) {
             extra.extend(self.names.partials(entity(K::Area, s)?));
         }
-        prepared.detail =
-            Some(Detail { tuple, areas, importance: imp, keys, extra, parent: packed, named: !place.names.is_empty() });
+        prepared.detail = Some(Detail {
+            tuple,
+            areas,
+            importance: imp,
+            keys,
+            extra,
+            parent: packed,
+            named: !place.names.is_empty(),
+            number_is_name,
+        });
         Ok(Some(prepared))
     }
 }
@@ -214,10 +257,11 @@ impl Prepared {
         let mut seen = Vec::new();
         for value in values {
             if let Some(id) = numbers.add(&value, way, target, &mut seen)? {
+                let keys = numbers.keys(id, out);
                 if let Some(d) = &detail {
                     let sub = if record.kind() == K::Poi { Sub::AddrX } else { Sub::Addr };
-                    for &key in numbers.keys(id, out) {
-                        out.term_id(record, sub, key, d.importance, false)?;
+                    for &key in keys {
+                        out.term_id(record, sub, key, d.importance, d.number_is_name)?;
                     }
                 }
             }

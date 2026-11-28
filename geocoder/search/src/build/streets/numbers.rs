@@ -13,7 +13,6 @@ pub(super) struct Numbers {
     budget: usize,
     // A number's spelling and word boundaries are identical on every carrier.
     analyses: HashMap<String, (u32, Vec<u32>)>,
-    pub totals: HashMap<u32, u32>,
     term_ids: HashMap<u32, Vec<u32>>,
 }
 impl Numbers {
@@ -23,7 +22,6 @@ impl Numbers {
             rows: writer(&tmp.join("unsorted-houses"))?,
             budget,
             analyses: HashMap::new(),
-            totals: HashMap::new(),
             term_ids: HashMap::new(),
         })
     }
@@ -52,7 +50,6 @@ impl Numbers {
             return Ok(None);
         }
         seen.push(*id);
-        *self.totals.entry(*id).or_default() += 1;
         if let Some((group, slot)) = way {
             let (kind, record) = match target {
                 NumberTarget::Entity(e) => (if e.kind() == K::Poi { 2 } else { 1 }, e.record()),
@@ -67,16 +64,20 @@ impl Numbers {
         Ok(Some(*id))
     }
     pub fn keys(&mut self, id: u32, out: &mut Emissions) -> &[u32] {
-        self.term_ids
-            .entry(id)
-            .or_insert_with(|| hkeys(self.forms.get(id)).into_iter().map(|k| out.keys.intern(k)).collect())
-    }
-    pub fn form(&self, id: u32) -> &str {
-        self.forms.get(id)
+        self.term_ids.entry(id).or_insert_with(|| {
+            hkeys(self.forms.get(id))
+                .into_iter()
+                .map(|k| {
+                    let key = out.keys.intern(k);
+                    // A number found only in way lists still has a lookup token with zero name frequency.
+                    out.counts.entry((Sub::Addr, key)).or_default();
+                    key
+                })
+                .collect()
+        })
     }
     pub fn finish(mut self, groups: &[u32], out: &Path, tmp: &Path) -> io::Result<u64> {
         drop(self.analyses);
-        drop(self.totals);
         drop(self.term_ids);
         drop(self.forms.values);
         let mut fst = FstWriter::new(writer(&out.join("addr.hnd"))?)?;
