@@ -708,6 +708,21 @@ fn exported_chains_keep_nested_peers_and_skip_ineligible_rows() {
     let ring = f.poi("Second ring", 2.5, 2.5, 1);
     f.classify_poi(ring, 1, 1, query_server::POI_FLAG_SECONDARY_RING);
     let geo = f.load(&set);
+    let points: Vec<_> =
+        (0..101).map(|i| query_server::AdminPoint::new(2.5, 2.0 + (i as f64 - 50.) / 100000.).e7()).collect();
+    let mut seen = vec![false; points.len()];
+    let cell = query_server::cell_id_at_level(2.5, 2., geo.admin_cell_level);
+    query_server::RankedCells::new(&geo).for_each(cell, &points, |rows, ranked| {
+        for &row in rows {
+            let (lat, lng) = points[row].degrees();
+            assert_eq!(
+                ranked.iter().map(|p| p.slot).collect::<Vec<_>>(),
+                geo.ranked_at(lat, lng).iter().map(|p| p.slot).collect::<Vec<_>>()
+            );
+            seen[row] = true;
+        }
+    });
+    assert!(seen.iter().all(|v| *v));
     let build = |name: &str| {
         let out = tmp.0.join(name);
         build_core(
@@ -734,12 +749,17 @@ fn exported_chains_keep_nested_peers_and_skip_ineligible_rows() {
                 f.load(&tmp.0.join(format!("geometry-{split}-{threads}"))),
                 &poi,
                 &out,
-                &["all"],
+                &["none", "all"],
                 split,
                 threads,
             )
             .unwrap();
-            let base = if split { out.join("all") } else { out };
+            let base = if split { out.join("all") } else { out.clone() };
+            if split {
+                for file in ["search_chains.bin", "place_chains.bin", "admin_chains.bin"] {
+                    assert_eq!(fs::read(out.join("none").join(file)).unwrap(), fs::read(base.join(file)).unwrap());
+                }
+            }
             let mut files = Vec::new();
             for file in crate::constants::CORE_CHAIN_FILES.into_iter().chain([crate::constants::CHAIN_DICTIONARY]) {
                 let source = if !split && file == "poi_chains.bin" { &all } else { &base };

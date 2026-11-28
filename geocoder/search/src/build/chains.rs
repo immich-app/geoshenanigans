@@ -26,7 +26,10 @@ use std::{
 };
 
 fn at(geo: &Index, lat: f64, lon: f64) -> Vec<u32> {
-    let mut hits = geo.ranked_at(lat, lon);
+    tuple(geo.ranked_at(lat, lon))
+}
+
+pub(super) fn tuple(mut hits: Vec<query_server::RankedPoly>) -> Vec<u32> {
     hits.retain(|p| {
         p.poly.name_id != NO_DATA
             && ((COUNTRY_LEVEL..=ADMIN_LEVEL_MAX).contains(&p.poly.admin_level)
