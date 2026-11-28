@@ -370,3 +370,17 @@ fn deduplicating_nearby_names_leaves_room_for_another_name() {
     let hits = engine.search(&SearchRequest { limit: 2, ..SearchRequest::new("Coffee", profile) }).unwrap();
     assert_eq!(hits.results.iter().map(|r| r.immich.name.as_str()).collect::<Vec<_>>(), ["Coffee", "Coffee Shop"]);
 }
+
+#[test]
+fn six_words_allow_only_one_optional_word() {
+    let tmp = TempDir::new("lenient-six");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    f.poi("River Castle Green Park", 1., 1., 0);
+    let geo = f.load(&set);
+    let profile = Profile::Immich;
+    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    let core = CoreIndex::open(&tmp.0).unwrap();
+    let engine = CoreSearch::new(&core, &geo, &set).unwrap();
+    assert!(engine.search(&SearchRequest::new("River winter Castle Green summer Park", profile)).unwrap().results.is_empty());
+}
