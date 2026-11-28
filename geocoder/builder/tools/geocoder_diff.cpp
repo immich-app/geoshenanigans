@@ -2845,6 +2845,7 @@ static int run(int argc, char* argv[]) {
     if (res_addr_v.stride == 0) {
         emit_raw(PatchFileId::ADDR_VERTICES, "addr_vertices.bin");
     }
+    emit_raw(PatchFileId::SEARCH_CHAINS, patch_file_names[uint32_t(PatchFileId::SEARCH_CHAINS)]);
     // A string tier the old dir lacks has no old file to rebuild from.
     for (int t = 0; t < STRING_TIER_COUNT; t++)
         if (tier_files.newly_shipped >> t & 1) emit_raw(string_tier_file_id(t), STRING_TIER_FILES[t]);

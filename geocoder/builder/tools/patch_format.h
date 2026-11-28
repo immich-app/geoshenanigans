@@ -307,7 +307,8 @@ static constexpr char GCPATCH_MAGIC[8] = {'G','C','P','A','T','C','H','\0'};
 // a hidden node). File id 40 names admin_own_names.bin, the own name of each
 // polygon that goes by its place node's English name, which merges as a
 // record file of a string field after the admin geometry.
-static constexpr uint32_t GCPATCH_VERSION = 26;
+// v27: the search chain dictionary and its selection-specific row columns.
+static constexpr uint32_t GCPATCH_VERSION = 27;
 // The zstd window a patch is compressed with (8 MiB, level 19's own): a decoder that runs the zstd
 // command holds the window, so the diff pins it and the patcher refuses a larger one.
 static constexpr int PATCH_ZSTD_WINDOW_LOG = 23;
@@ -385,7 +386,11 @@ enum class PatchFileId : uint32_t {
     PLACE_IMP = 47,
     ADMIN_IMP = 48,
     POI_IMP = 49,
-    COUNT = 50
+    SEARCH_CHAINS = 50,
+    PLACE_CHAINS = 51,
+    ADMIN_CHAINS = 52,
+    POI_CHAINS = 53,
+    COUNT = 54
 };
 
 static const char* patch_file_names[] = {
@@ -408,7 +413,8 @@ static const char* patch_file_names[] = {
     "addr_cities.bin",
     "water_cut_arcs.bin",
     "admin_own_names.bin", "strings_tags_core.bin", "strings_tags_poi.bin", "strings_poi_everything.bin",
-    "place_tags.bin", "admin_tags.bin", "poi_tags.bin", "place_imp.bin", "admin_imp.bin", "poi_imp.bin"
+    "place_tags.bin", "admin_tags.bin", "poi_tags.bin", "place_imp.bin", "admin_imp.bin", "poi_imp.bin",
+    "search_chains.bin", "place_chains.bin", "admin_chains.bin", "poi_chains.bin"
 };
 
 // The string offset fields of a record file the patch merges, as byte
@@ -451,6 +457,9 @@ static constexpr SparseDeltaFile SPARSE_DELTA_FILES[] = {
     {PatchFileId::PLACE_IMP, 4, 0},
     {PatchFileId::ADMIN_IMP, 4, 0},
     {PatchFileId::POI_IMP, 4, 0},
+    {PatchFileId::PLACE_CHAINS, 4, 0},
+    {PatchFileId::ADMIN_CHAINS, 4, 0},
+    {PatchFileId::POI_CHAINS, 4, 0},
 };
 
 inline const SparseDeltaFile* sparse_delta_file(PatchFileId fid) {

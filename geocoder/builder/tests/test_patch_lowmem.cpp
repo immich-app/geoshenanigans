@@ -2590,6 +2590,20 @@ TEST(patch_lowmem_rebuilds_a_string_tier_in_any_order) {
     CHECK(apply_modes(c, ALL_MODES).bad.empty());
 }
 
+TEST(patch_rebuilds_a_chain_dictionary_and_its_columns_in_a_selection_dir) {
+    ScratchDir dir("patch-chains");
+    BuildDir old_d, new_d;
+    old_d["search_chains.bin"] = {0, 1, 2};
+    new_d["search_chains.bin"] = {0, 2, 1, 3};
+    for (const auto name : {"place_chains.bin", "admin_chains.bin", "poi_chains.bin"}) {
+        for (const uint32_t id : {0u, NO_DATA, 0u}) append(old_d[name], id);
+        for (const uint32_t id : {1u, NO_DATA, 0u, 1u}) append(new_d[name], id);
+    }
+    const LowMemCase c{dir.path(), "chain-dir"};
+    REQUIRE(prepare(c, old_d, new_d).empty());
+    CHECK(apply_modes(c, ALL_MODES).bad.empty());
+}
+
 // A new dir without an encoded family's files (the POI family, both files
 // gone) gets none of them, in every mode: the patch lists neither, so what
 // their sections replay to goes to the patcher's scratch dir.

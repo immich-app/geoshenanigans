@@ -762,9 +762,8 @@ files, old file sizes and strings sections are read by position, everything
 after them by marker):
 
 ```
-Header: "GCPATCH\0" (8) + version=26 (u32) + flags=0 (u32)
-  (a v26 patcher accepts only v26 patches; the v8 to v26 changes are marked
-  below)
+Header: "GCPATCH\0" (8) + version=27 (u32) + flags=0 (u32)
+  (the patcher accepts version 27)
 
 Client Files: marker 0xFFFFFFF2 (u32) + n (u32)
   + n × {name_len:u16, name, size:u64, inline:u8, [bytes] if inline}
@@ -1173,6 +1172,21 @@ own names beside the admin polygons.
 | 44, 46 | `place_tags.bin`, `poi_tags.bin` | SDB1 bundle offsets, parallel delta along place and POI rows, string remap |
 | 45 | `admin_tags.bin` | SDB1 bundle offsets, sparse delta by polygon slot, string remap |
 | 47–49 | `place_imp.bin`, `admin_imp.bin`, `poi_imp.bin` | SDB1 importance values, zero for absent, no remap |
+| 50 | `search_chains.bin` | copy unchanged or replace the varint dictionary |
+| 51–53 | `place_chains.bin`, `admin_chains.bin`, `poi_chains.bin` | SDB1 chain ids, sparse raw u32 deltas |
+
+Each selection takes its dictionary and columns from
+`chains/{simplified,exact,minimal}/{none,major,notable,all}` under its region.
+The geometry determines membership. Admin-minimal alone has its own polygon
+slots. With POIs it uses the minimal boundaries in shared slots. Each chain
+directory patches independently. A standalone build keeps one dictionary
+in the base directory and each POI tier's column beside its records.
+
+Dictionary rows follow lexicographic level-tuple order. Each is an unsigned
+varint count followed by that many absolute varint polygon slots. Columns
+store dictionary row numbers in record order, with NO_DATA for excluded
+records. The device sorts on the ids and reads the dictionary in one forward
+pass.
 
 The four admin geometry files (`ADMIN_SLOT_FAMILIES`) follow the place nodes
 as arc_index, arc_vertices, admin_polygons, admin_rings, ahead of the admin
