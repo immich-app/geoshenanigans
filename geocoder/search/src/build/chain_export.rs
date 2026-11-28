@@ -8,9 +8,7 @@ use crate::{
     },
     varint,
 };
-use query_server::{
-    Index, PoiRecords, DEFAULT_ADMIN_CELL_LEVEL, DEFAULT_SEARCH_DISTANCE, DEFAULT_STREET_CELL_LEVEL, NO_DATA,
-};
+use query_server::{Index, PoiRecords, NO_DATA};
 use std::{
     collections::{BTreeMap, HashMap},
     fs,
@@ -93,15 +91,13 @@ fn write(out: &Path, core: &[Column; 2], pois: &[(&Path, &Column)]) -> io::Resul
 }
 
 pub(crate) fn export(
-    set: &str,
+    mut geo: Index,
     poi_root: &Path,
     out: &Path,
     tiers: &[&str],
     split: bool,
     threads: usize,
 ) -> io::Result<()> {
-    let mut geo = Index::load(set, DEFAULT_STREET_CELL_LEVEL, DEFAULT_ADMIN_CELL_LEVEL, DEFAULT_SEARCH_DISTANCE)
-        .map_err(invalid)?;
     let core = [
         collect(&geo, EntityKind::Place, geo.place_node_count(), threads)?,
         collect(&geo, EntityKind::Area, geo.admin_polygon_count(), threads)?,
@@ -155,6 +151,8 @@ mod builder {
         tier_count: usize,
         split: bool,
         threads: usize,
+        street_level: u32,
+        admin_level: u32,
     ) -> bool {
         let result = std::panic::catch_unwind(|| {
             let string = |ptr| CStr::from_ptr(ptr).to_str().map_err(|_| invalid("invalid builder path"));
@@ -162,7 +160,14 @@ mod builder {
                 .iter()
                 .map(|&ptr| string(ptr))
                 .collect::<io::Result<Vec<_>>>()?;
-            export(string(set)?, Path::new(string(poi_root)?), Path::new(string(out)?), &tiers, split, threads)
+            let geo = Index::load(
+                string(set)?,
+                street_level.into(),
+                admin_level.into(),
+                query_server::DEFAULT_SEARCH_DISTANCE,
+            )
+            .map_err(invalid)?;
+            export(geo, Path::new(string(poi_root)?), Path::new(string(out)?), &tiers, split, threads)
         });
         match result {
             Ok(Ok(())) => true,

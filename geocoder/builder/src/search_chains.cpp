@@ -7,13 +7,16 @@
 namespace fs = std::filesystem;
 
 extern "C" bool geocoder_write_chains(const char* set, const char* poi, const char* out,
-                                      const char* const* tiers, size_t tier_count, bool split, size_t threads);
+                                      const char* const* tiers, size_t tier_count, bool split, size_t threads,
+                                      unsigned street_level, unsigned admin_level);
 
-void write_search_chains(const fs::path& region, bool multi_output, unsigned threads) {
+void write_search_chains(const fs::path& region, bool multi_output, unsigned threads,
+                         unsigned street_level, unsigned admin_level) {
     constexpr std::array<const char*, 4> tiers{"none", "major", "notable", "all"};
     const auto poi = region / "poi";
     auto write = [&](const fs::path& set, const fs::path& out, size_t first, size_t count) {
-        if (!geocoder_write_chains(set.c_str(), poi.c_str(), out.c_str(), tiers.data() + first, count, multi_output, threads))
+        if (!geocoder_write_chains(set.c_str(), poi.c_str(), out.c_str(), tiers.data() + first, count,
+                                   multi_output, threads, street_level, admin_level))
             throw std::runtime_error("Cannot write search chains for " + out.string());
     };
     if (!multi_output) {

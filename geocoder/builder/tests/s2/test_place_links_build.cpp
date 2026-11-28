@@ -1200,3 +1200,19 @@ TEST(search_tags_follow_the_pbf_records_and_host_data_is_optional) {
         }
     }
 }
+
+TEST(the_chain_lookup_uses_the_builders_selected_cell_levels) {
+    Fixture f;
+    f.country(29, -99, 31, -97, "United States", "US");
+    f.node(30, -98, {{"place", "town"}, {"name", "Seat"}});
+    f.line({{30, -98}, {30.1, -98}}, {{"highway", "residential"}, {"name", "Main Street"}});
+    ScratchDir root("search-chain-cell-level");
+    const auto pbf = root.path() + "/fixture.pbf";
+    const auto out = root.path() + "/out";
+    write_test_pbf(pbf, f.objects(), 1000);
+    const bool built = gctest::run({GEOCODER_BUILD_INDEX_BIN, out, pbf, "--admin-level", "9", "--street-level", "16"}, out + ".log");
+    if (!built) print_failure("build-index", out + ".log");
+    REQUIRE(built);
+    const std::vector<char> country_chain{1, 0};
+    CHECK(file_bytes(out + "/planet/search_chains.bin") == country_chain);
+}

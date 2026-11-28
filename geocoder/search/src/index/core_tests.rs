@@ -728,7 +728,15 @@ fn exported_chains_keep_nested_peers_and_skip_ineligible_rows() {
     fs::hard_link(set.join("poi_records.bin"), all.join("poi_records.bin")).unwrap();
     for (threads, split) in [(1, false), (4, true)] {
         let out = tmp.0.join(format!("export-{threads}"));
-        crate::build::chain_export::export(set.to_str().unwrap(), &poi, &out, &["all"], split, threads).unwrap();
+        crate::build::chain_export::export(
+            f.load(&tmp.0.join(format!("geometry-{threads}"))),
+            &poi,
+            &out,
+            &["all"],
+            split,
+            threads,
+        )
+        .unwrap();
         let base = if split { out.join("all") } else { out };
         for file in crate::constants::CORE_CHAIN_FILES.into_iter().chain([crate::constants::CHAIN_DICTIONARY]) {
             let source = if !split && file == "poi_chains.bin" { &all } else { &base };

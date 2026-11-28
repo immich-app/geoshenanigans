@@ -4654,7 +4654,8 @@ static int run(int argc, char* argv[]) {
 
     auto chains = [&](const std::string& region) {
         timed_phase(region + ": search chains", [&] {
-            write_search_chains(std::filesystem::path(output_dir) / region, multi_output, num_threads);
+            write_search_chains(std::filesystem::path(output_dir) / region, multi_output, num_threads,
+                                kStreetCellLevel, kAdminCellLevel);
         });
     };
     chains("planet");
