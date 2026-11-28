@@ -105,7 +105,8 @@ pub struct Fuzz {
 }
 
 /// What a search looks terms up in: an index's term dictionaries, or an in-memory table. Each
-/// lookup answers in (token, word, info) order, a prefix or fuzzy one at most `max` terms.
+/// lookup answers in (token, word, info) order. Capped expansions keep the
+/// most frequent terms, breaking count ties in dictionary order.
 pub trait TermSource {
     /// The terms of `kind` whose token is `token`, one a word.
     fn exact(&self, kind: TermKind, token: &str) -> Vec<Term>;
@@ -143,7 +144,13 @@ impl MemTerms {
 
     /// The terms of `kind` whose token `matches`, at most `max`.
     fn matching(&self, kind: TermKind, max: usize, matches: impl Fn(&str) -> bool) -> Vec<Term> {
-        self.0.values().filter(|t| t.kind == kind && matches(&t.token)).take(max).cloned().collect()
+        let mut terms: Vec<_> = self.0.values().filter(|t| t.kind == kind && matches(&t.token)).enumerate().collect();
+        if terms.len() > max {
+            terms.sort_by_key(|(_, term)| std::cmp::Reverse(term.count));
+            terms.truncate(max);
+            terms.sort_by_key(|(position, _)| *position);
+        }
+        terms.into_iter().map(|(_, term)| term.clone()).collect()
     }
 }
 
@@ -223,6 +230,17 @@ mod tests {
 
         assert_eq!(tokens(10), ["park", "parkway"]);
         assert_eq!(tokens(1), ["park"]);
+    }
+
+    #[test]
+    fn capped_memory_expansions_select_the_same_frequent_spelling_as_the_mapped_core() {
+        let mut terms = MemTerms::default();
+        for (name, count) in [("parka", 1), ("parks", 10)] {
+            terms.insert(TermKind::Partial, name, ("", ""), (count, 0), TermInfo::None);
+        }
+        let prefix = terms.prefix(TermKind::Partial, "par", 1);
+        let fuzzy = terms.fuzzy(TermKind::Partial, "park", Fuzz { edits: 1, anchor: 1 }, 1);
+        for found in [prefix, fuzzy] { assert_eq!(found[0].token, "parks"); }
     }
 
     #[test]
