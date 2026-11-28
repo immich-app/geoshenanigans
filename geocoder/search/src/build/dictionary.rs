@@ -22,9 +22,9 @@ fn shared_prefix(a: &[u8], b: &[u8]) -> usize {
 }
 
 impl TermBlocks {
-    pub(super) fn new(out: &Path) -> io::Result<Self> {
+    pub(super) fn new(out: &Path, stem: &str) -> io::Result<Self> {
         Ok(Self {
-            fst: FstWriter::new(writer(&out.join("core.fst"))?)?,
+            fst: FstWriter::new(writer(&out.join(format!("{stem}.fst")))?)?,
             pending: Default::default(),
             bytes: 0,
             previous: Vec::new(),

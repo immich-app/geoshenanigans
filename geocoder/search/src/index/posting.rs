@@ -14,7 +14,7 @@ pub struct PostingList<'a> {
     entities: u32,
 }
 impl<'a> PostingList<'a> {
-    pub(super) fn read(bytes: &'a [u8], value: u64, entities: u32) -> Option<Self> {
+    pub(super) fn read(bytes: &'a [u8], value: u64, entities: u32, counted: bool) -> Option<Self> {
         if value & INLINE_POSTING != 0 {
             let id = u32::try_from(value >> 1).ok()?;
             return (id < entities).then_some(Self {
@@ -30,8 +30,8 @@ impl<'a> PostingList<'a> {
         }
         let mut at = usize::try_from(value >> 1).ok()?;
         let count = small(bytes, &mut at)?;
+        let df = if counted { small(bytes, &mut at)? } else { count };
         let addr_count = small(bytes, &mut at)?;
-        let df = count;
         let n = df / SKIP_EVERY;
         let len = small(bytes, &mut at)? as usize;
         if df > entities || len < df as usize {

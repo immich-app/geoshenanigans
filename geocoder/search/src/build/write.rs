@@ -42,11 +42,15 @@ pub(super) struct EntityWriter {
     size: u32,
     previous: u32,
     kind_byte: u8,
+    first_kind: u8,
     delta: Vec<u8>,
 }
 impl EntityWriter {
     pub fn new(out: &Path, tmp: &Path) -> io::Result<Self> {
-        let mut data = writer(&out.join("core.ent"))?;
+        Self::for_sub(out, tmp, "core.ent", crate::index::entities::EntityKind::Place)
+    }
+    pub fn for_sub(out: &Path, tmp: &Path, name: &str, first: crate::index::entities::EntityKind) -> io::Result<Self> {
+        let mut data = writer(&out.join(name))?;
         data.write_all(ENTITY_MAGIC)?;
         data.write_all(&0u32.to_le_bytes())?;
         Ok(Self {
@@ -56,12 +60,13 @@ impl EntityWriter {
             size: 0,
             previous: 0,
             kind_byte: 0,
+            first_kind: first as u8,
             delta: Vec::new(),
         })
     }
     pub fn push(&mut self, id: u32, entity: crate::index::entities::EntityRef) -> io::Result<()> {
         let slot = id % KINDS_PER_BYTE;
-        self.kind_byte |= (entity.kind() as u8) << (slot * CORE_KIND_BITS);
+        self.kind_byte |= (entity.kind() as u8 - self.first_kind) << (slot * CORE_KIND_BITS);
         if slot + 1 == KINDS_PER_BYTE {
             self.kinds.write_all(&[self.kind_byte])?;
             self.kind_byte = 0;

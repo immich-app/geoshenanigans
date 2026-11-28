@@ -475,3 +475,6 @@ pub const SNAPPY_CRC_MASK: u32 = 0xa282ead8;
 pub const FST_HASH_PRIME: u64 = 1099511628211;
 pub const FST_SIZE_SHIFT: usize = 4;
 pub const SNAPPY_CRC_ROTATION: u32 = 15;
+
+pub const NAME_COUNT_EVENT: u32 = u32::MAX;
+pub const ADDRESS_COUNT_EVENT: u32 = u32::MAX - 1;

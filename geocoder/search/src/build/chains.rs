@@ -45,12 +45,15 @@ fn at(geo: &Index, lat: f64, lon: f64) -> Vec<u32> {
     tuple
 }
 /// Inside an admin cell containing only interior entries the membership cannot change.
-struct PointChains<'a> {
+pub(super) struct PointChains<'a> {
     geo: &'a Index,
     cells: std::collections::VecDeque<(u64, Vec<u32>)>,
 }
 impl<'a> PointChains<'a> {
-    fn get(&mut self, lat: f64, lon: f64) -> Vec<u32> {
+    pub fn new(geo: &'a Index) -> Self {
+        Self { geo, cells: Default::default() }
+    }
+    pub fn get(&mut self, lat: f64, lon: f64) -> Vec<u32> {
         let (lat, lon) = query_server::AdminPoint::new(lat, lon).degrees();
         let id = query_server::cell_id_at_level(lat, lon, self.geo.admin_cell_level);
         if let Some((_, v)) = self.cells.iter().find(|(cell, _)| *cell == id) {
@@ -89,13 +92,18 @@ impl Shipped {
     }
 }
 /// Each polygon has an open interval only while the chain's entities can take its rank.
-struct Parent {
-    slot: u32,
-    rank: u8,
-    start: Option<u32>,
+pub(super) struct Parent {
+    pub slot: u32,
+    pub rank: u8,
+    pub start: Option<u32>,
 }
 
-fn transition(parents: &mut [Parent], max_rank: u8, at: u32, ranges: &mut ExternalSort<[u32; 3]>) -> io::Result<()> {
+pub(super) fn transition(
+    parents: &mut [Parent],
+    max_rank: u8,
+    at: u32,
+    ranges: &mut ExternalSort<[u32; 3]>,
+) -> io::Result<()> {
     for p in parents {
         if p.rank != 0 && p.rank < max_rank {
             p.start.get_or_insert(at);
@@ -285,7 +293,7 @@ pub(super) fn build(
     ents.finish(n, tmp)?;
     chains.finish(&[n], &tmp.join("core.chn.blob"))?;
     let runs = by_record.finish()?;
-    counts::write(ranges, out, tmp, records.geo.admin_polygon_count(), bounds)?;
+    counts::write(ranges, out, tmp, "core.area", records.geo.admin_polygon_count(), bounds)?;
     let mut rows = runs.merge(tmp, "record-merge")?;
     let mut sorted = writer(&tmp.join("records"))?;
     while let Some(row) = rows.next(&mut key)? {

@@ -149,11 +149,15 @@ pub struct EntityTable {
     count: u32,
     kinds: usize,
     offsets: usize,
+    first_kind: usize,
 }
 impl EntityTable {
     pub(crate) fn open(dir: &std::path::Path) -> std::io::Result<Self> {
+        Self::from_file(&dir.join("core.ent"), EntityKind::Place)
+    }
+    pub(crate) fn from_file(path: &std::path::Path, first: EntityKind) -> std::io::Result<Self> {
         use super::{invalid, map, number};
-        let bytes = map(&dir.join("core.ent"))?;
+        let bytes = map(path)?;
         let count = number(&bytes, ENTITY_MAGIC.len()).ok_or_else(|| invalid("missing entity count"))?;
         let blocks = count.div_ceil(ENTITY_BLOCK_ROWS) as usize;
         let offsets = bytes
@@ -170,7 +174,7 @@ impl EntityTable {
         {
             return Err(invalid("bad entity table"));
         }
-        Ok(Self { bytes, count, kinds, offsets })
+        Ok(Self { bytes, count, kinds, offsets, first_kind: first as usize })
     }
     pub fn len(&self) -> u32 {
         self.count
@@ -183,7 +187,8 @@ impl EntityTable {
             return None;
         }
         let bits = self.bytes[self.kinds + (id / KINDS_PER_BYTE) as usize] >> ((id % KINDS_PER_BYTE) * CORE_KIND_BITS);
-        CORE_KINDS.get(usize::from(bits & ((1 << CORE_KIND_BITS) - 1))).copied()
+        let k = usize::from(bits & ((1 << CORE_KIND_BITS) - 1));
+        (self.first_kind != 0 || k < CORE_KINDS.len()).then(|| EntityKind::ALL[self.first_kind + k])
     }
     pub fn get(&self, id: u32) -> Option<EntityRef> {
         let kind = self.kind(id)?;
