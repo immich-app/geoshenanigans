@@ -307,8 +307,9 @@ static constexpr char GCPATCH_MAGIC[8] = {'G','C','P','A','T','C','H','\0'};
 // a hidden node). File id 40 names admin_own_names.bin, the own name of each
 // polygon that goes by its place node's English name, which merges as a
 // record file of a string field after the admin geometry.
+// v28: monotone dictionary edits and remapped chain row merges.
 // v27: the search chain dictionary and its selection-specific row columns.
-static constexpr uint32_t GCPATCH_VERSION = 27;
+static constexpr uint32_t GCPATCH_VERSION = 28;
 // The zstd window a patch is compressed with (8 MiB, level 19's own): a decoder that runs the zstd
 // command holds the window, so the diff pins it and the patcher refuses a larger one.
 static constexpr int PATCH_ZSTD_WINDOW_LOG = 23;
@@ -457,9 +458,6 @@ static constexpr SparseDeltaFile SPARSE_DELTA_FILES[] = {
     {PatchFileId::PLACE_IMP, 4, 0},
     {PatchFileId::ADMIN_IMP, 4, 0},
     {PatchFileId::POI_IMP, 4, 0},
-    {PatchFileId::PLACE_CHAINS, 4, 0},
-    {PatchFileId::ADMIN_CHAINS, 4, 0},
-    {PatchFileId::POI_CHAINS, 4, 0},
 };
 
 inline const SparseDeltaFile* sparse_delta_file(PatchFileId fid) {
@@ -760,6 +758,8 @@ inline uint64_t lane_hash(const char* data, size_t n) {
 //   n_changes(u32),
 //   [(pos:u32, value:value_stride bytes)] × n_changes.
 constexpr uint32_t SPARSE_DELTA_STRIDE = 0xFC;
+constexpr uint32_t CHAIN_DELTA_STRIDE = 0x100;
+constexpr PatchFileId CHAIN_COLUMNS[] = {PatchFileId::PLACE_CHAINS, PatchFileId::ADMIN_CHAINS, PatchFileId::POI_CHAINS};
 
 // Stride sentinel: the new file is byte-identical to the old build. The section
 // carries the standard 6-field header (fid, stride, old_size, new_size, nfix=0,
@@ -2164,6 +2164,14 @@ private:
     uint16_t nl_ = 0, ng_ = 0;
     std::vector<uint32_t> lost_ids_, gained_ids_;  // the current cell's ids, aligned
 };
+
+// A chain edit uses a merge opcode and a varint row count. Kept dictionary
+// rows imply the old-to-new id map used while replaying the columns.
+inline void skip_chain_tuple(SectionReader& in) {
+    const uint32_t slots = in.varint();
+    in.require(slots, "polygon slots");
+    for (uint32_t i = 0; i < slots; ++i) in.varint();
+}
 
 // --- Record id remap (patcher) ---
 

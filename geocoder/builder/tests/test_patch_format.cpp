@@ -4,6 +4,8 @@
 // refactor of the patch tooling can't silently shift them (the constants are
 // load-bearing: diff and patch must agree on them byte-for-byte).
 #include "cell_index_io.h"
+#include "chain_diff.h"
+#include "chain_replay.h"
 #include "patch_format.h"
 #include "place_files.h"
 #include "scratch_dir.h"
@@ -414,15 +416,45 @@ TEST(patch_format_hashed_old_files_are_the_ones_a_replay_copies_unread_or_copies
 
 TEST(patch_format_magic_and_version) {
     // GCPATCH_VERSION is bound to the value actually emitted/checked by the
-    // diff/patch tools. v27 adds the chain dictionary and columns. v26 adds the tag tiers and search columns.
+    // diff/patch tools. v28 merges the chain dictionary and remaps its columns.
+    // v27 added the chain dictionary and columns, v26 the tag tiers and search columns.
     // v25 introduced the polygons' and place nodes' rank_address
     // (v24: a water dir's cut arcs under file id 39; v23: the postal cities'
     // logical stream; v22: the address points' addr:city side file; v20: the
     // postcode grid's logical stream; v19: the postcode centroids'). The
     // patcher accepts this version only.
-    CHECK_EQ(GCPATCH_VERSION, uint32_t(27));
+    CHECK_EQ(GCPATCH_VERSION, uint32_t(28));
     const char expect[8] = {'G','C','P','A','T','C','H','\0'};
     for (int i = 0; i < 8; i++) CHECK_EQ(GCPATCH_MAGIC[i], expect[i]);
+}
+
+TEST(chain_edits_remap_a_tuple_that_moves_when_a_polygon_changes_level) {
+    const char a[]{1, 0, 1, 1, 1, 2}, b[]{1, 2, 1, 0, 1, 1};
+    std::vector<char> wire;
+    CHECK(chain_diff::dictionary(wire, {a,sizeof a}, {b,sizeof b}) == std::vector<uint32_t>({1, 2, 0}));
+
+    ScratchDir dir("chain-reorder");
+    std::optional<RecordRemap> map;
+    size_t at = 0;
+    SectionReader in(wire.data(), wire.size(), at, "chains");
+    FILE* out = std::fopen((dir.path() + "/dictionary").c_str(), "wb");
+    REQUIRE(out);
+    chain_replay::dictionary(in, {a,sizeof a}, sizeof b, out, dir.path(), map, FILE_RECORDS_MAX);
+    REQUIRE(std::fclose(out) == 0);
+    CHECK(in.at_end());
+    CHECK((*map)[0] == 1 && (*map)[1] == 2 && (*map)[2] == 0);
+    CHECK(read_file(dir.path() + "/dictionary") == std::vector<char>(b,b+sizeof b));
+}
+
+TEST(chain_edits_refuse_runs_outside_the_declared_inputs) {
+    for (std::vector<char> bytes : {std::vector<char>{OP_MATCH_RUN,0}, {OP_MATCH_RUN,2},
+                                    {OP_DELETE_RUN,2}, {OP_INSERT_RUN,2}, {99,1}}) {
+        size_t pos = 0;
+        SectionReader in(bytes.data(),bytes.size(),pos,"chain runs");
+        CHECK(refusal_of([&] { chain_replay::runs(in,1,1,[](auto...){ }); }) == "Malformed chain runs");
+    }
+    const char torn[]{2,1};
+    CHECK(!refusal_of([&] { chain_diff::tuples({torn,sizeof torn}); }).empty());
 }
 
 TEST(patch_format_fileid_count_and_names_aligned) {
@@ -847,8 +879,7 @@ TEST(patch_format_string_fields_match_the_record_layouts) {
     CHECK(strings == std::vector<std::string>({"addr_postcodes.bin", "way_postcodes.bin", "interp_postcodes.bin",
                                                "addr_cities.bin", "place_tags.bin", "admin_tags.bin", "poi_tags.bin"}));
     CHECK(raw == std::vector<std::string>({"admin_parents.bin", "way_parents.bin", "water_cut_arcs.bin",
-                                           "place_imp.bin", "admin_imp.bin", "poi_imp.bin",
-                                           "place_chains.bin", "admin_chains.bin", "poi_chains.bin"}));
+                                           "place_imp.bin", "admin_imp.bin", "poi_imp.bin"}));
 }
 
 // v19: the postcode centroids merge under file id 23 as their logical rows,

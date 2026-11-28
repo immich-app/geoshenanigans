@@ -1172,14 +1172,15 @@ own names beside the admin polygons.
 | 44, 46 | `place_tags.bin`, `poi_tags.bin` | SDB1 bundle offsets, parallel delta along place and POI rows, string remap |
 | 45 | `admin_tags.bin` | SDB1 bundle offsets, sparse delta by polygon slot, string remap |
 | 47–49 | `place_imp.bin`, `admin_imp.bin`, `poi_imp.bin` | SDB1 importance values, zero for absent, no remap |
-| 50 | `search_chains.bin` | copy unchanged or replace the varint dictionary |
-| 51–53 | `place_chains.bin`, `admin_chains.bin`, `poi_chains.bin` | SDB1 chain ids, sparse raw u32 deltas |
+| 50 | `search_chains.bin` | monotone tuple inserts and deletes, kept rows remap dictionary ids |
+| 51–53 | `place_chains.bin`, `admin_chains.bin`, `poi_chains.bin` | SDB1 chain ids, remapped row merges |
 
 Each selection takes its dictionary and columns from
 `chains/{simplified,exact,minimal}/{none,major,notable,all}` under its region.
 The geometry determines membership. Admin-minimal alone has its own polygon
 slots. With POIs it uses the minimal boundaries in shared slots. Each chain
-directory patches independently. A standalone build keeps one dictionary
+directory patches independently. POI tiers on the same geometry share identical
+dictionary, place and admin bytes. A standalone build keeps one dictionary
 in the base directory and each POI tier's column beside its records.
 
 Dictionary rows follow lexicographic level-tuple order. Each is an unsigned
@@ -1187,6 +1188,19 @@ varint count followed by that many absolute varint polygon slots. Columns
 store dictionary row numbers in record order, with NO_DATA for excluded
 records. The device sorts on the ids and reads the dictionary in one forward
 pass.
+
+GCPATCH v28 uses stride 0x100 for a chain edit. Dictionary sections give the
+old and new tuple counts as varints. Each run has a one-byte merge opcode
+and a varint row count. MATCH keeps tuples, INSERT carries new tuple bytes
+and DELETE skips old tuples. A varint count of fixed-width (old id, new id)
+pairs follows the runs for tuples whose relative order changed. The reader
+derives every other surviving id from the MATCH runs.
+
+A column carries MATCH, DELETE, INSERT and REPLACE runs. MATCH copies old
+ids through the dictionary remap, preserving NO_DATA. INSERT and REPLACE
+carry new ids as varints. Place and POI columns carry their own row alignment
+from the parent points. An isolated diff can align on neighbouring chain ids.
+Admin columns follow polygon slots. The device needs only the old chain dir.
 
 The four admin geometry files (`ADMIN_SLOT_FAMILIES`) follow the place nodes
 as arc_index, arc_vertices, admin_polygons, admin_rings, ahead of the admin

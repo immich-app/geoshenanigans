@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "arc_blocks.h"
+#include "chain_diff.h"
 #include "geo_index.h"
 #include "in_place_edits.h"
 #include "merge_sequence.h"
@@ -2588,6 +2589,70 @@ TEST(patch_lowmem_rebuilds_a_string_tier_in_any_order) {
     REQUIRE(prepare(c, old_d, new_d).empty());
 
     CHECK(apply_modes(c, ALL_MODES).bad.empty());
+}
+
+TEST(chain_columns_align_to_the_places_and_pois_of_the_selected_geometry) {
+    ScratchDir dir("chain-parents");
+    std::filesystem::path root(dir.path());
+    const auto chains = root / "chains";
+    for (auto mode : {"admin", "admin-minimal", "admin-minimal-poi"}) {
+        BuildDir parent;
+        const float lat = std::string(mode) == "admin" ? 1 : std::string(mode) == "admin-minimal" ? 2 : 3;
+        put_places(parent, {test_place(lat, 1, 0)});
+        REQUIRE(write_dir((root / mode).string(), parent));
+    }
+    auto lat_of = [&](const std::string& selection) {
+        auto keys = chain_diff::row_keys((chains / selection).string(), PatchFileId::PLACE_CHAINS, {0});
+        float lat;
+        memcpy(&lat, keys.at(0).data(), sizeof lat);
+        return lat;
+    };
+    CHECK(lat_of("simplified/all") == 1);
+    CHECK(lat_of("exact/major/") == 1);
+    CHECK(lat_of("minimal/none") == 2);
+    CHECK(lat_of("minimal/notable") == 3);
+
+    BuildDir parent;
+    put_pois(parent, {{17, {}}, {31, {}}});
+    REQUIRE(write_dir((root / "poi" / "major").string(), parent));
+    const auto which = (chains / "exact" / "major").string();
+    const auto keys = chain_diff::row_keys(which, PatchFileId::POI_CHAINS, {0, 0});
+    CHECK(keys.at(0)[0] == 17 && keys.at(1)[0] == 31);
+    CHECK(!gctest::refusal_of([&] { chain_diff::row_keys(which, PatchFileId::POI_CHAINS, {0}); }).empty());
+}
+
+TEST(a_chain_patch_only_sends_inserted_tuples_and_changed_membership_after_row_edits) {
+    ScratchDir scratch("chain-edits");
+    BuildDir old_d, new_d;
+    // An insertion at the head moves the id of every surviving tuple.
+    new_d["search_chains.bin"] = {0};
+    constexpr uint32_t tuples = 4096, rows = 32000;
+    for (uint32_t i = 0; i < tuples; ++i) {
+        for (auto* d : {&old_d, &new_d}) {
+            write_varint((*d)["search_chains.bin"], 1);
+            write_varint((*d)["search_chains.bin"], i);
+        }
+    }
+    // The last tuple now sorts first among the nonempty tuples.
+    auto& dict = new_d["search_chains.bin"];
+    std::vector<char> last;
+    write_varint(last, 1);
+    write_varint(last, tuples - 1);
+    dict.resize(dict.size() - last.size());
+    dict.insert(dict.begin() + 1, last.begin(), last.end());
+    std::mt19937 rng(131);
+    for (uint32_t i = 0; i < rows; ++i) {
+        uint32_t id = i % 4 ? rng() % tuples : tuples - 1;
+        for (auto name : {"place_chains.bin", "poi_chains.bin", "admin_chains.bin"}) {
+            append(old_d[name], id);
+            if (i == rows / 2 && std::string(name) != "admin_chains.bin") append(new_d[name], NO_DATA);
+            append(new_d[name], id == tuples - 1 ? 1u : id + 2);
+        }
+    }
+    const LowMemCase c{scratch.path(), "rows"};
+    REQUIRE(prepare(c, old_d, new_d).empty());
+    CHECK(apply_modes(c, ALL_MODES).bad.empty());
+    CHECK(raw_patch(c).size() < 2048);
 }
 
 TEST(patch_rebuilds_a_chain_dictionary_and_its_columns_in_a_selection_dir) {
