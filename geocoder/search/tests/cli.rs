@@ -157,7 +157,16 @@ fn profiled_build_and_query_read_the_same_core_dictionary() {
     let result = query.wait_with_output().unwrap();
     assert!(result.status.success());
     let line: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(line["results"][0]["name"], "Testville");
     assert!(line["tokens"].as_array().unwrap().iter().any(|t| t["word_token"] == "testville" && t["count"] == 1));
+    let mut outside=Command::new(cli).arg("query").arg(&set).arg(&index)
+        .args(["--profile","immich","--bbox","0,0,1,1","--lat","0","--lon","0","--zoom","8"])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    writeln!(outside.stdin.take().unwrap(),"Testville").unwrap();
+    let output=outside.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let line:serde_json::Value=serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(line["results"],serde_json::json!([]));
 }
 
 #[test]

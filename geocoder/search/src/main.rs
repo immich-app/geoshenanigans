@@ -6,9 +6,11 @@
 //!   loaded fail the build
 //! place-search build <set dir> <index dir> --profile immich|full [--sub core] [--threads N] [--mem-mb M]
 //! place-search query <set dir> <index dir> --profile immich|full [--mode nominatim|photon]
-//!   reads queries against the core and prints their query-plan token statistics
+//!                    [--limit N] [--lang LANGS] [--countrycodes CODES] [--layer LAYERS]
+//!                    [--bbox WEST,SOUTH,EAST,NORTH] [--lat DEG --lon DEG [--zoom N] [--location-bias-scale N]]
+//!   executes queries against the core and prints results and query-plan token statistics
 //! place-search bench <set dir> <index dir> [--profile immich|full] [--mode nominatim|photon] [--bench REPEATS]
-//!   times query reading against the mapped core
+//!   times complete queries against the mapped core
 //! place-search pack-extras <extra_names.tsv> <extra_names.bin>
 //! place-search query <set dir> <index dir> [--extras F] [--iso F] [--limit N]
 //!                    [--bench REPEATS [--no-warmup]]
@@ -135,9 +137,10 @@ fn profile(args: &[String]) -> Profile {
 
 fn cmd_core_query(args: &[String], bench: bool) {
     use place_search::{
-        dataset::read_core,
+        dataset::{load, read_core},
         profile::SearchRequest,
-        query::plan::{read, Pass},
+        query::{exec::CoreSearch, output},
+        request_params::{self, LanguageInput},
     };
     let profile = profile(args);
     let mut request = SearchRequest::new("", profile);
@@ -147,14 +150,32 @@ fn cmd_core_query(args: &[String], bench: bool) {
             std::process::exit(2)
         })
     }
-    let index = read_core(Path::new(&args[2]), Path::new(&args[3]), profile).unwrap_or_else(|e| {
-        eprintln!("{e}");
-        std::process::exit(1)
-    });
-    let plan = |q: &str, req: &mut SearchRequest| {
-        q.clone_into(&mut req.q);
-        read(req, &index.terms, Pass::First)
-    };
+    let set = Path::new(&args[2]);
+    let ((geo, index), _) = load(set, || Ok((load_geo(&args[2]), read_core(set, Path::new(&args[3]), profile)?)))
+        .unwrap_or_else(|e| {
+            eprintln!("{e}");
+            std::process::exit(1)
+        });
+    if let Some(v) = opt(args, "--limit") {
+        request.limit = v.parse().expect("integer limit");
+    }
+    if let Some(v) = opt(args, "--lang") {
+        request.langs = request_params::languages(&v, LanguageInput::Explicit).expect("language list");
+    }
+    if let Some(v) = opt(args, "--countrycodes") {
+        request.countries = request_params::countries(&v).expect("country codes");
+    }
+    if let Some(v) = opt(args, "--layer") {
+        request.layers = request_params::layers(&v).expect("layers");
+    }
+    if let Some(v) = opt(args, "--bbox") {
+        let coords: Vec<f64> = v.split(',').map(|s| s.trim().parse().expect("bbox coordinate")).collect();
+        request.viewbox = Some(request_params::bbox(&coords).expect("valid bbox"));
+    }
+    let number = |flag| opt(args, flag).map(|v| v.parse().expect("numeric bias parameter"));
+    request.bias = request_params::bias(number("--lat"), number("--lon"), number("--zoom"), number("--location-bias-scale"))
+        .expect("valid location bias");
+    let engine = CoreSearch::new(&index, &geo, set).unwrap_or_else(|e| panic!("{e}"));
     if bench {
         let queries: Vec<_> = std::io::stdin().lock().lines().collect::<Result<_, _>>().expect("queries");
         let repeats = opt(args, "--bench").map_or(1, |v| v.parse::<usize>().expect("repeat count"));
@@ -162,24 +183,20 @@ fn cmd_core_query(args: &[String], bench: bool) {
         for _ in 0..repeats {
             for q in &queries {
                 let t = Instant::now();
-                let _ = std::hint::black_box(plan(q, &mut request));
+                request.q.clone_from(q);
+                let _ = std::hint::black_box(engine.search(&request));
                 times.push(t.elapsed().as_secs_f64() * 1e6);
             }
         }
         println!("{}", latency_summary(&mut times).expect("at least one query and repeat"));
         return;
     }
-    answer_lines(std::io::stdin().lock(),&mut std::io::stdout().lock(),|q|{
-        match plan(q,&mut request){
-            Ok(p)=>{
-                let tokens:Vec<_>=p.tokens.iter().map(|r|{
-                    let t=&p.terms[r.term.0 as usize];
-                    json!({"type":r.ttype.letter().to_string(),"from":r.span.start,"to":r.span.end,"word_token":t.token,
-                        "word":t.word,"lookup_word":r.lookup_word,"penalty":r.penalty,"count":t.count,"addr_count":t.addr_count})
-                }).collect();
-                json!({"tokens":tokens,"searches":p.searches.len()})
-            },
-            Err(e)=>json!({"error":e.to_string()}),
+    answer_lines(std::io::stdin().lock(), &mut std::io::stdout().lock(), |q| {
+        q.clone_into(&mut request.q);
+        let start = Instant::now();
+        match engine.search(&request) {
+            Ok(answer) => output::debug_line(&request, &answer, start.elapsed().as_secs_f64() * 1e6),
+            Err(e) => json!({"error": e}),
         }
     }).expect("query input/output");
 }
@@ -324,9 +341,9 @@ fn main() {
             let (n, k) = place_search::extras::pack(&args[2], &args[3]).expect("pack");
             eprintln!("records {n}, names {k}");
         }
-        Some("query") if flag(&args,"--profile") || flag(&args,"--mode") => cmd_core_query(&args,flag(&args,"--bench")),
+        Some("query") if flag(&args, "--profile") || flag(&args, "--mode") => cmd_core_query(&args, flag(&args, "--bench")),
         Some("query") => cmd_query(&args),
-        Some("bench") => cmd_core_query(&args,true),
+        Some("bench") => cmd_core_query(&args, true),
         Some("ctxbench") => cmd_ctxbench(&args),
         Some("diff") => cmd_diff(&args),
         _ => eprintln!("usage: see the header of main.rs"),
