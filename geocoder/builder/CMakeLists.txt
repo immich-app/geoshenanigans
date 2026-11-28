@@ -258,6 +258,9 @@ add_dependencies(geocoder-s2-tests build-index)
 # query-server crate's grid_query example, which cargo builds here (with the
 # server's Cargo.lock, into this build dir). Without cargo that test fails.
 find_program(GEOCODER_CARGO cargo HINTS "$ENV{HOME}/.cargo/bin")
+if(NOT GEOCODER_CARGO)
+    message(FATAL_ERROR "build-index links the search crate: cargo is required")
+endif()
 # Use the search engine's point and ranked polygon rules on the emitted geometry.
 # Cargo tracks the Rust sources, including files pulled in by include_bytes!.
 set(CHAIN_TARGET_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../search/target" CACHE PATH "Cargo target for the builder's chain writer")
