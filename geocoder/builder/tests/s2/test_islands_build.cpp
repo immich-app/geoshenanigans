@@ -98,3 +98,35 @@ TEST(the_continent_closes_around_the_south_pole) {
     for (size_t i = 0; i < 4; ++i) CHECK(names(got[i], "country_code", "aq"));
     CHECK(got[4].find("\"country\"") == std::string::npos);
 }
+
+static Fixture polar_coast(double bottom, bool mercator_limit) {
+    Fixture f;
+    f.ring({{-77,180}, {-72,90}, {-70,0}, {-73,-90}, {-77,-180},
+            {bottom,-180}, {bottom,0}, {bottom,180}}, {{"natural","coastline"}});
+    // The ends of the northern shore are distinct OSM nodes at the same
+    // latitude on opposite map edges, joined by a second way.
+    auto& shore = f.ways.back();
+    TestObject cap = shore;
+    cap.id = f.next_way++;
+    cap.refs.erase(cap.refs.begin(), cap.refs.begin() + 4);
+    shore.refs.resize(5);
+    if (mercator_limit) cap.tags.emplace_back("coastline", "bogus");
+    f.ways.push_back(std::move(cap));
+    return f;
+}
+
+TEST(coast_ways_follow_their_nodes_on_both_sides_of_a_mapped_polar_cap) {
+    auto f = polar_coast(-90, false);
+    const auto got = answers_of(f, "mapped-polar-cap", {{-80,30}, {-89,-179}, {-90,0}, {-80,180}, {-67,75}});
+    REQUIRE(got.size() == 5);
+    for (size_t i = 0; i < 4; ++i) CHECK(names(got[i], "country_code", "aq"));
+    CHECK(got.back().find("\"country\"") == std::string::npos);
+}
+
+TEST(a_mercator_rendering_way_does_not_cut_off_antarctica) {
+    auto f = polar_coast(-85.05, true);
+    const auto got = answers_of(f, "mercator-limit", {{-90,0}, {-86,179}, {-80,-180}, {-67,75}});
+    REQUIRE(got.size() == 4);
+    for (size_t i = 0; i < 3; ++i) CHECK(names(got[i], "country_code", "aq"));
+    CHECK(got.back().find("\"country\"") == std::string::npos);
+}

@@ -2686,7 +2686,11 @@ static int run(int argc, char* argv[]) {
             auto island_member = [&](int64_t id) {
                 return static_cast<size_t>(id) < MAX_WAY_ID ? island_way_bits.test(id) : island_ways_past.count(id) != 0;
             };
-            auto coastline = [](const WayTags& t) { return t.natural && std::strcmp(t.natural, "coastline") == 0; };
+            auto coastline = [](const WayTags& t) {
+                // The coastline=bogus ways close the Mercator map at its latitude limit.
+                return t.natural && std::strcmp(t.natural, "coastline") == 0 &&
+                       !(t.coastline && std::strcmp(t.coastline, "bogus") == 0);
+            };
             auto island_way = [](const WayTags& t, const WayRefs& refs) {
                 return land::island_kind(t.place) && t.best_name() && *t.best_name() &&
                        refs.get().size() >= kMinClosedRing && refs.get().front() == refs.get().back();

@@ -7,6 +7,7 @@
 #include <optional>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "cell_index.h"
 #include "continent_boundaries.h"
@@ -207,14 +208,27 @@ water::Build assemble_islands(water::Collected& input, unsigned threads) {
 water::Build assemble_coast(std::vector<CoastWay> ways) {
     std::stable_sort(ways.begin(), ways.end(), [](const auto& a, const auto& b) { return a.id < b.id; });
     ways.erase(std::unique(ways.begin(), ways.end(), [](const auto& a, const auto& b) { return a.id == b.id; }), ways.end());
-    // OSM can end one way at +180 and start another at -180, distinct
-    // nodes at the same latitude. Elsewhere join by node id.
-    auto endpoint = [](PackedLocation p, int64_t node) -> int64_t {
-        return std::abs(p.lon_e7) == water::kAntimeridianE7 ? p.lat_e7 : node;
-    };
     std::unordered_multimap<int64_t, size_t> starts;
-    for (size_t i = 0; i < ways.size(); ++i)
-        starts.emplace(endpoint(ways[i].vertices.front(), ways[i].first), i);
+    for (size_t i = 0; i < ways.size(); ++i) starts.emplace(ways[i].first, i);
+    // Preserve actual node joins. Where OSM stops at opposite map edges,
+    // only one unmatched end and one unmatched start can continue a shore.
+    auto on_seam = [](PackedLocation p) { return std::abs(p.lon_e7) == water::kAntimeridianE7; };
+    std::unordered_set<int64_t> seam_ends;
+    for (const auto& w : ways)
+        if (on_seam(w.vertices.back())) seam_ends.insert(w.last);
+    using SeamPoint = std::pair<int32_t, int32_t>;
+    std::map<SeamPoint, std::vector<size_t>> open_starts, open_ends;
+    for (size_t i = 0; i < ways.size(); ++i) {
+        const auto& w = ways[i];
+        const auto a = w.vertices.front(), b = w.vertices.back();
+        if (on_seam(a) && !seam_ends.count(w.first)) open_starts[{a.lat_e7, a.lon_e7}].push_back(i);
+        if (on_seam(b) && !starts.count(w.last)) open_ends[{b.lat_e7, b.lon_e7}].push_back(i);
+    }
+    for (const auto& [point, ends] : open_ends) {
+        auto next = open_starts.find({point.first, -point.second});
+        if (ends.size() == 1 && next != open_starts.end() && next->second.size() == 1)
+            ways[ends.front()].last = ways[next->second.front()].first;
+    }
     std::vector<Ring> rings;
     std::vector<std::vector<WayRun>> runs;
     std::vector<int64_t> ids;
@@ -223,13 +237,13 @@ water::Build assemble_coast(std::vector<CoastWay> ways) {
     for (size_t i = 0; i < ways.size(); ++i) {
         if (used[i]) continue;
         CoastRing ring;
-        const int64_t start = endpoint(ways[i].vertices.front(), ways[i].first);
+        const int64_t start = ways[i].first;
         size_t j = i;
         for (;;) {
             used[j] = true;
             const CoastWay& w = ways[j];
             for (auto p : w.vertices) ring.to(p, w.id);
-            const auto end = endpoint(w.vertices.back(), w.last);
+            const auto end = w.last;
             if (end == start) {
                 ring.to(ring.vertices.front(), w.id);
                 if (ring.vertices.size() < kMinClosedRing) break;

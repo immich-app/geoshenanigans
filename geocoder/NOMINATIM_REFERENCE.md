@@ -384,10 +384,14 @@ field carries the object's name, class `place` and OSM type. Its
 `landmark: true` lets the location line name an island where the answer
 has no local place. The field has no effect on the address or display name.
 
-On OSM land south of 60°S, the server adds country **Antarctica** and code
-**aq** wherever no mapped country boundary covers the query. This extends Nominatim's address. The original display
-name is retained. The builder joins coastline ways wholly south of 60°S
-in their mapped direction, with land on the left.
+On OSM land south of 60°S, the server extends Nominatim's address with
+country **Antarctica** and code **aq** wherever no mapped country boundary
+covers the query. The original display name is retained. The builder joins
+coastline ways wholly south of 60°S in their mapped direction, with land
+on the left. OSM marks the artificial Mercator limit with
+`coastline=bogus`. The builder omits those ways and joins the mainland
+shoreline across the antimeridian so the country extends to the geographic
+South Pole.
 
 ## Water (an extension)
 
