@@ -2862,9 +2862,9 @@ static int run(int argc, char* argv[]) {
         wval(patch, &old_size, sizeof old_size);
         wval(patch, &new_size, sizeof new_size);
         if (id == PatchFileId::SEARCH_CHAINS) {
-            chain_remap = chain_diff::dictionary(patch, old.map, next.map);
+            chain_remap = chain_diff::dictionary(patch, old.map, next.map, file_records_max);
         } else {
-            chain_diff::column(patch, old_dir, new_dir, id, old.map, next.map, chain_remap);
+            chain_diff::column(patch, old_dir, new_dir, id, old.map, next.map, chain_remap, file_records_max);
         }
         std::cerr << "  " << name << ": " << patch.size() - before << " patch bytes\n";
     };

@@ -8,12 +8,12 @@
 
 namespace chain_diff {
 
-inline std::vector<std::string_view> tuples(MappedFile file) {
+inline std::vector<std::string_view> tuples(MappedFile file, uint32_t max_rows = FILE_RECORDS_MAX) {
     std::vector<std::string_view> rows;
     size_t at = 0;
     SectionReader in(file.data, file.size, at, "chain dictionary");
     while (!in.at_end()) {
-        if (rows.size() == FILE_RECORDS_MAX) in.malformed();
+        if (rows.size() == max_rows) throw std::runtime_error("Chain dictionary exceeds the patch record limit");
         const size_t start = at;
         skip_chain_tuple(in);
         rows.emplace_back(file.data + start, at - start);
@@ -28,8 +28,9 @@ inline void run(std::vector<char>& out, MergeOp op, uint32_t count) {
 
 // Level separators determine tuple order but are implicit on the wire.
 // Matching complete tuple bytes also handles a polygon changing level.
-inline std::vector<uint32_t> dictionary(std::vector<char>& out, MappedFile old_file, MappedFile new_file) {
-    auto old = tuples(old_file), next = tuples(new_file);
+inline std::vector<uint32_t> dictionary(std::vector<char>& out, MappedFile old_file, MappedFile new_file,
+                                        uint32_t max_rows = FILE_RECORDS_MAX) {
+    auto old = tuples(old_file, max_rows), next = tuples(new_file, max_rows);
     std::unordered_map<std::string_view, uint32_t> old_ids;
     for (uint32_t i = 0; i < old.size(); ++i) old_ids.emplace(old[i], i);
     std::vector<uint32_t> old_of_new(next.size(), NO_DATA), remap(old.size(), NO_DATA);
@@ -128,9 +129,10 @@ inline std::vector<RowKey> row_keys(const std::string& dir, PatchFileId fid, con
 }
 
 inline void column(std::vector<char>& out, const std::string& old_dir, const std::string& new_dir, PatchFileId fid,
-                   MappedFile old_file, MappedFile new_file, const std::optional<std::vector<uint32_t>>& remap) {
+                   MappedFile old_file, MappedFile new_file, const std::optional<std::vector<uint32_t>>& remap, uint32_t max_rows) {
+    require_merge_records("chain column", old_file.size, new_file.size, sizeof(uint32_t), max_rows);
     auto values = [](MappedFile m) {
-        if (m.size % sizeof(uint32_t) || m.size / sizeof(uint32_t) > FILE_RECORDS_MAX) throw std::runtime_error("Invalid chain column size");
+        if (m.size % sizeof(uint32_t)) throw std::runtime_error("Invalid chain column size");
         std::vector<uint32_t> ids(m.size / sizeof(uint32_t));
         if (m.size) memcpy(ids.data(), m.data, m.size);
         return ids;

@@ -2653,6 +2653,13 @@ TEST(a_chain_patch_only_sends_inserted_tuples_and_changed_membership_after_row_e
     REQUIRE(prepare(c, old_d, new_d).empty());
     CHECK(apply_modes(c, ALL_MODES).bad.empty());
     CHECK(raw_patch(c).size() < 2048);
+    for (uint32_t limit : {tuples, tuples + 1}) {
+        const auto tried = run_tool({GEOCODER_DIFF_BIN, c.dir("old"), c.dir("new"), "-o", c.dir("limited"),
+                                     "--file-records-max", std::to_string(limit)}, c.log());
+        CHECK(!tried.ok);
+        CHECK(tried.log.find(limit == tuples ? "Chain dictionary exceeds the patch record limit"
+                                            : "chain column holds 32000 records") != std::string::npos);
+    }
 }
 
 TEST(patch_rebuilds_a_chain_dictionary_and_its_columns_in_a_selection_dir) {
