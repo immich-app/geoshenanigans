@@ -2413,7 +2413,7 @@ test('each column shows its answer\'s water, which a row of the field table comp
 
 test('In Immich uses the island only where it is the landmark', () => {
   const island = { name: 'Deception Island', class: 'place', type: 'island', landmark: true };
-  const address = { country: 'Antarctica', country_code: 'aq' };
+  const address = { country: 'Antarctica', country_code: 'AQ' };
   const shown = (data) => shownRows([data])['In Immich'].values[0];
   assert.equal(shown({ island, address }), 'Deception Island, Antarctica');
   assert.equal(shown({ island, address: {} }), 'Deception Island');

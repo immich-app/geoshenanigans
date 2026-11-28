@@ -38,8 +38,8 @@ TEST(antarctic_country_uses_only_land_left_of_complete_treaty_coastlines) {
                                     {-71.5,20.5}, {-75.2,20.5}, {-74.9,20.1}});
     REQUIRE(answers.size() == 6);
     CHECK(names(answers[0], "country", "Antarctica"));
-    CHECK(names(answers[0], "country_code", "aq"));
-    CHECK(answers[0].find("display_name") == std::string::npos);
+    CHECK(names(answers[0], "country_code", "AQ"));
+    CHECK(names(answers[0], "display_name", "Antarctica"));
     for (size_t i = 1; i < 5; ++i) CHECK(answers[i].find("\"country\"") == std::string::npos);
     CHECK(names(answers[5], "country", "Mapped country"));
 }
@@ -95,7 +95,7 @@ TEST(the_continent_closes_around_the_south_pole) {
     f.ring({{-70,160},{-72,70},{-74,-20},{-72,-110}}, {{"natural","coastline"}});
     const auto got = answers_of(f, "antarctic-pole", {{-80,30}, {-89,-179}, {-90,0}, {-80,180}, {-67,75}});
     REQUIRE(got.size() == 5);
-    for (size_t i = 0; i < 4; ++i) CHECK(names(got[i], "country_code", "aq"));
+    for (size_t i = 0; i < 4; ++i) CHECK(names(got[i], "country_code", "AQ"));
     CHECK(got[4].find("\"country\"") == std::string::npos);
 }
 
@@ -119,7 +119,7 @@ TEST(coast_ways_follow_their_nodes_on_both_sides_of_a_mapped_polar_cap) {
     auto f = polar_coast(-90, false);
     const auto got = answers_of(f, "mapped-polar-cap", {{-80,30}, {-89,-179}, {-90,0}, {-80,180}, {-67,75}});
     REQUIRE(got.size() == 5);
-    for (size_t i = 0; i < 4; ++i) CHECK(names(got[i], "country_code", "aq"));
+    for (size_t i = 0; i < 4; ++i) CHECK(names(got[i], "country_code", "AQ"));
     CHECK(got.back().find("\"country\"") == std::string::npos);
 }
 
@@ -127,7 +127,7 @@ TEST(a_mercator_rendering_way_does_not_cut_off_antarctica) {
     auto f = polar_coast(-85.05, true);
     const auto got = answers_of(f, "mercator-limit", {{-90,0}, {-86,179}, {-80,-180}, {-67,75}});
     REQUIRE(got.size() == 4);
-    for (size_t i = 0; i < 3; ++i) CHECK(names(got[i], "country_code", "aq"));
+    for (size_t i = 0; i < 3; ++i) CHECK(names(got[i], "country_code", "AQ"));
     CHECK(got.back().find("\"country\"") == std::string::npos);
 }
 

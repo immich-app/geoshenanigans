@@ -385,9 +385,10 @@ field carries the object's name, class `place` and OSM type. Its
 has no local place. The field has no effect on the address or display name.
 
 On OSM land south of 60°S, the server extends Nominatim's address with
-country **Antarctica** and code **aq** wherever no mapped country boundary
-covers the query. The original display name is retained. The builder joins
-coastline ways wholly south of 60°S in their mapped direction, with land
+country **Antarctica** and code **AQ** wherever no mapped country boundary
+covers the query. The country is the last part of `display_name`, and the
+whole display name where the country is the only address part. The builder
+joins coastline ways wholly south of 60°S in their mapped direction, with land
 on the left. OSM marks the artificial Mercator limit with
 `coastline=bogus`. The builder omits those ways and joins the mainland
 shoreline across the antimeridian so the country extends to the geographic

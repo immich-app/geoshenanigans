@@ -478,10 +478,11 @@ can still appear beside the address.
 ```
 
 On land south of 60°S, an answer with no OSM country boundary gets
-`address.country` **Antarctica** and `address.country_code` **aq**. The
+`address.country` **Antarctica** and `address.country_code` **AQ**. The
 builder joins the input PBF's directed coastline ways to map the mainland
-and offshore islands. Sea points have no Antarctic country. The country
-fallback and island field preserve Nominatim's `display_name`.
+and offshore islands. Sea points have no Antarctic country. On land the
+country is the last part of `display_name`, giving `Antarctica` in the
+interior and `Main Street 136C, McMurdo Station, Antarctica` at McMurdo.
 
 Where the dataset has a water dir (a `water` value other than `none`), an
 answer whose point lies in a body of water carries its name beside the

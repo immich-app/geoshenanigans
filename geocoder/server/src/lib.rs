@@ -3820,7 +3820,7 @@ impl Index {
     pub fn query(&self, lat: f64, lng: f64) -> Address<'_> {
         let mut answer = self.query_address(lat, lng);
         self.add_island(&mut answer, lat, lng);
-        let antarctic = self.on_antarctic_land(lat, lng) && !self.mapped_country_at(lat, lng);
+        let antarctic = self.antarctic_country_code_at(lat, lng).filter(|_| !self.mapped_country_at(lat, lng));
         let water_landmark = answer.island.is_some() && answer.water_takes_landmark(lat, lng);
         answer.finish_land(antarctic, water_landmark);
         answer
@@ -3834,8 +3834,10 @@ impl Index {
         }
     }
 
-    fn on_antarctic_land(&self, lat: f64, lng: f64) -> bool {
-        lat < land::TREATY_LATITUDE && self.antarctic_land.as_ref().is_some_and(|layer| layer.at(lat, lng).is_some())
+    fn antarctic_country_code_at(&self, lat: f64, lng: f64) -> Option<[u8; 2]> {
+        if lat >= land::TREATY_LATITUDE { return None; }
+        let poly = self.antarctic_land.as_ref()?.at(lat, lng)?;
+        country_code_bytes(poly.country_code)
     }
 
     fn mapped_country_at(&self, lat: f64, lng: f64) -> bool {
@@ -5132,8 +5134,8 @@ impl MultiIndex {
         for index in &arcs {
             index.add_island(&mut answer, lat, lng);
         }
-        let antarctic = arcs.iter().any(|idx| idx.on_antarctic_land(lat, lng))
-            && !arcs.iter().any(|idx| idx.mapped_country_at(lat, lng));
+        let antarctic = arcs.iter().find_map(|idx| idx.antarctic_country_code_at(lat, lng))
+            .filter(|_| !arcs.iter().any(|idx| idx.mapped_country_at(lat, lng)));
         answer.finish_land(antarctic, landmark);
         serde_json::to_string(&answer).unwrap_or_default()
     }
@@ -7419,11 +7421,11 @@ impl Address<'_> {
         self.water.as_ref().is_some_and(|w| w.takes_landmark(lat, lng, &self.location_line()))
     }
 
-    fn finish_land(&mut self, antarctic: bool, water_landmark: bool) {
-        let a = &mut self.address;
-        if antarctic {
-            a.country = Some("Antarctica".into());
-            a.country_code = Some("aq".into());
+    fn finish_land(&mut self, antarctic_code: Option<[u8; 2]>, water_landmark: bool) {
+        if let Some(code) = antarctic_code {
+            self.address.country = Some("Antarctica".into());
+            self.address.country_code = Some(String::from_utf8_lossy(&code).into_owned());
+            self.display_name = format_address(&self.address);
         }
         let Some(island) = self.island.as_ref() else { return };
         let named = self.location_line().shown.iter().flatten().any(|name| water::same_name(name, &island.name));
@@ -12809,10 +12811,10 @@ mod island_answer_tests {
         let island = || IslandDetail { name: "Ross Island".into(), class: "place", r#type: "island", landmark: false, area: 1.0 };
         let answer = |address| Address { island: Some(island()), address, ..Address::default() };
         let mut empty = answer(AddressDetails::default());
-        empty.finish_land(true, false);
-        assert_eq!(empty.address.country_code.as_deref(), Some("aq"));
+        empty.finish_land(Some(*b"AQ"), false);
         assert_eq!(empty.address.country.as_deref(), Some("Antarctica"));
-        assert!(empty.display_name.is_none());
+        assert_eq!(empty.display_name.as_deref(), Some("Antarctica"));
+        assert_eq!(empty.address.country_code.as_deref(), Some("AQ"));
         assert!(empty.island.unwrap().landmark);
         for address in [
             AddressDetails { village: Some("McMurdo Station".into()), ..Default::default() },
@@ -12820,17 +12822,17 @@ mod island_answer_tests {
             AddressDetails { landmark: Some("Hut".into()), ..Default::default() },
         ] {
             let mut local = answer(address);
-            local.finish_land(true, false);
+            local.finish_land(Some(*b"AQ"), false);
             assert!(!local.island.unwrap().landmark);
         }
-        let mut mapped = answer(AddressDetails { country: Some("Chile".into()), country_code: Some("cl".into()), ..Default::default() });
-        mapped.finish_land(false, false);
-        assert_eq!(mapped.address.country_code.as_deref(), Some("cl"));
+        let mut mapped = answer(AddressDetails { country: Some("Chile".into()), country_code: Some("CL".into()), ..Default::default() });
+        mapped.finish_land(None, false);
+        assert_eq!(mapped.address.country_code.as_deref(), Some("CL"));
         let mut water = answer(AddressDetails::default());
-        water.finish_land(false, true);
+        water.finish_land(None, true);
         assert!(!water.island.unwrap().landmark);
         let mut sea = Address::default();
-        sea.finish_land(false, false);
+        sea.finish_land(None, false);
         assert!(sea.address.country.is_none());
     }
 }
