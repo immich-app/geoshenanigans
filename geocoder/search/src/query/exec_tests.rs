@@ -335,3 +335,20 @@ fn shipped_area_geometry_breaks_an_equal_ranking_by_outline_size() {
     assert!(answer.results[0].result.point.0 > 3.);
     assert_eq!(answer.results[0].result.bbox.unwrap().max_lat, 6.);
 }
+
+#[test]
+fn a_linked_settlement_displays_its_stored_label_on_the_device() {
+    let tmp = TempDir::new("linked-names");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    let area = f.boundary("Lakeside Municipality", 8, [0., 0., 1., 1.]);
+    let label = f.place("Lakeside", 1, 0.5, 0.5);
+    f.claim(area, label);
+    let geo = f.load(&set);
+    let profile = Profile::Immich;
+    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    let index = CoreIndex::open(&tmp.0).unwrap();
+    let engine = CoreSearch::new(&index, &geo, &set).unwrap();
+    let answer = engine.search(&SearchRequest::new("Lakeside Municipality", profile)).unwrap();
+    assert_eq!(answer.results[0].immich.name, "Lakeside");
+}

@@ -116,7 +116,15 @@ pub(super) fn describe<'a>(
     let mut scan = AdminScan::new(geo, lat, lon);
     let point = PlaceFeature::Point(lat, lon);
     let mut admin = geo.find_admin_in(&mut scan, point);
-    let label = records.label(e.record()).filter(|_| e.kind() == EntityKind::Area);
+    let label = (e.kind() == EntityKind::Area).then(|| records.label(e.record())).flatten();
+    if req.langs.is_empty() && req.policy().default_name == DefaultName::Stored {
+        if let Some(node) = label.as_ref().filter(|p| p.name_id != query_server::NO_DATA) {
+            let name = geo.get_string(node.name_id);
+            if !name.is_empty() {
+                r.name = name;
+            }
+        }
+    }
     let (kind, typ) = match e.kind() {
         EntityKind::Area => (
             if label.is_some() { Kind::Linked } else { Kind::Area },
