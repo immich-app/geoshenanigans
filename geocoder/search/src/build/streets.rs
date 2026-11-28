@@ -292,6 +292,7 @@ pub(super) fn build(
         let road = &roads.rows[first as usize];
         emit.add(entity(K::Street, group as u32)?, roads.chains.get(road.chain))?;
     }
+    let mut uses = vec![0u32; roads.names.len()];
     for (w, r) in roads.rows.iter().enumerate().filter(|(_, r)| r.group != NO_DATA) {
         let mut slots = ranked(geo, roads.chains.get(r.chain), r.rank);
         if let Some(ex) = roads.exceptions.get(&(w as u32)) {
@@ -300,13 +301,17 @@ pub(super) fn build(
         emit.cover(slots);
         let e = entity(K::Street, r.group)?;
         let first = roads.groups[r.group as usize] as usize;
-        let same_names = w != first && r.analysis == roads.rows[first].analysis;
-        for &k in &roads.names[r.analysis as usize] {
-            emit.counts.entry((Sub::Addr, k)).or_default()[0] += 1;
-            // The posting names the group. Its frequency still includes every way.
-            if !same_names {
+        uses[r.analysis as usize] += 1;
+        if w == first || r.analysis != roads.rows[first].analysis {
+            for &k in &roads.names[r.analysis as usize] {
                 emit.rows.push(&[], [e.packed(), k, importance(r.rank)])?;
             }
+        }
+    }
+    // Group postings share names, but the frequency includes each constituent way.
+    for (keys, count) in roads.names.iter().zip(uses) {
+        for &k in keys {
+            emit.counts.entry((Sub::Addr, k)).or_default()[0] += count;
         }
     }
     let mut numbers = Numbers::new(tmp, budget)?;

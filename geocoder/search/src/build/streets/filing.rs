@@ -1,7 +1,7 @@
 use super::*;
 
 type Point = (f64, f64);
-pub(super) type Cell = (i32, i32);
+type Cell = (i32, i32);
 type NamedCell = ([u8; 2], Cell);
 type NamedWay = (u32, u32);
 fn cell(p: Point, width: f64) -> Cell {
@@ -84,37 +84,96 @@ pub(super) enum Parent {
 pub(super) struct Gazetteer {
     pub members: HashMap<u64, u32>,
     spellings: HashMap<String, u32>,
+    grid: RoadGrid,
+}
+#[derive(Default)]
+struct RoadGrid {
     names: HashMap<NamedCell, Vec<NamedWay>>,
     lines: HashMap<Cell, Vec<u32>>,
 }
-impl Gazetteer {
-    pub fn add_name(&mut self, name: &str, cells: &[Cell], w: u32, cc: [u8; 2]) {
-        let id = if let Some(&id) = self.spellings.get(name) {
-            id
-        } else {
-            let id = self.spellings.len() as u32;
-            self.spellings.insert(name.to_owned(), id);
-            id
-        };
-        for &c in cells {
-            self.names.entry((cc, c)).or_default().push((id, w));
+impl RoadGrid {
+    fn merge(&mut self, other: Self) {
+        for (cell, rows) in other.names {
+            self.names.entry(cell).or_default().extend(rows);
         }
-    }
-    pub fn finish_names(&mut self) {
-        for rows in self.names.values_mut() {
-            rows.sort_unstable();
-            rows.dedup();
-        }
-    }
-    pub fn add_geometry(&mut self, cells: &[Cell], w: u32) {
-        for &c in cells {
-            self.lines.entry(c).or_default().push(w);
+        for (cell, rows) in other.lines {
+            self.lines.entry(cell).or_default().extend(rows);
         }
     }
 }
 
+impl Roads {
+    pub(super) fn index_geometry(&mut self, geo: &Index, threads: usize) {
+        let Some(ways) = geo.streets.as_ref() else { return };
+        let mut spellings = HashMap::new();
+        let word_ids: Vec<_> = self
+            .terms
+            .values
+            .iter()
+            .map(|key| {
+                if key[0] != T::Word as u8 {
+                    return NO_DATA;
+                }
+                let name = token(key);
+                if let Some(&id) = spellings.get(name) {
+                    return id;
+                }
+                let id = spellings.len() as u32;
+                spellings.insert(name.to_owned(), id);
+                id
+            })
+            .collect();
+        let names: Vec<Vec<u32>> = self
+            .names
+            .iter()
+            .map(|keys| {
+                let mut words: Vec<_> = keys.iter().map(|&k| word_ids[k as usize]).filter(|&w| w != NO_DATA).collect();
+                words.sort_unstable();
+                words.dedup();
+                words
+            })
+            .collect();
+        let chunk = self.rows.len().div_ceil(threads.max(1)).max(1);
+        let mut grid = std::thread::scope(|scope| {
+            let mut workers = Vec::new();
+            for (i, rows) in self.rows.chunks(chunk).enumerate() {
+                let names = &names;
+                workers.push(scope.spawn(move || {
+                    let mut grid = RoadGrid::default();
+                    let mut nodes = Vec::new();
+                    for (j, r) in rows.iter().enumerate().filter(|(_, r)| r.group != NO_DATA) {
+                        let w = (i * chunk + j) as u32;
+                        if !ways.way(w, &mut nodes) {
+                            continue;
+                        }
+                        let words = &names[r.analysis as usize];
+                        for c in line_cells(&nodes, STREET_LINK_REACH_DEG) {
+                            grid.names.entry((r.cc, c)).or_default().extend(words.iter().map(|&id| (id, w)));
+                        }
+                        for c in line_cells(&nodes, ROAD_GRID_DEG) {
+                            grid.lines.entry(c).or_default().push(w);
+                        }
+                    }
+                    grid
+                }));
+            }
+            let mut grids = workers.into_iter().map(|worker| worker.join().unwrap());
+            let mut grid = grids.next().unwrap_or_default();
+            for other in grids {
+                grid.merge(other);
+            }
+            grid
+        });
+        for rows in grid.names.values_mut() {
+            rows.sort_unstable();
+        }
+        self.gazetteer.spellings = spellings;
+        self.gazetteer.grid = grid;
+    }
+}
+
 // Index segment boxes separately so a bent road does not fill the box around its whole line.
-pub(super) fn line_cells(nodes: &[NodeCoord], width: f64) -> Vec<Cell> {
+fn line_cells(nodes: &[NodeCoord], width: f64) -> Vec<Cell> {
     let mut cells = Vec::new();
     for edge in nodes.windows(2) {
         let a = cell((edge[0].lat.into(), edge[0].lng.into()), width);
@@ -153,7 +212,7 @@ impl Roads {
         let mut limit = STREET_LINK_REACH_DEG;
         for &(_, w) in envelope
             .cells(STREET_LINK_REACH_DEG, STREET_LINK_REACH_DEG)
-            .filter_map(|c| self.gazetteer.names.get(&(cc, c)))
+            .filter_map(|c| self.gazetteer.grid.names.get(&(cc, c)))
             .flat_map(|v| v[v.partition_point(|&(id, _)| id < name)..].iter().take_while(|&&(id, _)| id == name))
         {
             if envelope.gap(Envelope(self.rows[w as usize].bounds.map(f64::from))) > limit || !ways.way(w, &mut nodes) {
@@ -192,13 +251,13 @@ impl Roads {
             consider(w, &mut distance);
         }
         let c = cell(p.envelope.centre(), ROAD_GRID_DEG);
-        if let Some(ids) = self.gazetteer.lines.get(&c) {
+        if let Some(ids) = self.gazetteer.grid.lines.get(&c) {
             for &w in ids {
                 consider(w, &mut distance);
             }
         }
         for neighbour in p.envelope.cells(distance, ROAD_GRID_DEG).filter(|&n| n != c) {
-            if let Some(ids) = self.gazetteer.lines.get(&neighbour) {
+            if let Some(ids) = self.gazetteer.grid.lines.get(&neighbour) {
                 for &w in ids {
                     consider(w, &mut distance);
                 }
@@ -242,7 +301,7 @@ impl Roads {
 mod tests {
     use super::*;
     #[test]
-    fn the_envelope_measures_distance_to_road_segments_and_named_centres() {
+    fn the_envelope_measures_distance_to_segments_and_points() {
         let b = Envelope([1., 2., 3., 4.]);
         assert_eq!(b.distance((2., 3.)), 0.);
         assert_eq!(b.distance((2., 5.)), 1.);

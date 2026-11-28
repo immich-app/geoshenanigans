@@ -67,13 +67,11 @@ impl Roads {
                             );
                         }
                     }
-                    let named = filing::line_cells(&nodes, STREET_LINK_REACH_DEG);
-                    let nearby = filing::line_cells(&nodes, ROAD_GRID_DEG);
-                    done.push((w, r.name, chain, extra, bounds(&nodes), named, nearby));
+                    done.push((w, r.name, chain, extra, bounds(&nodes)));
                 }
                 Ok(done)
             },
-            |(w, name_id, chain, extra, bounds, named, nearby)| {
+            |(w, name_id, chain, extra, bounds)| {
                 let cc = cc_of(geo, &chain);
                 let b = bundle(tags.as_ref(), w)?;
                 let b = b.as_ref().ok_or_else(|| invalid(format!("street {w} lacks highway type")))?;
@@ -118,13 +116,6 @@ impl Roads {
                 }
                 let chain = roads.chains.intern(chain);
                 roads.rows[w as usize] = Road { analysis, chain, group: NO_DATA, ordinal: 0, rank, cc, bounds };
-                for &k in &roads.names[analysis as usize] {
-                    let key = roads.terms.get(k);
-                    if key[0] == T::Word as u8 {
-                        roads.gazetteer.add_name(token(key), &named, w, cc);
-                    }
-                }
-                roads.gazetteer.add_geometry(&nearby, w);
                 let pc = geo.way_postcodes.as_ref().and_then(|c| c.get(w)).unwrap_or(NO_DATA);
                 let mut key = chain.to_be_bytes().to_vec();
                 key.extend(highway.to_be_bytes());
@@ -136,7 +127,6 @@ impl Roads {
                 sort.push(&key, [w, highway])
             },
         )?;
-        roads.gazetteer.finish_names();
         drop(analyses);
         let mut sorted = sort.finish()?.merge(tmp, "way-groups-merge")?;
         let mut table = TableWriter::new(out, "addr.ways", tmp)?;
@@ -189,6 +179,7 @@ impl Roads {
             table.append(&buf)?;
         }
         table.finish(&[], &tmp.join("addr.ways.blob"))?;
+        roads.index_geometry(geo, threads);
         Ok(roads)
     }
 }
