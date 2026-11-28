@@ -354,3 +354,57 @@ fn neighbouring_way_bounds_round_trip_across_zero_and_keep_unusual_highway_types
     let (_, other) = dataset::load_full(&set, || Ok(())).unwrap();
     assert!(dataset::open_full(&geo, &other, &set, &dir, &dataset::BuildOnDevice::default()).is_err());
 }
+
+fn filed_fixture(dir: &Path, f: Geo, roads: &[&[(&str, &str)]], addresses: &[&[(&str, &str)]]) -> super::FullIndex {
+    let set = dir.join("data");
+    f.write(&set);
+    street_map(&set, roads.len() as u64);
+    osm(&set.join("addr_points.osm_ids"), &(1..=addresses.len() as u64).map(|id| (1, id)).collect::<Vec<_>>());
+    blob(&set.join("street_tags.host"), roads);
+    blob(&set.join("addr_tags.host"), addresses);
+    let (geo, stamps) = dataset::load_full(&set, || {
+        query_server::Index::load(
+            set.to_str().unwrap(),
+            query_server::DEFAULT_STREET_CELL_LEVEL,
+            query_server::DEFAULT_ADMIN_CELL_LEVEL,
+            query_server::DEFAULT_SEARCH_DISTANCE,
+        )
+    })
+    .unwrap();
+    dataset::open_full(&geo, &stamps, &set, &dir.join("index"), &dataset::BuildOnDevice::default()).unwrap().0
+}
+
+#[test]
+fn explicit_street_follows_the_closest_line_across_grid_cells() {
+    let tmp = TempDir::new("named-road-distance");
+    let mut f = Geo::default();
+    let long = f.street("Liberty Park Drive", &[(0., 0.), (0., 0.8)]);
+    f.street("Liberty Park Drive", &[(0.002, 0.), (0.002, 0.02)]);
+    f.street("Side Street", &[(0.0001, 0.), (0.0001, 0.02)]);
+    let a = f.address("1044", 0.0001, 0.01, Some("Liberty Park Drive"), None);
+    let full = filed_fixture(&tmp.0, f, &[&[("highway", "residential")][..]; 3], &[&[("name", "FUTO")]]);
+    assert_eq!(
+        full.addr.filing(EntityRef::new(EntityKind::Address, a).unwrap()).unwrap().parent,
+        Some(super::streets::FiledParent::Way(long))
+    );
+}
+
+#[test]
+fn explicit_place_measures_polygons_at_their_interior_and_edges() {
+    let tmp = TempDir::new("named-area-distance");
+    let mut f = Geo::default();
+    let area = f.boundary("Broad Parish", 8, [0., 0., 0.8, 0.8]);
+    f.area_rank(area, 16);
+    let node = f.place("Broad Parish", 1, 0.03, -0.02);
+    for lon in [0.001, -0.002, -0.018] {
+        f.address("8", 0.03, lon, None, None);
+    }
+    let full = filed_fixture(&tmp.0, f, &[], &[&[("addr:place", "Broad Parish")][..]; 3]);
+    for (i, expected) in [(0, (EntityKind::Area, area)), (1, (EntityKind::Area, area)), (2, (EntityKind::Place, node))]
+    {
+        assert_eq!(
+            full.addr.filing(EntityRef::new(EntityKind::Address, i).unwrap()).unwrap().parent,
+            Some(super::streets::FiledParent::Place(EntityRef::new(expected.0, expected.1).unwrap()))
+        );
+    }
+}

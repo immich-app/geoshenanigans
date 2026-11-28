@@ -84,7 +84,8 @@ impl<'a, 'b> Objects<'a, 'b> {
         let mut has_street = false;
         for a in place.address.iter().filter(|a| a.kind == "street") {
             has_street = true;
-            if let Some(candidate) = self.roads.named(envelope, cc, normalized(&mut self.normalized, &a.name)) {
+            if let Some(candidate) = self.roads.named(self.geo, envelope, cc, normalized(&mut self.normalized, &a.name))
+            {
                 if nearest_named.is_none_or(|other| candidate < other) {
                     nearest_named = Some(candidate);
                 }
@@ -101,9 +102,8 @@ impl<'a, 'b> Objects<'a, 'b> {
             nearest,
             cc,
         };
-        let parent = self.roads.parent(self.geo, &p, at_centre.as_deref().unwrap_or(&areas), |e, required| {
-            let keys = self.names.keys(e);
-            required.iter().all(|k| keys.binary_search(k).is_ok())
+        let parent = self.roads.parent(self.geo, &p, at_centre.as_deref().unwrap_or(&areas), |name| {
+            self.addr_tags.named_place(&mut self.names, name, cc, envelope)
         });
         let way = match parent {
             Some(Parent::Way(w)) => Some((self.roads.rows[w as usize].group, self.roads.rows[w as usize].ordinal)),

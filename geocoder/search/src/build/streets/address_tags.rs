@@ -32,6 +32,34 @@ impl<'a> AreaMatches<'a> {
     pub fn new(lookup: &'a NameLookup) -> Self {
         Self { lookup, values: HashMap::new() }
     }
+    fn analysis(&mut self, value: &str) -> &mut Analysis {
+        if self.values.len() >= ADDRESS_TILE_CACHE {
+            self.values.clear();
+        }
+        self.values
+            .entry(value.to_owned())
+            .or_insert_with(|| Analysis { keys: name_keys(&Place::from_tags([("name", value)])), candidates: None })
+    }
+    pub fn named_place(&mut self, names: &mut CoreNames, value: &str, cc: [u8; 2], envelope: Envelope) -> Option<E> {
+        let lookup = self.lookup;
+        let found = self.analysis(value);
+        let matches = found.candidates.get_or_insert_with(|| lookup.candidates(names, &found.keys));
+        matches
+            .iter()
+            .filter(|c| c.country == cc && (PLACE_LINK_MIN_RANK..=MAX_ADDRESS_RANK).contains(&c.rank))
+            .filter(|c| envelope.gap(c.footprint) <= STREET_LINK_REACH_DEG)
+            .map(|c| {
+                let d = if c.entity.kind() == K::Place {
+                    envelope.distance(c.centre)
+                } else {
+                    polygon_distance(names.records.geo, c.entity, envelope, STREET_LINK_REACH_DEG)
+                };
+                (d, c.entity)
+            })
+            .filter(|(d, _)| *d <= STREET_LINK_REACH_DEG)
+            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+            .map(|(_, e)| e)
+    }
     pub fn resolve(
         &mut self,
         names: &mut CoreNames,
@@ -41,14 +69,8 @@ impl<'a> AreaMatches<'a> {
         envelope: Envelope,
         areas: &[u32],
     ) -> Option<E> {
-        if self.values.len() >= ADDRESS_TILE_CACHE {
-            self.values.clear();
-        }
-        if !self.values.contains_key(value) {
-            let keys = name_keys(&Place::from_tags([("name", value)]));
-            self.values.insert(value.to_owned(), Analysis { keys, candidates: None });
-        }
-        let found = self.values.get_mut(value)?;
+        let lookup = self.lookup;
+        let found = self.analysis(value);
         if found.keys.is_empty() {
             return None;
         }
@@ -65,7 +87,7 @@ impl<'a> AreaMatches<'a> {
         let extent = query_server::reverse_place_diameter(*search);
         found
             .candidates
-            .get_or_insert_with(|| self.lookup.candidates(names, &found.keys))
+            .get_or_insert_with(|| lookup.candidates(names, &found.keys))
             .iter()
             .filter(|c| c.country == cc && (lo..=hi).contains(&c.rank) && overlaps(envelope, c.footprint, extent))
             .map(|c| (c, intersects(names.records.geo, c, envelope), envelope.distance(c.centre)))
@@ -138,22 +160,24 @@ fn intersects(geo: &Index, candidate: &Candidate, feature: Envelope) -> bool {
     if candidate.entity.kind() == K::Place {
         return true;
     }
-    let Some(poly) = geo.admin_polygon(candidate.entity.record()) else { return false };
+    polygon_distance(geo, candidate.entity, feature, 0.) == 0.
+}
+
+fn polygon_distance(geo: &Index, entity: E, feature: Envelope, reach: f64) -> f64 {
+    let Some(poly) = geo.admin_polygon(entity.record()) else { return f64::INFINITY };
     let (lat, lon) = feature.centre();
     let p = query_server::AdminPoint::new(lat, lon);
     if geo.admin_geometry.contains_once(&poly, p) {
-        return true;
+        return 0.;
     }
+    // The circle is only an edge prefilter. Allow for rounding its centre to E7.
     let [s, w, n, e] = feature.0;
-    let radius = (n - s).hypot(e - w) * query_server::METRES_PER_DEGREE;
-    if radius == 0. {
-        return false;
-    }
+    let radius =
+        ((n - s).hypot(e - w) / 2. + reach + crate::constants::E7_DEGREE_PADDING) * query_server::METRES_PER_DEGREE;
+    let mut best = f64::INFINITY;
     geo.admin_geometry.edge_within(&poly, p, radius, |_, a, b| {
-        let coords = [a, b].map(|q| {
-            let (lat, lng) = q.degrees();
-            NodeCoord { lat: lat as f32, lng: lng as f32 }
-        });
-        feature.segment(&coords) == 0.
-    })
+        best = best.min(feature.edge(a.degrees(), b.degrees()));
+        best == 0.
+    });
+    best
 }

@@ -1,7 +1,7 @@
 use super::*;
 
 type Point = (f64, f64);
-type Cell = (i32, i32);
+pub(super) type Cell = (i32, i32);
 type NamedCell = ([u8; 2], Cell);
 type NamedWay = (u32, u32);
 fn cell(p: Point, width: f64) -> Cell {
@@ -27,7 +27,7 @@ impl Envelope {
         let z = cell((n + r, e + r), width);
         (a.0..=z.0).flat_map(move |lat| (a.1..=z.1).map(move |lon| (lat, lon)))
     }
-    fn gap(self, other: Self) -> f64 {
+    pub(super) fn gap(self, other: Self) -> f64 {
         let [s, w, n, e] = self.0;
         let [a, b, c, d] = other.0;
         (s - c).max(a - n).max(0.).hypot((w - d).max(b - e).max(0.))
@@ -36,11 +36,18 @@ impl Envelope {
         self.gap(Self::point(p))
     }
     pub(super) fn segment(self, nodes: &[NodeCoord]) -> f64 {
+        let point = |n: NodeCoord| (f64::from(n.lat), f64::from(n.lng));
+        self.edge(point(nodes[0]), point(nodes[1]))
+    }
+    pub(super) fn edge(self, a: Point, z: Point) -> f64 {
         let [s, w, n, e] = self.0;
-        let a = (f64::from(nodes[0].lat), f64::from(nodes[0].lng));
-        let z = (f64::from(nodes[1].lat), f64::from(nodes[1].lng));
-        let point_to_line =
-            |(lat, lon)| query_server::point_to_segment_distance(lat, lon, a.0, a.1, z.0, z.1, 1.).sqrt().to_degrees();
+        let (dy, dx) = (z.0 - a.0, z.1 - a.1);
+        let length2 = dy * dy + dx * dx;
+        let point_to_line = |(lat, lon): Point| {
+            let (y, x) = (lat - a.0, lon - a.1);
+            let t = if length2 == 0. { 0. } else { ((y * dy + x * dx) / length2).clamp(0., 1.) };
+            (y - t * dy).hypot(x - t * dx)
+        };
         if s == n && w == e {
             return point_to_line((s, w));
         }
@@ -79,10 +86,9 @@ pub(super) struct Gazetteer {
     spellings: HashMap<String, u32>,
     names: HashMap<NamedCell, Vec<NamedWay>>,
     lines: HashMap<Cell, Vec<u32>>,
-    places: HashMap<Cell, Vec<(E, Point, [u8; 2])>>,
 }
 impl Gazetteer {
-    pub fn add_name(&mut self, name: &str, at: Point, w: u32, cc: [u8; 2]) {
+    pub fn add_name(&mut self, name: &str, cells: &[Cell], w: u32, cc: [u8; 2]) {
         let id = if let Some(&id) = self.spellings.get(name) {
             id
         } else {
@@ -90,7 +96,9 @@ impl Gazetteer {
             self.spellings.insert(name.to_owned(), id);
             id
         };
-        self.names.entry((cc, cell(at, STREET_LINK_REACH_DEG))).or_default().push((id, w));
+        for &c in cells {
+            self.names.entry((cc, c)).or_default().push((id, w));
+        }
     }
     pub fn finish_names(&mut self) {
         for rows in self.names.values_mut() {
@@ -98,26 +106,31 @@ impl Gazetteer {
             rows.dedup();
         }
     }
-    pub fn add_geometry(&mut self, nodes: &[NodeCoord], w: u32) {
-        // Index each segment separately. A bent or diagonal road's overall envelope
-        // could otherwise cover thousands of cells unrelated to the road.
-        for edge in nodes.windows(2) {
-            let [s, west, n, e] = bounds(edge);
-            let a = cell((s.into(), west.into()), ROAD_GRID_DEG);
-            let b = cell((n.into(), e.into()), ROAD_GRID_DEG);
-            for lat in a.0..=b.0 {
-                for lon in a.1..=b.1 {
-                    let list = self.lines.entry((lat, lon)).or_default();
-                    if list.last() != Some(&w) {
-                        list.push(w);
-                    }
-                }
+    pub fn add_geometry(&mut self, cells: &[Cell], w: u32) {
+        for &c in cells {
+            self.lines.entry(c).or_default().push(w);
+        }
+    }
+}
+
+// Index segment boxes separately so a bent road does not fill the box around its whole line.
+pub(super) fn line_cells(nodes: &[NodeCoord], width: f64) -> Vec<Cell> {
+    let mut cells = Vec::new();
+    for edge in nodes.windows(2) {
+        let a = cell((edge[0].lat.into(), edge[0].lng.into()), width);
+        let b = cell((edge[1].lat.into(), edge[1].lng.into()), width);
+        if a == b && cells.last() == Some(&a) {
+            continue;
+        }
+        for lat in a.0.min(b.0)..=a.0.max(b.0) {
+            for lon in a.1.min(b.1)..=a.1.max(b.1) {
+                cells.push((lat, lon));
             }
         }
     }
-    pub fn add_place(&mut self, e: E, at: Point, cc: [u8; 2]) {
-        self.places.entry(cell(at, STREET_LINK_REACH_DEG)).or_default().push((e, at, cc));
-    }
+    cells.sort_unstable();
+    cells.dedup();
+    cells
 }
 pub(super) struct Object<'a> {
     pub envelope: Envelope,
@@ -132,18 +145,27 @@ impl Roads {
     fn road(&self, w: u32) -> Option<&Road> {
         self.rows.get(w as usize).filter(|r| r.group != NO_DATA)
     }
-    pub fn named(&self, envelope: Envelope, cc: [u8; 2], street: &str) -> Option<(f64, u32)> {
+    pub fn named(&self, geo: &Index, envelope: Envelope, cc: [u8; 2], street: &str) -> Option<(f64, u32)> {
         let &name = self.gazetteer.spellings.get(street)?;
-        envelope
+        let ways = geo.streets.as_ref()?;
+        let mut nodes = Vec::new();
+        let mut best = None;
+        let mut limit = STREET_LINK_REACH_DEG;
+        for &(_, w) in envelope
             .cells(STREET_LINK_REACH_DEG, STREET_LINK_REACH_DEG)
             .filter_map(|c| self.gazetteer.names.get(&(cc, c)))
             .flat_map(|v| v[v.partition_point(|&(id, _)| id < name)..].iter().take_while(|&&(id, _)| id == name))
-            .map(|&(_, w)| {
-                let q = self.rows[w as usize].middle;
-                (envelope.distance(q), w)
-            })
-            .filter(|(d, _)| *d <= STREET_LINK_REACH_DEG)
-            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+        {
+            if envelope.gap(Envelope(self.rows[w as usize].bounds.map(f64::from))) > limit || !ways.way(w, &mut nodes) {
+                continue;
+            }
+            let distance = nodes.windows(2).map(|edge| envelope.segment(edge)).fold(f64::INFINITY, f64::min);
+            if distance <= limit && best.is_none_or(|previous| (distance, w) < previous) {
+                best = Some((distance, w));
+                limit = distance;
+            }
+        }
+        best
     }
     fn geometry(&self, geo: &Index, p: &Object) -> Option<u32> {
         let ways = geo.streets.as_ref()?;
@@ -189,27 +211,14 @@ impl Roads {
         geo: &Index,
         p: &Object,
         areas: &[u32],
-        mut matches_name: impl FnMut(E, &[Vec<u8>]) -> bool,
+        mut named_place: impl FnMut(&str) -> Option<E>,
     ) -> Option<Parent> {
         if let Some(w) = p.named_way {
             return Some(Parent::Way(w));
         }
         if let Some(name) = p.place {
-            let required = name_keys(&Place::from_tags([("name", name)]));
-            let mut matches: Vec<_> = p
-                .envelope
-                .cells(STREET_LINK_REACH_DEG, STREET_LINK_REACH_DEG)
-                .filter_map(|c| self.gazetteer.places.get(&c))
-                .flatten()
-                .filter(|(_, _, cc)| *cc == p.cc)
-                .map(|&(e, q, _)| (p.envelope.distance(q), e))
-                .filter(|(d, _)| *d <= STREET_LINK_REACH_DEG)
-                .collect();
-            matches.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-            for (_, e) in matches {
-                if !required.is_empty() && matches_name(e, &required) {
-                    return Some(Parent::Place(e));
-                }
+            if let Some(e) = named_place(name) {
+                return Some(Parent::Place(e));
             }
         }
         if let Some(&w) = p.member.and_then(|node| self.gazetteer.members.get(&node)) {

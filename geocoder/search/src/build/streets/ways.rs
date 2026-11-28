@@ -5,7 +5,6 @@ pub(super) struct Road {
     pub group: u32,
     pub ordinal: u32,
     pub analysis: u32,
-    pub middle: (f64, f64),
     pub bounds: [f32; 4],
     pub cc: [u8; 2],
     pub rank: u8,
@@ -67,11 +66,13 @@ impl Roads {
                             );
                         }
                     }
-                    done.push((w, r.name, middle, chain, extra, std::mem::take(&mut nodes)));
+                    let named = filing::line_cells(&nodes, STREET_LINK_REACH_DEG);
+                    let nearby = filing::line_cells(&nodes, ROAD_GRID_DEG);
+                    done.push((w, r.name, chain, extra, bounds(&nodes), named, nearby));
                 }
                 Ok(done)
             },
-            |(w, name_id, middle, chain, extra, nodes)| {
+            |(w, name_id, chain, extra, bounds, named, nearby)| {
                 let cc = cc_of(geo, &chain);
                 let b = bundle(tags.as_ref(), w)?;
                 let b = b.as_ref().ok_or_else(|| invalid(format!("street {w} lacks highway type")))?;
@@ -103,15 +104,14 @@ impl Roads {
                     roads.exceptions.insert(w, extra);
                 }
                 let chain = roads.chains.intern(chain);
-                roads.rows[w as usize] =
-                    Road { analysis, chain, group: NO_DATA, ordinal: 0, middle, rank, cc, bounds: bounds(&nodes) };
+                roads.rows[w as usize] = Road { analysis, chain, group: NO_DATA, ordinal: 0, rank, cc, bounds };
                 for &k in &roads.names[analysis as usize] {
                     let key = roads.terms.get(k);
                     if key[0] == T::Word as u8 {
-                        roads.gazetteer.add_name(token(key), middle, w, cc);
+                        roads.gazetteer.add_name(token(key), &named, w, cc);
                     }
                 }
-                roads.gazetteer.add_geometry(&nodes, w);
+                roads.gazetteer.add_geometry(&nearby, w);
                 let pc = geo.way_postcodes.as_ref().and_then(|c| c.get(w)).unwrap_or(NO_DATA);
                 let mut key = chain.to_be_bytes().to_vec();
                 key.extend(highway.to_be_bytes());

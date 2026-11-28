@@ -480,6 +480,7 @@ pub const SNAPPY_CRC_ROTATION: u32 = 15;
 pub const STREET_LINK_REACH_DEG: f64 = 0.1;
 pub const NEAREST_ROAD_REACH_DEG: f64 = 0.06;
 pub const SMALL_FEATURE_AREA_DEG2: f64 = 0.005;
+pub const E7_DEGREE_PADDING: f64 = 1.0 / 10_000_000.0;
 pub const ROAD_GRID_DEG: f64 = 0.01;
 pub const STREET_RANK: u8 = 26;
 pub const MINOR_STREET_RANK: u8 = 27;

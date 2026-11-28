@@ -273,24 +273,6 @@ pub(super) fn build(
             if let Some(osm) = poi_osm.as_ref().and_then(|m| m.get(e.record())) {
                 poi_objects.entry(osm).or_insert(e.record());
             }
-        } else if let Some(row) = names.records.row(e) {
-            let rank = match row {
-                super::sources::SourceRow::Place(p) => p.rank_address,
-                super::sources::SourceRow::Area(p) => p.rank_address,
-                _ => 0,
-            };
-            if (PLACE_LINK_MIN_RANK..=MAX_ADDRESS_RANK).contains(&rank) {
-                let at =
-                    if e.kind() == K::Area { names.labels.label(e.record()).map(|s| s.point) } else { row.point(geo) };
-                if let Some(at) = at {
-                    let cc = row
-                        .country()
-                        .or_else(|| query_server::country_code_bytes(crate::index::number(b, 8).unwrap() as u16))
-                        .unwrap_or_default()
-                        .map(|c| c.to_ascii_lowercase());
-                    roads.gazetteer.add_place(e, at, cc);
-                }
-            }
         }
     }
     // The way pass already assigned each spelling an ID. Filing only reads its forward table.
