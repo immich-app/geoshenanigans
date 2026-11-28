@@ -115,6 +115,7 @@ impl<'a, 'b> Objects<'a, 'b> {
             .iter()
             .filter(|a| a.suffix.is_none() && !matches!(a.kind.as_str(), "housenumber" | "postcode" | "street"))
         {
+            if a.kind == "place" && has_street { continue; }
             if a.kind != "place" {
                 match self.addr_tags.resolve(&mut self.names, &a.kind, &a.name, cc, envelope, &areas) {
                     Some(e) if e.kind() == K::Area && areas.contains(&e.record()) => continue,

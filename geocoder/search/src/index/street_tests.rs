@@ -408,3 +408,23 @@ fn explicit_place_measures_polygons_at_their_interior_and_edges() {
         );
     }
 }
+
+#[test]
+fn a_street_address_with_a_place_tag_stays_in_its_way_number_list() {
+    let tmp = TempDir::new("street-and-place");
+    let mut f = Geo::default();
+    f.street("Main Road", &[(0., 0.), (0., 0.01)]);
+    f.address("8", 0., 0.005, Some("Main Road"), None);
+    f.address("9", 0., 0.005, None, None);
+    f.place("Mill Village", 1, 0.001, 0.005);
+    let full = filed_fixture(
+        &tmp.0,
+        f,
+        &[&[("highway", "residential")]],
+        &[&[("addr:street", "Main Road"), ("addr:place", "Ghost Parish")], &[("addr:place", "Mill Village")]],
+    );
+    let group = EntityRef::new(EntityKind::Street, 0).unwrap();
+    assert_eq!(full.addr.numbers(group, "8")[0].target, NumberTarget::Address(0));
+    assert!(full.addr.terms.exact(TermKind::AddressWord, "ghost").is_empty());
+    assert!(!full.addr.terms.exact(TermKind::AddressWord, "mill").is_empty());
+}
