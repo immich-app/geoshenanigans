@@ -691,3 +691,21 @@ fn an_unranked_area_uses_its_label_points_country_for_its_search_rank() {
     assert_eq!(core.record(id, &records).unwrap().rank_search, 10);
     assert!(!core.areas.ranges(county).any(|r| r.contains(&id)));
 }
+
+#[test]
+fn capped_completions_keep_the_common_spelling() {
+    let tmp = TempDir::new("common-completion");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    for name in ["Parka", "Parks", "Parks", "Parks"] {
+        f.poi(name, 1., 1., 0);
+    }
+    let geo = f.load(&set);
+    build_core(&geo, &crate::dataset::core_stamps(&set).unwrap(), &set, &tmp.0,
+               Profile::Immich, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    let core = CoreIndex::open(&tmp.0).unwrap();
+    for found in [core.terms.prefix(TermKind::Word, "par", 1),
+                  core.terms.fuzzy(TermKind::Word, "park", Fuzz { edits: 1, anchor: 1 }, 1)] {
+        assert_eq!(found[0].word, "parks");
+    }
+}

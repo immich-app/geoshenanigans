@@ -77,6 +77,28 @@ impl Dictionary {
             postings: vec![posting],
         })
     }
+    fn common(&self, aut: impl Automaton, max: usize) -> Vec<Term> {
+        use std::{cmp::Reverse, collections::BinaryHeap};
+        if max == 0 {
+            return Vec::new();
+        }
+        // The stream is lexical. At equal frequency an earlier key wins the last seat.
+        let mut best = BinaryHeap::new();
+        let mut stream = self.fst.search(aut);
+        while let Some((key, value)) = stream.next() {
+            let Some(list) = self.posting(PostingRef { sub: Sub::Core, offset: value }) else { continue };
+            if best.len() == max {
+                let Some((Reverse(count), _, _)) = best.peek() else { unreachable!() };
+                if list.count <= *count { continue; }
+                best.pop();
+            }
+            best.push((Reverse(list.count), key.to_vec(), value));
+        }
+        let mut kept = best.into_vec();
+        kept.sort_unstable_by(|a,b| a.1.cmp(&b.1));
+        kept.into_iter().filter_map(|(_, key, value)| self.decode(&key, value)).collect()
+    }
+
     fn matching(&self, aut: impl Automaton, max: usize) -> Vec<Term> {
         let mut stream = self.fst.search(aut);
         let mut terms = Vec::new();
@@ -155,7 +177,7 @@ impl TermSource for Dictionary {
             return Vec::new();
         }
         let key = format!("{}{prefix}", kind as u8 as char);
-        self.matching(fst::automaton::Str::new(&key).starts_with(), max)
+        self.common(fst::automaton::Str::new(&key).starts_with(), max)
     }
     fn fuzzy(&self, kind: TermKind, word: &str, fuzz: Fuzz, max: usize) -> Vec<Term> {
         if max == 0 {
@@ -164,7 +186,7 @@ impl TermSource for Dictionary {
         let Some(builder) = edit_builder(fuzz.edits) else { return Vec::new() };
         let dfa = builder.build_dfa(word);
         let anchor = word.char_indices().nth(fuzz.anchor).map_or(word.len(), |(i, _)| i);
-        self.matching(Fuzzy { kind: kind as u8, dfa: &dfa, anchor: &word.as_bytes()[..anchor] }, max)
+        self.common(Fuzzy { kind: kind as u8, dfa: &dfa, anchor: &word.as_bytes()[..anchor] }, max)
     }
 }
 
