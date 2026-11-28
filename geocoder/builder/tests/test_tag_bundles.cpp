@@ -205,7 +205,7 @@ TEST(a_tier_laid_out_in_record_order_holds_each_bundle_once_where_its_home_group
 TEST(search_columns_select_the_tags_of_their_own_carrier) {
     using tag_bundles::Use;
     const Tags tags{{"name", "Station"}, {"brand", "Rail"}, {"addr:housenumber", "7"}, {"addr:street", "Markt"},
-                    {"addr:interpolation", "odd"}, {"wikidata", "Q7"}, {"wikipedia:de", "Bahnhof"}};
+                    {"addr:interpolation", "odd"}, {"wikidata", "Q7"}, {"wikipedia:de", "Bahnhof"}, {"highway", "service"}};
     auto selected = [&](Use use, const Tags& want, bool road = false) {
         CHECK(tag_bundles::select(use, each_of(tags), road) == bundle(want));
     };
@@ -213,7 +213,7 @@ TEST(search_columns_select_the_tags_of_their_own_carrier) {
     selected(Use::Poi, {tags[0], tags[1]});
     selected(Use::Address, {tags[0], tags[2], tags[3], tags[4], {"_road_member", "yes"}}, true);
     selected(Use::PoiAddress, {tags[2], tags[3], tags[4]});
-    selected(Use::Street, {tags[0]});
+    selected(Use::Street, {tags[0], tags[7]});
     selected(Use::Interpolation, {tags[3], tags[4]});
     selected(Use::Wiki, {tags[5], tags[6]});
 }

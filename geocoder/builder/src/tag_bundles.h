@@ -428,6 +428,7 @@ std::string select(Use use, Each each, bool road_member = false) {
         const bool house = k == "addr:housename";
         const bool name = cls == KeyClass::NAME && !house && (use == Use::Poi || !poi_name_key(k));
         bool keep = name;
+        if (use == Use::Street) keep = name || k == "highway";
         if (use == Use::Address) keep = name || house || cls == KeyClass::ADDRESS;
         if (use == Use::PoiAddress) keep = house || cls == KeyClass::ADDRESS;
         if (use == Use::Interpolation) keep = k == "addr:interpolation" || k == "addr:street" || k == "addr:place";
