@@ -505,3 +505,32 @@ fn adding_short_completions_keeps_a_rare_exact_name_outside_the_table() {
         assert_eq!(answer.results[0].result.accuracy, 0.);
     }
 }
+
+#[test]
+fn a_short_prefix_drives_table_completions_and_exact_names() {
+    use crate::{constants::PREFIX_TABLE_TOP, index::terms::TermKind};
+    let tmp = TempDir::new("prefix-drivers");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    for i in 0..PREFIX_TABLE_TOP * 4 {
+        f.poi(&format!("Studio {i} S"), 1., i as f32 / 100., 0);
+    }
+    let source = f.poi("S", 3., 3., 0);
+    let geo = f.load(&set);
+    let profile = Profile::Immich;
+    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    let core = CoreIndex::open(&tmp.0).unwrap();
+    let engine = CoreSearch::new(&core, &geo, &set).unwrap();
+    let answer = engine.search(&SearchRequest::new("S", profile)).unwrap();
+    let partial = answer
+        .plan
+        .partial_matches
+        .keys()
+        .map(|id| &answer.plan.terms[id.0 as usize])
+        .find(|t| t.kind == TermKind::Partial && t.token == "s")
+        .unwrap();
+    let drivers: std::collections::BTreeSet<_> =
+        partial.postings.iter().flat_map(|p| core.terms.posting(*p).unwrap().ids().collect::<Vec<_>>()).collect();
+    assert!(drivers.iter().any(|&id| core.entities.get(id).unwrap().record() == source));
+    assert!(drivers.len() <= PREFIX_TABLE_TOP + 1, "walked {} entities", drivers.len());
+}

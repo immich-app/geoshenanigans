@@ -7,7 +7,7 @@ use super::phrases::{Operator, Phrase, Phrases};
 use super::plan::TermId;
 use super::tokenize::{Node, Nodes};
 use crate::constants::*;
-use crate::index::terms::{Fuzz, Term, TermInfo, TermKind, TermSource};
+use crate::index::terms::{Fuzz, PostingRef, Term, TermInfo, TermKind, TermSource};
 use crate::text::difflib::{opcodes, Tag};
 use crate::text::normalize::decimal_digit;
 use crate::text::postcode::{Node as PostcodeNode, PostcodeParser};
@@ -141,6 +141,7 @@ pub fn tokens(nodes: Nodes, source: &dyn TermSource, lookup: Lookup) -> QueryGra
     }
 
     let words = g.words();
+    let mut exact_names = Vec::new();
     for (word, spans) in &words {
         for kind in [TermKind::Word, TermKind::Partial, TermKind::HouseNumber, TermKind::Country] {
             // A partial term is one word: an n-gram of several is none.
@@ -148,6 +149,9 @@ pub fn tokens(nodes: Nodes, source: &dyn TermSource, lookup: Lookup) -> QueryGra
                 continue;
             }
             for term in source.exact(kind, word) {
+                if lookup != Lookup::Exact && kind == TermKind::Word && spans.iter().any(|s| s.end == g.slots()) {
+                    exact_names.extend_from_slice(&term.postings);
+                }
                 g.add_term(spans, term);
             }
         }
@@ -161,7 +165,7 @@ pub fn tokens(nodes: Nodes, source: &dyn TermSource, lookup: Lookup) -> QueryGra
             g.near_spellings(source, &mut members);
         }
         for (i, terms) in members {
-            g.widen_partial(i, terms);
+            g.widen_partial(i, terms, &exact_names);
         }
     }
     g.fill_missing_partials();
@@ -420,7 +424,7 @@ impl QueryGraph {
 
     /// Node `i`'s partial becomes the union of `members` and its own: their posting lists, their
     /// summed counts, at the partial penalty and the best match penalty of any of them.
-    fn widen_partial(&mut self, i: usize, members: Vec<Term>) {
+    fn widen_partial(&mut self, i: usize, members: Vec<Term>, exact_names: &[PostingRef]) {
         let node = &self.nodes[i];
         let mut union: Vec<Term> = node.partial.map(|p| self.term(p.term).clone()).into_iter().collect();
         for term in members {
@@ -432,6 +436,16 @@ impl QueryGraph {
             return;
         }
 
+        let from_table = union.iter().any(|t| t.info == TermInfo::Prefix);
+        // A complete name such as Eji may lie outside the prefix table. Add its
+        // exact name posting without driving every partial-word match (e.g. 's).
+        let mut postings = if from_table { exact_names.to_vec() } else { Vec::new() };
+        postings.extend(
+            union
+                .iter()
+                .filter(|t| !from_table || t.info == TermInfo::Prefix || t.token != node.node.token)
+                .flat_map(|t| t.postings.iter().copied()),
+        );
         let word = node.node.word.clone();
         let term = Term {
             kind: TermKind::Partial,
@@ -442,7 +456,7 @@ impl QueryGraph {
             count: union.iter().fold(0u32, |s, t| s.saturating_add(t.count.max(1))),
             addr_count: union.iter().fold(0u32, |s, t| s.saturating_add(t.addr_count.max(1))),
             info: TermInfo::None,
-            postings: union.iter().flat_map(|t| t.postings.iter().copied()).collect(),
+            postings,
         };
         let mut members: Vec<_> = union
             .into_iter()
