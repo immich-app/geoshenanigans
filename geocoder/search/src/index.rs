@@ -37,7 +37,10 @@ mod posting;
 pub mod prefix;
 pub use crate::build::sources::CoreRecords;
 pub use dictionary::Dictionary;
+#[cfg(test)]
+pub(crate) use dictionary::HEADER_READS;
 use memmap2::Mmap;
+pub(crate) use posting::PostingCursor;
 pub use posting::PostingList;
 use std::{fs::File, io, path::Path};
 

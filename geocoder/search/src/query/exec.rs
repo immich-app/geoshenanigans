@@ -40,7 +40,7 @@ use crate::{
     index::{
         entities::{BBox, EntityKind, EntityRecord},
         terms::{PostingRef, TermInfo},
-        CoreIndex, CoreRecords,
+        CoreIndex, CoreRecords, PostingCursor, PostingList,
     },
     profile::{Layer, MatchMode, Profile, SearchRequest, Viewbox},
     result::{ResultKind, SearchResult, Target},
@@ -126,13 +126,7 @@ impl<'a> CoreSearch<'a> {
     fn execute(&self, req: &SearchRequest, plans: &[SearchPlan], spent: usize) -> (Vec<PlaceMatch<'_>>, usize, usize) {
         let vectors: Vec<_> = plans
             .iter()
-            .map(|plan| Vectors {
-                core: self.core,
-                records: &self.records,
-                plan,
-                address: Default::default(),
-                expanded: Default::default(),
-            })
+            .map(|plan| Vectors::new(self.core, &self.records, plan))
             .collect();
         let mut searches: Vec<_> =
             plans.iter().enumerate().flat_map(|(i, p)| p.searches.iter().map(move |s| (i, s))).collect();
@@ -264,28 +258,51 @@ struct Members {
     nodes: Vec<PlaceNode>,
 }
 
-struct MatchBlock {
-    start: u32,
-    costs: Box<[f64; MATCH_BLOCK_ROWS]>,
-}
-
 struct Vectors<'a, 'g, 'p> {
     core: &'a CoreIndex,
     records: &'a CoreRecords<'g>,
     plan: &'p SearchPlan,
     address: RefCell<HashMap<TermId, Members>>,
-    expanded: RefCell<HashMap<TermId, MatchBlock>>,
+    lists: Vec<PostingList<'a>>,
+    by_term: Vec<Vec<usize>>,
+    cursors: RefCell<Vec<PostingCursor<'a>>>,
 }
 
-impl<'a, 'g> Vectors<'a, 'g, '_> {
-    fn postings(&self, t: TermId) -> &[PostingRef] {
-        &self.plan.terms[t.0 as usize].postings
+impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
+    fn new(core: &'a CoreIndex, records: &'a CoreRecords<'g>, plan: &'p SearchPlan) -> Self {
+        let mut lists = Vec::new();
+        let mut indices = HashMap::<PostingRef, Option<usize>>::new();
+        let by_term = plan.terms.iter().map(|term| term.postings.iter().filter_map(|p| {
+            *indices.entry(*p).or_insert_with(|| {
+                let list = core.terms.posting(*p)?;
+                lists.push(list);
+                Some(lists.len() - 1)
+            })
+        }).collect()).collect();
+        let cursors = RefCell::new(lists.iter().map(|p| p.cursor()).collect());
+        Self { core, records, plan, address: Default::default(), lists, by_term, cursors }
+    }
+
+    fn postings(&self, t: TermId) -> impl Iterator<Item = PostingList<'a>> + '_ {
+        self.by_term[t.0 as usize].iter().map(|&i| self.lists[i])
     }
 
     fn members(&self, t: TermId) -> Members {
         let mut m = Members::default();
-        for list in self.postings(t).iter().filter_map(|p| self.core.terms.posting(*p)) {
-            for e in list.ids().filter_map(|id| self.core.entities.get(id)) {
+        let terms: Vec<_> = self.plan.partial_matches.get(&t)
+            .map_or_else(|| vec![t], |members| members.iter().map(|m| m.term).collect());
+        for list in terms.into_iter().flat_map(|t| self.postings(t)) {
+            let mut cursor = list.cursor();
+            let mut target = 0;
+            while let Some(id) = cursor.advance_to(target) {
+                target = id + 1;
+                let Some(e) = self.core.entities.get(id) else { continue };
+                // Within a chain the core orders rows by (kind, record). Once a
+                // frequent word reaches POIs, the rest of that chain has no areas or nodes.
+                if e.kind() == EntityKind::Poi && list.df >= SKIP_EVERY {
+                    target = self.core.chains.end_of_chain(id).unwrap_or(target).max(target);
+                    continue;
+                }
                 match e.kind() {
                     EntityKind::Area => m.ranges.extend(self.core.areas.ranges(e.record())),
                     EntityKind::Place => {
@@ -312,14 +329,11 @@ impl<'a, 'g> Vectors<'a, 'g, '_> {
     }
 
     fn has(&self, id: u32, row: &EntityRecord, field: Field, term: TermId) -> bool {
-        if field != Field::Address
-            && self
-                .postings(term)
-                .iter()
-                .filter_map(|p| self.core.terms.posting(*p))
-                .any(|p| p.seek(id).next() == Some(id))
-        {
-            return true;
+        if field != Field::Address {
+            let mut cursors = self.cursors.borrow_mut();
+            if self.by_term[term.0 as usize].iter().any(|&i| cursors[i].advance_to(id) == Some(id)) {
+                return true;
+            }
         }
         if field == Field::Name {
             return false;
@@ -382,30 +396,6 @@ impl<'a, 'g> Vectors<'a, 'g, '_> {
 
     fn field_cost(&self, id: u32, row: &EntityRecord, field: Field, t: TermId) -> Option<f64> {
         if let Some(members) = self.plan.partial_matches.get(&t) {
-            if field == Field::Name {
-                // The posting tails are visited in id order. Share the seeks for
-                // neighbouring candidates instead of seeking every spelling per row.
-                let start = id - id % MATCH_BLOCK_ROWS as u32;
-                let mut cache = self.expanded.borrow_mut();
-                let MatchBlock { start: block, costs } = cache.entry(t).or_insert_with(|| MatchBlock {
-                    start: u32::MAX,
-                    costs: Box::new([f64::INFINITY; MATCH_BLOCK_ROWS]),
-                });
-                if *block != start {
-                    *block = start;
-                    costs.fill(f64::INFINITY);
-                    for member in members {
-                        for list in self.postings(member.term).iter().filter_map(|p| self.core.terms.posting(*p)) {
-                            for found in list.seek(start).take_while(|&n| n - start < MATCH_BLOCK_ROWS as u32) {
-                                let cell = &mut costs[(found - start) as usize];
-                                *cell = cell.min(member.penalty);
-                            }
-                        }
-                    }
-                }
-                let cost = costs[(id - start) as usize];
-                return cost.is_finite().then_some(cost);
-            }
             return members
                 .iter()
                 .filter(|m| self.has(id, row, field, m.term))
@@ -491,8 +481,7 @@ impl<'a, 'g> Vectors<'a, 'g, '_> {
         });
         let mut selected = BTreeMap::new();
         for t in drivers {
-            for p in self.postings(t) {
-                let Some(list) = self.core.terms.posting(*p) else { continue };
+            for list in self.postings(t) {
                 let tail_ceiling = bias.and_then(|b| {
                     // An entity outside a rank's membership can still be at the bias
                     // point. Its locality is at most one and its raw importance is
@@ -503,23 +492,16 @@ impl<'a, 'g> Vectors<'a, 'g, '_> {
                 });
                 let ids = list.select(cap, &ranges, walk.as_deref(), tail_ceiling, |id| {
                     let row = self.core.record(id, self.records)?;
-                    score(id, &row)?;
-                    Some(rank::biased_importance(row.importance, row.point, bias).to_bits())
+                    let cost = score(id, &row)?;
+                    Some((rank::biased_importance(row.importance, row.point, bias).to_bits(), cost.to_bits()))
                 });
-                for id in ids {
+                for (id, cost) in ids {
                     if selected.contains_key(&id) {
                         continue;
                     }
                     if let Some(row) = self.core.record(id, self.records) {
-                        if let Some(cost) = score(id, &row) {
-                            selected.insert(
-                                id,
-                                (
-                                    rank::biased_importance(row.importance, row.point, bias),
-                                    self.result(req, id, row, cost),
-                                ),
-                            );
-                        }
+                        selected.insert(id, (rank::biased_importance(row.importance, row.point, bias),
+                            self.result(req, id, row, f64::from_bits(cost))));
                     }
                 }
             }
@@ -673,10 +655,10 @@ impl<'a, 'g> Vectors<'a, 'g, '_> {
 
     fn countries(&self, req: &SearchRequest, countries: &plan::Weighted<[u8; 2]>, cost: f64) -> Vec<SearchResult<'a>> {
         let mut rows = BTreeMap::new();
-        for term in &self.plan.terms {
+        for (i, term) in self.plan.terms.iter().enumerate() {
             let TermInfo::Country(cc) = term.info else { continue };
             let Some(extra) = countries.penalty_of(&cc) else { continue };
-            for list in term.postings.iter().filter_map(|p| self.core.terms.posting(*p)) {
+            for list in self.postings(TermId(i as u32)) {
                 for id in list.ids() {
                     let Some(row) = self.core.record(id, self.records) else { continue };
                     if row.rank_address == COUNTRY_ADDRESS_RANK && self.filter(req, id, &row).is_some() {

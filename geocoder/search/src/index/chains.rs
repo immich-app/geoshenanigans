@@ -9,7 +9,7 @@ impl ChainTable {
         }
         Ok(Self(table))
     }
-    fn slots(&self, id: u32) -> Option<&[u8]> {
+    fn after_chain(&self, id: u32) -> Option<usize> {
         let t = &self.0;
         let (mut lo, mut hi) = (0, t.rows);
         while lo < hi {
@@ -23,7 +23,13 @@ impl ChainTable {
         if id >= t.field(lo, 0)? {
             return None;
         }
-        t.slice(lo.checked_sub(1)?)
+        Some(lo)
+    }
+    pub(crate) fn end_of_chain(&self, id: u32) -> Option<u32> {
+        self.0.field(self.after_chain(id)?, 0)
+    }
+    fn slots(&self, id: u32) -> Option<&[u8]> {
+        self.0.slice(self.after_chain(id)?.checked_sub(1)?)
     }
     pub(crate) fn outer_slot(&self, id: u32) -> Option<u32> {
         small(self.slots(id)?, &mut 0)

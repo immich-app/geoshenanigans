@@ -51,46 +51,17 @@ impl<'a> PostingList<'a> {
     }
     /// A skip names the last id of a complete block and the first byte after it.
     pub fn seek(&self, target: u32) -> impl Iterator<Item = u32> + '_ {
-        let (mut lo, mut hi) = (0, self.skips.len() / SKIP_BYTES);
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            if number(self.skips, mid * SKIP_BYTES).is_some_and(|id| id < target) {
-                lo = mid + 1
-            } else {
-                hi = mid
-            }
-        }
-        let (mut last, mut at) = if lo == 0 {
-            (0, 0)
-        } else {
-            let i = (lo - 1) * SKIP_BYTES;
-            (number(self.skips, i).unwrap(), number(self.skips, i + 4).unwrap() as usize)
-        };
-        let mut row = lo as u32 * SKIP_EVERY;
-        let mut next = move || {
-            if row >= self.df {
-                return None;
-            }
-            let id = if let Some(id) = self.singleton {
-                id
-            } else {
-                let delta = small(self.deltas, &mut at)?;
-                if row > 0 && delta == 0 {
-                    return None;
-                }
-                last.checked_add(delta)?
-            };
-            last = id;
-            row += 1;
-            (id < self.entities).then_some(id)
-        };
-        std::iter::from_fn(move || loop {
-            let id = next()?;
-            if id >= target {
-                return Some(id);
-            }
-        })
-        .fuse()
+        let mut cursor = self.cursor();
+        let mut target = Some(target);
+        std::iter::from_fn(move || {
+            let id = cursor.advance_to(target?)?;
+            target = id.checked_add(1);
+            Some(id)
+        }).fuse()
+    }
+
+    pub(crate) fn cursor(self) -> PostingCursor<'a> {
+        PostingCursor { list: self, row: 0, at: 0, last: 0, requested: None, current: None }
     }
     /// Top eligible entities by their stored importance order. The callback returns the
     /// build-time importance for each eligible id. A selective filter may exhaust the head.
@@ -105,16 +76,17 @@ impl<'a> PostingList<'a> {
         ranges: &[std::ops::Range<u32>],
         mut eligible: impl FnMut(u32) -> Option<u32>,
     ) -> Vec<u32> {
-        self.select(limit, ranges, None, None, |id| eligible(id).map(u64::from))
+        self.select(limit, ranges, None, None, |id| eligible(id).map(|score| (u64::from(score), ())))
+            .into_iter().map(|(id, ())| id).collect()
     }
-    pub(crate) fn select(
+    pub(crate) fn select<T: Ord>(
         &self,
         limit: usize,
         ranges: &[std::ops::Range<u32>],
         walk: Option<&[std::ops::Range<u32>]>,
         tail_ceiling: Option<u64>,
-        mut eligible: impl FnMut(u32) -> Option<u64>,
-    ) -> Vec<u32> {
+        mut eligible: impl FnMut(u32) -> Option<(u64, T)>,
+    ) -> Vec<(u32, T)> {
         if limit == 0 {
             return Vec::new();
         }
@@ -126,14 +98,14 @@ impl<'a> PostingList<'a> {
                 continue;
             }
             seen.push(id);
-            if let Some(imp) = eligible(id) {
+            if let Some((imp, value)) = eligible(id) {
                 if walk.is_none() {
-                    out.push(id);
+                    out.push((id, value));
                     if out.len() == limit {
                         return out;
                     }
                 } else {
-                    heap.push(Reverse((imp, Reverse(id))));
+                    heap.push(Reverse((imp, Reverse(id), value)));
                     if heap.len() > limit {
                         heap.pop();
                     }
@@ -144,20 +116,84 @@ impl<'a> PostingList<'a> {
         let need = limit - out.len();
         for r in walk.unwrap_or(ranges) {
             if heap.len() == need
-                && tail_ceiling.is_some_and(|bound| heap.peek().is_some_and(|Reverse((score, _))| *score > bound))
+                && tail_ceiling.is_some_and(|bound| heap.peek().is_some_and(|Reverse((score, _, _))| *score > bound))
             {
                 break;
             }
             for id in self.seek(r.start).take_while(|&id| id < r.end).filter(|id| seen.binary_search(id).is_err()) {
-                if let Some(imp) = eligible(id) {
-                    heap.push(Reverse((imp, Reverse(id))));
+                if let Some((imp, value)) = eligible(id) {
+                    heap.push(Reverse((imp, Reverse(id), value)));
                     if heap.len() > need {
                         heap.pop();
                     }
                 }
             }
         }
-        out.extend(heap.into_sorted_vec().into_iter().map(|Reverse((_, Reverse(id)))| id));
+        out.extend(heap.into_sorted_vec().into_iter().map(|Reverse((_, Reverse(id), value))| (id, value)));
         out
+    }
+}
+
+/// A head or a new biased range may move backwards. Contiguous tail checks
+/// retain their position and only consult the skip table when crossing blocks.
+#[derive(Clone, Copy)]
+pub(crate) struct PostingCursor<'a> {
+    list: PostingList<'a>,
+    row: u32,
+    at: usize,
+    last: u32,
+    requested: Option<u32>,
+    current: Option<u32>,
+}
+impl PostingCursor<'_> {
+    pub(crate) fn advance_to(&mut self, target: u32) -> Option<u32> {
+        let back = self.requested.is_some_and(|previous| target < previous);
+        if !back && self.requested.is_some() && self.current.is_none_or(|n| n >= target) {
+            self.requested = Some(target);
+            return self.current;
+        }
+        self.requested = Some(target);
+        self.current = None;
+        let list = self.list;
+        if let Some(id) = list.singleton {
+            self.current = (id >= target).then_some(id);
+            return self.current;
+        }
+        let block = self.row as usize / SKIP_EVERY as usize;
+        if back || (target.saturating_sub(self.last) > SKIP_EVERY - self.row % SKIP_EVERY
+            && number(list.skips, block * SKIP_BYTES).is_some_and(|n| n < target)) {
+            let (mut lo, mut hi) = (if back { 0 } else { block }, list.skips.len() / SKIP_BYTES);
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                if number(list.skips, mid * SKIP_BYTES)? < target {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            (self.last, self.at) = if lo == 0 {
+                (0, 0)
+            } else {
+                let i = (lo - 1) * SKIP_BYTES;
+                (number(list.skips, i)?, number(list.skips, i + 4)? as usize)
+            };
+            self.row = lo as u32 * SKIP_EVERY;
+        }
+        while self.row < list.df {
+            let delta = small(list.deltas, &mut self.at)?;
+            if self.row != 0 && delta == 0 {
+                break;
+            }
+            self.last = self.last.checked_add(delta)?;
+            self.row += 1;
+            if self.last >= list.entities {
+                break;
+            }
+            if self.last >= target {
+                self.current = Some(self.last);
+                break;
+            }
+        }
+        self.current
     }
 }

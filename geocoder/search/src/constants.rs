@@ -512,5 +512,3 @@ pub const POINT_EXTENTS: &[(&str, &str, f64)] = &[
     ("aeroway", "aerodrome", 0.015),
     ("railway", "station", 0.005),
 ];
-/// One skip block per widened name in the current query.
-pub const MATCH_BLOCK_ROWS: usize = SKIP_EVERY as usize;

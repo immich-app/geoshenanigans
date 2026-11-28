@@ -384,3 +384,23 @@ fn six_words_allow_only_one_optional_word() {
     let engine = CoreSearch::new(&core, &geo, &set).unwrap();
     assert!(engine.search(&SearchRequest::new("River winter Castle Green summer Park", profile)).unwrap().results.is_empty());
 }
+
+#[test]
+fn filtering_a_common_posting_opens_its_header_once_per_reading() {
+    use crate::index::HEADER_READS;
+    let tmp = TempDir::new("posting-reads");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    for i in 0..600 {
+        f.poi("Coffee Bar", 1., i as f32 / 100., 0);
+    }
+    let geo = f.load(&set);
+    let profile = Profile::Immich;
+    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    let core = CoreIndex::open(&tmp.0).unwrap();
+    let engine = CoreSearch::new(&core, &geo, &set).unwrap();
+    HEADER_READS.with(|n| n.set(0));
+    let answer = engine.search(&SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new("Coffee Bar", profile) }).unwrap();
+    assert!(!answer.results.is_empty());
+    assert!(HEADER_READS.with(|n| n.get()) < 50, "read {} posting headers", HEADER_READS.with(|n| n.get()));
+}

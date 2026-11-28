@@ -5,6 +5,9 @@ use levenshtein_automata::{Distance, LevenshteinAutomatonBuilder, DFA, SINK_STAT
 use memmap2::Mmap;
 use std::{io, path::Path};
 
+#[cfg(test)]
+thread_local! { pub(crate) static HEADER_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 pub struct Dictionary {
     fst: Keys<Mmap>,
     post: Mmap,
@@ -19,6 +22,8 @@ impl Dictionary {
         })
     }
     pub fn posting(&self, reference: PostingRef) -> Option<PostingList<'_>> {
+        #[cfg(test)]
+        HEADER_READS.with(|n| n.set(n.get() + 1));
         if reference.sub != Sub::Core {
             return None;
         }
