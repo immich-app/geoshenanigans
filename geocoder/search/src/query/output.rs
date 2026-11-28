@@ -181,9 +181,15 @@ pub(super) fn describe<'a>(
     rows.retain(|line| line.rank < rank);
     if rank > query_server::CurrentBoundaries::CITY {
         let gates = geo.find_current_boundaries(&mut scan, r.country_code, point);
-        rows.extend(
-            geo.find_places(point, &gates, admin.boundary_ranks, None).rows.into_iter().filter(|line| line.rank < rank),
-        );
+        let places = if req.profile == Profile::Immich && req.langs.is_empty() {
+            geo.find_places(point, &gates, admin.boundary_ranks, None)
+        } else {
+            geo.find_places_with_names(point, &gates, admin.boundary_ranks, None, |slot, id| {
+                let tags = EntityRef::new(EntityKind::Place, slot).and_then(|e| records.tags(e));
+                localized(req, geo.get_string(id), tags.as_ref())
+            })
+        };
+        rows.extend(places.rows.into_iter().filter(|line| line.rank < rank));
     }
     rows.sort_by_key(|line| std::cmp::Reverse(line.rank));
     let poi = (e.kind() == EntityKind::Poi).then(|| geo.poi_record(e.record())).flatten();

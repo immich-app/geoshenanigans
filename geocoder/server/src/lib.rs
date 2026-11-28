@@ -1856,13 +1856,13 @@ impl Index {
     }
 
     /// Calls `f` with each visible place node in the admin cells `cells`, in id order, each once.
-    fn for_each_place_in(&self, cells: impl IntoIterator<Item = u64>, mut f: impl FnMut(PlaceNode)) {
+    fn for_each_place_in(&self, cells: impl IntoIterator<Item = u64>, mut f: impl FnMut(u32, PlaceNode)) {
         let Some(places) = &self.places else { return };
         let mut ranges: Vec<(u32, u32)> = cells.into_iter().map(|c| places.cell_rows(c)).filter(|&(a, b)| a < b).collect();
         ranges.sort_unstable();
         ranges.dedup();
         for (first, end) in ranges {
-            places.for_rows(first, end, |_, pn| f(pn));
+            places.for_rows(first, end, &mut f);
         }
     }
 
@@ -2262,7 +2262,7 @@ impl Index {
 
         // The cells find_places looks in around the point.
         let mut nearby: Vec<serde_json::Value> = Vec::new();
-        self.for_each_place_in(cells_near_point(lat, lng, MAX_PLACE_FUZZY_HALF_SIDE_M, self.admin_cell_level), |pn| {
+        self.for_each_place_in(cells_near_point(lat, lng, MAX_PLACE_FUZZY_HALF_SIDE_M, self.admin_cell_level), |_, pn| {
                 let pt = pn.place_type as usize;
                 if pt >= 7 { return; }
                 let dlat = (lat - pn.lat as f64).to_radians();
@@ -2583,7 +2583,7 @@ impl Index {
             let cells = cells_near_point(lat, lng, reverse_place_diameter(lowest) * METRES_PER_DEGREE, self.admin_cell_level);
             // The best node so far: (rank_search, distance, node).
             let mut best: Option<(u8, f64, PlaceNode)> = None;
-            self.for_each_place_in(cells, |pn| {
+            self.for_each_place_in(cells, |_, pn| {
                 let Some(&node_search) = PLACE_NODE_SEARCH_RANK.get(pn.place_type as usize) else { return };
                 if node_search <= rank_search || pn.name_id == NO_DATA || pn.rank_address == 0 { return; }
                 let distance = (f64::from(pn.lat) - lat).hypot(f64::from(pn.lng) - lng);
@@ -2843,11 +2843,18 @@ impl Index {
     /// and the address rows of those named `named` (a string id).
     pub fn find_places(&self, feature: PlaceFeature<'_>, current_boundaries: &CurrentBoundaries, held_ranks: u32,
                        named: Option<u32>) -> PlaceResult<'_> {
+        self.find_places_with_names(feature, current_boundaries, held_ranks, named, |_, id| self.get_string(id))
+    }
+
+    /// Runs the same address walk, letting forward search name a displayed node
+    /// from its record's language tags. Named-row matching still uses its stored name.
+    pub fn find_places_with_names<'a>(&'a self, feature: PlaceFeature<'_>, current_boundaries: &CurrentBoundaries,
+                                     held_ranks: u32, named: Option<u32>, mut name: impl FnMut(u32, u32) -> Cow<'a, str>) -> PlaceResult<'a> {
         if self.places.is_none() { return PlaceResult::default(); }
 
         // Every node whose fuzzy area covers the feature, with its squared
         // distance, in id order.
-        let mut candidates: Vec<(PlaceNode, f64)> = Vec::new();
+        let mut candidates: Vec<(PlaceNode, f64, u32)> = Vec::new();
         // A node is listed in the admin cell (L10, ~10km) of its centroid
         // only: look in every cell a node whose area covers the feature can
         // sit in. Around a point that is the point's box grown by the largest
@@ -2857,9 +2864,9 @@ impl Index {
             PlaceFeature::Point(lat, lng) => cells_near_point(lat, lng, MAX_PLACE_FUZZY_HALF_SIDE_M, self.admin_cell_level),
             PlaceFeature::Line(line) => cells_under_line(line, MAX_PLACE_FUZZY_HALF_SIDE_M, self.admin_cell_level),
         };
-        self.for_each_place_in(cells, |pn| {
+        self.for_each_place_in(cells, |id, pn| {
             if let Some(dist_sq) = place_node_covering(&pn, feature) {
-                candidates.push((pn, dist_sq));
+                candidates.push((pn, dist_sq, id));
             }
         });
 
@@ -2887,13 +2894,13 @@ impl Index {
         };
 
         let nodes: Vec<(usize, u8, f64, f32, f32)> = candidates.iter()
-            .map(|(pn, dist_sq)| {
+            .map(|(pn, dist_sq, _)| {
                 (pn.place_type as usize, pn.rank_address, *dist_sq, pn.lat, pn.lng)
             })
             .collect();
         // The walk tests every node's boundary for its rows, so it lists them only where a node
         // has the name asked for.
-        let rows = named.is_some_and(|name| candidates.iter().any(|(pn, _)| pn.name_id == name));
+        let rows = named.is_some_and(|name| candidates.iter().any(|(pn, _, _)| pn.name_id == name));
         let in_boundary = |k: usize| node_inside_boundary(&candidates[k].0, nodes[k].1);
         let (shown, written) = place_node_walk(&nodes, held_ranks, current_boundaries.accepted_ranks, in_boundary, rows);
         result.named_rows = written.into_iter()
@@ -2902,7 +2909,7 @@ impl Index {
             .collect();
         result.rows = shown.into_iter().rev()
             .map(|(rank, k, _)| AddressRow {
-                rank, name: self.get_string(candidates[k].0.name_id), label: Some(PLACE_NODE_FIELDS[nodes[k].0]),
+                rank, name: name(candidates[k].2, candidates[k].0.name_id), label: Some(PLACE_NODE_FIELDS[nodes[k].0]),
             })
             .collect();
 

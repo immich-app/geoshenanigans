@@ -147,7 +147,8 @@ fn a_guessed_place_must_cover_the_point_share_its_boundary_and_be_close_enough_f
     f.boundary("West County", 6, [0., 0., 2., 1.]);
     f.boundary("East County", 6, [0., 1., 2., 2.]);
     f.place("Far Town", 1, 1., 0.88);
-    f.place("Near Town", 1, 1., 0.975);
+    let town = f.place("Near Town", 1, 1., 0.975);
+    f.place_tags(town, &[("name", "Near Town"), ("name:de", "Nahe Stadt")]);
     f.place("Other Town", 1, 1., 1.005);
     f.place("Distant City", 0, 1., 0.7);
     f.poi("Bakery", 1., 0.98, 0);
@@ -156,6 +157,13 @@ fn a_guessed_place_must_cover_the_point_share_its_boundary_and_be_close_enough_f
     build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
     let index = CoreIndex::open(&tmp.0).unwrap();
     let engine = CoreSearch::new(&index, &geo, &set).unwrap();
+    let localized =
+        engine.search(&SearchRequest { langs: vec!["de".into()], ..SearchRequest::new("Bakery", profile) }).unwrap();
+    assert!(
+        localized.results[0].full.display_name.contains("Nahe Stadt"),
+        "{}",
+        localized.results[0].full.display_name
+    );
     for (town, hit) in [("Near Town", true), ("Far Town", false), ("Other Town", false), ("Distant City", false)] {
         let req =
             SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new(format!("Bakery, {town}"), profile) };
