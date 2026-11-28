@@ -130,3 +130,20 @@ TEST(a_mercator_rendering_way_does_not_cut_off_antarctica) {
     for (size_t i = 0; i < 3; ++i) CHECK(names(got[i], "country_code", "aq"));
     CHECK(got.back().find("\"country\"") == std::string::npos);
 }
+
+TEST(an_unclosable_coastline_at_the_seam_does_not_discard_the_mainland) {
+    Fixture f;
+    const Tags coast = {{"natural", "coastline"}};
+    f.ring({{-78,160}, {-78,70}, {-78,-20}, {-78,-110}}, coast);
+    f.ring({{-70,179.5}, {-70,-179.5}, {-71,-179.5}, {-71,179.5}}, coast);
+    const ScratchDir root("bad-coastline-seam");
+    const auto pbf = root.path() + "/coast.pbf", log = root.path() + "/build.log", out = root.path() + "/out";
+    write_test_pbf(pbf, f.objects(), 1000);
+    REQUIRE(gctest::run({GEOCODER_BUILD_INDEX_BIN, out, pbf}, log));
+    const auto bytes = read_file(log);
+    CHECK(std::string(bytes.begin(), bytes.end()).find("1 seam rings dropped") != std::string::npos);
+    const auto got = server_answers(out + "/planet", {{-80,30}, {-70.5,179.75}, {-70.5,-179.75}}, root.path() + "/answers", log);
+    REQUIRE(got.size() == 3);
+    CHECK(names(got[0], "country", "Antarctica"));
+    for (size_t i = 1; i < got.size(); ++i) CHECK(got[i].find("\"country\"") == std::string::npos);
+}

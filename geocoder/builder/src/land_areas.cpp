@@ -71,33 +71,31 @@ std::vector<CoastRing> cut_seam(CoastRing ring) {
     for (size_t i = 0; i < chains.size(); ++i) starts.emplace(order(chains[i].vertices.front()), i);
     std::vector<CoastRing> pieces;
     while (!starts.empty()) {
-        const size_t start = starts.begin()->second;
-        size_t i = start;
+        const auto start = starts.begin();
+        auto at = start;
         CoastRing piece;
         do {
-            const auto& c = chains[i];
-            auto at = starts.find(order(c.vertices.front()));
-            while (at != starts.end() && at->second != i) ++at;
-            if (at == starts.end()) throw std::runtime_error("ambiguous Antarctic coastline at the antimeridian");
+            const auto& c = chains[at->second];
             // Leave the start available until this loop closes.
-            if (i != start) starts.erase(at);
+            if (at != start) starts.erase(at);
             piece.to(c.vertices.front(), 0);
             size_t j = 1;
             for (auto r : c.runs)
                 for (uint32_t e = 0; e < r.edges; ++e) piece.to(c.vertices[j++], r.way);
             const auto end = piece.vertices.back();
-            auto next = starts.lower_bound(order(end));
-            if (next == starts.end()) throw std::runtime_error("Antarctic coastline encloses the North Pole");
-            i = next->second;
-            const auto dest = chains[i].vertices.front();
+            at = starts.lower_bound(order(end));
+            // A shore running the wrong way can reach the top of the map.
+            // Discard the whole source ring, including any earlier pieces.
+            if (at == starts.end()) return {};
+            const auto dest = chains[at->second].vertices.front();
             if (dest.lon_e7 != end.lon_e7) {
                 piece.to({kSouthPoleE7, end.lon_e7}, 0);
                 piece.to({kSouthPoleE7, 0}, 0);
                 piece.to({kSouthPoleE7, dest.lon_e7}, 0);
             }
             piece.to(dest, 0);
-        } while (i != start);
-        starts.erase(starts.begin());
+        } while (at != start);
+        starts.erase(start);
         if (piece.vertices.size() >= kMinClosedRing) pieces.push_back(std::move(piece));
     }
     return pieces;
@@ -233,7 +231,7 @@ water::Build assemble_coast(std::vector<CoastWay> ways) {
     std::vector<std::vector<WayRun>> runs;
     std::vector<int64_t> ids;
     std::vector<bool> used(ways.size());
-    size_t open = 0, closed = 0, vertices = 0;
+    size_t open = 0, closed = 0, vertices = 0, dropped_at_seam = 0;
     for (size_t i = 0; i < ways.size(); ++i) {
         if (used[i]) continue;
         CoastRing ring;
@@ -249,7 +247,9 @@ water::Build assemble_coast(std::vector<CoastWay> ways) {
                 if (ring.vertices.size() < kMinClosedRing) break;
                 ++closed;
                 vertices += ring.vertices.size();
-                for (auto& part : cut_seam(std::move(ring))) {
+                auto parts = cut_seam(std::move(ring));
+                if (parts.empty()) ++dropped_at_seam;
+                for (auto& part : parts) {
                     rings.push_back(std::move(part.vertices));
                     runs.push_back(std::move(part.runs));
                     ids.push_back(ways[i].id);
@@ -293,7 +293,8 @@ water::Build assemble_coast(std::vector<CoastWay> ways) {
         b.rings.append(rings[i], inner, polygon_runs);
     }
     std::cerr << "Antarctic coastline: " << ways.size() << " ways, " << closed << " closed rings, "
-              << vertices << " vertices, " << open << " open chains, " << uncontained_holes << " orphan holes\n";
+              << vertices << " vertices, " << open << " open chains, " << uncontained_holes << " orphan holes, "
+              << dropped_at_seam << " seam rings dropped\n";
     return b;
 }
 
