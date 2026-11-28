@@ -28,9 +28,9 @@ const char* const NAME = "way_postcodes.bin";
 
 std::vector<uint8_t> encode(const std::vector<uint32_t>& values) { return sb::encode(NAME, values.data(), values.size()); }
 
-std::vector<uint32_t> decode(const std::vector<uint8_t>& file) {
+std::vector<uint32_t> decode(const std::vector<uint8_t>& file, std::string_view name = NAME) {
     std::vector<uint32_t> out;
-    sb::decode(NAME, file.data(), file.size(), [&](const uint32_t* v, size_t n) { out.insert(out.end(), v, v + n); });
+    sb::decode(name, file.data(), file.size(), [&](const uint32_t* v, size_t n) { out.insert(out.end(), v, v + n); });
     return out;
 }
 
@@ -564,8 +564,41 @@ TEST(search_offset_and_importance_columns_use_the_side_block_codec) {
             CHECK(registered == 1);
             const std::vector<uint32_t> values(sb::BLOCK_VALUES, suffix == "_imp.bin" ? 0 : NONE);
             const auto bytes = sb::encode(name, values.data(), values.size());
-            CHECK(decode(bytes) == values);
-            CHECK(bytes.size() == sb::FOR_HEAD_BYTES + sb::TABLE_ENTRY_BYTES + sb::FOOTER_BYTES);
+            CHECK(decode(bytes, name) == values);
+            const size_t body = suffix == "_imp.bin" ? sb::FOR_HEAD_BYTES : 0;
+            CHECK(bytes.size() == body + sb::TABLE_ENTRY_BYTES + sb::FOOTER_BYTES);
         }
     }
+}
+
+TEST(tag_blocks_omit_absent_values_and_empty_blocks) {
+    const char* file = "place_tags.bin";
+    std::vector<uint32_t> values(sb::BLOCK_VALUES + 3, UINT32_MAX);
+    values[sb::BLOCK_VALUES + 1] = 0;
+    auto bytes = sb::encode(file, values.data(), values.size());
+    CHECK(bytes.size() < sb::encode("dense.bin", values.data(), values.size()).size());
+    auto footer = sb::read_footer(file, bytes.data() + bytes.size() - sb::FOOTER_BYTES, bytes.size());
+    CHECK(sb::get32(bytes.data() + footer.table_at) == 0);
+    CHECK(sb::get32(bytes.data() + footer.table_at + sb::TABLE_ENTRY_BYTES) == 0);
+    CHECK(decode(bytes, file) == values);
+    REQUIRE(bytes.front() == sb::MODE_PRESENT);
+    for (uint8_t invalid : {0, 7, 8}) {
+        auto bad = bytes;
+        bad[1] = invalid;
+        CHECK(refusal_of([&] { decode(bad, file); }).find("invalid presence") != std::string::npos);
+    }
+}
+
+TEST(tag_blocks_refuse_invalid_extents_and_absent_values_in_the_payload) {
+    const char* file = "place_tags.bin";
+    const std::vector<uint32_t> values(sb::BLOCK_VALUES + 1, 7);
+    auto bytes = sb::encode(file, values.data(), values.size());
+    const auto footer = sb::read_footer(file, bytes.data() + bytes.size() - sb::FOOTER_BYTES, bytes.size());
+    sb::put32(bytes.data() + footer.table_at + sb::TABLE_ENTRY_BYTES, footer.table_at + 1);
+    CHECK_EQ(refusal_of([&] { decode(bytes, file); }), "Malformed place_tags.bin: invalid tag block extent");
+
+    const std::vector<uint32_t> absent(sb::BLOCK_VALUES, sb::ABSENT);
+    auto full = sb::encode("dense.bin", absent.data(), absent.size());
+    std::copy(std::begin(sb::TAG_MAGIC), std::end(sb::TAG_MAGIC), full.end() - sizeof(sb::TAG_MAGIC));
+    CHECK_EQ(refusal_of([&] { decode(full, file); }), "Malformed place_tags.bin: invalid presence or size of block 0");
 }

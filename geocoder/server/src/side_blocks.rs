@@ -3,7 +3,7 @@
 //! interp_postcodes.bin, addr_postcodes.bin, addr_cities.bin), in blocks of BLOCK_VALUES values,
 //! each FOR or a dictionary, with a table of the blocks' offsets and a footer after them. A
 //! value's id is its record's, and it is read from its block in place. NO_DATA is a value like
-//! any other.
+//! any other in SDB1. An STG1 tag column stores only the present rows of each block.
 
 use crate::coord_keys::{bit_length, bits_at};
 use crate::FileBytes;
@@ -17,6 +17,9 @@ const BLOCK_MAX_BYTES: usize = FOR_HEAD_BYTES + BLOCK_VALUES * 4;
 const MODE_FOR: u8 = 0;
 const MODE_DICTIONARY: u8 = 1;
 const MAGIC: &[u8; 4] = b"SDB1";
+const TAG_MAGIC: &[u8; 4] = b"STG1";
+const MODE_PRESENT: u8 = 2;
+const PRESENCE_BYTES: usize = 1 + std::mem::size_of::<u64>();
 
 #[inline(always)]
 fn u32_at(b: &[u8], at: usize) -> Option<u32> {
@@ -28,6 +31,38 @@ pub struct SideBlocks {
     bytes: FileBytes,
     count: u32,
     table_at: usize,
+    tags: bool,
+}
+
+enum Base<'a> {
+    Frame(u32),
+    Dictionary(&'a [u8]),
+}
+struct Block<'a> {
+    base: Base<'a>,
+    fields: &'a [u8],
+    width: u32,
+    presence: Option<u64>,
+    tags: bool,
+}
+impl Block<'_> {
+    fn get(&self, row: usize) -> Option<u32> {
+        let row = if let Some(mask) = self.presence {
+            let bit = 1u64 << row;
+            if mask & bit == 0 {
+                return None;
+            }
+            (mask & (bit - 1)).count_ones() as usize
+        } else {
+            row
+        };
+        let value = bits_at(self.fields, row * self.width as usize, self.width)?;
+        match &self.base {
+            Base::Frame(base) => base.checked_add(value),
+            Base::Dictionary(entries) => u32_at(entries, (value as usize).checked_mul(size_of::<u32>())?),
+        }
+        .filter(|&value| !self.tags || value != crate::NO_DATA)
+    }
 }
 
 impl SideBlocks {
@@ -35,19 +70,32 @@ impl SideBlocks {
     /// footer, a table past the file, blocks of a size no blocks of that many values have), which
     /// a block's bytes are not checked for.
     pub fn open(bytes: FileBytes, name: &str) -> Result<SideBlocks, String> {
+        Self::open_column(bytes, name, false)
+    }
+
+    pub fn open_tags(bytes: FileBytes, name: &str) -> Result<Self, String> {
+        Self::open_column(bytes, name, true)
+    }
+
+    fn open_column(bytes: FileBytes, name: &str, tags: bool) -> Result<Self, String> {
         let b = bytes.as_slice();
-        let no_footer = || format!("{name} has no SDB1 footer");
+        let (magic, min_block, max_block) = if tags {
+            (TAG_MAGIC, 0, BLOCK_MAX_BYTES + PRESENCE_BYTES)
+        } else {
+            (MAGIC, FOR_HEAD_BYTES, BLOCK_MAX_BYTES)
+        };
+        let no_footer = || format!("{name} has no {} footer", if tags { "STG1" } else { "SDB1" });
         let footer_at = b.len().checked_sub(FOOTER_BYTES).ok_or_else(no_footer)?;
-        let count = u32_at(b, footer_at).filter(|_| &b[footer_at + 4..] == MAGIC).ok_or_else(no_footer)?;
+        let count = u32_at(b, footer_at).filter(|_| &b[footer_at + 4..] == magic).ok_or_else(no_footer)?;
         let blocks = (count as usize).div_ceil(BLOCK_VALUES);
         let table_at = footer_at
             .checked_sub(blocks * TABLE_ENTRY_BYTES)
             .ok_or_else(|| format!("{name} is shorter than its block table"))?;
-        // A block is its FOR head at the least. 2^26 blocks of 262 bytes pass 32 bits.
-        if table_at < blocks * FOR_HEAD_BYTES || table_at as u64 > blocks as u64 * BLOCK_MAX_BYTES as u64 {
+        // A dense block needs its FOR header. An empty tag block uses no bytes.
+        if table_at < blocks * min_block || table_at as u64 > blocks as u64 * max_block as u64 {
             return Err(format!("{name} has blocks of a size its values cannot take"));
         }
-        Ok(SideBlocks { bytes, count, table_at })
+        Ok(SideBlocks { bytes, count, table_at, tags })
     }
 
     /// The values: ids below this.
@@ -62,8 +110,23 @@ impl SideBlocks {
         if id >= self.count {
             return None;
         }
+        self.block(id as usize / BLOCK_VALUES)?.get(id as usize % BLOCK_VALUES)
+    }
+
+    /// Values in record order. A damaged value occupies its original row.
+    pub fn values(&self) -> impl Iterator<Item = Option<u32>> + '_ {
+        let mut current = None;
+        (0..self.count as usize).map(move |row| {
+            let j = row % BLOCK_VALUES;
+            if j == 0 {
+                current = self.block(row / BLOCK_VALUES);
+            }
+            current.as_ref()?.get(j)
+        })
+    }
+
+    fn block(&self, b: usize) -> Option<Block<'_>> {
         let file = self.bytes.as_slice();
-        let (b, j) = (id as usize / BLOCK_VALUES, id as usize % BLOCK_VALUES);
         let entry = self.table_at + b * TABLE_ENTRY_BYTES;
         let at = u32_at(file, entry)? as usize;
         // The block's values, and where it ends: BLOCK_VALUES and the next block's start, or
@@ -75,51 +138,79 @@ impl SideBlocks {
             return None;
         }
         // The blocks end where the table starts: a block is none of the table's bytes.
-        let block = file.get(..self.table_at)?.get(at..end)?;
-        // Field j of the block's c fields of w bits, which start `head` bytes into it and end
-        // where it does: one 8-byte load, which the bytes after the block (blocks, the table,
-        // the footer) leave room for. None for a block of other bytes than its head and its
-        // fields take, and for a width past 32 bits.
-        let field = |head: usize, w: u32| {
-            if block.len() != head + (c * w as usize).div_ceil(8) {
+        let mut block = file.get(..self.table_at)?.get(at..end)?;
+        let (mut at, mut c) = (at, c);
+        let presence = if self.tags && *block.first()? == MODE_PRESENT {
+            let mask = u64::from_le_bytes(*block.get(1..)?.first_chunk::<8>()?);
+            let present = mask.count_ones() as usize;
+            if present == 0 || present >= c || (c < BLOCK_VALUES && mask >> c != 0) {
                 return None;
             }
-            bits_at(file.get(at + head..)?, j * w as usize, w)
+            c = present;
+            at += PRESENCE_BYTES;
+            block = block.get(PRESENCE_BYTES..)?;
+            Some(mask)
+        } else {
+            None
         };
-        match *block.first()? {
-            MODE_FOR => {
-                let w = *block.get(FOR_HEAD_BYTES - 1)? as u32;
-                u32_at(block, 1)?.checked_add(field(FOR_HEAD_BYTES, w)?)
-            }
+        let (base, head, width) = match *block.first()? {
+            MODE_FOR => (Base::Frame(u32_at(block, 1)?), FOR_HEAD_BYTES, *block.get(FOR_HEAD_BYTES - 1)? as u32),
             MODE_DICTIONARY => {
-                // 1 to c entries, and indexes of the bits the last entry's takes.
                 let k = *block.get(1)? as usize;
                 if k == 0 || k > c {
                     return None;
                 }
-                let head = 3 + 4 * k;
-                let w = *block.get(head - 1)? as u32;
-                if w != bit_length(k as u32 - 1) {
+                let head = 3 + size_of::<u32>() * k;
+                let width = *block.get(head - 1)? as u32;
+                if width != bit_length(k as u32 - 1) {
                     return None;
                 }
-                let x = field(head, w)? as usize;
-                if x >= k {
-                    return None;
-                }
-                u32_at(block, 2 + 4 * x)
+                (Base::Dictionary(&block[2..head - 1]), head, width)
             }
-            _ => None,
+            _ => return None,
+        };
+        if width > u32::BITS || block.len() != head + (c * width as usize).div_ceil(8) {
+            return None;
         }
+        // bits_at takes an eight-byte load. Following blocks and the footer supply the padding.
+        Some(Block { base, fields: file.get(at + head..)?, width, presence, tags: self.tags })
     }
 }
 
 /// The file's bytes for `values` (fixtures and tests), the builder's encoding.
 #[cfg(any(test, feature = "fixtures"))]
 pub fn encode(values: &[u32]) -> Vec<u8> {
+    encode_column(values, false)
+}
+
+#[cfg(any(test, feature = "fixtures"))]
+pub fn encode_tags(values: &[u32]) -> Vec<u8> {
+    encode_column(values, true)
+}
+
+#[cfg(any(test, feature = "fixtures"))]
+fn encode_column(values: &[u32], tags: bool) -> Vec<u8> {
     use crate::coord_keys::BitWriter;
     let (mut blocks, mut table) = (Vec::new(), Vec::new());
     for chunk in values.chunks(BLOCK_VALUES) {
         table.extend((blocks.len() as u32).to_le_bytes());
+        let packed;
+        let chunk = if tags {
+            let mut mask = 0u64;
+            packed = chunk.iter().copied().enumerate().filter_map(|(i, v)| {
+                (v != crate::NO_DATA).then(|| { mask |= 1 << i; v })
+            }).collect::<Vec<_>>();
+            if packed.is_empty() {
+                continue;
+            }
+            if packed.len() != chunk.len() {
+                blocks.push(MODE_PRESENT);
+                blocks.extend(mask.to_le_bytes());
+            }
+            packed.as_slice()
+        } else {
+            chunk
+        };
         let least = *chunk.iter().min().unwrap();
         let wf = bit_length(chunk.iter().max().unwrap() - least);
         // The distinct values in the order they first come, and each value's index among them.
@@ -159,7 +250,7 @@ pub fn encode(values: &[u32]) -> Vec<u8> {
     }
     blocks.extend(table);
     blocks.extend((values.len() as u32).to_le_bytes());
-    blocks.extend(MAGIC);
+    blocks.extend(if tags { TAG_MAGIC } else { MAGIC });
     blocks
 }
 

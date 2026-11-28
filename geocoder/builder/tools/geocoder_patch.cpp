@@ -710,6 +710,7 @@ static int run(int argc, char* argv[]) {
     // sends the runs of the tiers it doesn't ship but references. The runs
     // spill to the scratch dir.
     StringRemap str_remap(tmpdir);
+    std::array<StringTierPlace, STRING_TIER_COUNT> side_tiers{};
     {
         // The section is read front to back, by its parse and then by the
         // tiers' walks, each of which reads its old pool once.
@@ -718,6 +719,7 @@ static int run(int argc, char* argv[]) {
         PagesBehind patch_behind(P);
         const StringsSection strings = parse_strings_section(P, patch_size, pos);
         require_shipped_tiers_listed(strings.shipped, listed);
+        for (int t = 0; t < STRING_TIER_COUNT; ++t) side_tiers[t] = strings.place(t);
         uint32_t total_added = 0, total_deleted = 0;
         uint64_t buckets_copied = 0, buckets_decoded = 0;
         load_string_remap(strings, str_remap, [&](int t) {
@@ -1112,19 +1114,27 @@ static int run(int argc, char* argv[]) {
                       << " bytes from old)" << section_io() << std::endl;
             continue;
         }
-        if (stride == PARALLEL_DELTA_STRIDE) {
+        if (stride == PARALLEL_DELTA_STRIDE || stride == DETACHED_PARALLEL_STRIDE) {
             // v8 side file: the parent's merge replayed at one value per
             // record, then the changed values (see PARALLEL_DELTA_STRIDE).
             uint32_t parent_fid = patch.u32(), value_stride = patch.u32(), remap_kind = patch.u32();
             check_parallel_delta_header(file_id, parent_fid, value_stride, remap_kind);
+            const bool detached = stride == DETACHED_PARALLEL_STRIDE;
+            uint32_t n_runs = 0;
+            const char* runs = nullptr;
+            if (detached) {
+                if (file_id != static_cast<uint32_t>(PatchFileId::PLACE_TAGS) && file_id != static_cast<uint32_t>(PatchFileId::POI_TAGS))
+                    throw std::runtime_error("Detached parallel delta requires a place or POI tag column");
+                n_runs = patch.u32();
+                runs = patch.take_items(n_runs, DETACHED_RUN_BYTES, "detached parallel runs");
+            }
             uint32_t n_ins = patch.u32();
             const char* ins = patch.take_items(n_ins, 4, "parallel values");
             uint32_t n_changes = patch.u32();
             const char* changes = patch.take_items(n_changes, 8, "parallel changes");
             constexpr uint32_t NO_DATA_VAL = 0xFFFFFFFFu;
             auto remap_value = [&](uint32_t v) -> uint32_t {
-                if (v != NO_DATA_VAL && remap_kind == 2) return str_remap_lookup(v);
-                return v;
+                return remap_side_value(static_cast<PatchFileId>(file_id), v, remap_kind, side_tiers, str_remap_lookup);
             };
             SequentialFileReader old(cur_dir + "/" + std::string(fname));
             FILE* out = open_out(fname);
@@ -1164,7 +1174,20 @@ static int run(int argc, char* argv[]) {
                 }
             };
             auto sit = merge_seqs.find(parent_fid);
-            if (sit == merge_seqs.end()) {
+            if (detached) {
+                for (uint32_t i = 0; i < n_runs; ++i, runs += DETACHED_RUN_BYTES) {
+                    const uint8_t op = static_cast<uint8_t>(runs[0]);
+                    uint32_t count;
+                    memcpy(&count, runs + 1, sizeof(count));
+                    if (!count || (op != OP_MATCH_RUN && op != OP_INSERT_RUN && op != OP_DELETE_RUN) ||
+                        (op != OP_INSERT_RUN && oi + count > old_size / value_stride) ||
+                        (op != OP_DELETE_RUN && ni + count > new_size / value_stride))
+                        throw std::runtime_error("Malformed detached parallel run");
+                    walk(op, count);
+                }
+                if (oi * value_stride != old_size)
+                    throw std::runtime_error("Detached parallel delta does not consume the old column");
+            } else if (sit == merge_seqs.end()) {
                 walk(OP_MATCH_RUN, static_cast<uint32_t>(new_size / 4));  // parent sent unchanged
             } else {
                 size_t q = sit->second.start, qend = q + sit->second.size;
@@ -1205,10 +1228,9 @@ static int run(int argc, char* argv[]) {
             // memory for planet addr_postcodes.
             SequentialFileReader old(cur_dir + "/" + std::string(fname));
             const size_t copy_n = std::min<uint64_t>({old_size, new_size, old.size()});
-            constexpr uint32_t NO_DATA_VAL = 0xFFFFFFFFu;
-            auto remap_value = [&](uint32_t v) -> uint32_t { return v == NO_DATA_VAL ? v : str_remap_lookup(v); };
-            // The values the remap applies to: a file of string offsets.
-            const bool remapped = remap_kind == 2 && !str_remap.empty();
+            const auto id = static_cast<PatchFileId>(file_id);
+            auto remap_value = [&](uint32_t v) { return remap_side_value(id, v, remap_kind, side_tiers, str_remap_lookup); };
+            const bool remapped = remap_kind == 2 && (!str_remap.empty() || tag_tier_of(id) >= 0);
 
             FILE* out = open_out(fname);
             constexpr size_t CHUNK = 64 << 10;  // a multiple of the value stride

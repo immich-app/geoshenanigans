@@ -105,17 +105,21 @@ fn filtered_twenty_thousand_row_posting_matches_an_exhaustive_read_of_the_damage
     // Corrupt selected references without changing the size or any length header.
     let path = tmp.0.join("core.ent");
     let mut table = std::fs::read(&path).unwrap();
-    use crate::index::entities::EntityRef;
+    use crate::constants::{CORE_KIND_BITS, ENTITY_HEADER_BYTES, KINDS_PER_BYTE};
+    let intact = CoreIndex::open(&tmp.0).unwrap();
+    let data_len = u32::from_le_bytes(*table.last_chunk().unwrap()) as usize;
+    let kinds = ENTITY_HEADER_BYTES + data_len;
     let mut all = Vec::new();
-    for bytes in table[8..].chunks_exact_mut(4) {
-        let e = EntityRef::unpack(u32::from_le_bytes(bytes.try_into().unwrap())).unwrap();
-        let id = e.record();
-        if scores[id as usize] % 5 == 0 {
-            bytes.copy_from_slice(&u32::MAX.to_le_bytes());
-        } else if id.is_multiple_of(7) && id.is_multiple_of(3) {
-            all.push((scores[id as usize], id));
+    for id in 0..intact.entities.len() {
+        let record = intact.entities.get(id).unwrap().record();
+        if scores[record as usize] % 5 == 0 {
+            let shift = (id % KINDS_PER_BYTE) * CORE_KIND_BITS;
+            table[kinds + (id / KINDS_PER_BYTE) as usize] |= ((1 << CORE_KIND_BITS) - 1) << shift;
+        } else if record.is_multiple_of(7) && record.is_multiple_of(3) {
+            all.push((scores[record as usize], record));
         }
     }
+    drop(intact);
     std::fs::write(path, table).unwrap();
     all.sort_unstable_by(|a, b| b.cmp(a));
     let index = CoreIndex::open(&tmp.0).unwrap();
