@@ -38,6 +38,9 @@ pub mod transport;
 mod water;
 pub use water::{CutArcs, LandmarkPoi, WaterDetail, WaterGroup, WaterKind, WaterLayer, WaterMeta, WATER_DIR, WATER_FILES};
 use water::LocationLine;
+mod land;
+const COUNTRY_ADMIN_LEVEL: u8 = 2;
+pub use land::{IslandDetail, LandLayer};
 pub mod way_files;
 pub use addr_files::{AddrFiles, AddrRecord};
 pub use place_files::PlaceFiles;
@@ -1405,6 +1408,8 @@ pub struct Index {
     pub strings: StringPool,
     /// The water layer of the dataset's water dir (water.rs); none without one.
     pub water: Option<WaterLayer>,
+    pub islands: Option<LandLayer>,
+    pub antarctic_land: Option<LandLayer>,
     pub street_cell_level: u64,
     pub admin_cell_level: u64,
     pub max_distance_sq: f64,
@@ -1784,6 +1789,8 @@ impl Index {
             postcode_grid,
             postal_cities,
             strings: StringPool::load(dir)?,
+            islands: LandLayer::open(&format!("{dir}/islands"), admin_cell_level)?,
+            antarctic_land: LandLayer::open(&format!("{dir}/antarctic-land"), admin_cell_level)?,
             water: WaterLayer::open(&format!("{dir}/{WATER_DIR}"), admin_cell_level)?,
             street_cell_level,
             admin_cell_level,
@@ -3811,6 +3818,32 @@ impl Index {
     /// The address of (lat, lng); none for a point off the globe, or NaN: S2 would wrap it onto
     /// cells of the globe, whose streets, POIs and boundaries are near another point.
     pub fn query(&self, lat: f64, lng: f64) -> Address<'_> {
+        let mut answer = self.query_address(lat, lng);
+        self.add_island(&mut answer, lat, lng);
+        let antarctic = self.on_antarctic_land(lat, lng) && !self.mapped_country_at(lat, lng);
+        let water_landmark = answer.island.is_some() && answer.water_takes_landmark(lat, lng);
+        answer.finish_land(antarctic, water_landmark);
+        answer
+    }
+
+    fn add_island<'a>(&'a self, answer: &mut Address<'a>, lat: f64, lng: f64) {
+        if let Some(island) = self.islands.as_ref().and_then(|layer| layer.island(lat, lng)) {
+            if answer.island.as_ref().is_none_or(|other| island.order(other).is_lt()) {
+                answer.island = Some(island);
+            }
+        }
+    }
+
+    fn on_antarctic_land(&self, lat: f64, lng: f64) -> bool {
+        lat < land::TREATY_LATITUDE && self.antarctic_land.as_ref().is_some_and(|layer| layer.at(lat, lng).is_some())
+    }
+
+    fn mapped_country_at(&self, lat: f64, lng: f64) -> bool {
+        let mut scan = AdminScan::new(self, lat, lng);
+        scan.rings.iter().any(|(id, p)| p.admin_level == COUNTRY_ADMIN_LEVEL && scan.pip.holds(self, *id, p))
+    }
+
+    fn query_address(&self, lat: f64, lng: f64) -> Address<'_> {
         if !coords_in_range(lat, lng) {
             return Address::default();
         }
@@ -4343,7 +4376,7 @@ impl Index {
         }
         address.label(rows);
         let display_name = format_address(&address);
-        Address { licence: Licence, display_name, address, places, water, landmark_poi }
+        Address { licence: Licence, display_name, address, places, water, island: None, landmark_poi }
     }
 
     /// The rows of an address that are named `name` (a string id), in Nominatim's order within a
@@ -5075,7 +5108,7 @@ impl MultiIndex {
     /// answer, as in query_json.
     pub fn query_json_with_water(&self, lat: f64, lng: f64, water: Option<&WaterLayer>) -> String {
         let arcs = self.loaded_matches(lat, lng);
-        let mut answers: Vec<Address<'_>> = arcs.iter().map(|arc| arc.query(lat, lng)).collect();
+        let mut answers: Vec<Address<'_>> = arcs.iter().map(|arc| arc.query_address(lat, lng)).collect();
         let mut best: Option<(i32, usize)> = None;
         for (i, r) in answers.iter().enumerate() {
             let s = address_score(r);
@@ -5092,10 +5125,16 @@ impl MultiIndex {
         if answer.water.is_none() {
             answer.water = water.and_then(|w| w.at(lat, lng));
         }
-        let landmark = answer.water.as_ref().is_some_and(|w| w.takes_landmark(lat, lng, &answer.location_line()));
+        let landmark = answer.water_takes_landmark(lat, lng);
         if let Some(water) = answer.water.as_mut() {
             water.landmark = landmark;
         }
+        for index in &arcs {
+            index.add_island(&mut answer, lat, lng);
+        }
+        let antarctic = arcs.iter().any(|idx| idx.on_antarctic_land(lat, lng))
+            && !arcs.iter().any(|idx| idx.mapped_country_at(lat, lng));
+        answer.finish_land(antarctic, landmark);
         serde_json::to_string(&answer).unwrap_or_default()
     }
 }
@@ -5301,6 +5340,8 @@ mod query_tests {
             postal_cities: None,
             strings: StringPool::from_parts([Some(strings::Tier::of_pool(&strings)), None, None, None, None], [0, end, end, end, end, end]),
             water: None,
+            islands: None,
+            antarctic_land: None,
             street_cell_level: DEFAULT_STREET_CELL_LEVEL,
             admin_cell_level: DEFAULT_ADMIN_CELL_LEVEL,
             max_distance_sq: (DEFAULT_SEARCH_DISTANCE / 6_371_000.0).powi(2),
@@ -7365,6 +7406,8 @@ pub struct Address<'a> {
     /// a water dir.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub water: Option<WaterDetail<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub island: Option<IslandDetail<'a>>,
     /// The POI the address's landmark names, which the location line reads (water.rs) and no
     /// answer shows.
     #[serde(skip)]
@@ -7372,6 +7415,27 @@ pub struct Address<'a> {
 }
 
 impl Address<'_> {
+    fn water_takes_landmark(&self, lat: f64, lng: f64) -> bool {
+        self.water.as_ref().is_some_and(|w| w.takes_landmark(lat, lng, &self.location_line()))
+    }
+
+    fn finish_land(&mut self, antarctic: bool, water_landmark: bool) {
+        let a = &mut self.address;
+        if antarctic {
+            a.country = Some("Antarctica".into());
+            a.country_code = Some("aq".into());
+        }
+        let Some(island) = self.island.as_ref() else { return };
+        let named = self.location_line().shown.iter().flatten().any(|name| water::same_name(name, &island.name));
+        let a = &self.address;
+        let local = [&a.landmark, &a.house_number, &a.road, &a.city, &a.town, &a.village,
+            &a.hamlet, &a.municipality, &a.district, &a.borough, &a.suburb, &a.quarter,
+            &a.city_district, &a.neighbourhood, &a.city_block, &a.locality].iter().any(|f| f.is_some());
+        if let Some(island) = &mut self.island {
+            island.landmark = !local && !named && !water_landmark;
+        }
+    }
+
     /// What the location line shows beside the water: Immich's city, state and country of the
     /// address (none without a country), the first of each list it has: city, town, village,
     /// hamlet or municipality; state, province, region, county, municipality or city; and the
@@ -12309,6 +12373,8 @@ mod admin_scan_tests {
             postal_cities: None,
             strings: StringPool::from_parts([Some(strings::Tier::of_pool(&strings)), None, None, None, None], [0, len, len, len, len, len]),
             water: None,
+            islands: None,
+            antarctic_land: None,
             street_cell_level: DEFAULT_STREET_CELL_LEVEL,
             admin_cell_level: DEFAULT_ADMIN_CELL_LEVEL,
             max_distance_sq: 1.0,
@@ -12731,5 +12797,40 @@ mod admin_scan_tests {
         assert_eq!(seen[2][0]["name"], "Egypt");
         assert_eq!(seen[2][0]["pip"], true);
         assert_eq!(seen[8], serde_json::json!([]));
+    }
+}
+
+#[cfg(test)]
+mod island_answer_tests {
+    use super::*;
+
+    #[test]
+    fn island_landmark_requires_an_answer_without_a_local_place() {
+        let island = || IslandDetail { name: "Ross Island".into(), class: "place", r#type: "island", landmark: false, area: 1.0 };
+        let answer = |address| Address { island: Some(island()), address, ..Address::default() };
+        let mut empty = answer(AddressDetails::default());
+        empty.finish_land(true, false);
+        assert_eq!(empty.address.country_code.as_deref(), Some("aq"));
+        assert_eq!(empty.address.country.as_deref(), Some("Antarctica"));
+        assert!(empty.display_name.is_none());
+        assert!(empty.island.unwrap().landmark);
+        for address in [
+            AddressDetails { village: Some("McMurdo Station".into()), ..Default::default() },
+            AddressDetails { road: Some("Main Street".into()), ..Default::default() },
+            AddressDetails { landmark: Some("Hut".into()), ..Default::default() },
+        ] {
+            let mut local = answer(address);
+            local.finish_land(true, false);
+            assert!(!local.island.unwrap().landmark);
+        }
+        let mut mapped = answer(AddressDetails { country: Some("Chile".into()), country_code: Some("cl".into()), ..Default::default() });
+        mapped.finish_land(false, false);
+        assert_eq!(mapped.address.country_code.as_deref(), Some("cl"));
+        let mut water = answer(AddressDetails::default());
+        water.finish_land(false, true);
+        assert!(!water.island.unwrap().landmark);
+        let mut sea = Address::default();
+        sea.finish_land(false, false);
+        assert!(sea.address.country.is_none());
     }
 }

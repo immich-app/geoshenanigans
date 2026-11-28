@@ -1878,20 +1878,7 @@ mod tests {
         assert_eq!(bucket.files_served(), 0);
     }
 
-    /// The files in a region dir and in its sub-dirs, by their place in it
-    /// (`water/arc_index.bin`), and their bytes.
-    fn held(dir: &Path) -> BTreeMap<String, Vec<u8>> {
-        let mut out = BTreeMap::new();
-        for e in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap()) {
-            let name = e.file_name().into_string().unwrap();
-            if e.file_type().unwrap().is_dir() {
-                out.extend(held(&e.path()).into_iter().map(|(n, b)| (format!("{name}/{n}"), b)));
-            } else {
-                out.insert(name, std::fs::read(e.path()).unwrap());
-            }
-        }
-        out
-    }
+    use crate::test_bucket::held;
 
     /// What a download of `s` should leave in its region dir: each file the
     /// bucket has, by its place (its name, under its component's dir), the
@@ -1949,7 +1936,9 @@ mod tests {
         let paths = resolve_files(&bucket.manifest, &s).unwrap().paths;
         let units: BTreeSet<&str> = paths.iter().filter_map(|p| bucket.manifest.files[p].unit.as_deref()).collect();
         assert_eq!(units, BTreeSet::from(["europe/admin/places.tt.zst", "europe/poi/major/pois.tt.zst",
-                                          "europe/quality/simplified/admin_polygons.tt.zst", "europe/quality/simplified/arcs.tt.zst"]));
+                                          "europe/quality/simplified/admin_polygons.tt.zst", "europe/quality/simplified/arcs.tt.zst",
+                                          "europe/islands/simplified/admin_polygons.tt.zst", "europe/islands/simplified/arcs.tt.zst",
+                                          "europe/antarctic-land/simplified/admin_polygons.tt.zst", "europe/antarctic-land/simplified/arcs.tt.zst"]));
         let plain = paths.iter().filter(|p| bucket.manifest.files[*p].unit.is_none()).count();
         assert_eq!(bucket.files_served(), plain + units.len());
         let bytes: u64 = paths.iter().filter_map(|p| bucket.manifest.files[p].size_zst).sum::<u64>()
@@ -2117,14 +2106,10 @@ mod tests {
         let mut ledger = std::fs::OpenOptions::new().append(true).open(dir.join(FILE_LEDGER)).unwrap();
         write!(ledger, "admin_cells.bin -\nadmin_cells.bin {sha256}\n").unwrap();
         let entries = || -> Vec<(String, u64, std::time::SystemTime, Vec<u8>)> {
-            let mut v: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap())
-                .map(|e| {
-                    let meta = e.metadata().unwrap();
-                    (e.file_name().into_string().unwrap(), meta.ino(), meta.modified().unwrap(), std::fs::read(e.path()).unwrap())
-                })
-                .collect();
-            v.sort();
-            v
+            held(&dir).into_iter().map(|(name, bytes)| {
+                let meta = dir.join(&name).metadata().unwrap();
+                (name, meta.ino(), meta.modified().unwrap(), bytes)
+            }).collect()
         };
         let (before, served) = (entries(), bucket.files_served());
 
@@ -3320,7 +3305,9 @@ mod tests {
         let (served, names) = (bucket.files_served(), held(&dir).into_keys().collect::<Vec<_>>());
         for (name, bytes) in held(&whole.path().join("europe")) {
             if name != DOWNLOAD_LOCK {
-                std::fs::write(dir.join(name), bytes).unwrap();
+                let path = dir.join(name);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, bytes).unwrap();
             }
         }
         drop(other);

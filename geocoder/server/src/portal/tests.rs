@@ -435,6 +435,11 @@ async fn a_builds_objects_cover_every_selection_it_serves_and_its_sync_fetches_e
         }
         let dataset = plan.datasets.iter().find(|d| d.id == catalog::dataset_id(s)).unwrap_or_else(|| panic!("{s:?}"));
         assert_eq!(dataset.files.iter().collect::<Vec<_>>(), files, "{s:?}");
+        let links = dataset.links();
+        for layer in ["islands", "antarctic-land"] {
+            let name = format!("{layer}/arc_vertices.bin");
+            assert_eq!(links[&name], format!("planet/{layer}/{}/arc_vertices.bin", s.quality));
+        }
     }
     assert_eq!(plan.datasets.len(), allowed.len());
     // Beside them, each water value's files, those its selection puts in the
@@ -477,8 +482,7 @@ async fn a_builds_objects_cover_every_selection_it_serves_and_its_sync_fetches_e
     }
     let sets = plan.datasets.iter().map(|d| (d.id.clone(), d.links())).chain(plan.water.iter().map(|w| (w.set(), w.links())));
     for (set, links) in sets {
-        let mut names: Vec<String> = std::fs::read_dir(root.join(SETS).join(&set)).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
-        names.sort();
+        let names: Vec<_> = test_bucket::held(&root.join(SETS).join(&set)).into_keys().collect();
         assert_eq!(names, links.keys().cloned().collect::<Vec<_>>(), "{set}");
         for (name, path) in links {
             assert_eq!(inode(&root.join(SETS).join(&set).join(&name)), inode(&root.join(&path)), "{set} {name}");
@@ -1791,13 +1795,15 @@ async fn datasets_lists_the_28_offered_and_the_combinations_the_constraints_excl
     let sets = data.path().join(BUILDS).join(format!("{DATE}-1")).join(SETS);
     let mut sharing_a_name = 0;
     for (s, _) in template_selections().into_iter().filter(|(_, allowed)| *allowed) {
-        let files: Vec<String> = resolve_files(&cfg, &s).unwrap().paths.into_iter().filter(|p| cfg.files.contains_key(p)).collect();
+        let resolved = resolve_files(&cfg, &s).unwrap();
+        let files: Vec<String> = resolved.paths.iter().filter(|p| cfg.files.contains_key(*p)).cloned().collect();
         if files.iter().map(|f| basename(f)).collect::<BTreeSet<_>>().len() < files.len() {
             sharing_a_name += 1;
         }
         let units: BTreeSet<&String> = files.iter().filter_map(|f| cfg.files[f].unit.as_ref()).collect();
         let id = catalog::dataset_id(&s);
-        let disk: u64 = std::fs::read_dir(sets.join(&id)).unwrap().map(|e| std::fs::metadata(e.unwrap().path()).unwrap().len()).sum();
+        let destinations: BTreeSet<_> = files.iter().map(|p| resolved.dest(p)).collect();
+        let disk: u64 = destinations.iter().map(|name| sets.join(&id).join(name).metadata().unwrap().len()).sum();
         let download: u64 = files.iter().filter_map(|f| cfg.files[f].size_zst).sum::<u64>() + units.iter().map(|u| cfg.units[*u].size).sum::<u64>();
         let d = dataset(&id);
         assert_eq!((d["size_disk"].as_u64(), d["size_download"].as_u64()), (Some(disk), Some(download)), "{s:?}");

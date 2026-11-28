@@ -707,14 +707,6 @@ mod tests {
         assert_eq!((ticked < let_go, let_go < returned), (true, true), "{got:?}");
     }
 
-    /// The names in a dir and their bytes.
-    fn tree(dir: &std::path::Path) -> std::collections::BTreeMap<String, Vec<u8>> {
-        std::fs::read_dir(dir).unwrap()
-            .map(|e| e.unwrap())
-            .map(|e| (e.file_name().into_string().unwrap(), std::fs::read(e.path()).unwrap()))
-            .collect()
-    }
-
     // A request that gives up, its future dropped (as the server drops a
     // handler's once its client went), leaves the download it started to
     // run to its end. Dropped part way, a download lets go of the dir's
@@ -734,7 +726,7 @@ mod tests {
         let sel = state.get_configuration().await.selection("europe");
         let whole = ScratchDir::new();
         download_region(state.http().await.unwrap(), &bucket.url, &bucket.manifest, &sel, whole.path(), |_| {}).await.unwrap();
-        let (want, all) = (tree(&whole.path().join("europe")), bucket.files_served());
+        let (want, all) = (test_bucket::held(&whole.path().join("europe")), bucket.files_served());
         let unit = crate::downloader::resolve_files(&bucket.manifest, &sel).unwrap().paths.iter()
             .find_map(|p| bucket.manifest.files.get(p)?.unit.clone())
             .expect("the selection takes a unit");
@@ -752,7 +744,7 @@ mod tests {
         let ended = tokio::time::timeout(Duration::from_secs(60), mutex.lock()).await.is_ok();
 
         assert_eq!((lock_free, mutex_free, ended), (false, false, true));
-        assert!(tree(&dir) == want, "{:?}", tree(&dir).keys().collect::<Vec<_>>());
+        assert!(test_bucket::held(&dir) == want, "{:?}", test_bucket::held(&dir).keys().collect::<Vec<_>>());
         assert_eq!(bucket.files_served(), 2 * all);
     }
 
@@ -800,13 +792,13 @@ mod tests {
             ("strings_core.bin", strings::encode(b"")),
             ("strings_layout.json", format!(r#"{{"tiers": [{tiers}]}}"#).into_bytes()),
         ]);
-        let water = dir.join(WATER_DIR);
-        let wet = water.is_dir() && std::fs::read_dir(&water).unwrap().next().is_some();
-        // A water dir's own files: its kinds, none, and the cut arcs of its no arc slots.
-        let own = vec![("water_meta.json", br#"{"types": []}"#.to_vec()), ("water_cut_arcs.bin", Vec::new())];
-        for (d, extra) in [(dir.to_path_buf(), Vec::new()), (water, own)] {
-            if !extra.is_empty() && !wet {
-                continue;
+        for subdir in ["", WATER_DIR, "islands", "antarctic-land"] {
+            let d = dir.join(subdir);
+            if !subdir.is_empty() && (!d.is_dir() || std::fs::read_dir(&d).unwrap().next().is_none()) { continue; }
+            let mut extra = Vec::new();
+            if subdir == WATER_DIR {
+                extra.push(("water_meta.json", br#"{"types": []}"#.to_vec()));
+                extra.push(("water_cut_arcs.bin", Vec::new()));
             }
             for e in std::fs::read_dir(&d).unwrap().map(|e| e.unwrap()) {
                 let name = e.file_name().into_string().unwrap();
@@ -889,7 +881,7 @@ mod tests {
         state.config.get_mut().base_url = bucket.url.clone();
         let state = Arc::new(state);
         let slot = state.multi_index.continents.iter().find(|c| c.name == "europe").unwrap();
-        let (was, files) = (slot.index.load_full().expect("the dir laid out loads"), tree(&dir));
+        let (was, files) = (slot.index.load_full().expect("the dir laid out loads"), test_bucket::held(&dir));
         let cfg = state.get_configuration().await;
 
         for cfg in [
@@ -902,7 +894,7 @@ mod tests {
 
             assert_eq!(bucket.files_served(), 0, "{cfg:?}");
             assert!(Arc::ptr_eq(&was, &slot.index.load_full().unwrap()), "{cfg:?}");
-            assert!(tree(&dir) == files, "{cfg:?}: {:?}", tree(&dir).keys().collect::<Vec<_>>());
+            assert!(test_bucket::held(&dir) == files, "{cfg:?}: {:?}", test_bucket::held(&dir).keys().collect::<Vec<_>>());
         }
     }
 
