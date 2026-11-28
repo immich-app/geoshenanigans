@@ -127,11 +127,11 @@ pub(crate) fn build_core_held(
             .expect("scratch directory number overflow")?;
         let built = (|| -> io::Result<()> {
             let start = Instant::now();
-            let records = CoreRecords::open(geo, set)?;
+            let records = CoreRecords::for_build(geo, set, profile)?;
             let n = chains::build(&records, set, &stage, &tmp, opts, profile)?;
             let chain_s = start.elapsed().as_secs_f64();
             let stats = terms::build(records, &stage, &tmp, opts, n, profile)?;
-            let dataset = dataset::core_fingerprint(set, loaded, hashes).map_err(invalid)?;
+            let dataset = dataset::core_fingerprint(set, loaded, hashes, profile).map_err(invalid)?;
             let mut bytes = std::collections::BTreeMap::new();
             for &name in CORE_FILES {
                 bytes.insert(name, fs::metadata(stage.join(name))?.len());

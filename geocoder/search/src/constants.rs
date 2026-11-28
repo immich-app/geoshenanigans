@@ -456,3 +456,5 @@ pub const SNAPPY_CRC_MASK: u32 = 0xa282ead8;
 pub const FST_HASH_PRIME: u64 = 1099511628211;
 pub const FST_SIZE_SHIFT: usize = 4;
 pub const SNAPPY_CRC_ROTATION: u32 = 15;
+
+pub const CORE_RASTERS: [&str; 3] = ["place_raster.host", "admin_raster.host", "poi_raster.host"];

@@ -125,26 +125,52 @@ pub struct CoreRecords<'a> {
     pub(super) sizes: [u32; 3],
     areas: Option<&'a crate::index::areas::AreaRanges>,
     osm: [Option<OsmRows>; 3],
+    raster: [Option<SideBlocks>; 3],
+    labels: Vec<(u32, u32)>,
 }
 impl<'a> CoreRecords<'a> {
     pub fn open(geo: &'a Index, set: &Path) -> io::Result<Self> {
-        Self::with_areas(geo, set, None)
+        Self::for_build(geo, set, crate::profile::Profile::Immich)
     }
-    /// A resolver for the same generation as the index's entities and outline bounds.
-    pub fn for_index(geo: &'a Index, set: &Path, core: &'a crate::index::CoreIndex) -> io::Result<Self> {
-        Self::with_areas(geo, set, (core.areas.profile == crate::profile::Profile::Full).then_some(&core.areas))
+    pub(super) fn for_build(geo: &'a Index, set: &Path, profile: crate::profile::Profile) -> io::Result<Self> {
+        Self::with_areas(geo, set, None, profile)
     }
 
-    fn with_areas(geo: &'a Index, set: &Path, areas: Option<&'a crate::index::areas::AreaRanges>) -> io::Result<Self> {
+    pub(crate) fn label(&self, slot: u32) -> Option<query_server::PlaceNode> {
+        let i = self.labels.binary_search_by_key(&slot, |&(s, _)| s).ok()?;
+        self.geo.place_node_record(self.labels[i].1)
+    }
+
+    /// A resolver for the same generation as the index's entities and outline bounds.
+    pub fn for_index(geo: &'a Index, set: &Path, core: &'a crate::index::CoreIndex) -> io::Result<Self> {
+        Self::with_areas(geo, set, Some(&core.areas), core.areas.profile)
+    }
+
+    fn with_areas(geo: &'a Index, set: &Path, areas: Option<&'a crate::index::areas::AreaRanges>, profile: crate::profile::Profile) -> io::Result<Self> {
         let sizes =
             [geo.place_node_count(), geo.admin_polygon_count(), geo.poi_records.as_ref().map_or(0, |p| p.len())];
         let mut osm = [None, None, None];
-        if areas.is_some() {
+        let mut raster = [None, None, None];
+        if profile.policy().raster_importance {
+            for ((column, file), n) in raster.iter_mut().zip(CORE_RASTERS).zip(sizes) {
+                *column = side(&set.join(file), n)?;
+            }
+        }
+        let mut labels = Vec::new();
+        if let Some(places) = &geo.places {
+            places.for_nodes(places.visible(), places.count(), |id, pn| {
+                if pn._pad1 & query_server::PLACE_FLAG_LABEL_OF != 0 {
+                    labels.push((pn.parent_poly_id, id));
+                }
+            });
+            labels.sort_unstable();
+        }
+        if areas.is_some() && profile == crate::profile::Profile::Full {
             for ((map, file), n) in osm.iter_mut().zip(OSM_ID_FILES).zip(sizes) {
                 *map = OsmRows::open(&set.join(file), n)?;
             }
         }
-        Ok(Self { geo, files: crate::dataset::SearchFiles::open(set, geo).map_err(invalid)?, sizes, areas, osm })
+        Ok(Self { geo, files: crate::dataset::SearchFiles::open(set, geo).map_err(invalid)?, sizes, areas, osm, raster, labels })
     }
     pub(super) fn row(&self, e: EntityRef) -> Option<SourceRow> {
         let i = e.record();
@@ -180,10 +206,23 @@ impl<'a> CoreRecords<'a> {
         self.files.bundle(Self::kind(e), e.record())
     }
     pub(super) fn importance(&self, e: EntityRef, row: SourceRow, cc: &str) -> u32 {
-        self.files.wiki_importance(Self::kind(e), e.record()).unwrap_or_else(|| {
-            let rank = row.ranks(cc).0;
-            ((DEFAULT_IMPORTANCE_BASE - f64::from(rank) / IMPORTANCE_RANK_DIVISOR) / IMP_UNIT).round() as u32
-        })
+        let raster = self.raster[e.kind() as usize].as_ref().and_then(|s| s.get(e.record())).unwrap_or(0);
+        let score = |kind, record, rank| self.files.wiki_importance(kind, record).unwrap_or_else(|| {
+            let base = DEFAULT_IMPORTANCE_BASE - f64::from(rank) / IMPORTANCE_RANK_DIVISOR;
+            ((base / IMP_UNIT).round() as u32).saturating_add(raster)
+        });
+        let own = score(Self::kind(e), e.record(), row.ranks(cc).0);
+        if e.kind() == EntityKind::Area {
+            if let Ok(i) = self.labels.binary_search_by_key(&e.record(), |&(slot, _)| slot) {
+                let id = self.labels[i].1;
+                if let Some(node) = self.geo.place_node_record(id) {
+                    if let Some(&rank) = query_server::PLACE_NODE_SEARCH_RANK.get(usize::from(node.place_type)) {
+                        return own.max(score(crate::model::Kind::Place, id, rank));
+                    }
+                }
+            }
+        }
+        own
     }
 }
 impl Entities for CoreRecords<'_> {

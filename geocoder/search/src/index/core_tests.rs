@@ -709,3 +709,34 @@ fn capped_completions_keep_the_common_spelling() {
         assert_eq!(found[0].word, "parks");
     }
 }
+
+#[test]
+fn full_importance_uses_the_raster_at_the_boundary_and_the_linked_nodes_rank() {
+    use crate::constants::{DEFAULT_IMPORTANCE_BASE, IMPORTANCE_RANK_DIVISOR, IMP_UNIT};
+    use crate::index::entities::EntityRef;
+    let tmp = TempDir::new("linked-importance");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    let slot = f.boundary("Test City", 10, [0., 0., 1., 1.]);
+    let label = f.place("Test City", 0, 0.5, 0.5);
+    f.claim(slot, label);
+    f.poi("Booked", 0.5, 0.5, 0);
+    let geo = f.load(&set);
+    for (file, value) in [("admin_raster.host", 1234), ("place_raster.host", 8912),
+                          ("poi_imp.bin", 123456), ("poi_raster.host", 100)] {
+        fs::write(set.join(file), query_server::side_blocks::encode(&[value])).unwrap();
+    }
+    let area = EntityRef::new(EntityKind::Area, slot).unwrap();
+    for profile in [Profile::Full, Profile::Immich] {
+        build_core(&geo, &crate::dataset::core_stamps(&set).unwrap(), &set, &tmp.0, profile,
+                   &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+        let core = CoreIndex::open(&tmp.0).unwrap();
+        let records = CoreRecords::for_index(&geo, &set, &core).unwrap();
+        let row = records.read(area).unwrap();
+        let rank = row.rank_search.min(query_server::PLACE_NODE_SEARCH_RANK[0]);
+        let raster = if profile == Profile::Full { 1234. } else { 0. };
+        let want = DEFAULT_IMPORTANCE_BASE - f64::from(rank) / IMPORTANCE_RANK_DIVISOR + raster * IMP_UNIT;
+        assert!((row.importance - want).abs() <= IMP_UNIT, "{row:?} {want}");
+        assert_eq!(records.read(EntityRef::new(EntityKind::Poi, 0).unwrap()).unwrap().importance, 123456. * IMP_UNIT);
+    }
+}
