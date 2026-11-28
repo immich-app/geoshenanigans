@@ -50,7 +50,7 @@ A file is published either as its own `<path>.zst` or inside a transport unit
 
 ## Files Overview
 
-A complete geocoder index for a given region and configuration consists of files from **up to four directories**:
+A complete geocoder index for a given region and configuration takes the following components:
 
 ### Mode directory (pick one)
 
@@ -103,6 +103,21 @@ links, which the addr:city crosscheck and place search read too.
 | `poi/all/` | 7 files | All POIs including minor ones (picnic sites, small galleries, etc.) |
 
 POI files: `poi_records.bin`, `poi_vertices.bin`, `poi_cells.bin`, `poi_entries.bin`, `strings_poi.bin`, `strings_layout.json`, `poi_meta.json`, and `poi_attribution.json` (optional: Wikidata's credit, where its sitelinks ranked a POI of the tier; Attribution, below). POIs with Wikipedia/Wikidata tags are promoted one tier.
+
+### Search names (pick one)
+
+The `names` axis offers `en` (the stored name, a distinct English name,
+`ISO3166-2` and `ref`) and `all` (all available search name keys). Smallest and
+Immich recommended select `en`. With-addresses and max-quality select `all`.
+
+Take `strings_tags_core.bin`, `place_tags.bin` and `admin_tags.bin` from
+`names-<value>/` under the selected mode directory. With a POI tier, take
+`strings_tags_poi.bin` and `poi_tags.bin` from `names-<value>/` under that tier.
+Install these files in the flat dataset by basename. Each names directory has
+its own patch and its columns use offsets into its own string tier. Search
+indexes derive their names from the installed files. The mode and POI tier
+select the `name-files.<value>-<variant>` components whose sizes appear in
+`component_sizes`.
 
 ### Water directory (optional, pick one)
 
@@ -409,7 +424,7 @@ also carries Nominatim's `licence` string (README.md).
 2. Choose a date >= oldest_indexes (typically use latest)
 3. GET builds/{date}/configurations.json
 4. Choose region (e.g. europe), mode (e.g. full), quality (e.g. simplified), POI tier (e.g. notable)
-   and water (e.g. none)
+   water (e.g. none), and names (e.g. en)
 5. Download every file the selected components and the variants they pick
    list (their `files`, the `optional_files` that appear in `files`, minus
    any `replaces`):
@@ -423,6 +438,8 @@ also carries Nominatim's `licence` string (README.md).
      city files are only in a region holding the United States)
    - builds/{date}/europe/quality/simplified/…  (4 files)
    - builds/{date}/europe/poi/notable/…         (7 files + 1 optional, with a POI tier)
+   - builds/{date}/europe/full/names-en/…       (core names and their row columns)
+   - builds/{date}/europe/poi/notable/names-en/… (POI names and their row column)
    - builds/{date}/europe/water/all/simplified/… (11 files, optional), into <dataset>/water/
    The JSON files (strings_layout.json, poi_meta.json, water_meta.json,
    attribution.json, poi_attribution.json) are part of the set: the server
@@ -449,6 +466,8 @@ also carries Nominatim's `licence` string (README.md).
    - Download builds/{date}/europe/full/patch.gcpatch → apply to mode files
    - Download builds/{date}/europe/quality/simplified/patch.gcpatch → apply to quality files
    - Download builds/{date}/europe/poi/notable/patch.gcpatch → apply to POI files (if using POIs)
+   - Download builds/{date}/europe/full/names-en/patch.gcpatch → apply to core name files
+   - Download builds/{date}/europe/poi/notable/names-en/patch.gcpatch → apply to POI name files (if using POIs)
    - Download builds/{date}/europe/water/all/simplified/patch.gcpatch → apply to <dataset>/water/ (if using water)
    The water patch applies only to a water dir the client holds. A client
    with no water dir for its selection (it switched to water after its local
@@ -492,6 +511,12 @@ Quality changes don't require patching — just download the new quality files:
    admin_rings.bin, arc_index.bin and arc_vertices.bin
 ```
 
+### Switching Search Names
+
+Resolve the components again with the new `names` value. Download the newly
+selected name files and install them by basename as a set. The next search
+open rebuilds its index from the selected names if the file hashes changed.
+
 ### Switching Water
 
 The water dir is a set of its own, so a switch downloads the new value's
@@ -514,8 +539,7 @@ runs them as it starts, from the configuration the PUT kept. Other names in
 ### Switching Region
 
 Regions are independent. Download the new region's mode + quality directories,
-and its dirs of the selected POI tier and water value (none for `none`); its
-water dir goes into `<dataset>/water/`, replacing the old region's.
+and the selected POI, names and water directories. Its water dir goes into `<dataset>/water/`, replacing the old region's.
 
 ## Retention Policy
 
