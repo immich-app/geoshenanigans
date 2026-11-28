@@ -2172,6 +2172,7 @@ constexpr uint32_t CHAIN_LITERAL = 0;
 constexpr uint32_t CHAIN_COPY = 1;
 constexpr uint32_t CHAIN_FIRST_RECIPE = 2;
 constexpr size_t CHAIN_SEEK_ROWS = 128;
+constexpr size_t CHAIN_READ_AHEAD_BYTES = 1 << 20;
 using ChainAdditions = std::vector<std::pair<uint32_t, uint32_t>>;
 
 inline void read_chain_tuple(SectionReader& in, std::vector<uint32_t>& slots) {

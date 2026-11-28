@@ -1011,6 +1011,17 @@ static int run(int argc, char* argv[]) {
             if (dict) {
                 auto old = mmap_file(cur_dir + "/" + fname);
                 if (old.size != old_size) throw std::runtime_error("Cannot read old chain dictionary");
+                // Request the physical prefixes together. Otherwise footer and block reads
+                // split a small chain directory into many tiny I/Os on a cold device.
+                if (old.size) advise_pages(old.data, std::min(old.size, CHAIN_READ_AHEAD_BYTES), MADV_WILLNEED);
+                for (const auto col : CHAIN_COLUMNS) {
+                    const char* name = patch_file_names[static_cast<uint32_t>(col)];
+                    if (!listed.count(name)) continue;
+                    int fd = open((cur_dir + "/" + name).c_str(), O_RDONLY);
+                    if (fd < 0) continue;
+                    posix_fadvise(fd, 0, CHAIN_READ_AHEAD_BYTES, POSIX_FADV_WILLNEED);
+                    close(fd);
+                }
                 chain_replay::dictionary(patch, old, new_size, out, tmpdir, chain_remap, file_records_max);
                 unmap_file(old);
             } else {
