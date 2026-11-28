@@ -26,7 +26,7 @@ use std::{
 };
 
 fn at(geo: &Index, lat: f64, lon: f64) -> Vec<u32> {
-    let mut hits = geo.find_admin(lat, lon).ranked;
+    let mut hits = geo.ranked_at(lat, lon);
     hits.retain(|p| {
         p.poly.name_id != NO_DATA
             && ((COUNTRY_LEVEL..=ADMIN_LEVEL_MAX).contains(&p.poly.admin_level)
@@ -45,12 +45,16 @@ fn at(geo: &Index, lat: f64, lon: f64) -> Vec<u32> {
     tuple
 }
 /// Inside an admin cell containing only interior entries the membership cannot change.
-struct PointChains<'a> {
+pub(super) struct PointChains<'a> {
     geo: &'a Index,
     cells: std::collections::VecDeque<(u64, Vec<u32>)>,
 }
 impl<'a> PointChains<'a> {
-    fn get(&mut self, lat: f64, lon: f64) -> Vec<u32> {
+    pub(super) fn new(geo: &'a Index) -> Self {
+        Self { geo, cells: Default::default() }
+    }
+
+    pub(super) fn get(&mut self, lat: f64, lon: f64) -> Vec<u32> {
         let (lat, lon) = query_server::AdminPoint::new(lat, lon).degrees();
         let id = query_server::cell_id_at_level(lat, lon, self.geo.admin_cell_level);
         if let Some((_, v)) = self.cells.iter().find(|(cell, _)| *cell == id) {
@@ -115,7 +119,7 @@ pub(super) fn build(
     opts: &BuildOpts,
     profile: Profile,
 ) -> io::Result<u32> {
-    let mut points = PointChains { geo: records.geo, cells: Default::default() };
+    let mut points = PointChains::new(records.geo);
     let budget = opts.mem_mb << 20;
     let mut sort = ExternalSort::new(budget, tmp, "chain".into())?;
     let dict = set.join(CHAIN_DICTIONARY);

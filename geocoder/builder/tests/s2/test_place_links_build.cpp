@@ -1133,6 +1133,22 @@ TEST(search_tags_follow_the_pbf_records_and_host_data_is_optional) {
         std::vector<std::string> args{GEOCODER_BUILD_INDEX_BIN, out, pbf, "--multi-output", "--multi-quality"};
         if (host) args.push_back("--host-data");
         REQUIRE(gctest::run(args, out + ".log"));
+        for (const auto geometry : {"minimal", "simplified", "exact"}) {
+            for (const auto tier : {"none", "major", "notable", "all"}) {
+                const auto dir = out + "/planet/chains/" + geometry + "/" + tier + "/";
+                REQUIRE(!file_bytes(dir + "search_chains.bin").empty());
+                for (const auto column : {"place_chains.bin", "admin_chains.bin", "poi_chains.bin"}) {
+                    const bool wanted = std::string(tier) != "none" || std::string(column) != "poi_chains.bin";
+                    CHECK(std::filesystem::exists(dir + column) == wanted);
+                    if (wanted) {
+                        const auto bytes = file_bytes(dir + column);
+                        REQUIRE(bytes.size() >= side_blocks::FOOTER_BYTES);
+                        const auto* end = reinterpret_cast<const uint8_t*>(bytes.data()) + bytes.size();
+                        side_blocks::read_footer(column, end - side_blocks::FOOTER_BYTES, bytes.size());
+                    }
+                }
+            }
+        }
         const auto full = out + "/planet/full/";
         const auto minimal = out + "/planet/admin-minimal/";
         auto contains = [&](const std::string& path, std::string_view value) {

@@ -76,6 +76,7 @@ file(WRITE "${EMBEDDED_POLY_HEADER}" "${_hdr}")
 
 add_executable(build-index
     src/build_index.cpp
+    src/search_chains.cpp
     src/pbf_reader.cpp
     src/s2_helpers.cpp
     src/admin_arcs.cpp
@@ -257,6 +258,18 @@ add_dependencies(geocoder-s2-tests build-index)
 # query-server crate's grid_query example, which cargo builds here (with the
 # server's Cargo.lock, into this build dir). Without cargo that test fails.
 find_program(GEOCODER_CARGO cargo HINTS "$ENV{HOME}/.cargo/bin")
+# Use the search engine's point and ranked polygon rules on the emitted geometry.
+# Cargo tracks the Rust sources, including files pulled in by include_bytes!.
+set(CHAIN_TARGET_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../search/target" CACHE PATH "Cargo target for the builder's chain writer")
+set(CHAIN_LIBRARY "${CHAIN_TARGET_DIR}/release/libplace_search.a")
+add_custom_target(chain-writer
+    COMMAND "${CMAKE_COMMAND}" -E env --unset=MAKEFLAGS --unset=MFLAGS
+            "${GEOCODER_CARGO}" rustc --locked --release --features chain-writer --lib --crate-type staticlib
+            --manifest-path "${CMAKE_CURRENT_SOURCE_DIR}/../search/Cargo.toml" --target-dir "${CHAIN_TARGET_DIR}"
+    BYPRODUCTS "${CHAIN_LIBRARY}")
+add_dependencies(build-index chain-writer)
+target_link_libraries(build-index PRIVATE "${CHAIN_LIBRARY}" ${CMAKE_DL_LIBS})
+
 if(GEOCODER_CARGO)
     set(GEOCODER_GRID_QUERY_TARGET_DIR "${CMAKE_CURRENT_BINARY_DIR}/grid-query")
     set(GEOCODER_GRID_QUERY_BIN "${GEOCODER_GRID_QUERY_TARGET_DIR}/debug/examples/grid_query")

@@ -7,6 +7,8 @@
 //! `<name>.post`, `<name>.pfx.fst` + `<name>.pfx` (prefix table), and for places `places.bnd`
 //! (boundary slots, `Boundaries`). Nothing else is stored: names, points and types stay in the
 //! geocoder files, a labelled boundary's point too (its label node's).
+#[cfg(any(test, feature = "chain-writer"))]
+pub(crate) mod chain_export;
 mod chains;
 mod counts;
 mod fst_writer;

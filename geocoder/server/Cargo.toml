@@ -18,7 +18,8 @@ path = "src/main.rs"
 
 [features]
 # The arc fixture writer (src/arc_fixture.rs), for the tests of crates that read the arc files.
-fixtures = []
+fixtures = ["side-encoder"]
+side-encoder = []
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
