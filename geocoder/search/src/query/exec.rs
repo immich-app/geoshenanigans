@@ -39,8 +39,8 @@ use super::{
 use crate::{
     index::{
         entities::{BBox, EntityKind, EntityRecord},
-        terms::{PostingRef, TermInfo},
-        CoreIndex, CoreRecords, PostingCursor, PostingList,
+        terms::{Fuzz, PostingRef, Term, TermInfo, TermKind, TermSource},
+        CoreIndex, CoreRecords, Dictionary, PostingCursor, PostingList,
     },
     profile::{Layer, MatchMode, Profile, SearchRequest, Viewbox},
     result::{ResultKind, SearchResult, Target},
@@ -52,12 +52,14 @@ use std::{
     io,
     ops::Range,
     path::Path,
+    sync::{Arc, Mutex},
 };
 
 pub struct CoreSearch<'a> {
     core: &'a CoreIndex,
     records: CoreRecords<'a>,
     boxes: output::AreaBoxes,
+    prefix_keys: Mutex<PrefixKeys>,
 }
 
 pub struct Answer<'a> {
@@ -67,9 +69,88 @@ pub struct Answer<'a> {
     pub searches: usize,
 }
 
+#[derive(Default)]
+struct PrefixKeys {
+    entities: HashMap<u32, Arc<[u8]>>,
+    bytes: usize,
+}
+
+impl CoreSearch<'_> {
+    fn prefix_keys(&self, id: u32) -> Option<Arc<[u8]>> {
+        if let Some(keys) = self.prefix_keys.lock().unwrap().entities.get(&id) {
+            return Some(Arc::clone(keys));
+        }
+        let entity = self.core.entities.get(id)?;
+        let mut bytes = Vec::new();
+        for key in self.records.entity_keys(entity, self.core.chains.outer_slot(id)) {
+            crate::varint::put(&mut bytes, key.len() as u64);
+            bytes.extend_from_slice(&key);
+        }
+        let keys: Arc<[u8]> = bytes.into();
+        if keys.len() <= PREFIX_KEY_CACHE_BYTES {
+            let mut cache = self.prefix_keys.lock().unwrap();
+            if cache.bytes + keys.len() > PREFIX_KEY_CACHE_BYTES {
+                cache.entities.clear();
+                cache.bytes = 0;
+            }
+            if cache.entities.insert(id, Arc::clone(&keys)).is_none() {
+                cache.bytes += keys.len() + size_of::<(u32, Arc<[u8]>)>();
+            }
+        }
+        Some(keys)
+    }
+}
+
+impl TermSource for CoreSearch<'_> {
+    fn exact(&self, kind: TermKind, token: &str) -> Vec<Term> {
+        self.core.terms.exact(kind, token)
+    }
+    fn prefix(&self, kind: TermKind, prefix: &str, max: usize) -> Vec<Term> {
+        self.core.terms.prefix(kind, prefix, max)
+    }
+    fn fuzzy(&self, kind: TermKind, word: &str, fuzz: Fuzz, max: usize) -> Vec<Term> {
+        self.core.terms.fuzzy(kind, word, fuzz, max)
+    }
+    fn short_prefix(&self, prefix: &str, ngrams: &[&str]) -> Option<Vec<Term>> {
+        let mut matched = BTreeMap::<Vec<u8>, Vec<PostingRef>>::new();
+        let numeric = prefix.chars().all(|c| crate::text::normalize::decimal_digit(c).is_some());
+        let accepts = |word: &[u8], query: &str| {
+            word.strip_prefix(query.as_bytes()).is_some_and(|suffix| {
+                !numeric || std::str::from_utf8(suffix).ok().and_then(|s| s.chars().next())
+                    .is_none_or(|c| crate::text::normalize::decimal_digit(c).is_none())
+            })
+        };
+        for id in self.core.prefix.get(prefix) {
+            let Some(keys) = self.prefix_keys(id) else { continue };
+            let mut pos = 0;
+            while pos < keys.len() {
+                let len = crate::varint::try_get(&keys, &mut pos)? as usize;
+                let key = &keys[pos..pos + len];
+                pos += len;
+                let word = key[1..].split(|&b| b == 0).next().unwrap_or_default();
+                let matches = if key[0] == TermKind::Partial as u8 {
+                    accepts(word, prefix)
+                } else {
+                    ngrams.iter().any(|q| accepts(word, q) && word != q.as_bytes())
+                };
+                if matches {
+                    matched.entry(key.to_vec()).or_default().push(PostingRef {
+                        sub: crate::index::Sub::Core, offset: (u64::from(id) << 1) | INLINE_POSTING,
+                    });
+                }
+            }
+        }
+        Some(matched.into_iter().filter_map(|(key, postings)| {
+            let mut term = Dictionary::term(&key, postings.len() as u32, 0, postings)?;
+            if term.info == TermInfo::None { term.info = TermInfo::Prefix; }
+            Some(term)
+        }).collect())
+    }
+}
+
 impl<'a> CoreSearch<'a> {
     pub fn new(core: &'a CoreIndex, geo: &'a Index, set: &Path) -> io::Result<Self> {
-        Ok(Self { core, records: CoreRecords::for_index(geo, set, core)?, boxes: Default::default() })
+        Ok(Self { core, records: CoreRecords::for_index(geo, set, core)?, boxes: Default::default(), prefix_keys: Default::default() })
     }
 
     pub fn search(&self, req: &SearchRequest) -> Result<Answer<'_>, String> {
@@ -118,7 +199,7 @@ impl<'a> CoreSearch<'a> {
     }
 
     fn pass(&self, req: &SearchRequest, pass: Pass, spent: usize) -> Result<Answer<'_>, String> {
-        let plan = plan::read(req, &self.core.terms, pass).map_err(|e| e.to_string())?;
+        let plan = plan::read(req, self, pass).map_err(|e| e.to_string())?;
         let (results, rounds, searches) = self.execute(req, std::slice::from_ref(&plan), spent);
         Ok(Answer { results, plan, rounds, searches })
     }
@@ -233,7 +314,7 @@ impl<'a> CoreSearch<'a> {
                 kept.push(words.join(" "));
             }
             let q = kept.join(", ");
-            let p = plan::read(&SearchRequest { q, ..req.clone() }, &self.core.terms, Pass::Typo)
+            let p = plan::read(&SearchRequest { q, ..req.clone() }, self, Pass::Typo)
                 .map_err(|e| e.to_string())?;
             if !p.searches.is_empty() {
                 plans.push(p);

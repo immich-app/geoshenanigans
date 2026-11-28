@@ -280,6 +280,10 @@ pub const SIMPLE_HOUSENUMBER_PENALTY: f64 = 0.5;
 pub const MATCH_PENALTY_FACTOR_OTHER: f64 = 2.0;
 /// The photon mode's last-word completions, and near spellings, looked up per kind and n-gram.
 pub const PREFIX_TERMS_MAX: usize = 64;
+/// Maximum dictionary keys inspected for a longer completion before ranking by frequency.
+pub const PREFIX_SCAN_KEYS: usize = 256;
+/// Retain the spellings of popular prefix candidates across keystrokes.
+pub const PREFIX_KEY_CACHE_BYTES: usize = 4 * 1024 * 1024;
 pub const FUZZY_TERMS_MAX: usize = 64;
 /// Photon's AUTO fuzziness (SearchQueryBuilder.java:47-49, 113): no edit in a query shorter than
 /// TYPO_MIN_QUERY_CHARS; per word, one edit from TYPO_ONE_EDIT_MIN_CHARS characters and two from

@@ -404,3 +404,51 @@ fn filtering_a_common_posting_opens_its_header_once_per_reading() {
     assert!(!answer.results.is_empty());
     assert!(HEADER_READS.with(|n| n.get()) < 50, "read {} posting headers", HEADER_READS.with(|n| n.get()));
 }
+
+#[test]
+fn short_completions_read_a_bounded_table_and_keep_possessive_names() {
+    use crate::{constants::PREFIX_TABLE_TOP, index::HEADER_READS};
+    let tmp = TempDir::new("prefix-entities");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    for i in 0..PREFIX_TABLE_TOP * 5 {
+        f.poi(&format!("S{i:03}"), 1., i as f32 / 100., 0);
+    }
+    f.poi("Domino's", 2., 2., 0);
+    let geo = f.load(&set);
+    let profile = Profile::Immich;
+    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    let core = CoreIndex::open(&tmp.0).unwrap();
+    let engine = CoreSearch::new(&core, &geo, &set).unwrap();
+    let table = core.prefix.get("s");
+    assert_eq!(table.len(), PREFIX_TABLE_TOP);
+    HEADER_READS.with(|n| n.set(0));
+    let answer = engine.search(&SearchRequest::new("s", profile)).unwrap();
+    assert!(!answer.results.is_empty());
+    for hit in &answer.results {
+        assert!(table.iter().any(|&id| Some(hit.result.target) == core.entities.get(id).map(crate::result::Target::Entity)));
+    }
+    assert!(HEADER_READS.with(|n| n.get()) < PREFIX_TABLE_TOP * 4, "read {} posting headers", HEADER_READS.with(|n| n.get()));
+    assert_eq!(engine.search(&SearchRequest::new("Domino's", profile)).unwrap().results[0].immich.name, "Domino's");
+}
+
+#[test]
+fn table_completions_charge_the_indexed_spelling_and_respect_digit_boundaries() {
+    let tmp = TempDir::new("prefix-cost");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    f.poi("Liberty Park", 1., 1., 0);
+    f.poi("10440", 2., 2., 0);
+    f.poi("1044A", 3., 3., 0);
+    let geo = f.load(&set);
+    let profile = Profile::Immich;
+    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    let core = CoreIndex::open(&tmp.0).unwrap();
+    let engine = CoreSearch::new(&core, &geo, &set).unwrap();
+    let query = SearchRequest::new("Liberty Pa", profile);
+    let answer = engine.search(&query).unwrap();
+    let exact_prefix = super::lookup::match_penalty("liberty park", "liberty pa");
+    assert_eq!(answer.results[0].result.accuracy, exact_prefix);
+    let numeric = engine.search(&SearchRequest::new("1044", profile)).unwrap();
+    assert_eq!(numeric.results.iter().map(|r| r.immich.name.as_str()).collect::<Vec<_>>(), ["1044A"]);
+}

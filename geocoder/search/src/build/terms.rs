@@ -145,6 +145,20 @@ fn name_keys(
     keys
 }
 
+impl CoreRecords<'_> {
+    /// Recreate the dictionary keys behind a prefix table entity. Its table row
+    /// holds only the entity id, while the query needs the matched spelling.
+    pub(crate) fn entity_keys(&self, e: EntityRef, outer_slot: Option<u32>) -> Vec<Vec<u8>> {
+        let Some(row) = self.row(e) else { return Vec::new() };
+        let cc = row.country().or_else(|| {
+            let outer = self.geo.admin_polygon(outer_slot?)?;
+            (outer.admin_level == COUNTRY_LEVEL).then(|| query_server::country_code_bytes(outer.country_code))?
+        }).unwrap_or(*b"  ").map(|c| c.to_ascii_lowercase());
+        let country = std::str::from_utf8(&cc).unwrap_or("").trim();
+        name_keys(self, e, row, country, &mut SpellingCache::new(0))
+    }
+}
+
 // A name posting and an address interval are interleaved by start, so both statistics
 // are final when the last row of a key leaves the merge.
 type Occurrence = [u32; 3];

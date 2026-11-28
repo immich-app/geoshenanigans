@@ -30,6 +30,11 @@ impl Dictionary {
         PostingList::read(&self.post, reference.offset, self.entities)
     }
     fn decode(&self, key: &[u8], value: u64) -> Option<Term> {
+        let posting = PostingRef { sub: Sub::Core, offset: value };
+        let list = self.posting(posting)?;
+        Self::term(key, list.count, list.addr_count, vec![posting])
+    }
+    pub(crate) fn term(key: &[u8], count: u32, addr_count: u32, postings: Vec<PostingRef>) -> Option<Term> {
         let (&byte, tail) = key.split_first()?;
         let kind = TermKind::from_byte(byte)?;
         let sep = tail.iter().position(|&b| b == 0)?;
@@ -69,20 +74,18 @@ impl Dictionary {
         if fields.next().is_some() {
             return None;
         }
-        let posting = PostingRef { sub: Sub::Core, offset: value };
-        let list = self.posting(posting)?;
         Some(Term {
             kind,
             token: token.into(),
             word,
             lookup_word: lookup,
-            count: list.count,
-            addr_count: list.addr_count,
+            count,
+            addr_count,
             info,
-            postings: vec![posting],
+            postings,
         })
     }
-    fn common(&self, aut: impl Automaton, max: usize) -> Vec<Term> {
+    fn common(&self, aut: impl Automaton, max: usize, scan_limit: usize) -> Vec<Term> {
         use std::{cmp::Reverse, collections::BinaryHeap};
         if max == 0 {
             return Vec::new();
@@ -90,7 +93,8 @@ impl Dictionary {
         // The stream is lexical. At equal frequency an earlier key wins the last seat.
         let mut best = BinaryHeap::new();
         let mut stream = self.fst.search(aut);
-        while let Some((key, value)) = stream.next() {
+        for _ in 0..scan_limit {
+            let Some((key, value)) = stream.next() else { break };
             let Some(list) = self.posting(PostingRef { sub: Sub::Core, offset: value }) else { continue };
             if best.len() == max {
                 let Some((Reverse(count), _, _)) = best.peek() else { unreachable!() };
@@ -184,7 +188,7 @@ impl TermSource for Dictionary {
             return Vec::new();
         }
         let key = format!("{}{prefix}", kind as u8 as char);
-        self.common(fst::automaton::Str::new(&key).starts_with(), max)
+        self.common(fst::automaton::Str::new(&key).starts_with(), max, crate::constants::PREFIX_SCAN_KEYS)
     }
     fn fuzzy(&self, kind: TermKind, word: &str, fuzz: Fuzz, max: usize) -> Vec<Term> {
         if max == 0 {
@@ -193,7 +197,7 @@ impl TermSource for Dictionary {
         let Some(builder) = edit_builder(fuzz.edits) else { return Vec::new() };
         let dfa = builder.build_dfa(word);
         let anchor = word.char_indices().nth(fuzz.anchor).map_or(word.len(), |(i, _)| i);
-        self.common(Fuzzy { kind: kind as u8, dfa: &dfa, anchor: &word.as_bytes()[..anchor] }, max)
+        self.common(Fuzzy { kind: kind as u8, dfa: &dfa, anchor: &word.as_bytes()[..anchor] }, max, usize::MAX)
     }
 }
 

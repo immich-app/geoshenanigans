@@ -342,6 +342,26 @@ impl QueryGraph {
         let last = slots - 1;
         let last_word = &self.nodes[last].node.token;
         let numeric = last_word.chars().all(|c| decimal_digit(c).is_some());
+        if last_word.chars().count() <= PREFIX_TABLE_MAX_CHARS {
+            let ngrams: Vec<_> = words.iter()
+                .filter(|(_, spans)| spans.iter().any(|s| s.end == slots))
+                .map(|(word, _)| word.as_str()).collect();
+            if let Some(mut terms) = source.short_prefix(last_word, &ngrams) {
+                let mut partials = Vec::new();
+                terms.sort_by_key(|t| std::cmp::Reverse(t.count));
+                for (word, spans) in words {
+                    let end: Vec<_> = spans.iter().copied().filter(|s| s.end == slots).collect();
+                    if end.is_empty() { continue; }
+                    for kind in [TermKind::Word, TermKind::Country, TermKind::HouseNumber] {
+                        for term in terms.iter().filter(|t| t.kind == kind && t.token != *word && t.token.starts_with(word)).take(PREFIX_TERMS_MAX) {
+                            self.add_term(&end, term.clone());
+                        }
+                    }
+                }
+                partials.extend(terms.into_iter().filter(|t| t.kind == TermKind::Partial));
+                return BTreeMap::from([(last, partials)]);
+            }
+        }
         // A numeric prefix may finish a word boundary or a suffix, but 1044 must never find 10440.
         let allowed = |prefix: &str, term: &Term| {
             !numeric || term.token.strip_prefix(prefix).and_then(|s| s.chars().next()).is_none_or(|c| decimal_digit(c).is_none())
@@ -411,6 +431,7 @@ impl QueryGraph {
         }
 
         let word = node.node.word.clone();
+        let from_table = union.iter().any(|term| term.info == TermInfo::Prefix);
         let term = Term {
             kind: TermKind::Partial,
             token: node.node.token.clone(),
@@ -420,7 +441,10 @@ impl QueryGraph {
             count: union.iter().fold(0u32, |s, t| s.saturating_add(t.count.max(1))),
             addr_count: union.iter().fold(0u32, |s, t| s.saturating_add(t.addr_count.max(1))),
             info: TermInfo::None,
-            postings: union.iter().flat_map(|t| t.postings.iter().copied()).collect(),
+            // The exact word still matches when another word drives the reading
+            // (e.g. Domino’s). Driving a short completion itself visits the table.
+            postings: union.iter().filter(|t| !from_table || t.info == TermInfo::Prefix || t.token != node.node.token)
+                .flat_map(|t| t.postings.iter().copied()).collect(),
         };
         let mut members: Vec<_> = union
             .into_iter()

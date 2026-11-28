@@ -58,6 +58,8 @@ impl TermKind {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum TermInfo {
     None,
+    /// Query-only partial backed by the core's bounded entity table.
+    Prefix,
     /// A country term's country, lower-case ISO 3166-1 alpha-2.
     Country([u8; 2]),
     /// A category term's main tag.
@@ -110,6 +112,11 @@ pub struct Fuzz {
 pub trait TermSource {
     /// The terms of `kind` whose token is `token`, one a word.
     fn exact(&self, kind: TermKind, token: &str) -> Vec<Term>;
+    /// Bounded completions from the entities in a short prefix table. Full names
+    /// may complete any of the query's n-grams ending at that prefix.
+    fn short_prefix(&self, _prefix: &str, _ngrams: &[&str]) -> Option<Vec<Term>> {
+        None
+    }
     /// The terms of `kind` whose token starts with `prefix`.
     fn prefix(&self, kind: TermKind, prefix: &str, max: usize) -> Vec<Term>;
     /// The terms of `kind` whose token is within `fuzz` of `word`.
