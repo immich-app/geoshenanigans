@@ -2740,8 +2740,12 @@ static int run(int argc, char* argv[]) {
                     if (refs.empty()) return;
                     bool relation_member = is_admin_way(way_id) || is_poi_way(way_id);
                     const WayTags t = parse_way_tags(tag_keys, tag_vals, ntags, st);
-                    if (roads && t.highway && is_included_highway_full(t.highway, t.footway))
-                        for (int64_t ref : refs.get()) roads->mark(ref);
+                    if (roads && t.highway && is_included_highway_full(t.highway, t.footway) &&
+                        ((t.best_name() && *t.best_name()) || is_unnamed_address_road(t.highway))) {
+                        const auto& nodes = refs.get();
+                        if (nodes.size() >= 2)
+                            for (int64_t ref : nodes) roads->mark(ref);
+                    }
                     if (!way_needs_nodes(t, relation_member) &&
                         !water_way_wanted(t, is_water_way(way_id), in_waterway(way_id), [&] {
                             const auto& r = refs.get();

@@ -570,6 +570,13 @@ inline bool is_excluded_footway(const char* footway) {
                        std::strcmp(footway, "link") == 0 || std::strcmp(footway, "traffic_aisle") == 0);
 }
 
+// These highway classes are address parents even without a name.
+inline bool is_unnamed_address_road(std::string_view highway) {
+    return highway == "motorway" || highway == "trunk" || highway == "primary" ||
+           highway == "secondary" || highway == "tertiary" || highway == "unclassified" ||
+           highway == "residential" || highway == "road" || highway == "living_street";
+}
+
 // Full filter including the footway subtype check.
 // Excludes highway=footway of an excluded footway=* (is_excluded_footway).
 inline bool is_included_highway_full(const char* highway, const char* footway) {
