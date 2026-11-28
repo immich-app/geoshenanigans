@@ -247,7 +247,9 @@ mod tests {
         }
         let prefix = terms.prefix(TermKind::Partial, "par", 1);
         let fuzzy = terms.fuzzy(TermKind::Partial, "park", Fuzz { edits: 1, anchor: 1 }, 1);
-        for found in [prefix, fuzzy] { assert_eq!(found[0].token, "parks"); }
+        for found in [prefix, fuzzy] {
+            assert_eq!(found[0].token, "parks");
+        }
     }
 
     #[test]

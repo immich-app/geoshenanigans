@@ -74,16 +74,7 @@ impl Dictionary {
         if fields.next().is_some() {
             return None;
         }
-        Some(Term {
-            kind,
-            token: token.into(),
-            word,
-            lookup_word: lookup,
-            count,
-            addr_count,
-            info,
-            postings,
-        })
+        Some(Term { kind, token: token.into(), word, lookup_word: lookup, count, addr_count, info, postings })
     }
     fn common(&self, aut: impl Automaton, max: usize, scan_limit: usize) -> Vec<Term> {
         use std::{cmp::Reverse, collections::BinaryHeap};

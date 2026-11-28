@@ -57,7 +57,8 @@ impl<'a> PostingList<'a> {
             let id = cursor.advance_to(target?)?;
             target = id.checked_add(1);
             Some(id)
-        }).fuse()
+        })
+        .fuse()
     }
 
     pub(crate) fn cursor(self) -> PostingCursor<'a> {
@@ -77,7 +78,9 @@ impl<'a> PostingList<'a> {
         mut eligible: impl FnMut(u32) -> Option<u32>,
     ) -> Vec<u32> {
         self.select(limit, ranges, None, None, |id| eligible(id).map(|score| (u64::from(score), ())))
-            .into_iter().map(|(id, ())| id).collect()
+            .into_iter()
+            .map(|(id, ())| id)
+            .collect()
     }
     pub(crate) fn select<T: Ord>(
         &self,
@@ -160,8 +163,10 @@ impl PostingCursor<'_> {
             return self.current;
         }
         let block = self.row as usize / SKIP_EVERY as usize;
-        if back || (target.saturating_sub(self.last) > SKIP_EVERY - self.row % SKIP_EVERY
-            && number(list.skips, block * SKIP_BYTES).is_some_and(|n| n < target)) {
+        if back
+            || (target.saturating_sub(self.last) > SKIP_EVERY - self.row % SKIP_EVERY
+                && number(list.skips, block * SKIP_BYTES).is_some_and(|n| n < target))
+        {
             let (mut lo, mut hi) = (if back { 0 } else { block }, list.skips.len() / SKIP_BYTES);
             while lo < hi {
                 let mid = lo + (hi - lo) / 2;

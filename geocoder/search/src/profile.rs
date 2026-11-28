@@ -377,8 +377,14 @@ mod tests {
 
         assert_eq!(immich.subs, [Sub::Core]);
         assert_eq!(immich.kinds, [ResultKind::Place, ResultKind::Area, ResultKind::Poi]);
-        assert_eq!((immich.lenient_retry, immich.raster_importance, immich.membership), (true, false, Membership::Point));
-        assert_eq!((immich.dedupe, immich.default_name, immich.output), (Dedupe::SameName, DefaultName::Stored, Output::Immich));
+        assert_eq!(
+            (immich.lenient_retry, immich.raster_importance, immich.membership),
+            (true, false, Membership::Point)
+        );
+        assert_eq!(
+            (immich.dedupe, immich.default_name, immich.output),
+            (Dedupe::SameName, DefaultName::Stored, Output::Immich)
+        );
     }
 
     #[test]

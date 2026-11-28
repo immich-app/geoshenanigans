@@ -10,9 +10,9 @@ pub mod lookup;
 pub mod output;
 pub mod phrases;
 pub mod plan;
-mod rank;
 #[cfg(test)]
 mod plan_tests;
+mod rank;
 #[cfg(test)]
 mod readings;
 pub mod tokenize;

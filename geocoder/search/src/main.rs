@@ -173,8 +173,9 @@ fn cmd_core_query(args: &[String], bench: bool) {
         request.viewbox = Some(request_params::bbox(&coords).expect("valid bbox"));
     }
     let number = |flag| opt(args, flag).map(|v| v.parse().expect("numeric bias parameter"));
-    request.bias = request_params::bias(number("--lat"), number("--lon"), number("--zoom"), number("--location-bias-scale"))
-        .expect("valid location bias");
+    request.bias =
+        request_params::bias(number("--lat"), number("--lon"), number("--zoom"), number("--location-bias-scale"))
+            .expect("valid location bias");
     let engine = CoreSearch::new(&index, &geo, set).unwrap_or_else(|e| panic!("{e}"));
     if bench {
         let queries: Vec<_> = std::io::stdin().lock().lines().collect::<Result<_, _>>().expect("queries");
@@ -341,7 +342,9 @@ fn main() {
             let (n, k) = place_search::extras::pack(&args[2], &args[3]).expect("pack");
             eprintln!("records {n}, names {k}");
         }
-        Some("query") if flag(&args, "--profile") || flag(&args, "--mode") => cmd_core_query(&args, flag(&args, "--bench")),
+        Some("query") if flag(&args, "--profile") || flag(&args, "--mode") => {
+            cmd_core_query(&args, flag(&args, "--bench"))
+        }
         Some("query") => cmd_query(&args),
         Some("bench") => cmd_core_query(&args, true),
         Some("ctxbench") => cmd_ctxbench(&args),

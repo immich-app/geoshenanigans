@@ -442,8 +442,10 @@ async fn a_start_serves_at_once_and_its_place_search_answers_as_each_group_opens
     assert_eq!(fetch(&format!("{url}/reverse?lat=10.5&lon=20.5&key=test")).await.status, 200);
     until("the failed group and the held group building", || {
         let search = p.served().unwrap().search.json();
-        state_of(&search, "full.exact.all")["state"] == "failed" && state_of(&search, "full.simplified.all")["state"] == "building"
-    }).await;
+        state_of(&search, "full.exact.all")["state"] == "failed"
+            && state_of(&search, "full.simplified.all")["state"] == "building"
+    })
+    .await;
 
     let building = fetch(&format!("{url}/search?profile=immich&q=testville&key=test")).await;
     assert_eq!((building.status, building.header("retry-after"), building.content_type.as_deref()), (503, Some("5"), Some("application/json")));

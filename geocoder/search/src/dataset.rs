@@ -206,7 +206,12 @@ fn fingerprint_loaded(dir: &Path, loaded: &Stamps, hashes: &mut HashCache) -> Re
     checked_fingerprint(dir, &base, Stamps::of, || hashes.fingerprint_inputs(dir, &base))
 }
 
-pub(crate) fn core_fingerprint(dir: &Path, loaded: &Stamps, hashes: &mut HashCache, profile: Profile) -> Result<Fingerprint, String> {
+pub(crate) fn core_fingerprint(
+    dir: &Path,
+    loaded: &Stamps,
+    hashes: &mut HashCache,
+    profile: Profile,
+) -> Result<Fingerprint, String> {
     let inputs = |mut stamps: Stamps| {
         if !profile.policy().raster_importance {
             stamps.0.retain(|name, _| !CORE_RASTERS.contains(&name.as_str()));

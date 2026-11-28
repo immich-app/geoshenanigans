@@ -150,10 +150,14 @@ impl CoreRecords<'_> {
     /// holds only the entity id, while the query needs the matched spelling.
     pub(crate) fn entity_keys(&self, e: EntityRef, outer_slot: Option<u32>) -> Vec<Vec<u8>> {
         let Some(row) = self.row(e) else { return Vec::new() };
-        let cc = row.country().or_else(|| {
-            let outer = self.geo.admin_polygon(outer_slot?)?;
-            (outer.admin_level == COUNTRY_LEVEL).then(|| query_server::country_code_bytes(outer.country_code))?
-        }).unwrap_or(*b"  ").map(|c| c.to_ascii_lowercase());
+        let cc = row
+            .country()
+            .or_else(|| {
+                let outer = self.geo.admin_polygon(outer_slot?)?;
+                (outer.admin_level == COUNTRY_LEVEL).then(|| query_server::country_code_bytes(outer.country_code))?
+            })
+            .unwrap_or(*b"  ")
+            .map(|c| c.to_ascii_lowercase());
         let country = std::str::from_utf8(&cc).unwrap_or("").trim();
         name_keys(self, e, row, country, &mut SpellingCache::new(0))
     }
@@ -430,7 +434,8 @@ pub(super) fn build(
     let rows = map(&tmp.join("records"))?;
     let areas = AreaRanges::open(out, n, profile)?;
     let budget = crate::sort::run_budget(opts.mem_mb, opts.threads).map_err(invalid)?;
-    let resident = records.label_bytes() + table_bytes(&records.geo.linked_centres) + table_bytes(&records.geo.linked_names);
+    let resident =
+        records.label_bytes() + table_bytes(&records.geo.linked_centres) + table_bytes(&records.geo.linked_names);
     let buffers = worker_buffers(budget, opts.threads, resident);
     let mut names = SortedRuns::default();
     std::thread::scope(|scope| -> io::Result<()> {

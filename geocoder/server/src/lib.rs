@@ -2262,7 +2262,9 @@ impl Index {
 
         // The cells find_places looks in around the point.
         let mut nearby: Vec<serde_json::Value> = Vec::new();
-        self.for_each_place_in(cells_near_point(lat, lng, MAX_PLACE_FUZZY_HALF_SIDE_M, self.admin_cell_level), |_, pn| {
+        self.for_each_place_in(
+            cells_near_point(lat, lng, MAX_PLACE_FUZZY_HALF_SIDE_M, self.admin_cell_level),
+            |_, pn| {
                 let pt = pn.place_type as usize;
                 if pt >= 7 { return; }
                 let dlat = (lat - pn.lat as f64).to_radians();
@@ -2848,9 +2850,17 @@ impl Index {
 
     /// Runs the same address walk, letting forward search name a displayed node
     /// from its record's language tags. Named-row matching still uses its stored name.
-    pub fn find_places_with_names<'a>(&'a self, feature: PlaceFeature<'_>, current_boundaries: &CurrentBoundaries,
-                                     held_ranks: u32, named: Option<u32>, mut name: impl FnMut(u32, u32) -> Cow<'a, str>) -> PlaceResult<'a> {
-        if self.places.is_none() { return PlaceResult::default(); }
+    pub fn find_places_with_names<'a>(
+        &'a self,
+        feature: PlaceFeature<'_>,
+        current_boundaries: &CurrentBoundaries,
+        held_ranks: u32,
+        named: Option<u32>,
+        mut name: impl FnMut(u32, u32) -> Cow<'a, str>,
+    ) -> PlaceResult<'a> {
+        if self.places.is_none() {
+            return PlaceResult::default();
+        }
 
         // Every node whose fuzzy area covers the feature, with its squared
         // distance, in id order.
@@ -2893,10 +2903,9 @@ impl Index {
             }
         };
 
-        let nodes: Vec<(usize, u8, f64, f32, f32)> = candidates.iter()
-            .map(|(pn, dist_sq, _)| {
-                (pn.place_type as usize, pn.rank_address, *dist_sq, pn.lat, pn.lng)
-            })
+        let nodes: Vec<(usize, u8, f64, f32, f32)> = candidates
+            .iter()
+            .map(|(pn, dist_sq, _)| (pn.place_type as usize, pn.rank_address, *dist_sq, pn.lat, pn.lng))
             .collect();
         // The walk tests every node's boundary for its rows, so it lists them only where a node
         // has the name asked for.
@@ -2909,7 +2918,9 @@ impl Index {
             .collect();
         result.rows = shown.into_iter().rev()
             .map(|(rank, k, _)| AddressRow {
-                rank, name: name(candidates[k].2, candidates[k].0.name_id), label: Some(PLACE_NODE_FIELDS[nodes[k].0]),
+                rank,
+                name: name(candidates[k].2, candidates[k].0.name_id),
+                label: Some(PLACE_NODE_FIELDS[nodes[k].0]),
             })
             .collect();
 
