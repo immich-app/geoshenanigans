@@ -416,7 +416,7 @@ pub(super) fn build(
     let rows = map(&tmp.join("records"))?;
     let areas = AreaRanges::open(out, n, profile)?;
     let budget = crate::sort::run_budget(opts.mem_mb, opts.threads).map_err(invalid)?;
-    let resident = table_bytes(&records.geo.linked_centres) + table_bytes(&records.geo.linked_names);
+    let resident = records.label_bytes() + table_bytes(&records.geo.linked_centres) + table_bytes(&records.geo.linked_names);
     let buffers = worker_buffers(budget, opts.threads, resident);
     let mut names = SortedRuns::default();
     std::thread::scope(|scope| -> io::Result<()> {

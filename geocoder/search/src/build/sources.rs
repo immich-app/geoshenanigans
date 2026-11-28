@@ -138,6 +138,10 @@ impl<'a> CoreRecords<'a> {
         Self::with_areas(geo, set, None, profile)
     }
 
+    pub(super) fn label_bytes(&self) -> usize {
+        self.labels.capacity() * size_of::<(u32, u32)>()
+    }
+
     pub(crate) fn label(&self, slot: u32) -> Option<query_server::PlaceNode> {
         let i = self.labels.binary_search_by_key(&slot, |&(s, _)| s).ok()?;
         self.geo.place_node_record(self.labels[i].1)
@@ -171,6 +175,7 @@ impl<'a> CoreRecords<'a> {
                 }
             });
             labels.sort_unstable();
+            labels.shrink_to_fit();
         }
         if areas.is_some() && profile == crate::profile::Profile::Full {
             for ((map, file), n) in osm.iter_mut().zip(OSM_ID_FILES).zip(sizes) {
@@ -345,5 +350,24 @@ impl Entities for CoreRecords<'_> {
             tags: self.tags(e),
             osm,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixture::{Geo, TempDir};
+
+    #[test]
+    fn building_keeps_only_the_occupied_label_slots() {
+        let tmp = TempDir::new("linked-storage");
+        let mut f = Geo::default();
+        let area = f.boundary("West", 8, [0., 0., 1., 1.]);
+        let label = f.place("Lake", 1, 0.5, 0.5);
+        f.claim(area, label);
+        let geo = f.load(&tmp.0);
+        let records = CoreRecords::open(&geo, &tmp.0).unwrap();
+        assert_eq!(records.labels.len(), 1);
+        assert_eq!(records.labels.capacity(), records.labels.len());
     }
 }
