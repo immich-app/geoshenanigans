@@ -2854,14 +2854,14 @@ mod tests {
     // a file and its stamp. Admin-minimal beside poi tier major, then
     // without POIs: its dir has strings and polygon ids of its own, which the
     // POI files' names and parents don't point into. Admin beside major, then
-    // without POIs: once the first download is complete the dir holds all of
-    // the new selection, and nothing is fetched. The first download stops
+    // without POIs: the tier changes just the dictionary and its two row
+    // columns. The first download stops
     // once the pois unit is in (before the boundary files, which come after
     // it), or completes.
     #[tokio::test]
     async fn a_switch_leaves_none_of_the_files_of_the_selection_before_that_it_doesnt_take() {
         let bucket = test_bucket::serve(test_bucket::template_components()).await;
-        for (mode, stopped, fetches) in [("admin-minimal", true, true), ("admin-minimal", false, true), ("admin", true, true), ("admin", false, false)] {
+        for (mode, stopped) in [("admin-minimal", true), ("admin-minimal", false), ("admin", true), ("admin", false)] {
             let (before, after) = (sel("europe", mode, "simplified", "major"), sel("europe", mode, "simplified", "none"));
             let root = ScratchDir::new();
             if stopped {
@@ -2874,7 +2874,15 @@ mod tests {
 
             let case = format!("{mode}, stopped: {stopped}");
             assert_eq!(first.is_err(), stopped, "{case}: {first:?}");
-            assert_eq!(bucket.files_served() > served, fetches, "{case}");
+            let fetched = bucket.files_served() - served;
+            if mode == "admin" && !stopped {
+                assert_eq!(fetched, 3, "{case}");
+            } else {
+                assert!(fetched > 3, "{case}");
+            }
+            let served = bucket.files_served();
+            download(&bucket, &after, root.path()).await.unwrap();
+            assert_eq!(bucket.files_served(), served, "{case}");
             assert_eq!(differing(&held(&root.path().join("europe")), &files_of(&bucket, &after)), Vec::<String>::new(), "{case}");
         }
     }
@@ -3047,7 +3055,14 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_download_finishes_what_a_killed_decode_left_before_it_lists_the_files_to_remove() {
-        let bucket = test_bucket::serve(test_bucket::template_components()).await;
+        let mut components = test_bucket::template_components();
+        // Keep the no-fetch recovery case independent of per-tier search files.
+        for (key, component) in components.as_object_mut().unwrap() {
+            if key.starts_with("chains.") {
+                *component = serde_json::json!({});
+            }
+        }
+        let bucket = test_bucket::serve(components).await;
         let (all, major) = (sel("europe", "admin", "simplified", "all"), sel("europe", "admin", "simplified", "major"));
         let ours = files_of(&bucket, &major)["poi_records.bin"].clone();
         assert_ne!(files_of(&bucket, &all)["poi_records.bin"], ours);
