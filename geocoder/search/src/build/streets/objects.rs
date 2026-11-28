@@ -72,13 +72,6 @@ impl<'a, 'b> Objects<'a, 'b> {
             values.push(("addr:street", fallback_street));
         }
         let place = Place::from_tags(values).sanitized(&cc_string(cc));
-        let part = |kind: &str| {
-            place
-                .address
-                .iter()
-                .find(|v| v.kind == kind && (kind == "street" || v.suffix.is_none()))
-                .map(|v| v.name.as_str())
-        };
         let areas = ranked(self.geo, &tuple, POI_SEARCH_RANK);
         let envelope = outline.unwrap_or_else(|| Envelope::point(point));
         let centre = envelope.centre();
@@ -87,10 +80,21 @@ impl<'a, 'b> Objects<'a, 'b> {
         } else {
             Some(ranked(self.geo, &self.points.get(centre.0, centre.1), POI_SEARCH_RANK))
         };
+        let mut nearest_named: Option<(f64, u32)> = None;
+        let mut has_street = false;
+        for a in place.address.iter().filter(|a| a.kind == "street") {
+            has_street = true;
+            if let Some(candidate) = self.roads.named(envelope, cc, normalized(&mut self.normalized, &a.name)) {
+                if nearest_named.is_none_or(|other| candidate < other) {
+                    nearest_named = Some(candidate);
+                }
+            }
+        }
         let p = filing::Object {
             envelope,
-            place: part("place"),
-            street: part("street").map(|s| normalized(&mut self.normalized, s)),
+            place: place.address.iter().find(|a| a.kind == "place" && a.suffix.is_none()).map(|a| a.name.as_str()),
+            named_way: nearest_named.map(|(_, w)| w),
+            has_street,
             member: osm
                 .filter(|r| r.kind == crate::index::entities::OsmKind::Node && tags.contains(&("_road_member", "yes")))
                 .map(|r| r.id),

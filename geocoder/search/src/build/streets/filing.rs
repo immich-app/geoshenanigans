@@ -121,7 +121,8 @@ impl Gazetteer {
 }
 pub(super) struct Object<'a> {
     pub envelope: Envelope,
-    pub street: Option<&'a str>,
+    pub named_way: Option<u32>,
+    pub has_street: bool,
     pub place: Option<&'a str>,
     pub member: Option<u64>,
     pub nearest: Option<u32>,
@@ -131,19 +132,18 @@ impl Roads {
     fn road(&self, w: u32) -> Option<&Road> {
         self.rows.get(w as usize).filter(|r| r.group != NO_DATA)
     }
-    fn named(&self, p: &Object) -> Option<u32> {
-        let &name = self.gazetteer.spellings.get(p.street?)?;
-        p.envelope
+    pub fn named(&self, envelope: Envelope, cc: [u8; 2], street: &str) -> Option<(f64, u32)> {
+        let &name = self.gazetteer.spellings.get(street)?;
+        envelope
             .cells(STREET_LINK_REACH_DEG, STREET_LINK_REACH_DEG)
-            .filter_map(|c| self.gazetteer.names.get(&(p.cc, c)))
+            .filter_map(|c| self.gazetteer.names.get(&(cc, c)))
             .flat_map(|v| v[v.partition_point(|&(id, _)| id < name)..].iter().take_while(|&&(id, _)| id == name))
             .map(|&(_, w)| {
                 let q = self.rows[w as usize].middle;
-                (p.envelope.distance(q), w)
+                (envelope.distance(q), w)
             })
             .filter(|(d, _)| *d <= STREET_LINK_REACH_DEG)
             .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
-            .map(|(_, w)| w)
     }
     fn geometry(&self, geo: &Index, p: &Object) -> Option<u32> {
         let ways = geo.streets.as_ref()?;
@@ -191,7 +191,7 @@ impl Roads {
         areas: &[u32],
         mut matches_name: impl FnMut(E, &[Vec<u8>]) -> bool,
     ) -> Option<Parent> {
-        if let Some(w) = self.named(p) {
+        if let Some(w) = p.named_way {
             return Some(Parent::Way(w));
         }
         if let Some(name) = p.place {
@@ -215,7 +215,7 @@ impl Roads {
         if let Some(&w) = p.member.and_then(|node| self.gazetteer.members.get(&node)) {
             return Some(Parent::Way(w));
         }
-        if !p.envelope.large() && (p.place.is_none() || p.street.is_some()) {
+        if !p.envelope.large() && (p.place.is_none() || p.has_street) {
             return self.geometry(geo, p).map(Parent::Way);
         }
         areas

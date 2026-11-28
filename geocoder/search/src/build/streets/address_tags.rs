@@ -109,10 +109,9 @@ impl NameLookup {
                 }
                 SourceRow::Place(p) => {
                     let Some(at) = row.point(geo) else { continue };
-                    let dy =
-                        query_server::place_fuzzy_half_side_m(p.place_type as usize) / query_server::METRES_PER_DEGREE;
-                    let dx = dy / at.0.to_radians().cos();
-                    (at, Envelope([at.0 - dy, at.1 - dx, at.0 + dy, at.1 + dx]), p.rank_address, None)
+                    let half = query_server::place_fuzzy_half_side_m(p.place_type as usize);
+                    let (s, w, n, e) = query_server::geography_box::expand_by_meters(at.0, at.1, half);
+                    (at, Envelope([s, w, n, e]), p.rank_address, None)
                 }
                 _ => continue,
             };

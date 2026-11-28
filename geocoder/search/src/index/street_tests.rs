@@ -182,9 +182,20 @@ fn unmatched_addresses_fall_through_member_place_size_and_road_reach() {
     f.place_tags(town, &[("alt_name", "Oude Molen")]);
     let a = f.street("First Street", &[(0.1, 0.1), (0.11, 0.11)]);
     let b = f.street("Other Road", &[(0.1, 0.11), (0.11, 0.1)]);
-    for (i, lat, lon) in
-        [(1, 0.1, 0.1), (2, 0.1, 0.11), (3, 0.1, 0.11), (4, 0.3, 0.3), (5, 0.1, 0.11), (6, 0.1, 0.11), (7, 0.1, 0.1)]
-    {
+    let (_, _, north, _) =
+        query_server::geography_box::expand_by_meters(0.105, 0.1, query_server::place_fuzzy_half_side_m(1));
+    let outer = (north + query_server::reverse_place_diameter(16) - 0.00001) as f32;
+    for (i, lat, lon) in [
+        (1, 0.1, 0.1),
+        (2, 0.1, 0.11),
+        (3, 0.1, 0.11),
+        (4, 0.3, 0.3),
+        (5, 0.1, 0.11),
+        (6, 0.1, 0.11),
+        (7, 0.1, 0.1),
+        (8, outer, 0.1),
+        (9, 0.1, 0.11),
+    ] {
         f.address(&i.to_string(), lat, lon, None, Some(a));
     }
     f.write(&set);
@@ -203,9 +214,11 @@ fn unmatched_addresses_fall_through_member_place_size_and_road_reach() {
             &[("name", "Area"), ("addr:place", "Absent")],
             &[("name", "Short name"), ("addr:place", "Old Mill")],
             &[("name", "Coincident"), ("addr:place", "Unknown"), ("_road_member", "yes")],
+            &[("addr:city", "Oude Molen")],
+            &[("name", "Translated"), ("addr:street", "Absent"), ("addr:street:en", "First Street")],
         ],
     );
-    osm(&set.join("addr_points.osm_ids"), &[(1, 1), (1, 2), (1, 3), (1, 4), (1, 5), (1, 6), (1, 7)]);
+    osm(&set.join("addr_points.osm_ids"), &[(1, 1), (1, 2), (1, 3), (1, 4), (1, 5), (1, 6), (1, 7), (1, 8), (1, 9)]);
     let (geo, stamps) = dataset::load_full(&set, || {
         query_server::Index::load(
             set.to_str().unwrap(),
@@ -219,6 +232,10 @@ fn unmatched_addresses_fall_through_member_place_size_and_road_reach() {
     let open = || dataset::open_full(&geo, &stamps, &set, &dir, &dataset::BuildOnDevice::default());
     let (full, _) = open().unwrap();
     let parent = |i| full.addr.filing(EntityRef::new(EntityKind::Address, i).unwrap()).unwrap().parent;
+    let term = &full.addr.terms.exact(TermKind::HouseNumber, "8")[0];
+    let id = full.addr.terms.posting(term.postings[0]).unwrap().ids().next().unwrap();
+    assert!(full.address_words(super::Sub::Addr).ranges("mill").iter().any(|r| r.contains(&id)));
+    assert_eq!(parent(8), Some(FiledParent::Way(a)));
     assert_eq!(parent(0), Some(FiledParent::Way(a)));
     assert_eq!(parent(1), Some(FiledParent::Way(b)));
     let number = &full.addr.terms.exact(TermKind::HouseNumber, "2")[0];
