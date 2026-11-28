@@ -134,7 +134,7 @@ pub const PROFILES: [Policy; 2] = [
         subs: &[Sub::Core],
         kinds: &[ResultKind::Place, ResultKind::Area, ResultKind::Poi],
         default_mode: MatchMode::Photon,
-        lenient_retry: false,
+        lenient_retry: true,
         raster_importance: false,
         membership: Membership::Point,
         default_limit: IMMICH_DEFAULT_LIMIT,
@@ -377,7 +377,7 @@ mod tests {
 
         assert_eq!(immich.subs, [Sub::Core]);
         assert_eq!(immich.kinds, [ResultKind::Place, ResultKind::Area, ResultKind::Poi]);
-        assert_eq!((immich.lenient_retry, immich.raster_importance, immich.membership), (false, false, Membership::Point));
+        assert_eq!((immich.lenient_retry, immich.raster_importance, immich.membership), (true, false, Membership::Point));
         assert_eq!((immich.dedupe, immich.default_name, immich.output), (Dedupe::SameName, DefaultName::Stored, Output::Immich));
     }
 
