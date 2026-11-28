@@ -382,7 +382,11 @@ fn six_words_allow_only_one_optional_word() {
     build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
     let core = CoreIndex::open(&tmp.0).unwrap();
     let engine = CoreSearch::new(&core, &geo, &set).unwrap();
-    assert!(engine.search(&SearchRequest::new("River winter Castle Green summer Park", profile)).unwrap().results.is_empty());
+    assert!(engine
+        .search(&SearchRequest::new("River winter Castle Green summer Park", profile))
+        .unwrap()
+        .results
+        .is_empty());
 }
 
 #[test]
@@ -400,7 +404,9 @@ fn filtering_a_common_posting_opens_its_header_once_per_reading() {
     let core = CoreIndex::open(&tmp.0).unwrap();
     let engine = CoreSearch::new(&core, &geo, &set).unwrap();
     HEADER_READS.with(|n| n.set(0));
-    let answer = engine.search(&SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new("Coffee Bar", profile) }).unwrap();
+    let answer = engine
+        .search(&SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new("Coffee Bar", profile) })
+        .unwrap();
     assert!(!answer.results.is_empty());
     assert!(HEADER_READS.with(|n| n.get()) < 50, "read {} posting headers", HEADER_READS.with(|n| n.get()));
 }
@@ -426,9 +432,15 @@ fn short_completions_read_a_bounded_table_and_keep_possessive_names() {
     let answer = engine.search(&SearchRequest::new("s", profile)).unwrap();
     assert!(!answer.results.is_empty());
     for hit in &answer.results {
-        assert!(table.iter().any(|&id| Some(hit.result.target) == core.entities.get(id).map(crate::result::Target::Entity)));
+        assert!(table
+            .iter()
+            .any(|&id| Some(hit.result.target) == core.entities.get(id).map(crate::result::Target::Entity)));
     }
-    assert!(HEADER_READS.with(|n| n.get()) < PREFIX_TABLE_TOP * 4, "read {} posting headers", HEADER_READS.with(|n| n.get()));
+    assert!(
+        HEADER_READS.with(|n| n.get()) < PREFIX_TABLE_TOP * 4,
+        "read {} posting headers",
+        HEADER_READS.with(|n| n.get())
+    );
     assert_eq!(engine.search(&SearchRequest::new("Domino's", profile)).unwrap().results[0].immich.name, "Domino's");
 }
 
@@ -451,4 +463,22 @@ fn table_completions_charge_the_indexed_spelling_and_respect_digit_boundaries() 
     assert_eq!(answer.results[0].result.accuracy, exact_prefix);
     let numeric = engine.search(&SearchRequest::new("1044", profile)).unwrap();
     assert_eq!(numeric.results.iter().map(|r| r.immich.name.as_str()).collect::<Vec<_>>(), ["1044A"]);
+}
+
+#[test]
+fn a_table_entity_contributes_its_best_spelling_for_each_span() {
+    let tmp = TempDir::new("prefix-alias");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    let poi = f.poi("Brook", 1., 1., 0);
+    f.poi_tags(poi, &[("alt_name", "Brookside;Brookhaven")]);
+    let geo = f.load(&set);
+    let profile = Profile::Immich;
+    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    let core = CoreIndex::open(&tmp.0).unwrap();
+    let engine = CoreSearch::new(&core, &geo, &set).unwrap();
+    let answer = engine.search(&SearchRequest::new("bro", profile)).unwrap();
+    let words: Vec<_> = answer.plan.terms.iter().filter(|t| t.kind == crate::index::terms::TermKind::Word).collect();
+    assert_eq!(words.iter().map(|t| t.token.as_str()).collect::<Vec<_>>(), ["brookhaven"]);
+    assert_eq!(answer.results[0].immich.name, "Brook");
 }

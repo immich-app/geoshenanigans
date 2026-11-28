@@ -343,29 +343,27 @@ impl QueryGraph {
         let last_word = &self.nodes[last].node.token;
         let numeric = last_word.chars().all(|c| decimal_digit(c).is_some());
         if last_word.chars().count() <= PREFIX_TABLE_MAX_CHARS {
-            let ngrams: Vec<_> = words.iter()
+            let ngrams: Vec<_> = words
+                .iter()
                 .filter(|(_, spans)| spans.iter().any(|s| s.end == slots))
-                .map(|(word, _)| word.as_str()).collect();
-            if let Some(mut terms) = source.short_prefix(last_word, &ngrams) {
-                let mut partials = Vec::new();
-                terms.sort_by_key(|t| std::cmp::Reverse(t.count));
+                .map(|(word, _)| word.as_str())
+                .collect();
+            if let Some(terms) = source.short_prefix(last_word, &ngrams) {
+                let partials =
+                    table_spellings(&terms, TermKind::Partial, last_word, &self.nodes[last].node.word, numeric);
                 for (word, spans) in words {
-                    let end: Vec<_> = spans.iter().copied().filter(|s| s.end == slots).collect();
-                    if end.is_empty() { continue; }
-                    for kind in [TermKind::Word, TermKind::Country, TermKind::HouseNumber] {
-                        for term in terms.iter().filter(|t| t.kind == kind && t.token != *word && t.token.starts_with(word)).take(PREFIX_TERMS_MAX) {
-                            self.add_term(&end, term.clone());
+                    for &span in spans.iter().filter(|s| s.end == slots) {
+                        let norm = self.span_text(span);
+                        for kind in [TermKind::Word, TermKind::Country, TermKind::HouseNumber] {
+                            for term in table_spellings(&terms, kind, word, &norm, numeric) {
+                                self.add_term(&[span], term);
+                            }
                         }
                     }
                 }
-                partials.extend(terms.into_iter().filter(|t| t.kind == TermKind::Partial));
                 return BTreeMap::from([(last, partials)]);
             }
         }
-        // A numeric prefix may finish a word boundary or a suffix, but 1044 must never find 10440.
-        let allowed = |prefix: &str, term: &Term| {
-            !numeric || term.token.strip_prefix(prefix).and_then(|s| s.chars().next()).is_none_or(|c| decimal_digit(c).is_none())
-        };
         for (word, spans) in words {
             let at_end: Vec<Span> = spans.iter().copied().filter(|s| s.end == slots).collect();
             if at_end.is_empty() {
@@ -373,14 +371,18 @@ impl QueryGraph {
             }
             for kind in [TermKind::Word, TermKind::HouseNumber, TermKind::Country] {
                 for term in source.prefix(kind, word, PREFIX_TERMS_MAX) {
-                    if term.token != *word && allowed(word, &term) {
+                    if term.token != *word && completes(&term.token, word, numeric) {
                         self.add_term(&at_end, term);
                     }
                 }
             }
         }
         let prefix = &self.nodes[last].node.token;
-        let partials = source.prefix(TermKind::Partial, prefix, PREFIX_TERMS_MAX).into_iter().filter(|t| allowed(prefix, t)).collect();
+        let partials = source
+            .prefix(TermKind::Partial, prefix, PREFIX_TERMS_MAX)
+            .into_iter()
+            .filter(|t| completes(&t.token, prefix, numeric))
+            .collect();
         BTreeMap::from([(last, partials)])
     }
 
@@ -443,8 +445,11 @@ impl QueryGraph {
             info: TermInfo::None,
             // The exact word still matches when another word drives the reading
             // (e.g. Domino’s). Driving a short completion itself visits the table.
-            postings: union.iter().filter(|t| !from_table || t.info == TermInfo::Prefix || t.token != node.node.token)
-                .flat_map(|t| t.postings.iter().copied()).collect(),
+            postings: union
+                .iter()
+                .filter(|t| !from_table || t.info == TermInfo::Prefix || t.token != node.node.token)
+                .flat_map(|t| t.postings.iter().copied())
+                .collect(),
         };
         let mut members: Vec<_> = union
             .into_iter()
@@ -585,11 +590,7 @@ impl QueryGraph {
                 }
             }
         }
-        let norm = self.nodes[span.start..span.end]
-            .iter()
-            .map(|n| format!("{}{}", if n.node.btype == Break::Token { "" } else { " " }, n.node.word))
-            .collect::<String>();
-        let norm = norm.trim_matches(is_python_space).to_string();
+        let norm = self.span_text(span);
         for ttype in types {
             let factor = if ttype == TokenType::Word { 1.0 } else { MATCH_PENALTY_FACTOR_OTHER };
             let lookups: Vec<f64> = self.tokens(span, ttype).iter().map(|t| match_penalty(&self.term(t.term).lookup_word, &norm) * factor).collect();
@@ -598,6 +599,15 @@ impl QueryGraph {
                 token.penalty += extra;
             }
         }
+    }
+
+    fn span_text(&self, span: Span) -> String {
+        self.nodes[span.start..span.end]
+            .iter()
+            .map(|n| format!("{}{}", if n.node.btype == Break::Token { "" } else { " " }, n.node.word))
+            .collect::<String>()
+            .trim_matches(is_python_space)
+            .to_owned()
     }
 
     fn add_penalty(&mut self, span: Span, ttype: TokenType, penalty: f64) {
@@ -613,6 +623,37 @@ impl QueryGraph {
             partial.penalty += penalty;
         }
     }
+}
+
+// A numeric prefix can finish at a word boundary or a suffix, but 1044 must never find 10440.
+fn completes(token: &str, prefix: &str, numeric: bool) -> bool {
+    token
+        .strip_prefix(prefix)
+        .is_some_and(|suffix| !numeric || suffix.chars().next().is_none_or(|c| decimal_digit(c).is_none()))
+}
+
+/// All spellings in a table row have the same entity as their witness. A
+/// costlier spelling of that entity cannot improve a match on this span.
+fn table_spellings(terms: &[Term], kind: TermKind, prefix: &str, normalized: &str, numeric: bool) -> Vec<Term> {
+    let mut ranked: Vec<_> = terms
+        .iter()
+        .filter(|t| {
+            t.kind == kind && completes(&t.token, prefix, numeric) && (kind == TermKind::Partial || t.token != prefix)
+        })
+        .map(|t| (match_penalty(&t.lookup_word, normalized), t))
+        .collect();
+    ranked.sort_by(|(a, ta), (b, tb)| a.total_cmp(b).then_with(|| tb.count.cmp(&ta.count)));
+    let mut seen = std::collections::HashSet::new();
+    ranked
+        .into_iter()
+        .filter_map(|(_, term)| {
+            let mut new = false;
+            for &posting in &term.postings {
+                new |= seen.insert(posting);
+            }
+            new.then(|| term.clone())
+        })
+        .collect()
 }
 
 // Python 3.12 sums floats with compensation. A last-bit difference here can
@@ -655,10 +696,13 @@ fn base_penalty(term: &Term) -> f64 {
 /// end counts once, a replacement its longer side, an edit inside the difference of its sides
 /// (query.py:148-164).
 pub fn match_penalty(lookup: &str, norm: &str) -> f64 {
-    let a: Vec<char> = lookup.chars().collect();
-    if a.is_empty() {
-        return 0.0;
+    if lookup == norm || lookup.is_empty() {
+        return 0.;
     }
+    if lookup.starts_with(norm) || norm.starts_with(lookup) {
+        return 1. / lookup.chars().count() as f64;
+    }
+    let a: Vec<char> = lookup.chars().collect();
 
     let b: Vec<char> = norm.chars().collect();
     let distance: usize = opcodes(&a, &b)
@@ -745,6 +789,23 @@ mod tests {
         }
         let g = graph("one two three", &terms, Lookup::Exact);
         assert_eq!(g.direction_penalty(), 0.08333333333333333);
+    }
+
+    #[test]
+    fn an_overlapping_numeric_prefix_stops_at_the_current_span_boundary() {
+        let term = Term {
+            kind: TermKind::Word,
+            token: "1 10".into(),
+            lookup_word: "1 10".into(),
+            word: "1 10".into(),
+            count: 1,
+            addr_count: 0,
+            info: TermInfo::Prefix,
+            postings: vec![crate::index::terms::PostingRef { sub: crate::index::Sub::Core, offset: 1 }],
+        };
+        let terms = [term];
+        assert_eq!(table_spellings(&terms, TermKind::Word, "1", "1", true).len(), 1);
+        assert!(table_spellings(&terms, TermKind::Word, "1 1", "1 1", true).is_empty());
     }
 
     #[test]
