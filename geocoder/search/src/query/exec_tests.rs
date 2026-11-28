@@ -482,3 +482,26 @@ fn a_table_entity_contributes_its_best_spelling_for_each_span() {
     assert_eq!(words.iter().map(|t| t.token.as_str()).collect::<Vec<_>>(), ["brookhaven"]);
     assert_eq!(answer.results[0].immich.name, "Brook");
 }
+
+#[test]
+fn adding_short_completions_keeps_a_rare_exact_name_outside_the_table() {
+    use crate::constants::PREFIX_TABLE_TOP;
+    let tmp = TempDir::new("prefix-exact");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    for i in 0..PREFIX_TABLE_TOP * 2 {
+        f.poi(&format!("Ejisu {i}"), 1., i as f32 / 100., 0);
+    }
+    let source = f.poi("Eji", 3., 3., 0);
+    let geo = f.load(&set);
+    let profile = Profile::Immich;
+    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    let core = CoreIndex::open(&tmp.0).unwrap();
+    assert!(core.prefix.get("eji").iter().all(|&id| core.entities.get(id).unwrap().record() != source));
+    let engine = CoreSearch::new(&core, &geo, &set).unwrap();
+    for mode in [MatchMode::Nominatim, MatchMode::Photon] {
+        let answer = engine.search(&SearchRequest { mode, ..SearchRequest::new("Eji", profile) }).unwrap();
+        assert_eq!(answer.results[0].immich.name, "Eji", "{mode:?}");
+        assert_eq!(answer.results[0].result.accuracy, 0.);
+    }
+}

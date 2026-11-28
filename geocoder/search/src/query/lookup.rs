@@ -433,7 +433,6 @@ impl QueryGraph {
         }
 
         let word = node.node.word.clone();
-        let from_table = union.iter().any(|term| term.info == TermInfo::Prefix);
         let term = Term {
             kind: TermKind::Partial,
             token: node.node.token.clone(),
@@ -443,13 +442,7 @@ impl QueryGraph {
             count: union.iter().fold(0u32, |s, t| s.saturating_add(t.count.max(1))),
             addr_count: union.iter().fold(0u32, |s, t| s.saturating_add(t.addr_count.max(1))),
             info: TermInfo::None,
-            // The exact word still matches when another word drives the reading
-            // (e.g. Domino’s). Driving a short completion itself visits the table.
-            postings: union
-                .iter()
-                .filter(|t| !from_table || t.info == TermInfo::Prefix || t.token != node.node.token)
-                .flat_map(|t| t.postings.iter().copied())
-                .collect(),
+            postings: union.iter().flat_map(|t| t.postings.iter().copied()).collect(),
         };
         let mut members: Vec<_> = union
             .into_iter()
