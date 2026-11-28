@@ -375,6 +375,20 @@ with `amenity=fountain`).
 | `layer=natural` water bodies | The `water` field beside the address, from an optional water dir: the smallest area holding the point, then rank; river and canal areas named by their waterway; seas and oceans from Marine Regions; `water.landmark` where a location line names the water (see "Water" above) | ℹ️ Extension — Nominatim's default answer has no body of water, and its `layer=natural` area order is rank first |
 | Name localisation | Not implemented — we store one name per feature, `name:en` where present, else `name` | ❌ Deferred — Nominatim supports `accept-language` header to return locale-specific names (e.g., `name:en=Borough of Luton` instead of `name=Luton`). Builder would need to store `name:en`, `name:fr`, etc. in the string pool (or a separate name table), and server would need to select based on client language preference. |
 
+## Islands and Antarctica
+
+Every preset answers the smallest named containing polygon tagged
+`place=island`, `place=islet` or `place=archipelago`. Closed ways and
+multipolygon relations supply the geometry, including holes. The `island`
+field carries the object's name, class `place` and OSM type. Its
+`landmark: true` lets the location line name an island where the answer
+has no local place. The field has no effect on the address or display name.
+
+On OSM land south of 60°S, the server adds country **Antarctica** and code
+**aq** wherever no mapped country boundary covers the query. This extends Nominatim's address. The original display
+name is retained. The builder joins coastline ways wholly south of 60°S
+in their mapped direction, with land on the left.
+
 ## Water (an extension)
 
 ### Nominatim's approach

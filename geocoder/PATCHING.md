@@ -104,6 +104,14 @@ links, which the addr:city crosscheck and place search read too.
 
 POI files: `poi_records.bin`, `poi_vertices.bin`, `poi_cells.bin`, `poi_entries.bin`, `strings_poi.bin`, `strings_layout.json`, `poi_meta.json`, and `poi_attribution.json` (optional: Wikidata's credit, where its sitelinks ranked a POI of the tier; Attribution, below). POIs with Wikipedia/Wikidata tags are promoted one tier.
 
+### Island and Antarctic land directories
+
+Every selection includes `{region}/islands/{quality}/` and
+`{region}/antarctic-land/{quality}/`. Install their files under `islands/`
+and `antarctic-land/` respectively. Apply the patch for each selected tier
+inside that directory. Each has its own admin polygons, rings, arcs, cell
+index, core strings, string layout and OSM attribution.
+
 ### Water directory (optional, pick one)
 
 | Water | Files | Description |

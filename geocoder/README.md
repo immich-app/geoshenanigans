@@ -10,6 +10,8 @@ Based on the open source [Traccar Geocoder](https://github.com/traccar/traccar-g
 - Address point, street name, and address interpolation lookup (TIGER ranges in the US)
 - Administrative boundary resolution (country, state, county, city, postcode)
 - Points of interest in three tiers ([POI_OVERVIEW.md](POI_OVERVIEW.md))
+- Named island, islet and archipelago polygons in an `island` field beside the address
+- Antarctica as the country on OSM land south of 60°S where no mapped country covers the point
 - Bodies of water (seas, oceans, lakes, rivers, canals, bays, straits, wetlands, glaciers) in a `water` field beside the address, from an optional water dir
 - Sub-millisecond query latency with memory-mapped index files
 - Nightly indexes with daily patches ([PATCHING.md](PATCHING.md))
@@ -463,8 +465,26 @@ preset carries it where the answer has a ZIP of a row: in with-addresses and
 max-quality the house's, the street's, a TIGER line's, a postal area's or
 the postcode grid's; in immich-recommended and smallest, mostly the grid's.
 
+Every preset includes the smallest named OSM island, islet or archipelago
+whose polygon contains the point. Its name uses `name:en`, then `name`.
+Where the answer has no local place and the location line names the island,
+the field includes `"landmark": true`. At a station or in a town the island
+can still appear beside the address.
+
+```json
+{
+  "island": {"name": "Deception Island", "class": "place", "type": "island", "landmark": true}
+}
+```
+
+On land south of 60°S, an answer with no OSM country boundary gets
+`address.country` **Antarctica** and `address.country_code` **aq**. The
+builder joins the input PBF's directed coastline ways to map the mainland
+and offshore islands. Sea points have no Antarctic country. The country
+fallback and island field preserve Nominatim's `display_name`.
+
 Where the dataset has a water dir (a `water` value other than `none`), an
-answer whose point lies in a body of water carries it last, beside the
+answer whose point lies in a body of water carries its name beside the
 address, which it never changes (46.45, 6.55, in Lake Geneva):
 
 ```json
