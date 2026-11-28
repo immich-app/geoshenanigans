@@ -370,6 +370,18 @@ class TemplateTest(unittest.TestCase):
             gone = {"admin_vertices.bin", "postal_polygons.bin", "postal_vertices.bin"}
             self.assertEqual([n for n in names if n in gone], [], sel)
 
+    def test_each_selection_takes_one_chain_dictionary_and_its_row_columns(self):
+        cfg = load_template()
+        for sel in selections(cfg):
+            tier = sel["poi_tier"]
+            geometry = "minimal" if sel["mode"] == "admin-minimal" else sel["quality"]
+            directory = f"planet/chains/{geometry}/{tier}"
+            paths, optional = sut.resolve(cfg, sel)
+            names = ["search", "place", "admin"] + (["poi"] if tier != "none" else [])
+            self.assertEqual({p for p in paths if p.endswith("_chains.bin")},
+                             {f"{directory}/{name}_chains.bin" for name in names}, sel)
+            self.assertFalse(any(p.endswith("_chains.bin") for p in optional), sel)
+
     def test_presets_take_their_boundaries_from_the_tier_they_name(self):
         # smallest: admin-minimal's own; recommended and with-addresses: simplified; max: exact.
         cfg = load_template()
