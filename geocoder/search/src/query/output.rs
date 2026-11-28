@@ -1,0 +1,445 @@
+//! Localized answers, result cuts and profile-specific presentation.
+use crate::{
+    constants::*,
+    entities::boundary_type,
+    index::{
+        entities::{BBox, EntityKind, EntityRecord, EntityRef, OsmKind},
+        CoreRecords,
+    },
+    model::{place_node_kind, Kind},
+    profile::{Dedupe, DefaultName, Profile, SearchRequest},
+    result::{SearchResult, Target},
+};
+use query_server::{format_address, polygon_field, AddressDetails, AdminScan, PlaceFeature};
+use serde_json::{json, Value};
+use std::{borrow::Cow, collections::HashSet};
+
+pub struct ImmichPlace {
+    pub name: String,
+    pub latitude: f32,
+    pub longitude: f32,
+    pub admin1name: String,
+    pub admin2name: String,
+    pub country: String,
+    pub country_code: String,
+    pub typ: String,
+}
+
+impl ImmichPlace {
+    pub fn to_json(&self) -> Value {
+        json!({"name":self.name,"latitude":self.latitude,"longitude":self.longitude,
+               "admin1name":self.admin1name,"admin2name":self.admin2name,"country":self.country,
+               "country_code":self.country_code,"type":self.typ})
+    }
+}
+
+pub struct NominatimJsonV2 {
+    pub display_name: String,
+    pub address: Value,
+    pub address_type: String,
+}
+
+pub struct PlaceMatch<'a> {
+    pub result: SearchResult<'a>,
+    pub immich: ImmichPlace,
+    pub full: NominatimJsonV2,
+    pub kind: Kind,
+    country_names: Vec<String>,
+}
+
+pub(super) fn name<'a>(req: &SearchRequest, row: &EntityRecord<'a>) -> Cow<'a, str> {
+    localized(req, row.name.clone(), row.tags.as_ref())
+}
+
+fn localized<'a>(req: &SearchRequest, fallback: Cow<'a, str>, tags: Option<&crate::tags::TagBundle>) -> Cow<'a, str> {
+    let Some(tags) = tags else { return fallback };
+    if req.langs.is_empty() && req.policy().default_name == DefaultName::Stored {
+        return fallback;
+    }
+    for lang in &req.langs {
+        for key in [format!("name:{lang}"), format!("_place_name:{lang}")] {
+            if let Some(n) = tags.get(&key) {
+                return Cow::Owned(n.into());
+            }
+        }
+    }
+    tags.get("name").or_else(|| tags.get("_place_name")).map(|s| Cow::Owned(s.to_owned())).unwrap_or(fallback)
+}
+
+fn grow(bbox: &mut Option<BBox>, (lat, lon): (f64, f64)) {
+    let b = bbox.get_or_insert(BBox { min_lat: lat, max_lat: lat, min_lon: lon, max_lon: lon });
+    b.min_lat = b.min_lat.min(lat);
+    b.max_lat = b.max_lat.max(lat);
+    b.min_lon = b.min_lon.min(lon);
+    b.max_lon = b.max_lon.max(lon);
+}
+
+fn outline(nodes: &[query_server::NodeCoord]) -> Option<BBox> {
+    let mut b = None;
+    for p in nodes {
+        grow(&mut b, (p.lat.into(), p.lng.into()));
+    }
+    b
+}
+
+#[derive(Default)]
+pub(super) struct AreaBoxes(std::sync::Mutex<std::collections::HashMap<u32, Option<BBox>>>);
+impl AreaBoxes {
+    fn get(&self, geo: &query_server::Index, slot: u32) -> Option<BBox> {
+        if let Some(b) = self.0.lock().unwrap().get(&slot) {
+            return *b;
+        }
+        let mut b = None;
+        let poly = geo.admin_polygon(slot)?;
+        geo.admin_geometry.for_each_vertex(&poly, |v| grow(&mut b, v.degrees()))?;
+        let mut cache = self.0.lock().unwrap();
+        if cache.len() >= AREA_BOX_CACHE_SIZE {
+            cache.clear();
+        }
+        cache.insert(slot, b);
+        b
+    }
+}
+
+pub(super) fn describe<'a>(
+    records: &'a CoreRecords,
+    boxes: &AreaBoxes,
+    req: &SearchRequest,
+    mut r: SearchResult<'a>,
+) -> PlaceMatch<'a> {
+    let Target::Entity(e) = r.target else { unreachable!("core entity") };
+    let geo = records.geo;
+    if e.kind() == EntityKind::Area && r.bbox.is_none() {
+        r.bbox = boxes.get(geo, e.record());
+    }
+    let (lat, lon) = r.point;
+    let mut scan = AdminScan::new(geo, lat, lon);
+    let point = PlaceFeature::Point(lat, lon);
+    let mut admin = geo.find_admin_in(&mut scan, point);
+    let label = records.label(e.record()).filter(|_| e.kind() == EntityKind::Area);
+    let (kind, typ) = match e.kind() {
+        EntityKind::Area => (
+            if label.is_some() { Kind::Linked } else { Kind::Area },
+            geo.admin_polygon(e.record()).map(|p| boundary_type(&p, label.as_ref()).into_owned()).unwrap_or_default(),
+        ),
+        EntityKind::Place => (
+            geo.place_node_record(e.record()).map_or(Kind::Place, |p| place_node_kind(p.place_type)),
+            r.category.typ.to_string(),
+        ),
+        _ => (
+            Kind::Poi,
+            geo.poi_record(e.record()).map(|p| geo.poi_meta.category_name(p.category).to_owned()).unwrap_or_default(),
+        ),
+    };
+    let polygon_name = |p: &query_server::RankedPoly| {
+        let stored = geo.get_string(p.poly.name_id);
+        if req.langs.is_empty() && req.policy().default_name == DefaultName::Stored {
+            return stored;
+        }
+        let tags = EntityRef::new(EntityKind::Area, p.slot).and_then(|e| records.tags(e));
+        localized(req, stored, tags.as_ref())
+    };
+    if req.profile == Profile::Full || !req.langs.is_empty() {
+        for line in &mut admin.rows {
+            if let Some(p) =
+                admin.ranked.iter().find(|p| p.rank_address == line.rank && geo.get_string(p.poly.name_id) == line.name)
+            {
+                line.name = polygon_name(p);
+            }
+        }
+    }
+    let field = |names: &[&str]| {
+        names
+            .iter()
+            .find_map(|l| {
+                admin.name(l).map(str::to_owned).or_else(|| {
+                    admin.ranked.iter().find(|p| polygon_field(p) == Some(*l)).map(|p| polygon_name(p).into_owned())
+                })
+            })
+            .unwrap_or_default()
+    };
+    let cc = r.country_code.and_then(|cc| String::from_utf8(cc.to_vec()).ok()).unwrap_or_default();
+    let immich = ImmichPlace {
+        name: r.name.to_string(),
+        latitude: lat as f32,
+        longitude: lon as f32,
+        admin1name: field(&["state", "province"]),
+        admin2name: field(&["county", "state_district", "district"]),
+        country: field(&["country"]),
+        country_code: String::from_utf8_lossy(&r.country_code.unwrap_or_default()).to_ascii_uppercase(),
+        typ,
+    };
+    let own_label = match e.kind() {
+        EntityKind::Area if kind == Kind::Linked || !immich.typ.starts_with("admin") => immich.typ.as_str(),
+        EntityKind::Area => query_server::rank_to_field(r.rank_address).unwrap_or("administrative"),
+        EntityKind::Poi => &r.category.class,
+        _ => &r.category.typ,
+    };
+    let address_type = own_label.to_string();
+    let rank = if r.rank_address == 0 { r.rank_search } else { r.rank_address };
+    let mut rows = admin.rows;
+    rows.retain(|line| line.rank < rank);
+    if rank > query_server::CurrentBoundaries::CITY {
+        let gates = geo.find_current_boundaries(&mut scan, r.country_code, point);
+        rows.extend(
+            geo.find_places(point, &gates, admin.boundary_ranks, None).rows.into_iter().filter(|line| line.rank < rank),
+        );
+    }
+    rows.sort_by_key(|line| std::cmp::Reverse(line.rank));
+    let poi = (e.kind() == EntityKind::Poi).then(|| geo.poi_record(e.record())).flatten();
+    if let Some(vertices) = poi.as_ref().and_then(|p| geo.poi_verts(p)) {
+        r.bbox = outline(&vertices);
+    }
+    let tags = records.poi_address(e);
+    let value = |key| tags.as_ref().and_then(|t| t.get(key)).map(|s| Cow::Owned(s.to_owned()));
+    let road = value("addr:street").or_else(|| {
+        poi.as_ref().filter(|p| p.parent_street_id != query_server::NO_DATA).map(|p| geo.get_string(p.parent_street_id))
+    });
+    let house_number =
+        value("addr:housenumber").or_else(|| value("addr:conscriptionnumber")).or_else(|| value("addr:streetnumber"));
+    let mut addr = AddressDetails {
+        road,
+        house_number,
+        country_code: (!cc.is_empty()).then_some(cc),
+        postcode: value("addr:postcode").or_else(|| {
+            if rank >= MAX_ADDRESS_RANK {
+                geo.resolve_postcode(lat, lon, None, None, poi.as_ref(), None, admin.postcode_area, r.country_code)
+            } else {
+                None
+            }
+        }),
+        landmark: Some(r.name.clone()),
+        ..Default::default()
+    };
+    addr.label(rows);
+    let display_name = format_address(&addr).unwrap_or_default();
+    let mut address = json!(&addr);
+    let obj = address.as_object_mut().unwrap();
+    obj.remove("landmark");
+    obj.insert(address_type.clone(), json!(r.name));
+    let mut country_names = Vec::new();
+    if rank == COUNTRY_ADDRESS_RANK {
+        if let Some(tags) = records.tags(e) {
+            for lang in &req.langs {
+                country_names.extend(
+                    [format!("name:{lang}"), format!("_place_name:{lang}")]
+                        .iter()
+                        .filter_map(|k| tags.get(k).map(str::to_owned)),
+                );
+            }
+            country_names.extend(["name", "_place_name"].iter().filter_map(|k| tags.get(k).map(str::to_owned)));
+        }
+        country_names.push(r.name.to_string());
+    }
+    PlaceMatch { result: r, kind, immich, full: NominatimJsonV2 { display_name, address, address_type }, country_names }
+}
+
+fn area(b: Option<BBox>) -> f64 {
+    b.map_or(0., |b| (b.max_lat - b.min_lat) * (b.max_lon - b.min_lon))
+}
+
+pub(super) fn finish(req: &SearchRequest, results: &mut Vec<PlaceMatch>) {
+    if results.len() <= 1 {
+        return;
+    }
+    let q = if req.mode == crate::profile::MatchMode::Nominatim {
+        super::tokenize::front_door(&req.q).q
+    } else {
+        req.q.clone()
+    };
+    for item in results.iter_mut() {
+        let r = &mut item.result;
+        let cc = r.country_code.unwrap_or_default();
+        let cc = std::str::from_utf8(&cc).unwrap_or("").trim_matches('\0');
+        r.accuracy += super::rank::display_penalty(
+            &q,
+            &item.full.display_name,
+            cc,
+            r.rank_address == COUNTRY_ADDRESS_RANK,
+            r.importance,
+            (!req.langs.is_empty()).then_some(&item.country_names[..]),
+        );
+        r.ranking = r.accuracy - r.importance;
+    }
+    results.sort_by(|a, b| {
+        a.result.ranking.total_cmp(&b.result.ranking).then_with(|| area(b.result.bbox).total_cmp(&area(a.result.bbox)))
+    });
+    let mut min_rank = results[0].result.rank_search;
+    let ceiling = results[0].result.ranking + RESULT_WINDOW;
+    results.retain(|item| {
+        let r = &item.result;
+        let keep = r.ranking + RESULT_RANK_STEP * (f64::from(r.rank_search) - f64::from(min_rank)) < ceiling;
+        if keep {
+            min_rank = min_rank.min(r.rank_search);
+        }
+        keep
+    });
+    results.truncate(req.fetch_limit());
+    if req.dedupe {
+        let mut same = super::SameName::default();
+        let (mut objects, mut labels) = (HashSet::new(), HashSet::new());
+        results.retain(|item| match req.policy().dedupe {
+            Dedupe::SameName => same.keep(&item.result.name, (item.immich.latitude, item.immich.longitude)),
+            Dedupe::Nominatim => {
+                let r = &item.result;
+                let new_object = r.osm.is_none_or(|osm| objects.insert(osm));
+                let new_label = labels.insert((
+                    r.osm.map(|o| o.kind),
+                    r.category.clone(),
+                    item.full.display_name.clone(),
+                    r.rank_address,
+                ));
+                new_object && new_label
+            }
+        });
+    }
+    results.truncate(req.limit);
+}
+
+impl PlaceMatch<'_> {
+    pub fn to_json(&self, profile: Profile) -> Value {
+        if profile == Profile::Immich {
+            return self.immich.to_json();
+        }
+        let r = &self.result;
+        let (lat, lon) = r.point;
+        let bbox = r.bbox.filter(|_| r.osm.is_none_or(|o| o.kind != OsmKind::Node)).unwrap_or_else(|| {
+            let d = POINT_EXTENTS
+                .iter()
+                .find(|(c, t, _)| *c == r.category.class && *t == r.category.typ)
+                .map_or(POINT_EXTENT, |&(_, _, d)| d);
+            BBox { min_lat: lat - d, max_lat: lat + d, min_lon: lon - d, max_lon: lon + d }
+        });
+        let mut value = json!({"licence":query_server::OSM_LICENCE,"category":r.category.class,"type":r.category.typ,"place_rank":r.rank_search,
+              "importance":r.importance,"name":r.name,"lat":format!("{lat:.7}"),"lon":format!("{lon:.7}"),
+              "display_name":self.full.display_name,"addresstype":self.full.address_type,"address":self.full.address,
+              "boundingbox":([bbox.min_lat,bbox.max_lat,bbox.min_lon,bbox.max_lon].map(|v|format!("{v:.7}"))),"kind":r.kind.as_str()});
+        if let Target::Entity(e) = r.target {
+            value["place_id"] = json!(e.packed());
+        }
+        if let Some(o) = r.osm {
+            value["osm_type"] = json!(match o.kind {
+                OsmKind::Node => "node",
+                OsmKind::Way => "way",
+                OsmKind::Relation => "relation",
+            });
+            value["osm_id"] = json!(o.id);
+        }
+        value
+    }
+}
+
+pub fn debug_line(req: &SearchRequest, answer: &super::exec::Answer, us: f64) -> Value {
+    let plan = &answer.plan;
+    let tokens: Vec<_> = plan
+        .tokens
+        .iter()
+        .map(|r| {
+            let t = &plan.terms[r.term.0 as usize];
+            json!({"type":r.ttype.letter().to_string(),"from":r.span.start,"to":r.span.end,"word_token":t.token,
+            "word":t.word,"lookup_word":r.lookup_word,"penalty":r.penalty,"count":t.count,"addr_count":t.addr_count})
+        })
+        .collect();
+    let results: Vec<_> = answer
+        .results
+        .iter()
+        .map(|r| {
+            let mut value = r.to_json(req.profile);
+            value["accuracy"] = json!(r.result.accuracy);
+            if req.profile == Profile::Immich {
+                value["kind"] = json!(r.kind.letter().to_string());
+            } else if let (Some(fields), Value::Object(context)) = (value.as_object_mut(), r.immich.to_json()) {
+                for (key, val) in context {
+                    fields.entry(key).or_insert(val);
+                }
+            }
+            value
+        })
+        .collect();
+    json!({"q":req.q,"us":us,"searches":answer.searches,"rounds":answer.rounds,"tokens":tokens,"results":results})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::index::entities::{Category, OsmRef};
+    use crate::result::ResultKind;
+    fn hit(id: u32, accuracy: f64, rank: u8, width: f64) -> PlaceMatch<'static> {
+        let e = EntityRef::new(EntityKind::Poi, id).unwrap();
+        PlaceMatch {
+            result: SearchResult {
+                kind: ResultKind::Poi,
+                target: Target::Entity(e),
+                name: "label".into(),
+                point: (0., 0.),
+                category: Category { class: "amenity".into(), typ: "cafe".into() },
+                rank_search: rank,
+                rank_address: rank,
+                importance: 0.1,
+                accuracy,
+                ranking: accuracy - 0.1,
+                country_code: None,
+                housenumber: None,
+                bbox: Some(BBox { min_lat: 0., max_lat: width, min_lon: 0., max_lon: 1. }),
+                osm: Some(OsmRef { kind: OsmKind::Node, id: u64::from(id) }),
+            },
+            kind: Kind::Poi,
+            immich: ImmichPlace {
+                name: "label".into(),
+                latitude: 0.,
+                longitude: 0.,
+                admin1name: String::new(),
+                admin2name: String::new(),
+                country: String::new(),
+                country_code: String::new(),
+                typ: "cafe".into(),
+            },
+            full: NominatimJsonV2 { display_name: "label".into(), address: json!({}), address_type: "amenity".into() },
+            country_names: Vec::new(),
+        }
+    }
+    #[test]
+    fn the_preliminary_window_excludes_its_upper_endpoint() {
+        let mut rows = vec![hit(1, 0., 20, 1.).result, hit(2, 0.5, 20, 1.).result, hit(3, 0.499, 20, 1.).result];
+        super::super::rank::pre_cut(&mut rows);
+        assert_eq!(rows.iter().map(|r| r.osm.unwrap().id).collect::<Vec<_>>(), [1, 3]);
+    }
+    #[test]
+    fn equal_rankings_prefer_the_larger_outline_and_an_accepted_lower_rank_tightens_the_cut() {
+        let mut results = vec![hit(1, 0., 20, 1.), hit(2, 0., 20, 2.), hit(3, 0.01, 10, 1.), hit(4, 0.25, 20, 1.)];
+        finish(&SearchRequest { dedupe: false, ..SearchRequest::new("label", Profile::Full) }, &mut results);
+        assert_eq!(results.iter().map(|r| r.result.osm.unwrap().id).collect::<Vec<_>>(), [2, 1, 3]);
+    }
+    #[test]
+    fn a_rejected_duplicate_still_claims_its_other_deduplication_key() {
+        let mut a = hit(1, 0., 20, 1.);
+        a.full.display_name = "label A".into();
+        let mut b = hit(1, 0., 20, 1.);
+        b.full.display_name = "label B".into();
+        let mut c = hit(2, 0., 20, 1.);
+        c.full.display_name = "label B".into();
+        let mut results = vec![a, b, c];
+        finish(&SearchRequest::new("label", Profile::Full), &mut results);
+        assert_eq!(results.len(), 1);
+    }
+    #[test]
+    fn immich_serializes_exactly_the_binding_fields() {
+        let r = hit(1, 0., 30, 1.);
+        assert_eq!(
+            r.to_json(Profile::Immich).to_string(),
+            r#"{"admin1name":"","admin2name":"","country":"","country_code":"","latitude":0.0,"longitude":0.0,"name":"label","type":"cafe"}"#
+        );
+    }
+}
+
+#[cfg(test)]
+mod geometry_tests {
+    use super::*;
+    use query_server::NodeCoord;
+    #[test]
+    fn a_polygon_poi_takes_its_outline_extrema_before_tied_results_are_sorted() {
+        let nodes = [NodeCoord { lat: -1., lng: 5. }, NodeCoord { lat: 0., lng: 2. }, NodeCoord { lat: 3., lng: 4. }];
+        assert_eq!(outline(&nodes), Some(BBox { min_lat: -1., max_lat: 3., min_lon: 2., max_lon: 5. }));
+        assert_eq!(outline(&[]), None);
+    }
+}

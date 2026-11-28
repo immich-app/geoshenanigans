@@ -3,9 +3,14 @@
 //! mapped index. Context is not stored: a candidate's country / state / county / city come from
 //! reverse geocoding its point with the geocoder itself, only for the candidates that need it.
 pub mod assign;
+pub mod exec;
+#[cfg(test)]
+mod exec_tests;
 pub mod lookup;
+pub mod output;
 pub mod phrases;
 pub mod plan;
+mod rank;
 #[cfg(test)]
 mod plan_tests;
 #[cfg(test)]

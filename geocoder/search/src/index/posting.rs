@@ -103,40 +103,57 @@ impl<'a> PostingList<'a> {
         &self,
         limit: usize,
         ranges: &[std::ops::Range<u32>],
-        eligible: impl FnMut(u32) -> Option<u32>,
+        mut eligible: impl FnMut(u32) -> Option<u32>,
     ) -> Vec<u32> {
-        self.select(limit, ranges, true, eligible)
+        self.select(limit, ranges, None, None, |id| eligible(id).map(u64::from))
     }
     pub(crate) fn select(
         &self,
         limit: usize,
         ranges: &[std::ops::Range<u32>],
-        stored_order: bool,
-        mut eligible: impl FnMut(u32) -> Option<u32>,
+        walk: Option<&[std::ops::Range<u32>]>,
+        tail_ceiling: Option<u64>,
+        mut eligible: impl FnMut(u32) -> Option<u64>,
     ) -> Vec<u32> {
         if limit == 0 {
             return Vec::new();
         }
-        let head: Vec<_> = self
-            .head()
-            .filter(|&id| {
-                stored_order && ranges.get(ranges.partition_point(|r| r.end <= id)).is_some_and(|r| r.contains(&id))
-            })
-            .collect();
-        let mut out: Vec<_> = head.iter().copied().filter(|&id| eligible(id).is_some()).take(limit).collect();
-        if out.len() == limit {
-            return out;
+        let mut seen = Vec::new();
+        let mut out = Vec::new();
+        let mut heap = BinaryHeap::new();
+        for id in self.head() {
+            if !ranges.get(ranges.partition_point(|r| r.end <= id)).is_some_and(|r| r.contains(&id)) {
+                continue;
+            }
+            seen.push(id);
+            if let Some(imp) = eligible(id) {
+                if walk.is_none() {
+                    out.push(id);
+                    if out.len() == limit {
+                        return out;
+                    }
+                } else {
+                    heap.push(Reverse((imp, Reverse(id))));
+                    if heap.len() > limit {
+                        heap.pop();
+                    }
+                }
+            }
         }
-        let mut seen = head;
         seen.sort_unstable();
         let need = limit - out.len();
-        let mut heap = BinaryHeap::new();
-        let tail = ranges.iter().flat_map(|r| self.seek(r.start).take_while(move |&id| id < r.end));
-        for id in tail.filter(|id| seen.binary_search(id).is_err()) {
-            if let Some(imp) = eligible(id) {
-                heap.push(Reverse((imp, Reverse(id))));
-                if heap.len() > need {
-                    heap.pop();
+        for r in walk.unwrap_or(ranges) {
+            if heap.len() == need
+                && tail_ceiling.is_some_and(|bound| heap.peek().is_some_and(|Reverse((score, _))| *score > bound))
+            {
+                break;
+            }
+            for id in self.seek(r.start).take_while(|&id| id < r.end).filter(|id| seen.binary_search(id).is_err()) {
+                if let Some(imp) = eligible(id) {
+                    heap.push(Reverse((imp, Reverse(id))));
+                    if heap.len() > need {
+                        heap.pop();
+                    }
                 }
             }
         }

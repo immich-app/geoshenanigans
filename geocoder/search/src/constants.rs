@@ -458,3 +458,59 @@ pub const FST_SIZE_SHIFT: usize = 4;
 pub const SNAPPY_CRC_ROTATION: u32 = 15;
 
 pub const CORE_RASTERS: [&str; 3] = ["place_raster.host", "admin_raster.host", "poi_raster.host"];
+
+pub const SEARCH_INITIAL_MARGIN: f64 = 1.5;
+pub const SEARCH_LAST_RISING_ROUND: usize = 15;
+pub const SEARCH_FOUND_MARGIN: f64 = 0.4;
+pub const RESULT_FOUND_MARGIN: f64 = 0.1;
+pub const RESULT_WINDOW: f64 = 0.5;
+pub const RESULT_RANK_STEP: f64 = 0.03;
+pub const DISPLAY_DISTANCE_WEIGHT: f64 = 0.3;
+pub const DISPLAY_SIMILARITY_MIN: f64 = 0.4;
+pub const COUNTRY_LANGUAGE_WEIGHT: f64 = 0.5;
+pub const COUNTRY_ADDRESS_RANK: u8 = 4;
+pub const PLACE_CANDIDATES: usize = 1000;
+pub const QUALIFIED_CANDIDATES: usize = 5000;
+pub const VIEWBOX_OUTSIDE_PENALTY: f64 = 1.0;
+pub const VIEWBOX_EXTENSION: f64 = 0.5;
+pub const VIEWBOX_EXTENDED_PENALTY: f64 = 0.5;
+pub const BIAS_MIN_ZOOM: u8 = 5;
+pub const BIAS_ZOOM_BASE: f64 = 2.2;
+pub const BIAS_RADIUS_KM: f64 = 0.1;
+pub const BIAS_DECAY_MIN_KM: f64 = 8.;
+pub const BIAS_DECAY_ZOOM_OFFSET: u8 = 3;
+pub const BIAS_RADIUS_LOSS: f64 = 0.1;
+pub const LENIENT_MIN_WORDS: usize = 3;
+pub const LENIENT_TWO_WORDS: usize = 6;
+pub const LENIENT_PENALTY: f64 = 1.;
+pub const AREA_BOX_CACHE_SIZE: usize = 512;
+pub const POINT_EXTENT: f64 = 0.00005;
+pub const POINT_EXTENTS: &[(&str, &str, f64)] = &[
+    ("place", "continent", 25.),
+    ("place", "country", 7.),
+    ("place", "state", 2.6),
+    ("place", "province", 2.6),
+    ("place", "region", 1.),
+    ("place", "county", 0.7),
+    ("place", "city", 0.16),
+    ("place", "municipality", 0.16),
+    ("place", "island", 0.32),
+    ("place", "postcode", 0.16),
+    ("place", "town", 0.04),
+    ("place", "village", 0.02),
+    ("place", "hamlet", 0.02),
+    ("place", "district", 0.02),
+    ("place", "borough", 0.02),
+    ("place", "suburb", 0.02),
+    ("place", "locality", 0.01),
+    ("place", "neighbourhood", 0.01),
+    ("place", "quarter", 0.01),
+    ("place", "city_block", 0.01),
+    ("landuse", "farm", 0.01),
+    ("place", "farm", 0.01),
+    ("place", "airport", 0.015),
+    ("aeroway", "aerodrome", 0.015),
+    ("railway", "station", 0.005),
+];
+/// One skip block per widened name in the current query.
+pub const MATCH_BLOCK_ROWS: usize = SKIP_EVERY as usize;

@@ -1,0 +1,329 @@
+use super::{exec::CoreSearch, output::debug_line};
+use crate::{
+    build::{build_core, BuildOpts},
+    dataset::core_stamps,
+    fixture::{Geo, TempDir},
+    index::entities::BBox,
+    index::CoreIndex,
+    profile::{Bias, Layer, MatchMode, Profile, SearchRequest, Viewbox},
+};
+
+#[test]
+fn core_readings_filter_before_scoring_and_render_the_requested_profile() {
+    let tmp = TempDir::new("core-answers");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    let us = f.boundary("United States", 2, [0., 0., 2., 3.]);
+    f.country(us, *b"US");
+    f.area_tags(us, &[("name", "United States"), ("name:de", "Vereinigte Staaten")]);
+    f.boundary("Texas", 4, [0., 0., 1., 2.]);
+    f.place_area("Austin", 1, [0.1, 0.1, 0.9, 1.9]);
+    f.place_area("East End", 6, [0.5, 1.4, 0.7, 1.6]);
+    for (lat, lon) in [(0.4, 0.5), (0.6, 1.5), (1.4, 1.4), (5., 5.)] {
+        f.poi("Starbucks", lat, lon, 0);
+    }
+    let tokyo = f.place("Tokyo", 0, 7., 7.);
+    f.place_tags(tokyo, &[("name", "東京"), ("name:de", "Tokio"), ("name:en", "Tokyo")]);
+    f.poi("Tokyo", 10., 10., 255);
+    f.place("Amsterdam", 0, 5., 6.);
+    f.poi("Amsterdam", 8., 8., 255);
+    f.poi("Main St", 5., 5., 0);
+    f.poi("Main St", 10., 10., 0);
+    let geo = f.load(&set);
+    let wiki: Vec<_> = (0..geo.place_node_count())
+        .map(|id| if geo.get_string(geo.place_node_record(id).unwrap().name_id) == "Tokyo" { 400_000_000 } else { 0 })
+        .collect();
+    std::fs::write(set.join("place_imp.bin"), query_server::side_blocks::encode(&wiki)).unwrap();
+    for profile in [Profile::Immich, Profile::Full] {
+        build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs")))
+            .unwrap();
+        let index = CoreIndex::open(&tmp.0).unwrap();
+        let engine = CoreSearch::new(&index, &geo, &set).unwrap();
+        let ask = |req: SearchRequest| {
+            let answer = engine.search(&req).unwrap();
+            debug_line(&req, &answer, 0.)["results"].as_array().unwrap().clone()
+        };
+        let req = |q| SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new(q, profile) };
+        let plain = ask(req("Tokyo"));
+        assert!(plain[0]["latitude"].is_number());
+        assert!(plain[0]["admin1name"].is_string());
+        assert_eq!(plain[0]["type"], "city");
+        assert_eq!(plain[0]["name"], if profile == Profile::Immich { "Tokyo" } else { "東京" });
+        assert_eq!(ask(req("Amsterdam"))[0]["type"], "city");
+        if profile == Profile::Immich {
+            assert_eq!(plain[0]["country_code"], "\0\0");
+        }
+        assert_eq!(ask(SearchRequest { langs: vec!["de-AT".into()], ..req("Tokyo") })[0]["name"], "Tokio");
+        let localized = ask(SearchRequest { langs: vec!["de-AT".into()], ..req("Starbucks, Austin Texas") });
+        let country =
+            if profile == Profile::Full { &localized[0]["address"]["country"] } else { &localized[0]["country"] };
+        assert_eq!(country, "Vereinigte Staaten");
+        assert_eq!(ask(req("Starbucks, Austin Texas")).len(), 2);
+        assert!(ask(req("Starbucks, Austin Nonsense")).is_empty());
+        assert_eq!(ask(req("United States"))[0]["name"], "United States");
+        for (cc, layer, expected) in [(*b"us", Layer::Poi, 1), (*b"nl", Layer::Poi, 0), (*b"us", Layer::Address, 0)] {
+            let found = ask(SearchRequest {
+                countries: [cc].into(),
+                layers: Some([layer].into()),
+                viewbox: Some(Viewbox::Bounded(BBox { min_lat: 0., min_lon: 0., max_lat: 1., max_lon: 1. })),
+                ..req("Starbucks")
+            });
+            assert_eq!(found.len(), expected);
+        }
+        let near = ask(SearchRequest { mode: MatchMode::Photon, bias: Some(Bias::at(10., 10.)), ..req("Main St") });
+        assert_eq!(
+            if profile == Profile::Immich {
+                near[0]["latitude"].as_f64().unwrap()
+            } else {
+                near[0]["lat"].as_str().unwrap().parse().unwrap()
+            },
+            10.
+        );
+        assert!(!ask(SearchRequest { mode: MatchMode::Photon, ..req("Starbuks") }).is_empty());
+        assert!(ask(req("Starbuks")).is_empty());
+    }
+}
+
+#[test]
+fn filtered_twenty_thousand_row_posting_matches_an_exhaustive_read_of_the_damaged_records() {
+    let tmp = TempDir::new("filtered-limit");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    let mut state = 73u32;
+    let mut scores = Vec::new();
+    for id in 0..20_000 {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        // All head entries are outside the search box. Eligible rows have distinct importance.
+        let inside = id % 7 == 0;
+        f.poi(if id % 3 == 0 { "Depot" } else { "Depot East" }, if inside { 1. } else { 2. }, 1., 0);
+        scores.push(if inside { state % 100_000_000 + 1 } else { 400_000_000 + id });
+    }
+    let geo = f.load(&set);
+    std::fs::write(set.join("poi_imp.bin"), query_server::side_blocks::encode(&scores)).unwrap();
+    let profile = Profile::Full;
+    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    // Corrupt selected references without changing the size or any length header.
+    let path = tmp.0.join("core.ent");
+    let mut table = std::fs::read(&path).unwrap();
+    use crate::index::entities::EntityRef;
+    let mut all = Vec::new();
+    for bytes in table[8..].chunks_exact_mut(4) {
+        let e = EntityRef::unpack(u32::from_le_bytes(bytes.try_into().unwrap())).unwrap();
+        let id = e.record();
+        if scores[id as usize] % 5 == 0 {
+            bytes.copy_from_slice(&u32::MAX.to_le_bytes());
+        } else if id.is_multiple_of(7) && id.is_multiple_of(3) {
+            all.push((scores[id as usize], id));
+        }
+    }
+    std::fs::write(path, table).unwrap();
+    all.sort_unstable_by(|a, b| b.cmp(a));
+    let index = CoreIndex::open(&tmp.0).unwrap();
+    let engine = CoreSearch::new(&index, &geo, &set).unwrap();
+    let req = SearchRequest {
+        limit: 10,
+        dedupe: false,
+        mode: MatchMode::Nominatim,
+        viewbox: Some(Viewbox::Bounded(BBox { min_lat: 0., max_lat: 1., min_lon: 0., max_lon: 1. })),
+        ..SearchRequest::new("Depot", profile)
+    };
+    let answer = engine.search(&req).unwrap();
+    let hits: Vec<_> = answer
+        .results
+        .iter()
+        .map(|r| match r.result.target {
+            crate::result::Target::Entity(e) => e.record(),
+            _ => unreachable!(),
+        })
+        .collect();
+    assert_eq!(hits, all.iter().take(10).map(|&(_, id)| id).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_guessed_place_must_cover_the_point_share_its_boundary_and_be_close_enough_for_its_rank() {
+    let tmp = TempDir::new("node-address");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    f.boundary("West County", 6, [0., 0., 2., 1.]);
+    f.boundary("East County", 6, [0., 1., 2., 2.]);
+    f.place("Far Town", 1, 1., 0.88);
+    f.place("Near Town", 1, 1., 0.975);
+    f.place("Other Town", 1, 1., 1.005);
+    f.place("Distant City", 0, 1., 0.7);
+    f.poi("Bakery", 1., 0.98, 0);
+    let geo = f.load(&set);
+    let profile = Profile::Immich;
+    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    let index = CoreIndex::open(&tmp.0).unwrap();
+    let engine = CoreSearch::new(&index, &geo, &set).unwrap();
+    for (town, hit) in [("Near Town", true), ("Far Town", false), ("Other Town", false), ("Distant City", false)] {
+        let req =
+            SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new(format!("Bakery, {town}"), profile) };
+        assert_eq!(engine.search(&req).unwrap().results.iter().any(|r| r.result.name == "Bakery"), hit, "{town}");
+    }
+}
+
+#[test]
+fn dedupe_uses_each_profiles_key_and_the_caller_can_disable_it() {
+    let tmp = TempDir::new("dedupe");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    for lon in [1., 1.01, 2.] {
+        f.poi("Coffee", 1., lon, 0);
+    }
+    let geo = f.load(&set);
+    for (profile, kept) in [(Profile::Immich, 2), (Profile::Full, 1)] {
+        build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs")))
+            .unwrap();
+        let core = CoreIndex::open(&tmp.0).unwrap();
+        let engine = CoreSearch::new(&core, &geo, &set).unwrap();
+        let req = SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new("Coffee", profile) };
+        assert_eq!(engine.search(&req).unwrap().results.len(), kept);
+        assert_eq!(engine.search(&SearchRequest { dedupe: false, ..req }).unwrap().results.len(), 3);
+    }
+}
+
+#[test]
+fn a_literal_special_phrase_can_match_on_a_device_and_lenience_keeps_address_words() {
+    let tmp = TempDir::new("literal-qualifier");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    f.place_area("Austin", 1, [0., 0., 1., 1.]);
+    f.place_area("Tokyo", 1, [2., 2., 3., 3.]);
+    f.poi("Cafe", 0.5, 0.5, 0);
+    f.poi("Futo", 2.5, 2.5, 0);
+    let geo = f.load(&set);
+    for profile in [Profile::Immich, Profile::Full] {
+        build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs")))
+            .unwrap();
+        let index = CoreIndex::open(&tmp.0).unwrap();
+        let engine = CoreSearch::new(&index, &geo, &set).unwrap();
+        let ask = |q| engine.search(&SearchRequest::new(q, profile)).unwrap();
+        assert!(ask("Cafe, Austin").results.iter().any(|r| r.result.name == "Cafe"));
+        assert!(!ask("Futo holiday, Austin").results.iter().any(|r| r.result.name == "Futo"));
+        assert!(!ask("Futo holiday Austin").results.iter().any(|r| r.result.name == "Futo"));
+        let recovered = ask("Cafe holiday, Austin")
+            .results
+            .iter()
+            .any(|r| r.result.name == "Cafe" && r.result.accuracy >= crate::constants::LENIENT_PENALTY);
+        assert_eq!(recovered, profile.policy().lenient_retry);
+    }
+}
+
+#[test]
+fn a_lenient_reading_can_drop_a_stray_word_beside_a_real_area_but_keeps_every_named_area() {
+    let tmp = TempDir::new("lenient-context");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    f.place_area("Austin", 1, [0., 0., 1., 1.]);
+    f.place_area("Tokyo", 1, [2., 2., 3., 3.]);
+    f.poi("Bakery", 0.5, 0.5, 0);
+    let geo = f.load(&set);
+    let profile = Profile::Full;
+    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    let index = CoreIndex::open(&tmp.0).unwrap();
+    let engine = CoreSearch::new(&index, &geo, &set).unwrap();
+    for (q, hit) in
+        [("Bakery, Austin holiday", true), ("Bakery, Austin Tokyo", false), ("Bakery holiday, Tokyo", false)]
+    {
+        let r = engine.search(&SearchRequest::new(q, profile)).unwrap();
+        assert_eq!(r.results.iter().any(|r| r.result.name == "Bakery"), hit, "{q}");
+    }
+}
+
+#[test]
+fn a_preferred_box_charges_the_inner_extended_and_outside_bands() {
+    let tmp = TempDir::new("preferred-box");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    for (name, lon) in [("Inside", 1.), ("Extended", 1.4), ("Outside", 2.)] {
+        f.poi(name, 0.5, lon, 0);
+    }
+    let geo = f.load(&set);
+    let profile = Profile::Full;
+    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    let core = CoreIndex::open(&tmp.0).unwrap();
+    let engine = CoreSearch::new(&core, &geo, &set).unwrap();
+    for (name, cost) in [("Inside", 0.), ("Extended", 0.5), ("Outside", 1.)] {
+        let req = SearchRequest {
+            mode: MatchMode::Nominatim,
+            viewbox: Some(Viewbox::Preferred(BBox { min_lat: 0., min_lon: 0., max_lat: 1., max_lon: 1. })),
+            ..SearchRequest::new(name, profile)
+        };
+        let result = engine.search(&req).unwrap();
+        assert_eq!(result.results[0].result.accuracy, cost);
+    }
+}
+
+#[test]
+fn an_addressed_poi_matches_both_layers_and_shows_its_number_and_street() {
+    let tmp = TempDir::new("poi-address");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    f.poi("Company", 1., 1., 0);
+    let geo = f.load(&set);
+    let tag = crate::tags::encode([("addr:housenumber", "12A"), ("addr:street", "Long Road")]).unwrap();
+    let mut blob = Vec::new();
+    blob.extend(0u32.to_le_bytes());
+    blob.extend((tag.len() as u32).to_le_bytes());
+    blob.extend(tag.as_bytes());
+    blob.extend(0u64.to_le_bytes());
+    blob.extend(1u32.to_le_bytes());
+    std::fs::write(set.join("poi_addr.host"), blob).unwrap();
+    let profile = Profile::Full;
+    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    let core = CoreIndex::open(&tmp.0).unwrap();
+    let engine = CoreSearch::new(&core, &geo, &set).unwrap();
+    for layer in [Layer::Address, Layer::Poi] {
+        let req = SearchRequest {
+            mode: MatchMode::Nominatim,
+            layers: Some([layer].into()),
+            ..SearchRequest::new("Company", profile)
+        };
+        let result = engine.search(&req).unwrap();
+        assert_eq!(result.results.len(), 1);
+        let json = result.results[0].to_json(profile);
+        assert_eq!(json["address"]["house_number"], "12A");
+        assert_eq!(json["address"]["road"], "Long Road");
+        assert!(json["display_name"].as_str().unwrap().contains("12A"));
+    }
+}
+
+#[test]
+fn coordinates_alone_resolve_the_reverse_address_on_the_core() {
+    let tmp = TempDir::new("coordinate-core");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    let us = f.boundary("Testland", 2, [0., 0., 3., 3.]);
+    f.country(us, *b"US");
+    f.place_area("Testville", 1, [0.1, 0.1, 1.9, 1.9]);
+    let geo = f.load(&set);
+    let profile = Profile::Full;
+    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    let core = CoreIndex::open(&tmp.0).unwrap();
+    let engine = CoreSearch::new(&core, &geo, &set).unwrap();
+    for (q, name) in [("1.0, 1.0", Some("Testville")), ("5.0, 5.0", None)] {
+        let req = SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new(q, profile) };
+        let r = engine.search(&req).unwrap();
+        assert!(r.plan.reverse);
+        assert_eq!(r.results.first().map(|r| r.result.name.as_ref()), name);
+    }
+}
+
+#[test]
+fn shipped_area_geometry_breaks_an_equal_ranking_by_outline_size() {
+    let tmp = TempDir::new("shipped-outline");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    f.place_area("Harbor", 1, [0., 0., 0.1, 0.1]);
+    f.place_area("Harbor", 1, [3., 3., 6., 6.]);
+    let geo = f.load(&set);
+    let profile = Profile::Immich;
+    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    let index = CoreIndex::open(&tmp.0).unwrap();
+    let engine = CoreSearch::new(&index, &geo, &set).unwrap();
+    let answer = engine.search(&SearchRequest::new("Harbor", profile)).unwrap();
+    assert_eq!(answer.results.len(), 2);
+    assert!(answer.results[0].result.point.0 > 3.);
+    assert_eq!(answer.results[0].result.bbox.unwrap().max_lat, 6.);
+}
