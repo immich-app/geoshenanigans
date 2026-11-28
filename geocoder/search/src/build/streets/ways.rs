@@ -36,7 +36,8 @@ impl Roads {
         }
         let mut roads = Self::default();
         let mut sort = ExternalSort::new(budget, tmp, "way-groups".into())?;
-        let mut analyses = HashMap::new();
+        let mut analyses = HashMap::<Vec<u8>, u32>::new();
+        let mut analysis_key = Vec::new();
         let mut types = Pool::default();
         roads.rows.resize(count as usize, Road { group: NO_DATA, ..Road::default() });
         batches::scan(
@@ -89,12 +90,24 @@ impl Roads {
                         roads.gazetteer.members.entry(id).or_insert(w);
                     }
                 }
-                let analysis = *analyses.entry((name_id, b.as_str().to_owned(), cc)).or_insert_with(|| {
-                    let keys = way_keys(b, &display, cc);
-                    let i = roads.names.len() as u32;
+                let tags = way_name_tags(b, &display);
+                analysis_key.clear();
+                analysis_key.extend(cc);
+                for &(k, v) in &tags {
+                    for part in [k, v] {
+                        varint::put(&mut analysis_key, part.len() as u64);
+                        analysis_key.extend(part.as_bytes());
+                    }
+                }
+                let analysis = if let Some(&id) = analyses.get(&analysis_key) {
+                    id
+                } else {
+                    let keys = name_keys(&Place::from_tags(tags).sanitized(&cc_string(cc)));
+                    let id = roads.names.len() as u32;
                     roads.names.push(keys.into_iter().map(|k| roads.terms.intern(k)).collect());
-                    i
-                });
+                    analyses.insert(analysis_key.clone(), id);
+                    id
+                };
                 let rank = street_rank(typ);
                 let extra: Vec<_> = extra
                     .into_iter()

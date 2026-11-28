@@ -506,3 +506,27 @@ fn address_coverage_uses_the_filed_roads_areas() {
     assert!(rows.iter().any(|r| r.target == NumberTarget::Entity(EntityRef::new(EntityKind::Address, 1).unwrap())));
     assert_eq!(full.addr.terms.exact(TermKind::HouseNumber, "31")[0].count, 1);
 }
+
+#[test]
+fn ways_share_name_analysis_across_highways_and_members_but_keep_aliases() {
+    let tmp = TempDir::new("street-name-analysis");
+    let mut f = Geo::default();
+    for name in ["Main", "Main", "Main", "Other"] {
+        f.street(name, &[(0., 0.), (0., 0.01)]);
+    }
+    let full = filed_fixture(
+        &tmp.0,
+        f,
+        &[
+            &[("highway", "service"), ("_road_members", "3")],
+            &[("highway", "residential"), ("_road_members", "4")],
+            &[("highway", "service"), ("name:fr", "Rue Principale")],
+            &[("highway", "service")],
+        ],
+        &[],
+    );
+    assert!(!full.addr.terms.exact(TermKind::Word, "rue principale").is_empty());
+    let meta: serde_json::Value =
+        serde_json::from_slice(&fs::read(tmp.0.join("index").join(crate::constants::META_FILE)).unwrap()).unwrap();
+    assert_eq!(meta["addr"]["name_analyses"].as_u64(), Some(3));
+}

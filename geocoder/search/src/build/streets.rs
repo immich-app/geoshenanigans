@@ -95,12 +95,15 @@ pub(crate) fn column(set: &Path, name: &str, rows: u32) -> io::Result<Option<Tag
 pub(crate) fn cc_string(cc: [u8; 2]) -> String {
     std::str::from_utf8(&cc).unwrap_or("").trim_matches('\0').to_ascii_lowercase()
 }
-pub(crate) fn way_keys(bundle: &TagBundle, display: &str, cc: [u8; 2]) -> Vec<Vec<u8>> {
+fn way_name_tags<'a>(bundle: &'a TagBundle, display: &'a str) -> Vec<(&'a str, &'a str)> {
     let mut values: Vec<_> = bundle.iter().filter(|(k, _)| *k != "highway" && !k.starts_with('_')).collect();
     if !values.iter().any(|(_, s)| *s == display) {
         values.push(("name", display));
     }
-    name_keys(&Place::from_tags(values).sanitized(&cc_string(cc)))
+    values
+}
+pub(crate) fn way_keys(bundle: &TagBundle, display: &str, cc: [u8; 2]) -> Vec<Vec<u8>> {
+    name_keys(&Place::from_tags(way_name_tags(bundle, display)).sanitized(&cc_string(cc)))
 }
 fn raw_token(name: &str) -> String {
     transliterated(&name_normalized(name))
@@ -296,8 +299,14 @@ pub(super) fn build(
         }
         emit.cover(slots);
         let e = entity(K::Street, r.group)?;
+        let first = roads.groups[r.group as usize] as usize;
+        let same_names = w != first && r.analysis == roads.rows[first].analysis;
         for &k in &roads.names[r.analysis as usize] {
-            emit.term_id(e, Sub::Addr, k, importance(r.rank), true)?;
+            emit.counts.entry((Sub::Addr, k)).or_default()[0] += 1;
+            // The posting names the group. Its frequency still includes every way.
+            if !same_names {
+                emit.rows.push(&[], [e.packed(), k, importance(r.rank)])?;
+            }
         }
     }
     let mut numbers = Numbers::new(tmp, budget)?;
@@ -416,6 +425,7 @@ pub(super) fn build(
     drop(joined);
     drop(std::mem::take(&mut roads.gazetteer));
     drop(std::mem::take(&mut roads.terms));
+    let name_analyses = roads.names.len();
     drop(std::mem::take(&mut roads.names));
     drop(std::mem::take(&mut roads.chains));
     eprintln!("address and POI filing finished in {:.2}s", start.elapsed().as_secs_f64());
@@ -465,17 +475,24 @@ pub(super) fn build(
         }
     }
     let number_rows = numbers.finish(&roads.group_sizes, out, tmp)?;
+    let mut area_keys = HashMap::new();
+    let mut covered = Vec::<u32>::new();
     for (slots, count) in emit.coverage {
-        let mut keys = BTreeSet::new();
+        covered.clear();
         for s in slots {
-            for k in names.keys(entity(K::Area, s)?) {
-                keys.insert(emit.keys.intern(k.clone()));
-            }
+            let area = entity(K::Area, s)?;
+            let ids = area_keys
+                .entry(s)
+                .or_insert_with(|| names.keys(area).iter().map(|k| emit.keys.intern(k.clone())).collect::<Vec<_>>());
+            covered.extend_from_slice(ids);
         }
-        for k in keys {
+        covered.sort_unstable();
+        covered.dedup();
+        for &k in &covered {
             emit.counts.entry((Sub::Addr, k)).or_default()[1] += count;
         }
     }
+    drop(area_keys);
     write_parents(emit.parents, out, tmp)?;
     let mut key = Vec::new();
     let mut input = emit.entities.finish()?.merge(tmp, "address-chain-merge")?;
@@ -569,7 +586,7 @@ pub(super) fn build(
     let stats = terms::merge(addr.finish()?, out, tmp, Sub::Addr)?;
     let x = terms::merge(cross.finish()?, out, tmp, Sub::AddrX)?;
     Ok(
-        serde_json::json!({"entities":n,"groups":roads.groups.len(),"number_rows":number_rows,"terms":stats.terms,"postings":stats.postings,
+        serde_json::json!({"entities":n,"groups":roads.groups.len(),"number_rows":number_rows,"name_analyses":name_analyses,"terms":stats.terms,"postings":stats.postings,
         "cross_terms":x.terms,"cross_postings":x.postings,"ways_with_exceptions":roads.exceptions.len(),"street_exceptions":ex_count,"street_exception_bytes":ex_bytes,"road_s":road_s,"filing_s":file_s,"wall_s":start.elapsed().as_secs_f64(),"vm_hwm_kb":super::vm_hwm_kb()}),
     )
 }
