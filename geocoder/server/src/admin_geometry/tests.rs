@@ -221,7 +221,15 @@ fn contains_is_the_ray_cast_over_the_input_rings() {
     for (dims, vertices, holes) in [((4, 4), 40, true), ((2, 3), 3, false), ((1, 1), 60, true)] {
         let l = lattice(&mut rng, dims, 200_000, vertices, &[0], holes);
         let (geom, polys) = l.shapes.geometry();
-        let probes = l.probes(&mut rng, 4000);
+        let mut probes = l.probes(&mut rng, 4000);
+        probes.sort_unstable_by_key(|p| p.lng);
+        let mut batch = vec![false; probes.len()];
+        for id in l.polygons() {
+            geom.contains_many(&polys[id as usize], &probes, &mut batch);
+            for (&p, &inside) in probes.iter().zip(&batch) {
+                assert_eq!(inside, brute(&l.shapes.rings[id as usize], p), "{dims:?} polygon {id} {p:?}");
+            }
+        }
         let mut inside = 0;
         for &p in &probes {
             let (point, mut memo) = (AdminPoint(p), PipMemo::new());
@@ -964,6 +972,41 @@ fn testland() -> (ArcFixture, Vec<(u64, u32)>, Vec<u8>) {
 }
 
 #[test]
+fn a_dense_cells_batch_uses_every_word_of_its_membership() {
+    let (mut fx, mut entries, names) = testland();
+    let cell = entries[0].0;
+    for i in 0..u64::BITS + 2 {
+        let mut place = record(1, 15, 1.0);
+        place.place_type_override = 1;
+        place.rank_address = 20;
+        let p = fx.ring_polygon(place, 0, &[box_deg(9.5, 20.0 + f64::from(i) / 100000., 10.5, 20.5)]);
+        entries.push((cell, p));
+    }
+    let dir = ScratchDir::new();
+    write_index(dir.path(), &fx, &entries, &names);
+    let geo = load(dir.path()).unwrap();
+    let points = [AdminPoint::new(10., 20.).e7(), AdminPoint::new(10., 20.001).e7()];
+    let batch = crate::RankedCells::new(&geo);
+    batch.for_each(cell, &[], |_, _| panic!("empty batch"));
+    let mut seen = [false; 2];
+    batch.for_each(cell, &points, |rows, hits| {
+        for &row in rows {
+            let (lat, lng) = points[row].degrees();
+            let expected = geo.ranked_at(lat, lng);
+            assert_eq!(
+                hits.iter().map(|p| p.slot).collect::<Vec<_>>(),
+                expected.iter().map(|p| p.slot).collect::<Vec<_>>()
+            );
+            if row == 1 {
+                assert!(hits.len() > u64::BITS as usize);
+            }
+            seen[row] = true;
+        }
+    });
+    assert_eq!(seen, [true, true]);
+}
+
+#[test]
 fn index_load_reads_the_arc_files_and_names_a_missing_one() {
     let (fx, cells, names) = testland();
     let dir = ScratchDir::new();
@@ -1050,6 +1093,9 @@ fn malformed_blocks_answer_false_and_no_rings() {
     for id in [to_dead, to_none, to_torn] {
         let poly = &polys[id as usize];
         assert!(geom.has_rings(poly));
+        let mut inside = [true];
+        geom.contains_many(poly, &[p.e7()], &mut inside);
+        assert_eq!(inside, [false]);
         assert!(!geom.contains_once(poly, p) && !geom.contains(poly, p, &mut PipMemo::new()), "{id}");
         assert!(geom.rings(poly).is_empty() && geom.point_on_surface(poly).is_none(), "{id}");
     }

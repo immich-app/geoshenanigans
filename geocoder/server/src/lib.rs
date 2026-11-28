@@ -30,6 +30,8 @@ pub mod place_files;
 pub mod poi_files;
 pub mod geography_box;
 pub mod postal_cities;
+mod ranked_cells;
+pub use ranked_cells::RankedCells;
 pub mod postcode_files;
 pub mod postcode_grid;
 pub mod side_blocks;
@@ -2427,6 +2429,11 @@ impl Index {
     }
 
     fn ranked_in(&self, scan: &mut AdminScan) -> (Vec<RankedPoly>, Option<AdminPolygon>, Vec<AdminPolygon>) {
+        self.ranked_by(scan, |a, b| self.admin_geometry.polygon_within(a, b))
+    }
+
+    fn ranked_by(&self, scan: &mut AdminScan, mut within: impl FnMut(&AdminPolygon, &AdminPolygon) -> bool)
+        -> (Vec<RankedPoly>, Option<AdminPolygon>, Vec<AdminPolygon>) {
         // Every boundary and place area holding the point, at the rank_address the builder gave
         // it (placex_update's, builder/src/rank_address.h): Nominatim's address takes each one,
         // however many of a level hold the point (Brussels' level 10 boundary round Quays
@@ -2496,7 +2503,7 @@ impl Index {
             if (3..=12).contains(&level) {
                 match smallest[level] {
                     None => smallest[level] = Some(poly),
-                    Some(first) if !self.admin_geometry.polygon_within(&first, &poly) => continue,
+                    Some(first) if !within(&first, &poly) => continue,
                     Some(_) => {}
                 }
             }
