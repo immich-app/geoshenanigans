@@ -160,6 +160,18 @@ pub fn build_core(
     build_core_held(geo, loaded, set, &lock, profile, opts, &mut HashCache::default())
 }
 
+pub fn build_full(geo: &Index, loaded: &Stamps, set: &Path, out: &Path, opts: &BuildOpts) -> Result<(), String> {
+    let held = HeldIndexDir::take(out, Contended::Fail)?;
+    let path = out.join(FULL_HASH_CACHE_FILE);
+    let mut hashes = HashCache::load(&path);
+    build_profile_held(geo, loaded, set, &held, Contents::Full, opts, &mut hashes)?;
+    let _ = hashes.save(&path);
+    Ok(())
+}
+pub(crate) enum Contents {
+    Core(Profile),
+    Full,
+}
 pub(crate) fn build_core_held(
     geo: &Index,
     loaded: &Stamps,
@@ -169,6 +181,21 @@ pub(crate) fn build_core_held(
     opts: &BuildOpts,
     hashes: &mut HashCache,
 ) -> Result<(), String> {
+    build_profile_held(geo, loaded, set, lock, Contents::Core(profile), opts, hashes)
+}
+pub(crate) fn build_profile_held(
+    geo: &Index,
+    loaded: &Stamps,
+    set: &Path,
+    lock: &HeldIndexDir,
+    contents: Contents,
+    opts: &BuildOpts,
+    hashes: &mut HashCache,
+) -> Result<(), String> {
+    let profile = match contents {
+        Contents::Full => Profile::Full,
+        Contents::Core(profile) => profile,
+    };
     let out = lock.path.as_path();
     if opts.threads == 0 || opts.mem_mb.checked_mul(1 << 20).is_none() {
         return Err("invalid core sort budget or thread count".into());
@@ -202,12 +229,28 @@ pub(crate) fn build_core_held(
             let n = chains::build(&records, set, &stage, &tmp, opts, profile)?;
             let chain_s = start.elapsed().as_secs_f64();
             let stats = terms::build(records, &stage, &tmp, opts, n, profile)?;
-            let dataset = dataset::core_fingerprint(set, loaded, hashes).map_err(invalid)?;
+            let core_wall = start.elapsed().as_secs_f64();
+            let core_rss = super::vm_hwm_kb();
+            let mut addr = None;
+            let dataset = if matches!(contents, Contents::Full) {
+                let mut stats = super::streets::build(geo, set, &stage, &tmp, opts, n)?;
+                let full = dataset::full_fingerprint(set, loaded, hashes).map_err(invalid)?;
+                let mut bytes = std::collections::BTreeMap::new();
+                for &file in ADDR_FILES {
+                    bytes.insert(file, fs::metadata(stage.join(file))?.len());
+                }
+                stats["bytes"] = serde_json::json!(bytes);
+                stats["dataset"] = serde_json::json!(dataset::addr_inputs(&full));
+                addr = Some(stats);
+                dataset::core_inputs(full)
+            } else {
+                dataset::core_fingerprint(set, loaded, hashes).map_err(invalid)?
+            };
             let mut bytes = std::collections::BTreeMap::new();
             for &name in CORE_FILES {
                 bytes.insert(name, fs::metadata(stage.join(name))?.len());
             }
-            let meta = serde_json::json!({
+            let mut meta = serde_json::json!({
                 "format": INDEX_FORMAT,
                 "profile": profile.as_str(),
                 "poi_max_tier": opts.poi_max_tier,
@@ -226,11 +269,14 @@ pub(crate) fn build_core_held(
                     "merge_passes": stats.merge_passes,
                     "bytes": bytes,
                     "chain_s": chain_s,
-                    "wall_s": start.elapsed().as_secs_f64(),
-                    "vm_hwm_kb": super::vm_hwm_kb(),
+                    "wall_s": core_wall,
+                    "vm_hwm_kb": core_rss,
                     "dataset": dataset
                 }
             });
+            if let Some(addr) = addr {
+                meta["addr"] = addr;
+            }
             fs::write(stage.join(META_FILE), serde_json::to_vec_pretty(&meta)?)?;
             super::publish(&stage, out, |a, b| fs::rename(a, b))
         })();

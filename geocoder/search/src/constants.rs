@@ -90,6 +90,7 @@ pub const SUB_INDEX_EXTS: [&str; 4] = ["fst", "post", "pfx.fst", "pfx"];
 /// The boundary slots of the places sub-index.
 pub const BOUNDARY_FILE: &str = "places.bnd";
 /// Hashes of the dataset files beside an index, with the stat each was taken at (not shipped).
+pub const FULL_HASH_CACHE_FILE: &str = "dataset_hashes_full.json";
 pub const HASH_CACHE_FILE: &str = "dataset_hashes.json";
 /// Read buffer for hashing a dataset file.
 pub const HASH_READ_BUFFER: usize = 256 * 1024;
@@ -476,5 +477,120 @@ pub const FST_HASH_PRIME: u64 = 1099511628211;
 pub const FST_SIZE_SHIFT: usize = 4;
 pub const SNAPPY_CRC_ROTATION: u32 = 15;
 
+pub const STREET_LINK_REACH_DEG: f64 = 0.1;
+pub const NEAREST_ROAD_REACH_DEG: f64 = 0.06;
+pub const SMALL_FEATURE_AREA_DEG2: f64 = 0.005;
+pub const ROAD_GRID_DEG: f64 = 0.01;
+pub const STREET_RANK: u8 = 26;
+pub const MINOR_STREET_RANK: u8 = 27;
+pub const PLACE_LINK_MIN_RANK: u8 = 16;
+pub const PARENT_AREA_MIN_RANK: u8 = 5;
+/// Address tag, countries overriding the default (or all), search rank and address rank.
+pub const ADDR_TAG_RANKS: &[(&str, &[&[u8; 2]], u8, u8)] = &[
+    ("province", &[b"es"], 10, 10),
+    ("province", &[b"sa"], 12, 12),
+    ("county", &[b"ca", b"de"], 12, 0),
+    ("county", &[], 12, 12),
+    ("district", &[], 12, 12),
+    ("municipality", &[b"id", b"ru", b"sa"], 18, 18),
+    ("municipality", &[], 14, 14),
+    ("civil_parish", &[b"es"], 18, 18),
+    ("subdistrict", &[], 14, 14),
+    ("city", &[], 16, 16),
+    ("town", &[], 18, 16),
+    ("village", &[], 19, 16),
+    ("borough", &[], 18, 18),
+    ("suburb", &[], 19, 20),
+    ("hamlet", &[], 20, 20),
+    ("croft", &[], 20, 20),
+    ("subdivision", &[], 22, 22),
+    ("allotments", &[], 22, 22),
+    ("neighbourhood", &[], 24, 24),
+    ("quarter", &[], 20, 22),
+    ("isolated_dwelling", &[], 22, 25),
+    ("farm", &[], 22, 25),
+    ("city_block", &[], 25, 25),
+    ("mountain_pass", &[], 25, 25),
+    ("locality", &[], 25, 25),
+    ("plot", &[], 25, 25),
+    ("square", &[], 26, 25),
+    ("house", &[], 30, 25),
+];
+pub const ADDR_TAG_RANK_BANDS: &[(u8, u8)] = &[(4, 4), (5, 9), (10, 12), (13, 16), (17, 21), (22, 24), (25, 25)];
 pub const NAME_COUNT_EVENT: u32 = u32::MAX;
 pub const ADDRESS_COUNT_EVENT: u32 = u32::MAX - 1;
+pub const PARTIAL_NUMBER_PENALTY: f64 = 0.6;
+pub const NUMBER_BLOCK_ROWS: usize = 64;
+pub const POSTCODE_RANK_EXTENTS: [(f64, u8); 3] = [(100., 25), (3000., 23), (f64::INFINITY, 21)];
+pub const NUMBER_OF_ADDR_SORTS: usize = 6;
+pub const ADDR_FILES: &[&str] = &[
+    "addr.ent",
+    "addr.chn",
+    "addr.area",
+    "addr.fst",
+    "addr.post",
+    "addr.pfx",
+    "addr.pfx.fst",
+    "addr.x.fst",
+    "addr.x.post",
+    "addr.hnd",
+    "addr.hn",
+    "addr.str",
+    "addr.ways",
+    "addr.parents",
+];
+pub const ADDR_INPUTS: &[&str] = &[
+    "street_ways.bin",
+    "street_nodes.bin",
+    "way_postcodes.bin",
+    "street_tags.host",
+    "street_ways.osm_ids",
+    "addr_points.bin",
+    "addr_vertices.bin",
+    "addr_index.bin",
+    "addr_points.osm_ids",
+    "addr_tags.host",
+    "poi_addr.host",
+    "poi_rows.osm_ids",
+    "place_nodes.osm_ids",
+    "admin_polygons.osm_ids",
+    "poi_vertices.bin",
+    "postcode_centroids.bin",
+    "postcode_centroid_cells.bin",
+    "strings_street.bin",
+    "strings_addr.bin",
+    "strings_postcode.bin",
+    "addr_postcodes.bin",
+    "addr_cities.bin",
+];
+pub const FILING_BLOCK_ROWS: usize = 64;
+pub const FILING_PARENT_TYPES: u64 = 4;
+pub const ADDRESS_TILE_DEG: f64 = 0.002;
+pub const ADDRESS_TILE_CACHE: usize = 262_144;
+
+pub const ADDRESS_BATCH_ROWS: u32 = 2048;
+
+/// Common highway values in the way table. Zero introduces an explicit UTF-8 type.
+pub const HIGHWAY_TYPES: &[&str] = &[
+    "residential",
+    "service",
+    "unclassified",
+    "tertiary",
+    "primary",
+    "secondary",
+    "track",
+    "footway",
+    "path",
+    "cycleway",
+    "living_street",
+    "pedestrian",
+    "trunk",
+    "motorway",
+    "steps",
+    "primary_link",
+    "secondary_link",
+    "motorway_link",
+    "trunk_link",
+    "tertiary_link",
+    "bridleway",
+];

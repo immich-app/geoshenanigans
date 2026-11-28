@@ -1,0 +1,339 @@
+use super::{
+    entities::{EntityKind, EntityRef},
+    streets::{NumberTarget, StreetIndex},
+    terms::{TermKind, TermSource},
+};
+use crate::{
+    dataset,
+    fixture::{Geo, TempDir},
+    tags,
+};
+use std::{fs, path::Path};
+
+fn blob(path: &Path, rows: &[&[(&str, &str)]]) {
+    let mut bytes = Vec::new();
+    let mut starts = Vec::new();
+    for block in rows.chunks(crate::constants::TAG_BLOB_BLOCK_ROWS) {
+        starts.push(bytes.len() as u64);
+        let mut offsets = vec![0u32];
+        let mut data = Vec::<u8>::new();
+        for row in block {
+            data.extend(tags::encode(row.iter().copied()).unwrap_or_default().as_bytes());
+            offsets.push(data.len() as u32);
+        }
+        bytes.extend(offsets.into_iter().flat_map(u32::to_le_bytes));
+        bytes.extend(data);
+    }
+    bytes.extend(starts.into_iter().flat_map(u64::to_le_bytes));
+    bytes.extend((rows.len() as u32).to_le_bytes());
+    fs::write(path, bytes).unwrap();
+}
+
+fn osm(path: &Path, rows: &[(u8, u64)]) {
+    let mut bytes = Vec::new();
+    for word in [crate::constants::OSM_SLOT_MAGIC, 1, rows.len() as u32] {
+        bytes.extend(word.to_le_bytes());
+    }
+    for &(kind, id) in rows {
+        bytes.extend([kind, 0, 0, 0]);
+        bytes.extend(id.to_le_bytes());
+    }
+    fs::write(path, bytes).unwrap();
+}
+
+fn street_map(path: &Path, n: u64) {
+    osm(&path.join("street_ways.osm_ids"), &(1..=n).map(|i| (2, i)).collect::<Vec<_>>())
+}
+
+#[test]
+fn full_streets_keep_their_ways_numbers_and_filed_address_words() {
+    let tmp = TempDir::new("filed-streets");
+    let set = tmp.0.join("data");
+    let mut f = Geo::default();
+    let us = f.boundary("United States", 2, [0., 0., 0.12, 0.12]);
+    f.country(us, *b"US");
+    let county = f.boundary("East County", 6, [0., 0.08, 0.12, 0.12]);
+    let main = f.street("Liberty Park Drive", &[(0.05, 0.02), (0.05, 0.04), (0.05, 0.081)]);
+    let sibling = f.street("Liberty Park Drive", &[(0.049, 0.02), (0.049, 0.04)]);
+    let service = f.street("Liberty Park Drive", &[(0.07, 0.02), (0.07, 0.04)]);
+    let other = f.street("Cross Street", &[(0.06, 0.02), (0.06, 0.04)]);
+    let poi = f.poi("FUTO", 0.05, 0.05, 0);
+    f.place("Mill Village", 1, 0.06, 0.03);
+    let a = f.address("1044", 0.05, 0.05, Some("Cross Street"), Some(other));
+    let b = f.address("12-14", 0.049, 0.03, Some("Liberty Park Dr"), None);
+    let c = f.address("5 к2", 0.06, 0.03, Some("Absent"), Some(other));
+    let d = f.address("8", 0.06, 0.03, None, Some(other));
+    f.postcode_centroid("78746", *b"US", 0.05, 0.05);
+    f.write(&set);
+    street_map(&set, 4);
+    osm(&set.join("poi_rows.osm_ids"), &[(3, (77 << 16) + 1)]);
+    osm(&set.join("addr_points.osm_ids"), &[(3, 77 << 16), (1, 2), (1, 3), (1, 4)]);
+    blob(
+        &set.join("street_tags.host"),
+        &[
+            &[("highway", "residential"), ("alt_name", "Veterans Way")],
+            &[("highway", "residential")],
+            &[("highway", "service")],
+            &[("highway", "primary")],
+        ],
+    );
+    blob(
+        &set.join("addr_tags.host"),
+        &[
+            &[
+                ("name", "FUTO"),
+                ("addr:street", "Liberty Park Drive"),
+                ("addr:city", "Austin"),
+                ("addr:district", "United Grove"),
+            ],
+            &[],
+            &[("_road_member", "yes")],
+            &[("addr:substreet", "Mill Village")],
+        ],
+    );
+    blob(&set.join("poi_addr.host"), &[&[]]);
+    let (geo, stamps) = dataset::load_full(&set, || {
+        query_server::Index::load(
+            set.to_str().unwrap(),
+            query_server::DEFAULT_STREET_CELL_LEVEL,
+            query_server::DEFAULT_ADMIN_CELL_LEVEL,
+            query_server::DEFAULT_SEARCH_DISTANCE,
+        )
+    })
+    .unwrap();
+    let (full, _) =
+        dataset::open_full(&geo, &stamps, &set, &tmp.0.join("index"), &dataset::BuildOnDevice::default()).unwrap();
+    let addr = &full.addr;
+    let names = addr.terms.exact(TermKind::Word, "liberty park drive");
+    assert_eq!(names.iter().map(|n| n.count).max(), Some(3));
+    let ids: Vec<_> = addr.terms.posting(names[0].postings[0]).unwrap().ids().collect();
+    assert_eq!(ids.len(), 2);
+    let group = ids.iter().map(|&id| addr.entities.get(id).unwrap()).find(|&e| addr.ways(e).len() == 2).unwrap();
+    let ways = addr.ways(group);
+    assert_eq!(ways.iter().map(|w| w.way).collect::<Vec<_>>(), [main, sibling]);
+    assert_eq!(ways[0].exceptions, [county]);
+    assert!(ways[1].exceptions.is_empty());
+    let access = ids.iter().map(|&id| addr.entities.get(id).unwrap()).find(|&e| e != group).unwrap();
+    assert_eq!((addr.ways(access)[0].way, addr.ways(access)[0].rank_search), (service, 27));
+    let n = addr.numbers(group, "1044");
+    assert_eq!(n.len(), 1);
+    assert_eq!(
+        (n[0].way, n[0].target, n[0].partial),
+        (main, NumberTarget::Entity(EntityRef::new(EntityKind::Poi, poi).unwrap()), false)
+    );
+    let range = addr.numbers(group, "12");
+    assert_eq!((range[0].way, range[0].target, range[0].partial), (sibling, NumberTarget::Address(b), true));
+    assert!(addr.numbers(group, "012").is_empty());
+    assert_eq!(range[0].penalty(), 0.6);
+    assert_eq!(n[0].penalty(), 0.0);
+    assert!(ways[0].in_area(&[], county));
+    assert!(!ways[1].in_area(&[], county));
+    let cross = addr.terms.exact(TermKind::Word, "cross street");
+    let street = addr.entities.get(addr.terms.posting(cross[0].postings[0]).unwrap().ids().next().unwrap()).unwrap();
+    assert_eq!(addr.numbers(street, "5 к2")[0].target, NumberTarget::Address(c));
+    let core_poi = (0..full.core.entities.len())
+        .find(|&i| full.core.entities.get(i) == EntityRef::new(EntityKind::Poi, poi))
+        .unwrap();
+    for w in ["liberty", "park", "drive", "austin", "east", "united", "grove"] {
+        let term = &addr.cross.exact(TermKind::AddressWord, w)[0];
+        assert_eq!(addr.cross.posting(term.postings[0]).unwrap().ids().collect::<Vec<_>>(), [core_poi]);
+    }
+    assert!(addr.cross.exact(TermKind::AddressWord, "cross").is_empty());
+    assert!(!(0..addr.entities.len()).any(|i| addr.entities.get(i) == EntityRef::new(EntityKind::Address, a)));
+    let eight = addr.terms.exact(TermKind::HouseNumber, "8");
+    let house = addr.terms.posting(eight[0].postings[0]).unwrap().ids().next().unwrap();
+    assert_eq!(addr.entities.get(house), EntityRef::new(EntityKind::Address, d));
+    let mill = addr.terms.exact(TermKind::AddressWord, "mill");
+    assert!(addr.terms.posting(mill[0].postings[0]).unwrap().ids().any(|id| id == house));
+    let codes = addr.postcodes("us", "78746");
+    assert_eq!(codes.len(), 1);
+    let records = super::streets::AddrRecords::open(&geo, &set, addr).unwrap();
+    use super::entities::{Entities, OsmKind, OsmRef};
+    let postcode = records.read(codes[0]).unwrap();
+    assert_eq!(postcode.rank_search, 21);
+    assert!(postcode.bbox.unwrap().min_lat < 0.05);
+    assert_eq!(
+        records.read(EntityRef::new(EntityKind::Address, d).unwrap()).unwrap().osm,
+        Some(OsmRef { kind: OsmKind::Node, id: 4 })
+    );
+    assert_eq!(records.way(service).unwrap().rank_search, 27);
+    assert!(records.way_matches(main, TermKind::Partial, "veterans"));
+    assert!(!records.way_matches(sibling, TermKind::Partial, "veterans"));
+    assert_eq!(
+        addr.terms.exact(TermKind::HouseNumber, "5 k 2")[0].word,
+        crate::text::housenumber::canonical("5 к2").unwrap()
+    );
+    assert!(full.address_words(super::Sub::Core).ranges("liberty").iter().any(|r| r.contains(&core_poi)));
+    assert!(full.address_words(super::Sub::Addr).ranges("mill").iter().any(|r| r.contains(&house)));
+    assert_eq!(addr.filing(EntityRef::new(EntityKind::Poi, poi).unwrap()).unwrap().address, Some(a));
+    let joined = full.exact(TermKind::Partial, "liberty");
+    assert_eq!(joined[0].count, 3);
+    assert!(joined[0].addr_count >= 1);
+}
+
+#[test]
+fn unmatched_addresses_fall_through_member_place_size_and_road_reach() {
+    use super::streets::{FiledParent, StreetIndex};
+    let tmp = TempDir::new("filed-parents");
+    let set = tmp.0.join("data");
+    let mut f = Geo::default();
+    let county = f.boundary("West County", 6, [0., 0., 0.4, 0.4]);
+    let town = f.place("Old Mill Village", 1, 0.105, 0.1);
+    f.place_tags(town, &[("alt_name", "Oude Molen")]);
+    let a = f.street("First Street", &[(0.1, 0.1), (0.11, 0.11)]);
+    let b = f.street("Other Road", &[(0.1, 0.11), (0.11, 0.1)]);
+    for (i, lat, lon) in
+        [(1, 0.1, 0.1), (2, 0.1, 0.11), (3, 0.1, 0.11), (4, 0.3, 0.3), (5, 0.1, 0.11), (6, 0.1, 0.11), (7, 0.1, 0.1)]
+    {
+        f.address(&i.to_string(), lat, lon, None, Some(a));
+    }
+    f.write(&set);
+    street_map(&set, 2);
+    blob(
+        &set.join("street_tags.host"),
+        &[&[("highway", "residential"), ("_road_members", "1")], &[("highway", "residential"), ("_road_members", "2")]],
+    );
+    blob(
+        &set.join("addr_tags.host"),
+        &[
+            &[("name", "On road"), ("addr:place", "Unknown"), ("_road_member", "yes")],
+            &[("name", "Nearest"), ("addr:street", "Absent"), ("addr:city", "Oude Molen")],
+            &[("name", "Village"), ("addr:place", "Oude Molen")],
+            &[("name", "Remote"), ("addr:street", "Absent")],
+            &[("name", "Area"), ("addr:place", "Absent")],
+            &[("name", "Short name"), ("addr:place", "Old Mill")],
+            &[("name", "Coincident"), ("addr:place", "Unknown"), ("_road_member", "yes")],
+        ],
+    );
+    osm(&set.join("addr_points.osm_ids"), &[(1, 1), (1, 2), (1, 3), (1, 4), (1, 5), (1, 6), (1, 7)]);
+    let (geo, stamps) = dataset::load_full(&set, || {
+        query_server::Index::load(
+            set.to_str().unwrap(),
+            query_server::DEFAULT_STREET_CELL_LEVEL,
+            query_server::DEFAULT_ADMIN_CELL_LEVEL,
+            query_server::DEFAULT_SEARCH_DISTANCE,
+        )
+    })
+    .unwrap();
+    let dir = tmp.0.join("index");
+    let open = || dataset::open_full(&geo, &stamps, &set, &dir, &dataset::BuildOnDevice::default());
+    let (full, _) = open().unwrap();
+    let parent = |i| full.addr.filing(EntityRef::new(EntityKind::Address, i).unwrap()).unwrap().parent;
+    assert_eq!(parent(0), Some(FiledParent::Way(a)));
+    assert_eq!(parent(1), Some(FiledParent::Way(b)));
+    let number = &full.addr.terms.exact(TermKind::HouseNumber, "2")[0];
+    let id = full.addr.terms.posting(number.postings[0]).unwrap().ids().next().unwrap();
+    assert!(full.address_words(super::Sub::Addr).ranges("mill").iter().any(|r| r.contains(&id)));
+    assert_eq!(parent(2), Some(FiledParent::Place(EntityRef::new(EntityKind::Place, town).unwrap())));
+    assert_eq!(parent(3), None);
+    for i in [4, 5, 6] {
+        assert_eq!(parent(i), Some(FiledParent::Place(EntityRef::new(EntityKind::Area, county).unwrap())));
+    }
+    assert_eq!(open().unwrap().1, dataset::Origin::Current);
+    assert!(dataset::read_full(&set, &dir).is_ok());
+    let w = EntityRef::new(EntityKind::Place, 0).unwrap();
+    assert!(full.addr.numbers(w, "1").is_empty() && full.addr.ways(w).is_empty());
+    assert!(full.addr.filing(w).is_none());
+    drop(full);
+    fs::write(set.join("addr_tags.host"), b"patched").unwrap();
+    assert!(open().is_err());
+    assert!(dataset::read_full(&set, &dir).is_err());
+    let meta = dir.join(crate::constants::META_FILE);
+    let mut value: serde_json::Value = serde_json::from_slice(&fs::read(&meta).unwrap()).unwrap();
+    value.as_object_mut().unwrap().remove("addr");
+    fs::write(meta, value.to_string()).unwrap();
+    assert!(super::FullIndex::open(&dir).is_err());
+}
+
+#[test]
+fn a_number_spanning_restart_blocks_returns_each_target_on_its_way() {
+    use crate::constants::NUMBER_BLOCK_ROWS;
+    let tmp = TempDir::new("number-blocks");
+    let set = tmp.0.join("data");
+    let mut f = Geo::default();
+    let main = f.street("Main", &[(0., 0.), (0., 0.01)]);
+    let other = f.street("Main", &[(0.001, 0.), (0.001, 0.01)]);
+    let n = 2 * NUMBER_BLOCK_ROWS + 2 * crate::constants::ADDRESS_BATCH_ROWS as usize;
+    for i in 0..n + 2 {
+        let y = if i % 2 == 0 { 0. } else { 0.001 };
+        let s = match i {
+            0 => "13",
+            1 => "2",
+            _ => "12",
+        };
+        f.address(s, y, 0.005, Some("Main"), Some(main));
+    }
+    f.write(&set);
+    street_map(&set, 2);
+    blob(&set.join("street_tags.host"), &[&[("highway", "residential")], &[("highway", "residential")]]);
+    blob(&set.join("addr_tags.host"), &vec![&[("name", "Numbered building")][..]; n + 2]);
+    osm(&set.join("addr_points.osm_ids"), &(1..=(n + 2) as u64).map(|id| (1, id)).collect::<Vec<_>>());
+    let (geo, stamps) = dataset::load_full(&set, || {
+        query_server::Index::load(
+            set.to_str().unwrap(),
+            query_server::DEFAULT_STREET_CELL_LEVEL,
+            query_server::DEFAULT_ADMIN_CELL_LEVEL,
+            query_server::DEFAULT_SEARCH_DISTANCE,
+        )
+    })
+    .unwrap();
+    let out = tmp.0.join("index");
+    let (full, _) = dataset::open_full(&geo, &stamps, &set, &out, &dataset::BuildOnDevice::default()).unwrap();
+    let group = EntityRef::new(EntityKind::Street, 0).unwrap();
+    let rows = full.addr.numbers(group, "12");
+    assert_eq!(rows.len(), n);
+    assert_eq!(rows.iter().filter(|r| r.way == other).count(), n / 2);
+    assert!(full.addr.numbers(group, "11").is_empty());
+    for i in [0, 1, 63, 64, 65, n as u32] {
+        let r = full.addr.filing(EntityRef::new(EntityKind::Address, i).unwrap()).unwrap();
+        assert_eq!(r.address, Some(i));
+        assert_eq!(r.parent, Some(super::streets::FiledParent::Way(if i % 2 == 0 { main } else { other })));
+    }
+    assert!(fs::metadata(out.join("addr.parents")).unwrap().len() < 5 * n as u64);
+    let dict = crate::keys::Keys::new(super::map(&out.join("addr.hnd")).unwrap()).unwrap();
+    assert!(dict.get("2") < dict.get("12") && dict.get("12") < dict.get("13"));
+    assert_eq!(full.addr.terms.exact(TermKind::HouseNumber, "12")[0].count, n as u32);
+    for workers in [1, 4, 16] {
+        let other = tmp.0.join(format!("threads-{workers}"));
+        let opts = crate::build::BuildOpts { threads: workers, ..crate::build::BuildOpts::new(other.join("tmp")) };
+        crate::build::build_full(&geo, &stamps, &set, &other, &opts).unwrap();
+        for &file in crate::constants::ADDR_FILES {
+            assert_eq!(fs::read(out.join(file)).unwrap(), fs::read(other.join(file)).unwrap(), "{file} at {workers}");
+        }
+    }
+}
+
+#[test]
+fn neighbouring_way_bounds_round_trip_across_zero_and_keep_unusual_highway_types() {
+    let tmp = TempDir::new("street-bounds");
+    let set = tmp.0.join("data");
+    let mut f = Geo::default();
+    let nodes = [[(-0.003, -0.001), (0.002, 0.004)], [(0.011, 0.002), (0.009, 0.003)]];
+    for line in nodes {
+        f.street("Track", &line);
+    }
+    f.write(&set);
+    street_map(&set, 2);
+    blob(&set.join("street_tags.host"), &[&[("highway", "busway")], &[("highway", "busway")]]);
+    let (geo, stamps) = dataset::load_full(&set, || {
+        query_server::Index::load(
+            set.to_str().unwrap(),
+            query_server::DEFAULT_STREET_CELL_LEVEL,
+            query_server::DEFAULT_ADMIN_CELL_LEVEL,
+            query_server::DEFAULT_SEARCH_DISTANCE,
+        )
+    })
+    .unwrap();
+    let dir = tmp.0.join("out");
+    let (full, _) = dataset::open_full(&geo, &stamps, &set, &dir, &dataset::BuildOnDevice::default()).unwrap();
+    let ways = full.addr.ways(EntityRef::new(EntityKind::Street, 0).unwrap());
+    for (w, n) in ways.iter().zip(nodes) {
+        assert_eq!(w.category.typ, "busway");
+        assert_eq!(w.bbox.min_lat, f64::from(n[0].0.min(n[1].0)));
+        assert_eq!(w.bbox.max_lon, f64::from(n[0].1.max(n[1].1)));
+    }
+    drop(full);
+    std::fs::remove_file(set.join("street_ways.osm_ids")).unwrap();
+    let (_, other) = dataset::load_full(&set, || Ok(())).unwrap();
+    assert!(dataset::open_full(&geo, &other, &set, &dir, &dataset::BuildOnDevice::default()).is_err());
+}
