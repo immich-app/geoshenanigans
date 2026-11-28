@@ -275,12 +275,12 @@ impl SearchRequest {
         Ok(())
     }
 
-    /// The results a search fetches before its dedupe drops some: limit + min(DEDUPE_EXTRA_MAX,
-    /// limit) where it deduplicates as Nominatim does (v1/server_glue.py:352-354), else the limit.
+    /// Allow both dedupe policies to discard nearby namesakes or repeated objects.
     pub fn fetch_limit(&self) -> usize {
-        match (self.dedupe, self.policy().dedupe) {
-            (true, Dedupe::Nominatim) => self.limit.saturating_add(self.limit.min(DEDUPE_EXTRA_MAX)),
-            _ => self.limit,
+        if self.dedupe {
+            self.limit.saturating_add(self.limit.min(DEDUPE_EXTRA_MAX))
+        } else {
+            self.limit
         }
     }
 }
@@ -401,14 +401,15 @@ mod tests {
     }
 
     #[test]
-    fn a_search_that_deduplicates_as_nominatim_fetches_more_than_its_limit() {
+    fn a_search_that_deduplicates_fetches_more_than_its_limit() {
         for (profile, limit, dedupe, fetched) in [
             (Profile::Full, 10, true, 20),
             (Profile::Full, 3, true, 6),
             (Profile::Full, 50, true, 60),
             (Profile::Full, 10, false, 10),
             (Profile::Full, usize::MAX, true, usize::MAX),
-            (Profile::Immich, 20, true, 20),
+            (Profile::Immich, 20, true, 30),
+            (Profile::Immich, 2, true, 4),
         ] {
             let req = SearchRequest { limit, dedupe, ..SearchRequest::new("x", profile) };
 

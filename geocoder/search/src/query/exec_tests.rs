@@ -352,3 +352,21 @@ fn a_linked_settlement_displays_its_stored_label_on_the_device() {
     let answer = engine.search(&SearchRequest::new("Lakeside Municipality", profile)).unwrap();
     assert_eq!(answer.results[0].immich.name, "Lakeside");
 }
+
+#[test]
+fn deduplicating_nearby_names_leaves_room_for_another_name() {
+    let tmp = TempDir::new("dedupe-overfetch");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    for lon in [1., 1.01, 1.02] {
+        f.poi("Coffee", 1., lon, 0);
+    }
+    f.poi("Coffee Shop", 3., 3., 0);
+    let geo = f.load(&set);
+    let profile = Profile::Immich;
+    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    let core = CoreIndex::open(&tmp.0).unwrap();
+    let engine = CoreSearch::new(&core, &geo, &set).unwrap();
+    let hits = engine.search(&SearchRequest { limit: 2, ..SearchRequest::new("Coffee", profile) }).unwrap();
+    assert_eq!(hits.results.iter().map(|r| r.immich.name.as_str()).collect::<Vec<_>>(), ["Coffee", "Coffee Shop"]);
+}
