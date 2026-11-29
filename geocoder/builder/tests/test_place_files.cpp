@@ -149,7 +149,7 @@ TEST(the_encoder_refuses_a_stream_the_files_cant_hold) {
         {{with(v, [](LogicalPlace& p) { p.cell_key = NO_DATA; })}, "a visible node without a cell"},
         {{with(h, [](LogicalPlace& p) { p.cell_key = 4; })}, "a hidden node with a cell"},
         {{with(v, [](LogicalPlace& p) { p.node.name_id = NO_DATA; })}, "a node without a name"},
-        {{with(v, [](LogicalPlace& p) { p.node.place_type = 8; })}, "a place type past 3 bits"},
+        {{with(v, [](LogicalPlace& p) { p.node.place_type = 16; })}, "a place type past 4 bits"},
         {{with(v, [](LogicalPlace& p) { p.node._pad2 = 1; })}, "a node with its reserved bytes set"},
         {{with(v, [](LogicalPlace& p) { p.node.rank_address = 0; })}, "a node of rank 0, neither its type's nor a promoted one"},
         {{with(v, [](LogicalPlace& p) { p.node.rank_address = 17; })}, "a node of rank 17"},
@@ -176,15 +176,15 @@ TEST(a_visible_rows_top_type_bit_promotes_the_node_by_2) {
     // One row a block: no coordinate bits, the type field first. A town (16) with the bit reads
     // as 18; a neighbourhood (24), which nothing promotes, is refused.
     Files town = encode({visible(1, 1, 3, 1, 10)});
-    CHECK_EQ(town.nodes[0] & 0x0F, 1);
-    town.nodes[0] |= 0x08;
+    CHECK_EQ(town.nodes[0] & 0x1F, 1);
+    town.nodes[0] |= 0x10;
     const std::vector<LogicalPlace> rows = decode(town);
     REQUIRE(rows.size() == 1);
     CHECK_EQ(rows[0].node.place_type, uint8_t(1));
     CHECK_EQ(rows[0].node.rank_address, uint8_t(18));
     CHECK(encode(rows) == town);
     Files neighbourhood = encode({visible(1, 1, 3, 5, 10)});
-    neighbourhood.nodes[0] |= 0x08;
+    neighbourhood.nodes[0] |= 0x10;
     std::string said;
     try {
         decode(neighbourhood);
@@ -287,4 +287,12 @@ TEST(place_files_are_the_shared_vectors_byte_for_byte) {
         cases++;
     }
     CHECK(cases >= 9);
+}
+
+TEST(place_files_preserve_four_type_bits_in_visible_hidden_and_label_rows) {
+    const std::vector<LogicalPlace> rows{visible(1, 2, 0, 8, 10), hidden(1, 2, 1, 9, NO_DATA),
+                                          hidden(1, 2, (1u << 28) - 1, 11, 7)};
+    const Files files = encode(rows);
+    CHECK(std::string(files.nodes.end() - 4, files.nodes.end()) == "PNL5");
+    CHECK(same(decode(files), rows));
 }

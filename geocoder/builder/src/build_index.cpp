@@ -3011,6 +3011,11 @@ static int run(int argc, char* argv[]) {
                             else if (std::strcmp(n_place, "hamlet") == 0) settlement_pt = PlaceType::HAMLET;
                             else if (std::strcmp(n_place, "neighbourhood") == 0) settlement_pt = PlaceType::NEIGHBOURHOOD;
                             else if (std::strcmp(n_place, "quarter") == 0) settlement_pt = PlaceType::QUARTER;
+                            else if (std::strcmp(n_place, "locality") == 0) settlement_pt = PlaceType::LOCALITY;
+                            else if (std::strcmp(n_place, "isolated_dwelling") == 0) settlement_pt = PlaceType::ISOLATED_DWELLING;
+                            else if (std::strcmp(n_place, "farm") == 0) settlement_pt = PlaceType::FARM;
+                            else if (std::strcmp(n_place, "square") == 0) settlement_pt = PlaceType::SQUARE;
+                            else if (std::strcmp(n_place, "borough") == 0) settlement_pt = PlaceType::BOROUGH;
 
                             if (settlement_pt != PlaceType::UNKNOWN) {
                                 PlaceNode pn{};

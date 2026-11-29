@@ -5,7 +5,8 @@
 // country's entries before the default ones. Master's next revision
 // (e7e7085) ranks place=square 26 and adds subdistrict (14), plot (25) and
 // archipelago (16, 0); the server doesn't rank by it yet, a square node it
-// first indexed on 2026-11-22 ranking 25. rank_address.h gives every polygon
+// first indexed on 2026-11-22 ranking 25. Square nodes follow the newer
+// node rank independently of the area table. rank_address.h gives every polygon
 // and place node its final rank_address from these, and the dirs carry it;
 // nothing else ranks.
 #include <cmath>
@@ -237,11 +238,8 @@ inline uint8_t place_area_rank_address(uint8_t place_type) { return place_ranks(
 // rank_address of a place area by its place type in the country `cc`.
 inline uint8_t place_area_rank_address(uint16_t cc, uint8_t place_type) { return place_ranks(cc, place_type).address; }
 
-// rank_address of a place node by its PlaceType, the same in every country:
-// city, town and village 16, suburb and hamlet 20, quarter 22, neighbourhood
-// 24; 0 for a type no place node has. A node of rank 16 to 23 inside a
-// relation of its rank ranks PLACE_NODE_PROMOTION more (placex_triggers.sql:
-// 951-971).
+// A node's default address rank is independent of country. A boundary of
+// the same rank can promote nodes of ranks 16 through 23 (placex_triggers.sql).
 inline uint8_t place_node_rank(uint8_t place_type) {
     switch (static_cast<PlaceType>(place_type)) {
         case PlaceType::CITY:
@@ -250,6 +248,11 @@ inline uint8_t place_node_rank(uint8_t place_type) {
         case PlaceType::SUBURB:
         case PlaceType::HAMLET: return 20;
         case PlaceType::QUARTER: return 22;
+        case PlaceType::BOROUGH: return 18;
+        case PlaceType::LOCALITY:
+        case PlaceType::ISOLATED_DWELLING:
+        case PlaceType::FARM: return 25;
+        case PlaceType::SQUARE: return 26;
         case PlaceType::NEIGHBOURHOOD: return 24;
         default: return 0;
     }

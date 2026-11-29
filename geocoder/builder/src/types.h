@@ -487,6 +487,7 @@ struct CollectedRelation {
 enum class PlaceType : uint8_t {
     CITY = 0, TOWN = 1, VILLAGE = 2, SUBURB = 3,
     HAMLET = 4, NEIGHBOURHOOD = 5, QUARTER = 6,
+    LOCALITY = 7, ISOLATED_DWELLING = 8, FARM = 9, SQUARE = 10, BOROUGH = 11,
     UNKNOWN = 255
 };
 

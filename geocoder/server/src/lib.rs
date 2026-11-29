@@ -970,8 +970,14 @@ pub fn rank_to_field(rank: u8) -> Option<&'static str> {
     }
 }
 
+const SQUARE_NODE_TYPE: u8 = 10;
+const BOROUGH_NODE_TYPE: usize = 11;
+
 /// The address fields a place node fills, by PlaceNode type.
-pub const PLACE_NODE_FIELDS: [&str; 7] = ["city", "town", "village", "suburb", "hamlet", "neighbourhood", "quarter"];
+pub const PLACE_NODE_FIELDS: [&str; 12] = [
+    "city", "town", "village", "suburb", "hamlet", "neighbourhood", "quarter",
+    "locality", "isolated_dwelling", "farm", "square", "borough",
+];
 
 /// Whether a place area (class=place polygon) only repeats an address entry
 /// already found: a polygon of the same name and rank_address, no larger.
@@ -2276,13 +2282,13 @@ impl Index {
         if self.places.is_none() { return serde_json::json!({"error": "no place nodes"}); }
         let to_m = |d2: f64| (d2.sqrt() * 6_371_000.0) as f64;
         let cos_lat = lat.to_radians().cos();
-        let type_names = ["city", "town", "village", "suburb", "hamlet", "neighbourhood", "quarter"];
+        let type_names = PLACE_NODE_FIELDS;
 
         // The cells find_places looks in around the point.
         let mut nearby: Vec<serde_json::Value> = Vec::new();
         self.for_each_place_in(cells_near_point(lat, lng, MAX_PLACE_FUZZY_HALF_SIDE_M, self.admin_cell_level), |pn| {
                 let pt = pn.place_type as usize;
-                if pt >= 7 { return; }
+                if pt >= type_names.len() { return; }
                 let dlat = (lat - pn.lat as f64).to_radians();
                 let dlng = (lng - pn.lng as f64).to_radians();
                 let dist_sq = dlat * dlat + dlng * dlng * cos_lat * cos_lat;
@@ -2575,16 +2581,31 @@ impl Index {
         result
     }
 
-    /// What answers the point of `scan` where nothing nearer does, inside an area of
-    /// AREA_RESULT_RANK: reverse.py's lookup_area (_lookup_area_address). Of the areas round the
-    /// point of rank_address 4 to 25 but 5 and 11 (a postal area or a country is none), named, it
-    /// takes the one of the highest rank_search, and the smallest of equal ones stands for the
-    /// one Nominatim's order happens to take; only one of AREA_RESULT_RANK, in no address of the
-    /// others, needs an answer of its own. Of the place nodes inside it of a higher rank_search,
-    /// each as near as its reverse_place_diameter in degrees, the one of the highest rank_search,
-    /// then the nearest, answers instead (_place_inside_area_query), its own address leaving the
-    /// area out. `country` is the point's, upper case. The caller knows nothing nearer answers: no
-    /// street, house or POI.
+    fn nearest_square(&self, lat: f64, lng: f64, max_sq: f64) -> Option<AreaAnswer<'_>> {
+        if self.streets.is_none() || max_sq <= 0.0 { return None; }
+        let radius = max_sq.sqrt();
+        let origin = GeoOrigin::new(lat, lng, radius);
+        let mut best = None;
+        let mut best_sq = max_sq;
+        self.for_each_place_in(cells_near_point(lat, lng, radius.to_degrees() * METRES_PER_DEGREE, self.admin_cell_level), |pn| {
+            if pn.place_type != SQUARE_NODE_TYPE || pn.name_id == NO_DATA { return; }
+            let point = (f64::from(pn.lat), f64::from(pn.lng));
+            let distance = origin.point_sq(point.0, point.1);
+            if distance < best_sq {
+                best_sq = distance;
+                best = Some(AreaAnswer::Node(AddressRow {
+                    rank: pn.rank_address, name: self.get_string(pn.name_id), label: Some("square"),
+                }, point));
+            }
+        });
+        best
+    }
+
+    /// The area lookup after streets, addresses and POIs are out of reach (reverse.py).
+    /// A named rank-25 area can lead the address itself. In that area, or in a
+    /// coarser one, a nearby node of a higher search rank can lead instead.
+    /// Rank-25 nodes are primary results only. Lower-ranked nodes already
+    /// participate in the enclosing address walk for ordinary areas.
     pub fn area_result<'a>(&'a self, scan: &mut AdminScan, country: &str) -> Option<AreaAnswer<'a>> {
         let mut near: Vec<(u32, AdminPolygon)> = Vec::new();
         scan.for_each_entry(|_, id, poly| {
@@ -2592,31 +2613,36 @@ impl Index {
             if poly.area <= 0.0 || poly.name_id == NO_DATA || !(4..=AREA_RESULT_RANK).contains(&rank) || rank == 5 || rank == 11 {
                 return;
             }
-            if !matches!(poly.admin_level, 3..=12 | 15) || near.iter().any(|(other, _)| other & ID_MASK == id & ID_MASK) { return; }
+            if !matches!(poly.admin_level, 2..=12 | 15) || near.iter().any(|(other, _)| other & ID_MASK == id & ID_MASK) { return; }
             near.push((id, poly));
         });
         let mut top: Option<(u8, AdminPolygon)> = None;
         for (id, poly) in near {
             let rank_search = area_search_rank(&poly, country);
             let better = top.is_none_or(|(r, best)| rank_search > r || (rank_search == r && poly.area < best.area));
-            if rank_search >= 5 && better && scan.pip.holds(self, id, &poly) {
+            if (rank_search >= 5 || poly.admin_level == 2) && better && scan.pip.holds(self, id, &poly) {
                 top = Some((rank_search, poly));
             }
         }
-        let (rank_search, area) = top.filter(|(_, poly)| poly.rank_address == AREA_RESULT_RANK)?;
+        let (rank_search, area) = top?;
         let name = self.get_string(area.name_id);
         if name.is_empty() { return None; }
 
         // The farthest a node can answer from: the diameter of the lowest rank_search above the
         // area's that a place node has.
-        if let Some(lowest) = PLACE_NODE_SEARCH_RANK.iter().copied().filter(|&r| r > rank_search).min() {
+        let lowest = PLACE_NODE_SEARCH_RANK.iter().zip(PLACE_NODE_RANK)
+            .filter(|(_, rank)| *rank <= AREA_RESULT_RANK && (area.rank_address == AREA_RESULT_RANK || *rank == AREA_RESULT_RANK))
+            .map(|(&search, _)| search).filter(|&search| search > rank_search).min();
+        if let Some(lowest) = lowest {
             let (lat, lng) = scan.pip.point.degrees();
             let cells = cells_near_point(lat, lng, reverse_place_diameter(lowest) * METRES_PER_DEGREE, self.admin_cell_level);
             // The best node so far: (rank_search, distance, node).
             let mut best: Option<(u8, f64, PlaceNode)> = None;
             self.for_each_place_in(cells, |pn| {
                 let Some(&node_search) = PLACE_NODE_SEARCH_RANK.get(pn.place_type as usize) else { return };
-                if node_search <= rank_search || pn.name_id == NO_DATA || pn.rank_address == 0 { return; }
+                if node_search <= rank_search || pn.name_id == NO_DATA || !(1..=AREA_RESULT_RANK).contains(&pn.rank_address) { return; }
+                // Existing enclosing nodes are handled by the address walk outside a rank-25 area.
+                if area.rank_address != AREA_RESULT_RANK && pn.rank_address < AREA_RESULT_RANK { return; }
                 let distance = (f64::from(pn.lat) - lat).hypot(f64::from(pn.lng) - lng);
                 if distance >= reverse_place_diameter(node_search) { return; }
                 if best.is_some_and(|(r, d, _)| (r, -d) >= (node_search, -distance)) { return; }
@@ -2630,6 +2656,7 @@ impl Index {
                 }, (f64::from(node.lat), f64::from(node.lng))));
             }
         }
+        if area.rank_address != AREA_RESULT_RANK { return None; }
         let label = place_type_to_field(area.place_type_override)
             .or_else(|| rank_to_field(area.rank_address))
             .unwrap_or("city_block");
@@ -4073,6 +4100,9 @@ impl Index {
             _ => effective_poi_dist,
         };
         let closest_feature_dist = addr_dist.min(street_dist).min(compare_poi_dist);
+        let square = self.nearest_square(lat, lng, closest_feature_dist.min(max_dist));
+        // A square competes at road rank. Its address is resolved at the winning node.
+        let closest_feature_dist = if square.is_some() { f64::MAX } else { closest_feature_dist };
         let mut addr_won_primary = false;
         let mut poi_won_primary = false;
         if closest_feature_dist < max_dist {
@@ -4276,7 +4306,9 @@ impl Index {
         // and one of AREA_RESULT_RANK leads the answer (area_result). A dir without streets knows
         // of none: its answers stand for those of a street at the point, which leave such an area
         // out.
-        let area_result = if self.streets.is_some() && closest_feature_dist >= max_dist {
+        let area_result = if square.is_some() {
+            square
+        } else if self.streets.is_some() && closest_feature_dist >= max_dist {
             let country = admin.country_code.map(|c| String::from_utf8_lossy(&c).to_uppercase()).unwrap_or_default();
             self.area_result(&mut admin_scan, &country).filter(|_| !self.feature_within_reach(lat, lng))
         } else {
@@ -6572,7 +6604,7 @@ pub fn poi_order(a: &PoiMatch<'_>, b: &PoiMatch<'_>) -> std::cmp::Ordering {
 pub fn place_fuzzy_half_side_m(pt: usize) -> f64 {
     match pt {
         0 => MAX_PLACE_FUZZY_HALF_SIDE_M, // city
-        1 => 4000.0,               // town
+        1 | BOROUGH_NODE_TYPE => 4000.0,
         2 | 3 => 2000.0,           // village / suburb (rank_search ≤ 19)
         4 | 6 => 1000.0,           // hamlet / quarter (rank_search 20)
         _ => 500.0,                // neighbourhood
@@ -6762,14 +6794,12 @@ pub fn coarse_fields<T, N: PartialEq>(chain: [Option<T>; 3], query: [Option<T>; 
     [a0.or(c0), a1.or(c1), a2.or(c2)]
 }
 
-/// rank_address of each PlaceNode type (0 city, 1 town, 2 village, 3 suburb,
-/// 4 hamlet, 5 neighbourhood, 6 quarter), from address-levels.json: quarter
-/// (22) and neighbourhood (24) are ranks of their own.
-pub const PLACE_NODE_RANK: [u8; 7] = [16, 16, 16, 20, 20, 24, 22];
+/// Default address ranks from address-levels.json, in PLACE_NODE_FIELDS order.
+pub const PLACE_NODE_RANK: [u8; 12] = [16, 16, 16, 20, 20, 24, 22, 25, 25, 25, 26, 18];
 
-/// rank_search of each PlaceNode type, from address-levels.json (no country there sets one of
-/// these types): a town's 18, a village's and a suburb's 19, a hamlet's and a quarter's 20.
-pub const PLACE_NODE_SEARCH_RANK: [u8; 7] = [16, 18, 19, 19, 20, 24, 20];
+/// Search ranks in the same order. A dwelling or farm is searched at rank
+/// 22 and supplies an address at rank 25.
+pub const PLACE_NODE_SEARCH_RANK: [u8; 12] = [16, 18, 19, 19, 20, 24, 20, 25, 22, 22, 26, 18];
 
 /// insert_addresslines' weight on the distance of a candidate of rank_address
 /// 16, area or place node, by its rank_search (placex_triggers.sql:597-605):
@@ -6831,7 +6861,7 @@ pub fn line_crosses_fuzzy_area(line: &[NodeCoord], centre_lat: f32, centre_lng: 
 /// is measured in metres.
 pub fn place_node_covering(pn: &PlaceNode, feature: PlaceFeature<'_>) -> Option<f64> {
     let pt = pn.place_type as usize;
-    if pt >= PLACE_NODE_RANK.len() {
+    if pt >= PLACE_NODE_RANK.len() || pn.rank_address >= AREA_RESULT_RANK {
         return None;
     }
 
@@ -7255,6 +7285,12 @@ pub struct AddressDetails<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub locality: Option<Cow<'a, str>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub isolated_dwelling: Option<Cow<'a, str>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub farm: Option<Cow<'a, str>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub square: Option<Cow<'a, str>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub postcode: Option<Cow<'a, str>>,
     /// The place name mail to `postcode` is addressed with (postal_cities.bin): in the United
     /// States the ZIP's postal city, which may differ from the city or town the point lies in. Not
@@ -7273,6 +7309,9 @@ impl<'a> AddressDetails<'a> {
     fn place_part(&mut self, field: &str) -> Option<&mut Option<Cow<'a, str>>> {
         Some(match field {
             "locality" => &mut self.locality,
+            "isolated_dwelling" => &mut self.isolated_dwelling,
+            "farm" => &mut self.farm,
+            "square" => &mut self.square,
             "city_block" => &mut self.city_block,
             "neighbourhood" => &mut self.neighbourhood,
             "quarter" => &mut self.quarter,

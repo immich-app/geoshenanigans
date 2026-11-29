@@ -309,7 +309,9 @@ static constexpr char GCPATCH_MAGIC[8] = {'G','C','P','A','T','C','H','\0'};
 // record file of a string field after the admin geometry.
 // v29: the search chain dictionary and its selection-specific row columns,
 // sent as tuple edits and remapped row merges under CHAIN_DELTA_STRIDE.
-static constexpr uint32_t GCPATCH_VERSION = 29;
+// v30: place files use four type bits in visible and hidden rows. A hidden
+// label's polygon identifies it without spending a bit of its type.
+static constexpr uint32_t GCPATCH_VERSION = 30;
 // The zstd window a patch is compressed with (8 MiB, level 19's own): a decoder that runs the zstd
 // command holds the window, so the diff pins it and the patcher refuses a larger one.
 static constexpr int PATCH_ZSTD_WINDOW_LOG = 23;

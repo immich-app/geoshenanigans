@@ -478,3 +478,6 @@ pub const SNAPPY_CRC_MASK: u32 = 0xa282ead8;
 pub const FST_HASH_PRIME: u64 = 1099511628211;
 pub const FST_SIZE_SHIFT: usize = 4;
 pub const SNAPPY_CRC_ROTATION: u32 = 15;
+
+/// City through quarter are searchable by the Immich profile.
+pub const IMMICH_PLACE_TYPES: u8 = 7;
