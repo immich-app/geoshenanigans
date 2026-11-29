@@ -120,6 +120,8 @@ struct Feature {
 };
 
 inline bool zero_address_rank(const Feature& f, const Tags& tags) {
+    // This early scan has no country geometry. It uses default ranks, so e.g.
+    // CA/DE county, ES/SA province and local admin levels can differ.
     if (f.key == "place")
         return f.value == "archipelago" || place_value_ranks(0, place_value_of(f.value.data())).address == 0;
     if (f.key == "boundary" && f.value == "administrative")
