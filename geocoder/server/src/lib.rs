@@ -1026,6 +1026,12 @@ pub const AREA_RESULT_RANK: u8 = 25;
 /// (reverse.py lookup_street_poi: 0.006 degrees and 0.001 of fuzziness), in degrees, planar as
 /// ST_DWithin measures them on lon/lat.
 pub const STREET_POI_REACH_DEG: f64 = 0.007;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InterpolationSource {
+    Osm,
+    Tiger,
+}
+
 #[derive(Clone, Copy)]
 struct NumberedLine {
     id: u32,
@@ -2207,14 +2213,14 @@ impl Index {
 
     /// The number of a line on this street, with OSM taking precedence over TIGER.
     pub fn find_interp_on_way(&self, lat: f64, lng: f64, street_name: &str, max_dist_sq: f64) -> Option<u32> {
-        self.nearest_numbered_line(lat, lng, Some(street_name), max_dist_sq, true)
-            .or_else(|| self.nearest_numbered_line(lat, lng, Some(street_name), max_dist_sq, false))
+        self.nearest_numbered_line(lat, lng, Some(street_name), max_dist_sq, InterpolationSource::Osm)
+            .or_else(|| self.nearest_numbered_line(lat, lng, Some(street_name), max_dist_sq, InterpolationSource::Tiger))
             .map(|line| line.number)
     }
 
     /// A line has no parent way ID. For a street winner, shared name tokens
     /// stand in for the parent. Address and POI winners allow any OSM line.
-    fn nearest_numbered_line(&self, lat: f64, lng: f64, parent: Option<&str>, max_dist_sq: f64, osm: bool)
+    fn nearest_numbered_line(&self, lat: f64, lng: f64, parent: Option<&str>, max_dist_sq: f64, source: InterpolationSource)
         -> Option<NumberedLine>
     {
         if max_dist_sq <= 0.0 { return None; }
@@ -2232,7 +2238,8 @@ impl Index {
             // The row comes first: only a line of the street's name costs its nodes.
             let Some(iw) = interps.row(id) else { continue };
             if iw.start_number == 0 || iw.end_number == 0 { continue; }
-            if (iw.interpolation & OSM_INTERPOLATION_FLAG != 0) != osm { continue; }
+            let row_source = if iw.interpolation & OSM_INTERPOLATION_FLAG != 0 { InterpolationSource::Osm } else { InterpolationSource::Tiger };
+            if row_source != source { continue; }
             if parent.is_some_and(|name| !street_tokens_overlap(&self.get_string(iw.name), name)) { continue; }
             let Some((dist, t)) = self.interp_way_position(interps, id, &origin) else { continue };
             if dist >= max_dist_sq { continue; }
@@ -4222,11 +4229,11 @@ impl Index {
 
         let feature_answers = closest_feature_dist < max_dist;
         let osm_line = if let Some(reach) = street_reach_sq {
-            road.as_deref().and_then(|name| self.nearest_numbered_line(lat, lng, Some(name), reach, true))
+            road.as_deref().and_then(|name| self.nearest_numbered_line(lat, lng, Some(name), reach, InterpolationSource::Osm))
         } else if feature_answers && poi_dist > 0.0 {
             // An address selected inside a containing POI keeps the area's zero lookup distance.
             let reach = if poi_won_primary { poi_dist } else { addr_dist };
-            self.nearest_numbered_line(lat, lng, None, reach, true)
+            self.nearest_numbered_line(lat, lng, None, reach, InterpolationSource::Osm)
         } else {
             None
         };
@@ -4304,7 +4311,7 @@ impl Index {
         let admin = self.resolve_admin(&mut admin_scan, lat, lng, chain_street, feature, centroid);
         if osm_line.is_none() && house_number.is_none() && admin.country_code == Some(*b"US") {
             if let (Some(reach), Some(name)) = (street_reach_sq, road.as_deref()) {
-                if let Some(line) = self.nearest_numbered_line(lat, lng, Some(name), reach, false) {
+                if let Some(line) = self.nearest_numbered_line(lat, lng, Some(name), reach, InterpolationSource::Tiger) {
                     house_number = Some(Cow::Owned(line.number.to_string()));
                 }
             }
