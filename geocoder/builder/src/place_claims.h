@@ -139,6 +139,6 @@ inline void remap_place_parent_unhiding_orphans(PlaceNode& pn, const std::vector
     const bool claimed = (pn._pad1 & PLACE_FLAG_LABEL_OF) != 0;
     remap_place_parent(pn, remap);
     if (claimed && pn.parent_poly_id == NO_DATA &&
-        pn.place_type != uint8_t(PlaceType::STATE) && pn.place_type != uint8_t(PlaceType::PROVINCE))
+        pn.place_type != uint8_t(PlaceType::LABEL))
         pn._pad1 &= ~PLACE_FLAG_HIDDEN;
 }
