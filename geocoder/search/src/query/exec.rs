@@ -373,6 +373,7 @@ struct Vectors<'a, 'g, 'p> {
     sub: Sub,
     plan: &'p SearchPlan,
     address: Vec<std::cell::OnceCell<RefCell<Members<'a>>>>,
+    empty_street_terms: std::cell::Cell<usize>,
     lists: Vec<PostingList<'a>>,
     by_term: Vec<Vec<usize>>,
     prefix_members: std::cell::OnceCell<Option<Vec<u32>>>,
@@ -416,6 +417,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             sub,
             plan,
             address: (0..plan.terms.len()).map(|_| Default::default()).collect(),
+            empty_street_terms: Default::default(),
             lists,
             by_term,
             cursors,
@@ -485,6 +487,9 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             }
         });
         m.nodes.sort_unstable_by(|a, b| a.lat.total_cmp(&b.lat));
+        if self.sub == Sub::Addr && m.ranges.is_empty() && m.nodes.is_empty() {
+            self.empty_street_terms.set(self.empty_street_terms.get() + 1);
+        }
         m
     }
 

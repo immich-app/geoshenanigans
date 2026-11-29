@@ -218,8 +218,7 @@ impl<'a> Vectors<'a, '_, '_> {
         !m.nodes.is_empty() && near(&m.nodes)
     }
 
-    fn street_rankings(&self, rankings: &[plan::FieldRanking]) -> Vec<plan::FieldRanking> {
-        let mut rankings = rankings.to_vec();
+    fn prune_street_rankings(&self, rankings: &mut [plan::FieldRanking]) {
         for field in rankings.iter_mut().filter(|r| r.field == Field::Address) {
             // Only areas and visible place nodes can supply a street's address.
             // Keep untested alternatives lazy even when their postings are large.
@@ -232,7 +231,6 @@ impl<'a> Vectors<'a, '_, '_> {
                 })
             });
         }
-        rankings
     }
 
     pub(super) fn resolved(
@@ -870,6 +868,7 @@ fn parents<'a>(
     let mut best = std::collections::BinaryHeap::new();
     let share_address_rankings = data.rankings.iter().any(|r| r.field == Field::Address && r.rankings.len() > 1);
     let mut street_rankings = None;
+    let mut known_empty_terms = 0;
     let compare_bound = !(req.mode == MatchMode::Photon && req.bias.is_some() && core.plan.near.is_some());
     while let Some(Pending { upper: ceiling, tie: sequence, step }) = walk.pop() {
         let bound = (ceiling.to_bits(), std::cmp::Reverse(sequence));
@@ -996,8 +995,9 @@ fn parents<'a>(
             Some((_, g)) if name_only && !full.addr.mixed_spellings(entity) => *g.name_cost.get_or_init(score),
             _ => score(),
         };
-        if way.is_some() && share_address_rankings && street_rankings.is_none() {
-            street_rankings = Some(v.street_rankings(&data.rankings));
+        if way.is_some() && share_address_rankings && known_empty_terms != v.empty_street_terms.get() {
+            known_empty_terms = v.empty_street_terms.get();
+            v.prune_street_rankings(street_rankings.get_or_insert_with(|| data.rankings.clone()));
         }
         let Some(cost) = cost else { continue };
         let Some(spatial) = v.filter_location(req, position) else { continue };
@@ -1079,14 +1079,20 @@ mod tests {
         let tmp = TempDir::new("street-address-rankings");
         let mut f = Geo::default();
         f.place_area("Harbor", 1, [0.01, 0.01, 0.5, 0.5]);
-        for _ in 0..16 {
-            f.street("Lane", &[(0.11, 0.11), (0.12, 0.12)]);
+        let cove = f.place_area("Cove", 5, [0.10, 0.10, 0.13, 0.13]);
+        let first = f.street("Lane", &[(0.11, 0.11), (0.12, 0.12)]);
+        f.way_parent(first, cove);
+        for _ in 1..16 {
+            f.street("Lane", &[(0.41, 0.41), (0.42, 0.42)]);
         }
         for name in ["Lantern", "Lanterns"] {
             f.street(name, &[(0.21, 0.21), (0.22, 0.22)]);
         }
         let full = filed_fixture(&tmp.0, f, &[&[("highway", "residential")][..]; 18], &[]);
         let set = tmp.0.join("data");
+        let mut importance = [0; 18];
+        importance[first as usize] = 500_000_000;
+        std::fs::write(set.join("street_imp.host"), query_server::side_blocks::encode(&importance)).unwrap();
         let geo = query_server::Index::load(
             set.to_str().unwrap(),
             query_server::DEFAULT_STREET_CELL_LEVEL,
@@ -1096,7 +1102,7 @@ mod tests {
         .unwrap();
         let engine = CoreSearch::full(&full, &geo, &set).unwrap();
         let plan = SearchPlan {
-            terms: ["lane", "lantern", "lanterns", "harbor"]
+            terms: ["lane", "cove", "lantern", "lanterns", "harbor"]
                 .iter()
                 .map(|w| full.exact(TermKind::Word, w).remove(0))
                 .collect(),
@@ -1108,7 +1114,7 @@ mod tests {
             rankings: vec![FieldRanking {
                 field: Field::Address,
                 default: 1.,
-                rankings: (1..=3).map(|i| RankedTerms { terms: vec![TermId(i)], penalty: f64::from(i) / 8. }).collect(),
+                rankings: (1..=4).map(|i| RankedTerms { terms: vec![TermId(i)], penalty: f64::from(i) / 8. }).collect(),
             }],
             ..Default::default()
         };
@@ -1122,7 +1128,8 @@ mod tests {
             |_, _| false,
         );
         assert_eq!(found.len(), 16);
-        assert!(found.iter().all(|p| p.accuracy == 0.375));
+        assert_eq!(found.iter().filter(|p| p.accuracy == 0.125).count(), 1);
+        assert_eq!(found.iter().filter(|p| p.accuracy == 0.5).count(), 15);
         assert!(
             EMPTY_WAY_RANKINGS.with(|n| n.get()) <= 2,
             "{} empty street address probes",
