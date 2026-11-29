@@ -135,12 +135,32 @@ pub struct QueryGraph {
 /// Shared by all readings of a request, including optional-word retries.
 #[derive(Default)]
 pub(super) struct PhraseLookups {
+    exact: HashMap<String, Vec<Term>>,
+    prefixes: HashMap<(TermKind, String), Vec<Term>>,
     words: HashMap<String, (Vec<Term>, Vec<Term>)>,
     fuzzy: HashMap<String, Vec<Term>>,
     shifted: HashMap<String, Vec<Term>>,
 }
 
 impl PhraseLookups {
+    fn exact(&mut self, source: &dyn TermSource, word: &str, lookup: Lookup) -> Vec<Term> {
+        let read = || {
+            [TermKind::Word, TermKind::Partial, TermKind::HouseNumber, TermKind::Country]
+                .into_iter()
+                .filter(|&k| k != TermKind::Partial || !word.contains(' '))
+                .flat_map(|k| source.exact(k, word))
+                .collect()
+        };
+        if lookup == Lookup::Exact {
+            return read();
+        }
+        self.exact.entry(word.to_owned()).or_insert_with(read).clone()
+    }
+
+    fn prefix(&mut self, source: &dyn TermSource, kind: TermKind, word: &str) -> &[Term] {
+        self.prefixes.entry((kind, word.to_owned())).or_insert_with(|| source.prefix(kind, word, PREFIX_TERMS_MAX))
+    }
+
     fn names(&mut self, text: &str, search: impl FnOnce() -> Vec<Term>) -> &[Term] {
         if self.fuzzy.len() == FUZZY_PHRASE_LOOKUPS_MAX {
             return self.fuzzy.get(text).map_or(&[], Vec::as_slice);
@@ -185,24 +205,18 @@ pub(super) fn tokens_with_phrases(
     let words = g.words();
     let mut exact_names = Vec::new();
     for (word, spans) in &words {
-        for kind in [TermKind::Word, TermKind::Partial, TermKind::HouseNumber, TermKind::Country] {
-            // A partial term is one word: an n-gram of several is none.
-            if kind == TermKind::Partial && word.contains(' ') {
-                continue;
+        for term in phrases.exact(source, word, lookup) {
+            if lookup != Lookup::Exact && term.kind == TermKind::Word && spans.iter().any(|s| s.end == g.slots()) {
+                exact_names.extend_from_slice(&term.postings);
             }
-            for term in source.exact(kind, word) {
-                if lookup != Lookup::Exact && kind == TermKind::Word && spans.iter().any(|s| s.end == g.slots()) {
-                    exact_names.extend_from_slice(&term.postings);
-                }
-                g.add_term(spans, term);
-            }
+            g.add_term(spans, term);
         }
         for phrase in Phrases::get().of(word) {
             g.add_phrase(word, spans, phrase);
         }
     }
     if lookup != Lookup::Exact {
-        let (mut members, table) = g.completions(&words, source);
+        let (mut members, table) = g.completions(&words, source, phrases);
         if lookup == Lookup::Typo {
             g.near_spellings(source, &mut members, phrases);
         }
@@ -387,6 +401,7 @@ impl QueryGraph {
         &mut self,
         words: &[(String, Vec<Span>)],
         source: &dyn TermSource,
+        phrases: &mut PhraseLookups,
     ) -> (BTreeMap<usize, Vec<Term>>, bool) {
         let slots = self.slots();
         let last = slots - 1;
@@ -404,8 +419,9 @@ impl QueryGraph {
                 for (word, spans) in words {
                     for &span in spans.iter().filter(|s| s.end == slots) {
                         if span.len() > 1 {
-                            for mut term in source.prefix(TermKind::Word, word, PREFIX_TERMS_MAX) {
+                            for term in phrases.prefix(source, TermKind::Word, word) {
                                 if term.token != *word && completes(&term.token, word, numeric) {
+                                    let mut term = term.clone();
                                     term.info = TermInfo::WholePrefix;
                                     self.add_term(&[span], term);
                                 }
@@ -428,18 +444,19 @@ impl QueryGraph {
                 continue;
             }
             for kind in [TermKind::Word, TermKind::HouseNumber, TermKind::Country] {
-                for term in source.prefix(kind, word, PREFIX_TERMS_MAX) {
+                for term in phrases.prefix(source, kind, word) {
                     if term.token != *word && completes(&term.token, word, numeric) {
-                        self.add_term(&at_end, term);
+                        self.add_term(&at_end, term.clone());
                     }
                 }
             }
         }
         let prefix = &self.nodes[last].node.token;
-        let partials = source
-            .prefix(TermKind::Partial, prefix, PREFIX_TERMS_MAX)
-            .into_iter()
+        let partials = phrases
+            .prefix(source, TermKind::Partial, prefix)
+            .iter()
             .filter(|t| completes(&t.token, prefix, numeric))
+            .cloned()
             .collect();
         (BTreeMap::from([(last, partials)]), false)
     }
@@ -880,6 +897,44 @@ mod tests {
 
     fn graph(q: &str, terms: &MemTerms, lookup: Lookup) -> QueryGraph {
         tokens(split(q).unwrap(), terms, lookup)
+    }
+
+    #[test]
+    fn overlapping_readings_share_dictionary_lookups_and_keep_each_graph() {
+        use std::cell::RefCell;
+        #[derive(Default)]
+        struct Counted {
+            terms: MemTerms,
+            reads: RefCell<Vec<(bool, TermKind, String)>>,
+        }
+        impl TermSource for Counted {
+            fn exact(&self, kind: TermKind, text: &str) -> Vec<Term> {
+                self.reads.borrow_mut().push((false, kind, text.into()));
+                self.terms.exact(kind, text)
+            }
+            fn prefix(&self, kind: TermKind, text: &str, max: usize) -> Vec<Term> {
+                self.reads.borrow_mut().push((true, kind, text.into()));
+                self.terms.prefix(kind, text, max)
+            }
+            fn fuzzy(&self, _: TermKind, _: &str, _: Fuzz, _: usize) -> Vec<Term> {
+                Vec::new()
+            }
+            fn fuzzy_phrase(&self, _: &[FuzzyWord], _: usize) -> Vec<Term> {
+                Vec::new()
+            }
+        }
+        let mut source = Counted::default();
+        for word in ["east", "rock", "island", "east rock", "rock island"] {
+            source.terms.insert(TermKind::Word, word, ("", ""), (2, 1), TermInfo::None);
+        }
+        let mut shared = PhraseLookups::default();
+        for q in ["east rock isl", "rock isl", "rock", "east rock isl"] {
+            let actual = tokens_with_phrases(split(q).unwrap(), &source, Lookup::Prefix, &mut shared);
+            assert_eq!(actual, graph(q, &source.terms, Lookup::Prefix));
+        }
+        let reads = source.reads.into_inner();
+        let distinct: std::collections::HashSet<_> = reads.iter().collect();
+        assert_eq!(reads.len(), distinct.len(), "repeated dictionary scans");
     }
 
     /// The graph's tokens as Nominatim's debug page lists them, sorted: type, span, token, lookup
