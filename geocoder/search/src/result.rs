@@ -85,6 +85,34 @@ pub enum Target {
 }
 
 impl Target {
+    /// Use the physical record, so a house reached by two readings has one identity.
+    pub fn place_id(self) -> u64 {
+        use crate::index::entities::EntityKind;
+        let slot = |kind: EntityKind, row: u32| {
+            EntityRef::new(kind, row).map_or(((kind as u64) << u32::BITS) | u64::from(row), |e| u64::from(e.packed()))
+        };
+        match self {
+            Self::Entity(e) | Self::House { target: NumberTarget::Entity(e), .. } => u64::from(e.packed()),
+            Self::House { target: NumberTarget::Address(i), .. } => slot(EntityKind::Address, i),
+            Self::Way { way, .. } => slot(EntityKind::Street, way),
+            Self::Interpolated { interpolation, .. } => (1u64 << u32::BITS) + u64::from(interpolation),
+        }
+    }
+
+    pub fn entity(self) -> Option<EntityRef> {
+        match self {
+            Self::Entity(e) | Self::House { target: NumberTarget::Entity(e), .. } => Some(e),
+            _ => None,
+        }
+    }
+
+    pub fn way(self) -> Option<u32> {
+        match self {
+            Self::Way { way, .. } | Self::House { way, .. } | Self::Interpolated { way, .. } => Some(way),
+            _ => None,
+        }
+    }
+
     /// The house of number row `row` of street `street`.
     pub fn house(street: EntityRef, row: &NumberRow) -> Target {
         Target::House { street, way: row.way, target: row.target }
@@ -151,5 +179,21 @@ mod tests {
 
             assert_eq!(Target::house(street, &row), Target::House { street, way: 12, target });
         }
+    }
+
+    #[test]
+    fn a_house_uses_the_same_result_id_for_its_name_and_number() {
+        let street = EntityRef::new(EntityKind::Street, 0).unwrap();
+        let address = EntityRef::new(EntityKind::Address, 5).unwrap();
+        let way = Target::Way { street, way: 5 };
+        let house = Target::House { street, way: 5, target: NumberTarget::Entity(address) };
+        assert_eq!(house.place_id(), Target::Entity(address).place_id());
+        assert_eq!(house.place_id(), Target::House { street, way: 5, target: NumberTarget::Address(5) }.place_id());
+        assert_ne!(way.place_id(), house.place_id());
+        let line = Target::Interpolated { street, way: 5, interpolation: 5, number: 1044 };
+        assert_ne!(line.place_id(), way.place_id());
+        let wide = Target::Way { street, way: EntityRef::MAX_RECORD + 6 };
+        assert_ne!(wide.place_id(), house.place_id());
+        assert_ne!(line.place_id(), house.place_id());
     }
 }
