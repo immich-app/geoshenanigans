@@ -393,7 +393,9 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                         *indices.entry(*p).or_insert_with(|| {
                             let list = match (sub, p.sub) {
                                 (Sub::Core, Sub::Core) => core.terms.posting(*p)?,
-                                (Sub::Core, Sub::AddrX) | (Sub::Addr, Sub::Addr) => engine.full.as_ref()?.0.posting(*p)?,
+                                (Sub::Core, Sub::AddrX) | (Sub::Addr, Sub::Addr) => {
+                                    engine.full.as_ref()?.0.posting(*p)?
+                                }
                                 _ => return None,
                             };
                             lists.push(list);

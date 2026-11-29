@@ -1,8 +1,8 @@
 //! PostcodeSearch uses the parsed and formatted code. A code in another
 //! reading is normally a ranking preference (place_search and address_search).
 use super::*;
-use crate::index::entities::{Entities, EntityRef};
 use crate::build::streets::Envelope;
+use crate::index::entities::{Entities, EntityRef};
 
 fn bounds(b: BBox, growth: f64) -> Envelope {
     let dy = (b.max_lat - b.min_lat) * growth;
