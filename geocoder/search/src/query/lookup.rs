@@ -17,6 +17,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 
 #[cfg(test)]
+thread_local! { pub(super) static SPELLING_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+#[cfg(test)]
 thread_local! { pub(super) static PHRASE_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
 /// What a token stands for in a reading of the query (search/query.py:53-69).
@@ -133,6 +135,7 @@ pub struct QueryGraph {
 /// Shared by all readings of a request, including optional-word retries.
 #[derive(Default)]
 pub(super) struct PhraseLookups {
+    words: HashMap<String, (Vec<Term>, Vec<Term>)>,
     fuzzy: HashMap<String, Vec<Term>>,
     shifted: HashMap<String, Vec<Term>>,
 }
@@ -476,15 +479,25 @@ impl QueryGraph {
             if edits == 0 {
                 continue;
             }
-            let fuzz = Fuzz { edits, anchor };
-            for term in source.fuzzy(TermKind::Word, token, fuzz, FUZZY_TERMS_MAX) {
-                self.add_near_name(Span::new(i, i + 1), token, term);
+            // The edit radius and anchor depend only on this token, including in optional-word retries.
+            let (names, words) = phrases.words.entry(token.clone()).or_insert_with(|| {
+                #[cfg(test)]
+                SPELLING_LOOKUPS.with(|n| n.set(n.get() + 1));
+                let fuzz = Fuzz { edits, anchor };
+                (
+                    source.fuzzy(TermKind::Word, token, fuzz, FUZZY_TERMS_MAX),
+                    source.fuzzy(TermKind::Partial, token, fuzz, FUZZY_TERMS_MAX),
+                )
+            });
+            for term in names.iter() {
+                self.add_near_name(Span::new(i, i + 1), token, term.clone());
             }
             let partials = members.entry(i).or_default();
-            for mut term in source.fuzzy(TermKind::Partial, token, fuzz, FUZZY_TERMS_MAX) {
+            for term in words.iter() {
                 if term.token != *token && !partials.iter().any(|t| t.token == term.token && t.word == term.word) {
-                    term.info = TermInfo::Fuzzy;
-                    partials.push(term);
+                    let mut member = term.clone();
+                    member.info = TermInfo::Fuzzy;
+                    partials.push(member);
                 }
             }
         }
