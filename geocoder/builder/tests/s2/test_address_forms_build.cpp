@@ -88,3 +88,16 @@ TEST(split_interpolation_rows_keep_the_ways_own_or_inherited_address_tags) {
         CHECK(payload.find(tag, second + tag.size()) == std::string::npos);
     }
 }
+
+TEST(a_tiger_range_keeps_its_csv_numbers_when_an_osm_address_shares_an_endpoint) {
+    Fixture f;
+    f.country(29, -99, 31, -97, "United States", "US");
+    f.line({{30, -98}, {30, -97.98}}, {{"highway", "residential"}, {"name", "Mill Road"}});
+    f.node(30, -98, {{"addr:housenumber", "902"}, {"addr:street", "Mill Road"}});
+    const auto answers = answers_of(f, "tiger-endpoint", {{30, -97.99}},
+        {{"48001.csv", "from;to;interpolation;street;city;state;postcode;geometry\n"
+                       "2;102;even;Mill Road;;TX;;LINESTRING(-98 30,-97.98 30)\n"}},
+        {"--tiger-data", "{dir}"});
+    REQUIRE(answers.size() == 1);
+    CHECK(names(answers[0], "house_number", "52"));
+}

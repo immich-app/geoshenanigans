@@ -1,13 +1,12 @@
 #pragma once
 
-#include "parsed_data.h"
+#include "packed_location.h"
+#include "types.h"
 #include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
-
-void resolve_interpolation_endpoints(ParsedData& data);
 
 struct InterpolationMember {
     std::optional<uint32_t> number;
