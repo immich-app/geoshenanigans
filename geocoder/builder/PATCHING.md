@@ -1274,7 +1274,8 @@ U+001F separates each key from its value. A row holding only its existing
 name has offset NO_DATA. Places and admin slots share tier 5. POIs use
 tier 6 and each POI directory ships a prefix ordered by the first tier
 that needs each bundle. The seven entries in `strings_layout.json` give
-the global offsets even for selections that omit tiers. Admin-minimal
+the global offsets even for selections that omit tiers. The planet's
+`poi/everything` layout alone lists an eighth, its own name tier. Admin-minimal
 compacts its rows, slots and bundles. Its POI-compatible variant retains
 the shared tier bases.
 

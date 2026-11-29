@@ -699,6 +699,9 @@ enum class PoiCategory : uint8_t {
 // POI a higher one; a tombstone can remember one from an older build.
 constexpr uint8_t POI_MAX_SHIPPED_TIER = 3;
 constexpr uint8_t POI_EVERYTHING_TIER = 4;
+// Record flags of poi/everything's files alone. A shipped tier's records hold
+// these bits only while the build runs (POI_FLAG_BUILD_MASK), and everything
+// rows never pass through poi_record_in_tier, so no file gives a bit two meanings.
 constexpr uint8_t POI_FLAG_LINE = 0x20;
 constexpr uint8_t POI_FLAG_UNNAMED = 0x40;
 constexpr uint8_t POI_FLAG_HOLES = 0x80;
@@ -881,8 +884,12 @@ static constexpr uint8_t POI_FLAG_PLACES_ONLY = 0x40;
 // A POI whose importance took the sitelink count of its Wikidata item
 // (reorder_pois), which the tier dirs holding one credit.
 static constexpr uint8_t POI_FLAG_SITELINKS = 0x80;
-// The flags no file holds.
+// The flags no shipped tier's file holds.
 static constexpr uint8_t POI_FLAG_BUILD_MASK = POI_FLAG_WATER_MASK | POI_FLAG_PLACES_ONLY | POI_FLAG_SITELINKS;
+static_assert(((POI_FLAG_LINE | POI_FLAG_UNNAMED | POI_FLAG_HOLES) &
+               (POI_FLAG_WIKIPEDIA | POI_FLAG_WIKIDATA | POI_FLAG_HIGHWAY | POI_FLAG_SECONDARY_RING |
+                POI_FLAG_BELOW_RANK30)) == 0,
+              "the everything tier's record flags must not share a bit with a shipped file's flags");
 
 // The tier of a POI of `cat`: its category's, one more important (lower)
 // with a wiki tag, but for tier 1.
