@@ -2823,6 +2823,7 @@ static int run(int argc, char* argv[]) {
                     std::vector<uint32_t> place_names;
                     // The place nodes a boundary or place area may link.
                     LinkCandidates link_candidates;
+                    std::vector<ParsedData::PostcodeNode> postcode_nodes;
                 };
                 // Use thread_local for streaming callback (no thread index available)
                 static thread_local NodeThreadLocal* tl_node_data = nullptr;
@@ -2924,6 +2925,7 @@ static int run(int argc, char* argv[]) {
                                     break;
                                 case 'p':
                                     if (k == "place") n_place = v;
+                                    else if ((k == "postal_code" || k == "postcode") && !postcode) postcode = v;
                                     else if (k == "power") n_power = v;
                                     break;
                                 case 'r':
@@ -2951,6 +2953,8 @@ static int run(int argc, char* argv[]) {
                                 housenumber && postcode && *postcode ? static_cast<uint32_t>(tl_node_data->addr_coords.size()) : NO_DATA});
                         }
                         housenumber = address_number(housenumber, street_number, conscription_number);
+                        if (!housenumber && postcode && *postcode)
+                            tl_node_data->postcode_nodes.push_back({point_e7(lat, lng), tl_node_data->strings.add(postcode)});
                         if (housenumber) {
                             if (host_data) {
                                 const bool member = roads->contains(id);
@@ -3112,6 +3116,7 @@ static int run(int argc, char* argv[]) {
                 const auto name_ids = intern_dicts(dicts, run_dict, [&](uint32_t r, auto&& emit) {
                     const auto& local = ntld[r % n_tl];
                     if (r < n_tl) {
+                        for (const auto& node : local.postcode_nodes) emit(node.code);
                         for (size_t j = 0; j < local.addr_strings.size(); j++) {
                             emit(local.addr_strings[j].second);
                             emit(local.addr_strings[j].first);
@@ -3134,6 +3139,10 @@ static int run(int argc, char* argv[]) {
                 // Merge address points
                 const size_t addr_base = addrs_grown.get();
                 for (size_t k = 0; k < ntld.size(); ++k) {
+                    for (auto node : ntld[k].postcode_nodes) {
+                        node.code = name_ids[k](node.code);
+                        data.postcode_nodes.push_back(node);
+                    }
                     for (auto& [id, member] : ntld[k].interpolation_members) {
                         if (member.postcode_node != NO_DATA) member.postcode_node += addr_base + addr_at[k];
                         interpolation_members.emplace(id, std::move(member));

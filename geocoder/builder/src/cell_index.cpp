@@ -563,8 +563,30 @@ AdminRings border_country_rings(const ParsedData& data, unsigned int threads) {
 void normalise_addr_postcodes(ParsedData& data, unsigned threads) {
     if (threads == 0) threads = parallel_threads();
     const size_t n = std::min(data.addr_points.size(), data.addr_postcode_ids.size());
-    if (n == 0) return;
+    if (n == 0 && data.postcode_nodes.empty()) return;
     const AdminRings countries = border_country_rings(data, threads);
+    auto& nodes = data.postcode_nodes;
+    auto key = [](const auto& n) { return std::tie(n.code, n.point); };
+    parallel_sort(nodes.begin(), nodes.end(), [&](const auto& a, const auto& b) { return key(a) < key(b); }, threads);
+    nodes.erase(std::unique(nodes.begin(), nodes.end(), [&](const auto& a, const auto& b) { return key(a) == key(b); }),
+                nodes.end());
+    std::unordered_map<uint64_t, uint32_t> formatted;
+    for (const auto& node : nodes) {
+        const auto cc = country_at(data, countries, node.point.lat(), node.point.lon());
+        if (!cc) continue;
+        auto [it, added] = formatted.try_emplace(postcode_key(cc, node.code), NO_DATA);
+        if (added) {
+            const auto pc = match_postcode(cc, data.string_pool.data().data() + node.code, PostcodeDefault::Any);
+            if (pc) it->second = data.string_pool.intern(*pc);
+        }
+        if (it->second != NO_DATA) {
+            auto& acc = data.postcode_accum[postcode_key(cc, it->second)];
+            if (acc.source != ATTRIBUTION_OSM) acc = {};
+            acc.add(node.point.lat(), node.point.lon());
+        }
+    }
+    std::vector<ParsedData::PostcodeNode>().swap(nodes);
+    if (n == 0) return;
     // A house's country, as collect_postcode_centroids takes it.
     auto country = [&](size_t i) {
         const AddrPoint& ap = data.addr_points[i];
@@ -750,7 +772,16 @@ void collect_postcode_centroids(ParsedData& data) {
     size_t external = 0, rejected = 0;
     for (size_t k = 0; k < keys.size(); k++) {
         if (!takes[k]) rejected++;
-        else if (osm.emplace(keys[k], data.postcode_accum.at(keys[k])).second) external++;
+        else {
+            const auto& acc = data.postcode_accum.at(keys[k]);
+            auto [it, added] = osm.emplace(keys[k], acc);
+            if (acc.source != ATTRIBUTION_OSM) external += added;
+            else if (!added) {
+                it->second.sum_lat_e7 += acc.sum_lat_e7;
+                it->second.sum_lng_e7 += acc.sum_lng_e7;
+                it->second.count += acc.count;
+            }
+        }
     }
     std::cerr << "Postcode centroids: " << osm.size() - external << " from OSM addresses, "
               << external << " external, " << rejected << " external rejected by their country's pattern" << std::endl;

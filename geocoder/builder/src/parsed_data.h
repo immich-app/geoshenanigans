@@ -552,6 +552,11 @@ struct ParsedData {
         double lng() const { return (sum_lng_e7 / 1e7) / static_cast<double>(count); }
     };
     std::unordered_map<uint64_t, PostcodeAccum> postcode_accum;
+    struct PostcodeNode {
+        PackedLocation point;
+        uint32_t code;
+    };
+    std::vector<PostcodeNode> postcode_nodes;
 
     // The postcode grid (postcode_grid_build.h): the planet's runs, found
     // once on the full data (collect_postcode_grid), which a continent's
