@@ -3,7 +3,7 @@ use crate::constants::*;
 
 mod prefix;
 #[cfg(test)]
-pub(super) use prefix::KEY_BUILDS;
+pub(super) use prefix::{KEY_BUILDS, KEY_CACHE_LIMIT};
 
 #[cfg(test)]
 thread_local! { pub(super) static SUBSETS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }

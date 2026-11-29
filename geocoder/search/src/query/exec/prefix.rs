@@ -15,6 +15,9 @@ use std::{
 #[cfg(test)]
 thread_local! { pub(crate) static KEY_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
+#[cfg(test)]
+thread_local! { pub(crate) static KEY_CACHE_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(PREFIX_KEY_CACHE_BYTES) }; }
+
 #[derive(Default)]
 pub(super) struct PrefixKeys {
     order: VecDeque<u32>,
@@ -37,10 +40,14 @@ impl CoreSearch<'_> {
         }
         let keys: Arc<[u8]> = bytes.into();
         let size = keys.len() + size_of::<(u32, Arc<[u8]>)>() + size_of::<u32>();
-        if size <= PREFIX_KEY_CACHE_BYTES {
+        #[cfg(test)]
+        let capacity = KEY_CACHE_LIMIT.with(|c| c.get());
+        #[cfg(not(test))]
+        let capacity = PREFIX_KEY_CACHE_BYTES;
+        if size <= capacity {
             let mut cache = self.prefix_keys.lock().unwrap();
             if !cache.entities.contains_key(&id) {
-                while cache.bytes + size > PREFIX_KEY_CACHE_BYTES {
+                while cache.bytes + size > capacity {
                     let oldest = cache.order.pop_front().expect("occupied prefix cache");
                     let removed = cache.entities.remove(&oldest).expect("cached entity");
                     cache.bytes -= removed.len() + size_of::<(u32, Arc<[u8]>)>() + size_of::<u32>();

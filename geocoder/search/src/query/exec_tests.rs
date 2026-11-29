@@ -675,3 +675,77 @@ fn a_rare_final_prefix_checks_a_frequent_driver_without_rebuilding_unrelated_spe
     let res = search.search(&SearchRequest::new("De Muse", profile)).unwrap();
     assert!(res.results.iter().any(|r| r.immich.name == "De Museumz"));
 }
+
+fn query_fixture(places: &[&str], check: impl FnOnce(&CoreSearch<'_>)) {
+    let tmp = TempDir::new("spelling");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    f.place_area("Albert", 1, [0., 0., 2., 2.]);
+    for name in places {
+        f.poi(name, 1., 1., 0);
+    }
+    let geo = f.load(&set);
+    let profile = Profile::Immich;
+    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    let core = CoreIndex::open(&tmp.0).unwrap();
+    check(&CoreSearch::new(&core, &geo, &set).unwrap());
+}
+
+#[test]
+fn misspelled_complete_names_beat_partial_namesakes() {
+    query_fixture(&["Hien", "Albert Heijn", "Tor", "Brandenburger Tor", "Central Garden Market"], |engine| {
+        for (q, expected) in [("Albert Hiejn", "Albert Heijn"), ("Brandenburegr Tor", "Brandenburger Tor"),
+                              ("Cetnral Gadren Market", "Central Garden Market")] {
+            let req = SearchRequest::new(q, Profile::Immich);
+            let answer = engine.search(&req).unwrap();
+            assert_eq!(answer.results.first().map(|r| r.immich.name.as_str()), Some(expected), "{q}");
+            assert!(answer.results[0].result.accuracy < 0.3, "{q} {}", answer.results[0].result.accuracy);
+        }
+    });
+}
+
+#[test]
+fn a_transposition_and_a_substitution_of_equal_length_cost_the_same() {
+    query_fixture(&["Sadegaon", "Sandgaon"], |engine| {
+        let answer = engine.search(&SearchRequest::new("Saedgaon", Profile::Immich)).unwrap();
+        assert_eq!(answer.results.len(), 2);
+        assert_eq!(answer.results[0].result.accuracy, answer.results[1].result.accuracy);
+        assert_eq!(answer.results[0].immich.name, "Sadegaon");
+    });
+}
+
+fn common_driver(check: impl FnOnce(&CoreSearch<'_>)) {
+    let mut names = (0..40).map(|i| format!("Stop {i}")).collect::<Vec<_>>();
+    names.extend(["Church Stone".to_owned(), "Church Store".to_owned()]);
+    names.extend((0..200).map(|i| format!("Church Hall {i}")));
+    names.extend((0..80).map(|i| format!("Tiger {i}")));
+    query_fixture(&names.iter().map(String::as_str).collect::<Vec<_>>(), check);
+}
+
+#[test]
+fn few_completions_need_only_a_bounded_number_of_spelling_rebuilds() {
+    use super::exec::KEY_BUILDS;
+    common_driver(|engine| {
+        let req = SearchRequest::new("Church St", Profile::Immich);
+        KEY_BUILDS.with(|n| n.set(0));
+        let hits = engine.search(&req).unwrap();
+        assert!(hits.results.iter().any(|r| r.immich.name == "Church Stone"));
+        let builds = KEY_BUILDS.with(|n| n.get());
+        assert!(builds <= req.fetch_limit() + crate::constants::PREFIX_TABLE_TOP, "{builds} rebuilds");
+    });
+}
+
+#[test]
+fn candidate_checks_keep_recent_table_spellings_resident() {
+    use super::exec::{KEY_BUILDS, KEY_CACHE_LIMIT};
+    common_driver(|engine| {
+        KEY_CACHE_LIMIT.with(|c| c.set(8192));
+        let ask = |q| engine.search(&SearchRequest::new(q, Profile::Immich)).unwrap();
+        assert!(!ask("Ti").results.is_empty());
+        assert!(!ask("Church St").results.is_empty());
+        KEY_BUILDS.with(|n| n.set(0));
+        assert!(!ask("Ti").results.is_empty());
+        assert_eq!(KEY_BUILDS.with(|n| n.get()), 0);
+        KEY_CACHE_LIMIT.with(|c| c.set(crate::constants::PREFIX_KEY_CACHE_BYTES));
+    });
+}
