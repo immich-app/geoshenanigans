@@ -411,20 +411,29 @@ impl Reading<'_> {
     }
 }
 
-fn way_has(
-    row: &EntityRecord,
-    shared: &OnceCell<Vec<Vec<u8>>>,
-    own: &OnceCell<Vec<Vec<u8>>>,
-    kind: TermKind,
-    token: &str,
-) -> bool {
-    let Some(tags) = row.tags.as_ref() else { return false };
-    // Siblings share the display name and country. Road-member tags have no spellings.
-    let primary_only = tags.iter().all(|(k, v)| k == "highway" || k == "name" && v == row.name || k.starts_with('_'));
-    let keys = if primary_only { shared } else { own };
-    keys.get_or_init(|| crate::build::streets::way_keys(tags, &row.name, row.country_code.unwrap_or_default()))
-        .iter()
-        .any(|k| k[0] == kind as u8 && crate::build::streets::token(k) == token)
+#[derive(Default)]
+struct WaySpellings {
+    entries: HashMap<Vec<u8>, std::rc::Rc<[Vec<u8>]>>,
+    key: Vec<u8>,
+}
+impl WaySpellings {
+    fn keys(&mut self, row: &EntityRecord) -> std::rc::Rc<[Vec<u8>]> {
+        use crate::build::streets::{cc_string, name_keys, way_name_key, way_name_tags};
+        let Some(tags) = &row.tags else { return Default::default() };
+        let cc = row.country_code.unwrap_or_default();
+        let tags = way_name_tags(tags, &row.name);
+        way_name_key(&mut self.key, cc, &tags);
+        if let Some(keys) = self.entries.get(&self.key) {
+            return keys.clone();
+        }
+        let place = crate::text::sanitize::Place::from_tags(tags).sanitized(&cc_string(cc));
+        let keys: std::rc::Rc<[Vec<u8>]> = name_keys(&place).into();
+        if self.entries.len() >= STREET_SPELLINGS_CACHE {
+            self.entries.clear();
+        }
+        self.entries.insert(self.key.clone(), keys.clone());
+        keys
+    }
 }
 
 fn parents<'a>(
@@ -446,6 +455,7 @@ fn parents<'a>(
     let mut candidates: Vec<(f64, u32, SearchResult)> = Vec::new();
     let cutoff = std::cell::Cell::new(f64::NEG_INFINITY);
     let fixed_importance = req.bias.is_none() && core.plan.near.is_none();
+    let spellings = RefCell::new(WaySpellings::default());
     for v in [core, addr] {
         for id in v.candidate_ids(data) {
             let e = if v.sub == Sub::Core { full.core.entities.get(id) } else { full.addr.entities.get(id) };
@@ -476,7 +486,6 @@ fn parents<'a>(
             {
                 continue;
             }
-            let shared_names = OnceCell::new();
             let mut admit = |row: EntityRecord<'a>, target: Target, way: Option<(&StreetWay, &[u32], bool)>| {
                 if !reading.allows_rank_and_country(&row) {
                     return;
@@ -484,7 +493,11 @@ fn parents<'a>(
                 let Some(spatial) = v.spatial_cost(req, &row) else { return };
                 let keys = OnceCell::new();
                 let matches = |k, t: &str| {
-                    way.is_none_or(|(_, _, siblings)| !siblings) || way_has(&row, &shared_names, &keys, k, t)
+                    way.is_none_or(|(_, _, siblings)| !siblings)
+                        || keys
+                            .get_or_init(|| spellings.borrow_mut().keys(&row))
+                            .iter()
+                            .any(|key| key[0] == k as u8 && crate::build::streets::token(key) == t)
                 };
                 let Some(cost) = v.cost_by(
                     data,
@@ -544,4 +557,39 @@ fn parents<'a>(
     candidates.sort_by(|a, b| b.0.total_cmp(&a.0));
     candidates.truncate(cap);
     candidates.into_iter().map(|(_, id, r)| (id, r)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn way_spellings_share_road_members_but_preserve_local_aliases() {
+        let row = EntityRecord {
+            point: (0., 0.),
+            bbox: None,
+            rank_search: 26,
+            rank_address: 26,
+            category: crate::index::entities::Category { class: "highway".into(), typ: "residential".into() },
+            importance: 0.,
+            country_code: Some(*b"us"),
+            osm: None,
+            name: "Main Road".into(),
+            tags: None,
+        };
+        let mut names = WaySpellings::default();
+        for member in ["5", "6"] {
+            let tags = crate::tags::encode([
+                ("_road_members", member),
+                ("alt_name", "Front Street"),
+                ("highway", "residential"),
+                ("name", "Main Road"),
+            ])
+            .unwrap();
+            let row = EntityRecord { tags: crate::tags::TagBundle::parse(tags), ..row.clone() };
+            assert!(names.keys(&row).iter().any(|k| crate::build::streets::token(k) == "front street"));
+        }
+        assert_eq!(names.entries.len(), 1);
+        let row = EntityRecord { tags: crate::tags::TagBundle::parse("highway\x1fresidential"), ..row };
+        assert!(!names.keys(&row).iter().any(|k| crate::build::streets::token(k) == "front street"));
+    }
 }

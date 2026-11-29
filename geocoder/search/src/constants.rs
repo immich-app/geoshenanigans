@@ -715,6 +715,7 @@ pub const HIGHWAY_TYPES: &[&str] = &[
     "bridleway",
 ];
 
+pub const STREET_SPELLINGS_CACHE: usize = 4096;
 pub const ADDRESS_CANDIDATES: usize = 10_000;
 pub const ADDRESS_PARENT_MIN_RANK: u8 = 16;
 pub const MISSING_NUMBER_PENALTY: f64 = 1.0;

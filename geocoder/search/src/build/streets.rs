@@ -99,12 +99,22 @@ pub(crate) fn column(set: &Path, name: &str, rows: u32) -> io::Result<Option<Tag
 pub(crate) fn cc_string(cc: [u8; 2]) -> String {
     std::str::from_utf8(&cc).unwrap_or("").trim_matches('\0').to_ascii_lowercase()
 }
-fn way_name_tags<'a>(bundle: &'a TagBundle, display: &'a str) -> Vec<(&'a str, &'a str)> {
+pub(crate) fn way_name_tags<'a>(bundle: &'a TagBundle, display: &'a str) -> Vec<(&'a str, &'a str)> {
     let mut values: Vec<_> = bundle.iter().filter(|(k, _)| *k != "highway" && !k.starts_with('_')).collect();
     if !values.iter().any(|(_, s)| *s == display) {
         values.push(("name", display));
     }
     values
+}
+pub(crate) fn way_name_key(dst: &mut Vec<u8>, cc: [u8; 2], tags: &[(&str, &str)]) {
+    dst.clear();
+    dst.extend(cc);
+    for &(k, v) in tags {
+        for part in [k, v] {
+            varint::put(dst, part.len() as u64);
+            dst.extend(part.as_bytes());
+        }
+    }
 }
 pub(crate) fn way_keys(bundle: &TagBundle, display: &str, cc: [u8; 2]) -> Vec<Vec<u8>> {
     name_keys(&Place::from_tags(way_name_tags(bundle, display)).sanitized(&cc_string(cc)))

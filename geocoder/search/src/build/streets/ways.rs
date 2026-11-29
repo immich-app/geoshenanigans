@@ -89,14 +89,7 @@ impl Roads {
                     }
                 }
                 let tags = way_name_tags(b, &display);
-                analysis_key.clear();
-                analysis_key.extend(cc);
-                for &(k, v) in &tags {
-                    for part in [k, v] {
-                        varint::put(&mut analysis_key, part.len() as u64);
-                        analysis_key.extend(part.as_bytes());
-                    }
-                }
+                way_name_key(&mut analysis_key, cc, &tags);
                 let analysis = if let Some(&id) = analyses.get(&analysis_key) {
                     id
                 } else {
