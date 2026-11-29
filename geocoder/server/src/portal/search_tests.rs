@@ -979,6 +979,10 @@ async fn compatible_search_reports_engine_parameter_errors() {
         ("nominatim/search?limit=bad", serde_json::json!({"error":{"code":400,"message":"Parameter 'limit' must be a number."}})),
         ("nominatim/search?q=Testville&layer=city", serde_json::json!({"error":{"code":400,"message":"Parameter 'layer' must be a comma-separated list of: address, poi, railway, natural, manmade"}})),
         ("nominatim/search?q=Testville&viewbox=1,2", serde_json::json!({"error":{"code":400,"message":"Bounding box parameter needs 4 coordinates."}})),
+        ("photon/api?q=Testville&x=y", serde_json::json!({"message":concat!(
+            "Unknown query parameter 'x'.  Allowed parameters are: ",
+            "[location_bias_scale, debug, dedupe, bbox, countrycode, lon, zoom, layer, q, limit, osm_tag, lang, lat, key, dataset]"
+        )})),
         ("photon/api?limit=bad", serde_json::json!({"limit":[{"message":"TYPE_CONVERSION_FAILED","args":{},"value":"bad"}]})),
         ("photon/api?q=Testville&lat=10", serde_json::json!({"lat":[{"message":"Missing parameter 'lon'.","args":{},"value":10.0}]})),
         ("photon/api?q=Testville&layer=city,county", serde_json::json!({"layer":[{"message":"Unknown layer type. Available layers: [house, street, locality, district, city, county, state, country, other]","args":{},"value":["city,county"]}]})),
@@ -1026,6 +1030,21 @@ async fn compatible_search_uses_the_full_index_and_its_route_match_mode() {
         let at = format!("{url}/{path}?key=test&{query}");
         async move { fetch(&at).await }
     };
+
+    let nodes = host.join(place_files::NODES_FILE);
+    let changed_nodes = full.join("changed-nodes");
+    std::fs::copy(&nodes, &changed_nodes).unwrap();
+    std::fs::File::open(&changed_nodes).unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
+    std::fs::rename(&changed_nodes, &nodes).unwrap();
+    let stale = search("nominatim/search", "q=Testville").await;
+    assert_eq!(stale.status, 503, "{}", stale.body);
+    assert_eq!(stale.json(), serde_json::json!({"error":{
+        "code":503,
+        "message":format!("The dataset in {} does not match the loaded dataset", host.display())
+    }}));
+
+    std::fs::remove_file(&nodes).unwrap();
+    std::fs::hard_link(set.join(place_files::NODES_FILE), &nodes).unwrap();
     let nom = search("nominatim/search", "q=Testville&format=jsonv2&addressdetails=1&limit=0").await;
     assert_eq!(nom.status, 200, "{}", nom.body);
     let nom = nom.json();
@@ -1041,10 +1060,24 @@ async fn compatible_search_uses_the_full_index_and_its_route_match_mode() {
     assert!(legacy[0].get("category").is_none());
     assert!(legacy[0].get("address").is_none());
 
+    let debug = search("nominatim/search", "q=Testville&format=json&debug=1").await;
+    assert_eq!(debug.status, 200, "{}", debug.body);
+    let debug = debug.json();
+    let row = &debug["results"][0];
+    assert_eq!(row["class"], "place");
+    for field in ["category", "kind", "address"] {
+        assert!(row.get(field).is_none(), "{row}");
+    }
+    assert!(debug["tokens"].is_array(), "{debug}");
+    assert!(debug["us"].is_number(), "{debug}");
+
     let repeat = search("nominatim/search", "q=unknown&q=Testville&countrycodes=wrong,LT&layer=ADDRESS").await.json();
     assert_eq!(repeat[0]["name"], "Testville");
     let invalid_format = search("nominatim/search", "q=Testville&format=xml").await;
-    assert_eq!(invalid_format.status, 400);
+    assert_eq!(
+        (invalid_format.status, invalid_format.content_type.as_deref(), invalid_format.body.as_str()),
+        (400, Some("text/plain; charset=utf-8"), "ERROR 400: Parameter 'format' must be one of: json, jsonv2"),
+    );
 
     let empty = search("nominatim/search", "q=Testvil&mode=photon").await;
     assert_eq!(empty.json(), serde_json::json!([]));
@@ -1062,6 +1095,10 @@ async fn compatible_search_uses_the_full_index_and_its_route_match_mode() {
     for (key, value) in [("name", "Testville"), ("osm_key", "place"), ("osm_value", "town"), ("countrycode", "LT"), ("type", "city")] {
         assert_eq!(properties[key], value, "{key}: {properties}");
     }
+
+    let debug = search("photon/api", "q=Testville&debug=1").await;
+    assert_eq!(debug.status, 200, "{}", debug.body);
+    assert_eq!(debug.json()["properties"]["debug"]["results"][0]["name"], "Testville");
 
     for (path, query, want) in [
         ("nominatim/search", "q=Testville&countrycodes=DE", serde_json::json!([])),

@@ -93,3 +93,24 @@ fn parse_box(input: &str, bounded: bool) -> Result<Viewbox, &'static str> {
     }
     Ok(if bounded { Viewbox::Bounded(bbox) } else { Viewbox::Preferred(bbox) })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::header::ACCEPT_LANGUAGE;
+
+    #[test]
+    fn nonempty_language_parameter_precedes_the_header() {
+        let headers = HeaderMap::from_iter([(ACCEPT_LANGUAGE, "de-AT,en;q=0.5".parse().unwrap())]);
+        let header_languages = &["de-AT", "de", "en"][..];
+        let cases = [(Some("fr"), &["fr"][..]), (None, header_languages), (Some(""), header_languages)];
+        for (input, expected) in cases {
+            let mut params = Params(vec![("q".into(), "Testville".into())]);
+            if let Some(input) = input {
+                params.0.push(("accept-language".into(), input.into()));
+            }
+            let Ok((request, _)) = parse(&params, &headers) else { panic!("invalid language request: {input:?}") };
+            assert_eq!(request.langs, expected, "{input:?}");
+        }
+    }
+}

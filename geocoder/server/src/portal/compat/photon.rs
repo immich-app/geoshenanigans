@@ -224,3 +224,22 @@ pub(super) fn feature(hit: &PlaceMatch<'_>) -> Value {
     let (lat, lon) = row.point;
     json!({"type":"Feature","geometry":{"type":"Point","coordinates":[lon,lat]},"properties":properties})
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::header::ACCEPT_LANGUAGE;
+
+    #[test]
+    fn explicit_language_precedes_the_first_supported_header_language() {
+        for (input, header, expected) in [
+            (Some("en"), "de", &["en"][..]),
+            (Some("default"), "de", &[]),
+            (None, "de-AT,en;q=0.5", &["de"]),
+            (None, "es", &[]),
+        ] {
+            let headers = HeaderMap::from_iter([(ACCEPT_LANGUAGE, header.parse().unwrap())]);
+            assert_eq!(languages(input, &headers).unwrap(), expected, "{input:?} / {header}");
+        }
+    }
+}
