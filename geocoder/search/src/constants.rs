@@ -282,6 +282,12 @@ pub const MATCH_PENALTY_FACTOR_OTHER: f64 = 2.0;
 pub const PREFIX_TERMS_MAX: usize = 64;
 /// Maximum dictionary keys inspected for a longer completion before ranking by frequency.
 pub const PREFIX_SCAN_KEYS: usize = 256;
+/// Limit a frequent driver's optional membership filter to 256 KiB of entity IDs.
+pub const PREFIX_FILTER_ROWS: usize = 64 * 1024;
+pub const PREFIX_FILTER_KEYS: usize = 4096;
+pub const PREFIX_FILTER_DRIVER_MIN: u32 = 256;
+/// Give each potential dictionary read at least two candidate spelling checks to save.
+pub const PREFIX_FILTER_DRIVER_PER_KEY: usize = 2;
 /// Retain the spellings of popular prefix candidates across keystrokes.
 pub const PREFIX_KEY_CACHE_BYTES: usize = 4 * 1024 * 1024;
 pub const FUZZY_TERMS_MAX: usize = 64;

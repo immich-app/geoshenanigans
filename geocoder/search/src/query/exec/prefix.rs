@@ -12,6 +12,9 @@ use std::{
     sync::Arc,
 };
 
+#[cfg(test)]
+thread_local! { pub(crate) static KEY_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 #[derive(Default)]
 pub(super) struct PrefixKeys {
     order: VecDeque<u32>,
@@ -24,6 +27,8 @@ impl CoreSearch<'_> {
         if let Some(keys) = self.prefix_keys.lock().unwrap().entities.get(&id) {
             return Some(Arc::clone(keys));
         }
+        #[cfg(test)]
+        KEY_BUILDS.with(|n| n.set(n.get() + 1));
         let entity = self.core.entities.get(id)?;
         let mut bytes = Vec::new();
         for key in self.records.entity_keys(entity, self.core.chains.outer_slot(id)) {

@@ -2,6 +2,8 @@
 use crate::constants::*;
 
 mod prefix;
+#[cfg(test)]
+pub(super) use prefix::KEY_BUILDS;
 
 #[cfg(test)]
 thread_local! { pub(super) static SUBSETS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
@@ -303,6 +305,7 @@ struct Vectors<'a, 'g, 'p> {
     address: RefCell<HashMap<TermId, Members>>,
     lists: Vec<PostingList<'a>>,
     by_term: Vec<Vec<usize>>,
+    prefix_members: std::cell::OnceCell<Option<Vec<u32>>>,
     cursors: RefCell<Vec<PostingCursor<'a>>>,
 }
 
@@ -328,7 +331,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             })
             .collect();
         let cursors = RefCell::new(lists.iter().map(|p| p.cursor()).collect());
-        Self { engine, plan, address: Default::default(), lists, by_term, cursors }
+        Self { engine, plan, address: Default::default(), lists, by_term, cursors, prefix_members: Default::default() }
     }
 
     fn postings(&self, t: TermId) -> impl Iterator<Item = PostingList<'a>> + '_ {
@@ -430,6 +433,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         &self,
         id: u32,
         row: &impl Fn() -> Option<&'c Candidate>,
+        prefix_possible: bool,
         field: Field,
         t: TermId,
     ) -> Option<f64> {
@@ -437,7 +441,11 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             let stored =
                 members.iter().filter(|m| self.has(id, row, field, m.term)).map(|m| m.penalty).min_by(f64::total_cmp);
             let term = &self.plan.terms[t.0 as usize];
-            if field != Field::Address && term.info == TermInfo::CandidatePrefix && stored != Some(0.) {
+            if prefix_possible
+                && field != Field::Address
+                && term.info == TermInfo::CandidatePrefix
+                && stored != Some(0.)
+            {
                 let numeric = term.token.chars().all(|c| crate::text::normalize::decimal_digit(c).is_some());
                 return stored
                     .into_iter()
@@ -449,7 +457,13 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         self.has(id, row, field, t).then_some(0.)
     }
 
-    fn match_cost<'c>(&self, id: u32, row: &impl Fn() -> Option<&'c Candidate>, data: &SearchData) -> Option<f64> {
+    fn match_cost<'c>(
+        &self,
+        id: u32,
+        row: &impl Fn() -> Option<&'c Candidate>,
+        data: &SearchData,
+        prefix_possible: bool,
+    ) -> Option<f64> {
         let mut cost = 0.;
         let mut name_cost = 0.;
         for l in data
@@ -458,7 +472,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             .filter(|l| l.field == Field::Name)
             .chain(data.lookups.iter().filter(|l| l.field != Field::Name))
         {
-            let values = l.terms.iter().map(|&t| self.field_cost(id, row, l.field, t));
+            let values = l.terms.iter().map(|&t| self.field_cost(id, row, prefix_possible, l.field, t));
             let extra = match l.kind {
                 LookupKind::Any => values.flatten().min_by(f64::total_cmp)?,
                 LookupKind::All | LookupKind::Restrict => values.sum::<Option<f64>>()?,
@@ -475,7 +489,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             if let Some(prefix) = data.name_prefix.as_ref().filter(|_| ranking.field == Field::Name) {
                 // A complete matching spelling replaces the partial-name fallback and all its spelling costs.
                 let known = matched.map_or(ranking.default + name_cost, |r| r.penalty);
-                cost += if known <= prefix.in_word {
+                cost += if !prefix_possible || known <= prefix.in_word {
                     known
                 } else {
                     self.engine
@@ -536,9 +550,32 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             ranked.sort_by_key(|p| std::cmp::Reverse(p.rank_address));
             bias_order(ranges.clone(), ranked.iter().map(|p| self.engine.core.areas.ranges(p.slot).collect()))
         });
+        let prefix = data
+            .lookups
+            .iter()
+            .filter(|l| l.field == Field::Name)
+            .flat_map(|l| &l.terms)
+            .map(|t| &self.plan.terms[t.0 as usize])
+            .find(|t| t.info == TermInfo::CandidatePrefix);
         let mut selected = BTreeMap::new();
         for t in drivers {
             for list in self.postings(t) {
+                let members = prefix
+                    .filter(|_| {
+                        list.df >= PREFIX_FILTER_DRIVER_MIN
+                            && self.plan.terms[t.0 as usize].info != TermInfo::CandidatePrefix
+                    })
+                    .and_then(|term| {
+                        self.prefix_members
+                            .get_or_init(|| {
+                                self.engine.core.terms.prefix_members(
+                                    &term.token,
+                                    PREFIX_FILTER_KEYS.min(list.df as usize / PREFIX_FILTER_DRIVER_PER_KEY),
+                                    PREFIX_FILTER_ROWS,
+                                )
+                            })
+                            .as_deref()
+                    });
                 let tail_ceiling = bias.and_then(|b| {
                     // An entity outside a rank's membership can still be at the bias
                     // point. Its locality is at most one and its raw importance is
@@ -551,7 +588,8 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                     let projection = std::cell::OnceCell::new();
                     let candidate =
                         || projection.get_or_init(|| self.engine.core.candidate(id, &self.engine.records)).as_ref();
-                    let cost = self.match_cost(id, &candidate, data)?;
+                    let prefix_possible = members.is_none_or(|ids| ids.binary_search(&id).is_ok());
+                    let cost = self.match_cost(id, &candidate, data, prefix_possible)?;
                     let row = candidate()?;
                     if country_found
                         && (row.rank_address.min(row.rank_search) > MAX_ADDRESS_RANK

@@ -79,6 +79,41 @@ impl Dictionary {
         }
         Some(Term { kind, token: token.into(), word, lookup_word: lookup, count, addr_count, info, postings })
     }
+    /// A complete, bounded set of possible matches for a candidate's last word.
+    /// Every W spelling contributes a w key for its first word. Absence from a
+    /// complete w union therefore rules out both matches without reading names.
+    pub(crate) fn prefix_members(&self, prefix: &str, max_keys: usize, max_rows: usize) -> Option<Vec<u32>> {
+        let start = format!("{}{prefix}", TermKind::Partial as u8 as char);
+        let mut lists = Vec::new();
+        let mut rows = 0;
+        let complete = self.visit(fst::automaton::Str::new(&start).starts_with(), |_, offset| {
+            if lists.len() >= max_keys {
+                return false;
+            }
+            let Some(list) = self.posting(PostingRef { sub: Sub::Core, offset }) else { return false };
+            rows += list.df as usize;
+            if rows > max_rows {
+                return false;
+            }
+            lists.push(list);
+            true
+        });
+        if !complete {
+            return None;
+        }
+        let mut ids = Vec::with_capacity(rows);
+        for list in lists {
+            let first = ids.len();
+            ids.extend(list.ids());
+            if ids.len() - first != list.df as usize {
+                return None;
+            }
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        Some(ids)
+    }
+
     fn common(&self, aut: impl Automaton, max: usize, scan_limit: usize) -> Vec<Term> {
         use std::{cmp::Reverse, collections::BinaryHeap};
         if max == 0 {
@@ -108,30 +143,39 @@ impl Dictionary {
             .collect()
     }
 
-    fn visit(&self, aut: impl Automaton, mut visit: impl FnMut(&[u8], u64) -> bool) {
+    fn visit(&self, aut: impl Automaton, mut visit: impl FnMut(&[u8], u64) -> bool) -> bool {
+        let mut complete = true;
         let mut stream = self.fst.search(Routes(&aut));
         let mut key = Vec::new();
         while let Some((route, value)) = stream.next() {
             if value & TERM_BLOCK == 0 {
                 if accepts(&aut, route) && !visit(route, value >> 1) {
-                    return;
+                    return false;
                 }
                 continue;
             }
             let offset = value >> 1;
-            let Some(mut at) = usize::try_from(offset).ok() else { continue };
+            let Some(mut at) = usize::try_from(offset).ok() else {
+                complete = false;
+                continue;
+            };
             let Some(n) = super::small(&self.post, &mut at).filter(|&n| n as usize <= TERM_BLOCK_ROWS) else {
+                complete = false;
                 continue;
             };
             key.clear();
             key.extend_from_slice(route);
             for _ in 0..n {
-                let Some(posting) = self.block_entry(route.len(), &mut key, offset, &mut at) else { break };
+                let Some(posting) = self.block_entry(route.len(), &mut key, offset, &mut at) else {
+                    complete = false;
+                    break;
+                };
                 if accepts(&aut, &key) && !visit(&key, posting) {
-                    return;
+                    return false;
                 }
             }
         }
+        complete
     }
     fn block_entry(&self, prefix: usize, key: &mut Vec<u8>, block: u64, at: &mut usize) -> Option<u64> {
         let shared = prefix.checked_add(super::small(&self.post, at)? as usize)?;
