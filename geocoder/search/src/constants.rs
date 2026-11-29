@@ -476,7 +476,7 @@ pub const CORE_KINDS: [crate::index::entities::EntityKind; 3] = [
 pub const INLINE_POSTING: u64 = 1;
 /// A sparse FST entry points at a front-coded group; other entries hold their posting reference directly.
 pub const TERM_BLOCK: u64 = 1;
-pub const DEVICE_TERM_ROUTE_BYTES: usize = 9;
+pub const DEVICE_TERM_ROUTE_BYTES: usize = 7;
 pub const TERM_BLOCK_ROWS: usize = 64;
 pub const TERM_BLOCK_BYTES: usize = 64 * 1024;
 pub const SKIP_BYTES: usize = 2 * size_of::<u32>();
