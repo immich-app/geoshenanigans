@@ -37,6 +37,7 @@ class Data {
 public:
     Raster raster;
     void load_wiki(const std::string& path, const tag_bundles::Store& tags, unsigned threads);
+    bool has_wiki() const { return !wiki_.empty(); }
     uint32_t wiki(uint64_t id) const;
     bool capital(uint64_t id) const;
     Admin admin(uint64_t id) const;

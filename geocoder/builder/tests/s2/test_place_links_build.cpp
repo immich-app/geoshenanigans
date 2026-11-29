@@ -97,6 +97,9 @@ TEST(wikimedia_importance_uses_tag_precedence_and_the_linked_place_maximum) {
     f.node(1, -1, {{"tourism", "museum"}, {"name", "Gallery"}, {"wikipedia", "en:A|B"}});
     f.node(1.5, -1, {{"natural", "peak"}, {"name", "Summit"}});
 
+    f.node(1.6, -1, {{"addr:housenumber", "8"}, {"wikidata", "Q2"}});
+    f.line({{-0.5, -0.5}, {-0.5, 0.5}}, {{"highway", "residential"}, {"name", "Curve"}, {"wikidata", "Q3"}});
+
     ScratchDir scratch("wikimedia-importance");
     const auto pbf = scratch.path() + "/fixture.pbf";
     const auto wiki = scratch.path() + "/wikimedia.tsv";
@@ -111,7 +114,7 @@ TEST(wikimedia_importance_uses_tag_precedence_and_the_linked_place_maximum) {
                         << "en\ta\tSecond\t0.8\tQ7\n"
                         << "en\ta\t|A||B|\t0.9\tQ8\n";
     REQUIRE(gctest::run({GEOCODER_BUILD_INDEX_BIN, out, pbf, "--multi-output", "--multi-quality",
-                         "--wikimedia-importance", wiki}, out + ".log"));
+                         "--host-data", "--wikimedia-importance", wiki}, out + ".log"));
     auto values = [&](const std::string& name) {
         return importance_values(out + "/planet/" + name);
     };
@@ -124,6 +127,8 @@ TEST(wikimedia_importance_uses_tag_precedence_and_the_linked_place_maximum) {
         std::sort(admins.begin(), admins.end());
         CHECK((admins == std::vector<uint32_t>{0, 7 * tenth}));
     }
+    CHECK(values("full/street_imp.host") == std::vector<uint32_t>{4 * tenth});
+    CHECK(values("full/addr_imp.host") == std::vector<uint32_t>{3 * tenth});
     auto pois = values("poi/all/poi_imp.bin");
     std::sort(pois.begin(), pois.end());
     CHECK((pois == std::vector<uint32_t>{9 * tenth, IMPORTANCE_RANK_FLAG | 18}));

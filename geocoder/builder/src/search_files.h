@@ -177,8 +177,12 @@ void write_blob(const std::string& path, size_t count, Value value) {
 
 inline void write_host_mode(const ParsedData& d, const std::string& dir, IndexMode mode) {
     if (!d.search_tags->host || mode == IndexMode::AdminOnly) return;
+    auto way_id = [&](size_t i) { return i < d.way_osm_ids.size() ? way_boundary_id(d.way_osm_ids[i]) : 0; };
+    const auto& importance = *d.search_importance;
+    if (importance.has_wiki())
+        write_importance_rows(dir, "street", "_imp.host", d.ways.size(), [&](size_t i) { return importance.wiki(way_id(i)); });
     write_blob(dir + "/street_tags.host", d.ways.size(), [&](size_t i) {
-        return d.search_tags->get(Use::Street, i < d.way_osm_ids.size() ? way_boundary_id(d.way_osm_ids[i]) : 0);
+        return d.search_tags->get(Use::Street, way_id(i));
     });
     const auto& raster = d.search_importance->raster;
     if (!raster.empty()) {
@@ -204,6 +208,10 @@ inline void write_host_mode(const ParsedData& d, const std::string& dir, IndexMo
         });
     }
     if (mode != IndexMode::Full) return;
+    if (importance.has_wiki())
+        write_importance_rows(dir, "addr", "_imp.host", d.addr_points.size(), [&](size_t i) {
+            return importance.wiki(object(d.addr_osm_ids, i));
+        });
     write_blob(dir + "/addr_tags.host", d.addr_points.size(), [&](size_t i) {
         return d.search_tags->get(Use::Address, object(d.addr_osm_ids, i));
     });

@@ -2955,6 +2955,7 @@ static int run(int argc, char* argv[]) {
                             if (host_data) {
                                 const bool member = roads->contains(id);
                                 tl_node_data->tags.add(Use::Address, key, each, member);
+                                if (!n_place) tl_node_data->tags.add(Use::Wiki, key, each);
                                 if (member) tl_node_data->road_members.push_back(id);
                             }
                             // Nominatim's IsAddressPoint accepts any
@@ -3492,7 +3493,10 @@ static int run(int argc, char* argv[]) {
                             }
                             local.building_addr_poly_off.push_back(poly_off);
                             local.building_addr_poly_cnt.push_back(poly_cnt);
-                            if (host_data) local.tags.add(Use::Address, key, each);
+                            if (host_data) {
+                                local.tags.add(Use::Address, key, each);
+                                local.tags.add(Use::Wiki, key, each);
+                            }
                             local.building_addr_count++;
                         }
                     }
@@ -3512,6 +3516,7 @@ static int run(int argc, char* argv[]) {
                         local.way_orig_names.push_back(orig_name[0] ? local.strings.add(orig_name) : StringDict::kNone);
                         local.deferred_ways.push_back({wid, noff, header.node_count});
                         if (host_data) {
+                            local.tags.add(Use::Wiki, key, each);
                             auto members = [&](int64_t node) { return roads->contains(node); };
                             local.tags.values[size_t(Use::Street)].add(key, tag_bundles::street_bundle(each, refs_data, refs_size, members));
                         }
