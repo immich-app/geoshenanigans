@@ -2,7 +2,9 @@
 //! the group chain, while every vertex can add lower-ranked parents to that way.
 mod chains;
 mod filing;
+mod heads;
 mod ways;
+use crate::index::streets::spatial::BlockBounds;
 use chains::AddrChains;
 pub(crate) use ways::bounds;
 use ways::{Road, Roads};
@@ -333,6 +335,7 @@ pub(super) fn build(
             emit.counts.entry((Sub::Addr, k)).or_default()[0] += count;
         }
     }
+    let heads = heads::Heads::new(&roads, &emit.counts);
     let mut numbers = Numbers::new(tmp, budget)?;
     let core_chains = crate::index::chains::ChainTable::open(out, core_n)?;
     let mut joined = vec![NO_DATA; poi_count as usize];
@@ -449,7 +452,7 @@ pub(super) fn build(
     drop(std::mem::take(&mut roads.gazetteer));
     drop(std::mem::take(&mut roads.terms));
     let name_analyses = roads.names.len();
-    drop(std::mem::take(&mut roads.names));
+    heads.keep(&mut roads.names);
     drop(std::mem::take(&mut roads.chains));
     let file_s = filing_start.elapsed().as_secs_f64();
     eprintln!("address and POI filing: {file_s:.2}s");
@@ -581,6 +584,30 @@ pub(super) fn build(
         n += 1;
     }
     super::chains::transition(&mut parents, 0, n, &mut ranges)?;
+    heads.write(set, out, tmp, &roads, &ids)?;
+    let mut blocks = BlockBounds::new(n);
+    let addr_wiki = super::sources::side(&set.join("addr_imp.host"), addr_count)?;
+    let addr_raster = super::sources::side(&set.join("addr_raster.host"), addr_count)?;
+    let way_count = roads.rows.len() as u32;
+    let way_wiki = super::sources::side(&set.join("street_imp.host"), way_count)?;
+    let way_raster = super::sources::side(&set.join("street_raster.host"), way_count)?;
+    for (&e, &id) in &ids {
+        if e.kind() == K::Address {
+            let a = geo
+                .addrs
+                .as_ref()
+                .and_then(|a| a.record(e.record()))
+                .ok_or_else(|| invalid("missing address point"))?;
+            let units =
+                crate::index::streets::ranked_importance_units(&addr_wiki, &addr_raster, e.record(), POI_SEARCH_RANK);
+            blocks.add_ranked(id, Envelope::point((a.lat.into(), a.lng.into())).0, units);
+        }
+    }
+    for (w, road) in roads.rows.iter().enumerate().filter(|(_, r)| r.group != NO_DATA) {
+        let units = crate::index::streets::ranked_importance_units(&way_wiki, &way_raster, w as u32, road.rank);
+        blocks.add_ranked(ids[&entity(K::Street, road.group)?], road.bounds.map(f64::from), units);
+    }
+    blocks.write(&out.join(ADDR_SPATIAL_BLOCKS))?;
     let mut ex_count = 0u64;
     let mut ex_bytes = 0u64;
     for (w, ex) in &roads.exceptions {
@@ -643,8 +670,7 @@ fn write_numeric_refs(set: &Path, out: &Path) -> io::Result<()> {
             let name = Place::from_tags([("ref", value)]).sanitized("");
             for key in name_keys(&name) {
                 let word = token(&key);
-                if word.len() == US_ZIP_DIGITS && word.bytes().all(|c| c.is_ascii_digit())
-                {
+                if word.len() == US_ZIP_DIGITS && word.bytes().all(|c| c.is_ascii_digit()) {
                     *counts.entry(key[..1 + US_ZIP_DIGITS].to_vec()).or_default() += 1;
                 }
             }
@@ -676,9 +702,18 @@ fn write_categories(
     let mut points = ExternalSort::<[u32; 4]>::new(budget, tmp, "category-points".into())?;
     let mut keys = HashMap::new();
     let mut count = 0;
+    let mut blocks = BlockBounds::new((rows.len() / CORE_RECORD_BYTES) as u32);
     for b in rows.chunks_exact(CORE_RECORD_BYTES) {
         let entity = E::unpack(number(b, 0).unwrap()).unwrap();
         let Some(row) = records.row(entity) else { continue };
+        let id = number(b, 4).unwrap();
+        let point = if entity.kind() == K::Area {
+            areas.label(entity.record()).map(|label| label.point).or_else(|| row.point(geo))
+        } else {
+            row.point(geo)
+        };
+        let (lat, lon) = point.ok_or_else(|| invalid("missing indexed category point"))?;
+        blocks.add(id, Envelope::point((lat, lon)).0);
         let category = records.category(entity, row);
         if category.class.is_empty() || category.typ.is_empty() {
             continue;
@@ -688,17 +723,10 @@ fn write_categories(
             let key = terms::key(T::Category, &token, &token, &token, None);
             (token, key, 0)
         });
-        let id = number(b, 4).unwrap();
         let cc = row.country().or_else(|| query_server::country_code_bytes(number(b, 8).unwrap() as u16));
         let cc = cc.unwrap_or_default().map(|v| v.to_ascii_uppercase());
         let imp = records.importance(entity, row, std::str::from_utf8(&cc).unwrap_or(""));
         cross.push(key, terms::occurrence(id, NAME_OCCURRENCE, imp))?;
-        let point = if entity.kind() == K::Area {
-            areas.label(entity.record()).map(|label| label.point).or_else(|| row.point(geo))
-        } else {
-            row.point(geo)
-        };
-        let (lat, lon) = point.ok_or_else(|| invalid("missing indexed category point"))?;
         let (lat, lon) = (lat as f32, lon as f32);
         points.push(
             token.as_bytes(),
@@ -707,6 +735,7 @@ fn write_categories(
         *n += 1;
         count += 1;
     }
+    blocks.write(&out.join(CORE_SPATIAL_BLOCKS))?;
     for (_, key, n) in keys.into_values() {
         cross.push(&key, terms::statistic(NAME_COUNT_EVENT, n))?;
     }

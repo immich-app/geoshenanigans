@@ -557,6 +557,7 @@ pub const VIEWBOX_OUTSIDE_PENALTY: f64 = 1.0;
 pub const VIEWBOX_EXTENSION: f64 = 0.5;
 pub const VIEWBOX_EXTENDED_PENALTY: f64 = 0.5;
 /// Photon SearchRequestBase.java:11-62 and OpenSearchResult.java:66-86 define the bias radius and distance decay.
+pub const EARTH_RADIUS_KM: f64 = 6371.;
 pub const AREA_TAG_CACHE_BYTES: usize = 4 << 20;
 pub const AREA_TAG_CACHE_ENTRIES: usize = 2048;
 pub const BIAS_MIN_ZOOM: u8 = 5;
@@ -670,6 +671,15 @@ pub const NUMBER_OF_ADDR_SORTS: usize = 6;
 pub const US_ZIP_DIGITS: usize = 5;
 pub const NUMERIC_REF_COUNTS: &str = "addr.refcounts";
 pub const NUMERIC_REFS: &str = "numeric_refs.host";
+pub const SPATIAL_BLOCK_ROWS: u32 = 64;
+pub const SPATIAL_BLOCK_FANOUT: usize = 16;
+pub const CORE_SPATIAL_BLOCKS: &str = "addr.x.blocks";
+pub const ADDR_SPATIAL_BLOCKS: &str = "addr.blocks";
+pub const STREET_ALIAS_TERMS: &str = "addr.alias.fst";
+pub const STREET_HEADS: &str = "addr.head";
+pub const STREET_HEAD_WORDS: &str = "addr.head.fst";
+pub const STREET_ALIAS_WAYS: &str = "addr.alias.ways";
+pub const STREET_ALIASES: &str = "addr.aliases";
 pub const ADDR_FILES: &[&str] = &[
     CATEGORY_DIRECTORY,
     CATEGORY_POINTS,
@@ -687,6 +697,13 @@ pub const ADDR_FILES: &[&str] = &[
     "addr.str",
     "addr.ways",
     NUMERIC_REF_COUNTS,
+    STREET_ALIASES,
+    STREET_ALIAS_TERMS,
+    STREET_ALIAS_WAYS,
+    STREET_HEADS,
+    STREET_HEAD_WORDS,
+    ADDR_SPATIAL_BLOCKS,
+    CORE_SPATIAL_BLOCKS,
     "addr.parents",
     "addr.ip",
 ];
@@ -759,7 +776,6 @@ pub const HIGHWAY_TYPES: &[&str] = &[
     "bridleway",
 ];
 
-pub const STREET_SPELLINGS_CACHE: usize = 4096;
 pub const ADDRESS_CANDIDATES: usize = 10_000;
 pub const ADDRESS_PARENT_MIN_RANK: u8 = 16;
 pub const MISSING_NUMBER_PENALTY: f64 = 1.0;

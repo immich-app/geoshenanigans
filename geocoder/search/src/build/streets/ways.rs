@@ -172,7 +172,57 @@ impl Roads {
             table.append(&buf)?;
         }
         table.finish(&[], &tmp.join("addr.ways.blob"))?;
+        let mut aliases = vec![0u8; roads.groups.len().div_ceil(u8::BITS as usize)];
+        for road in roads.rows.iter().filter(|r| r.group != NO_DATA) {
+            let group = road.group as usize;
+            if road.analysis != roads.rows[roads.groups[group] as usize].analysis {
+                aliases[group / u8::BITS as usize] |= 1 << (group % u8::BITS as usize);
+            }
+        }
+        roads.write_alias_members(out, &aliases)?;
+        std::fs::write(out.join(STREET_ALIASES), aliases)?;
         roads.index_geometry(geo, threads);
         Ok(roads)
+    }
+
+    fn write_alias_members(&self, out: &Path, mixed: &[u8]) -> io::Result<()> {
+        use std::{collections::BTreeMap, io::Write};
+        let mut groups = BTreeMap::<u32, Vec<(u32, u32)>>::new();
+        for (way, road) in self.rows.iter().enumerate().filter(|(_, r)| r.group != NO_DATA) {
+            let group = road.group as usize;
+            if mixed[group / u8::BITS as usize] & (1 << (group % u8::BITS as usize)) != 0 {
+                groups.entry(road.group).or_default().push((way as u32, road.analysis));
+            }
+        }
+        let mut terms =
+            crate::build::fst_writer::FstWriter::new(super::super::write::writer(&out.join(STREET_ALIAS_TERMS))?)?;
+        let mut rows = super::super::write::writer(&out.join(STREET_ALIAS_WAYS))?;
+        let mut offset = 0u64;
+        for (group, ways) in groups {
+            let mut members = BTreeMap::<Vec<u8>, Vec<u32>>::new();
+            for &(way, analysis) in &ways {
+                for &t in &self.names[analysis as usize] {
+                    let key = self.terms.get(t);
+                    let mut lookup = group.to_be_bytes().to_vec();
+                    lookup.push(key[0]);
+                    lookup.extend(token(key).as_bytes());
+                    let list = members.entry(lookup).or_default();
+                    if list.last() != Some(&way) {
+                        list.push(way);
+                    }
+                }
+            }
+            // Every sibling already occurs in the group posting for a common spelling.
+            for (key, list) in members.into_iter().filter(|(_, v)| v.len() != ways.len()) {
+                terms.insert(key, offset)?;
+                rows.write_all(&(list.len() as u32).to_le_bytes())?;
+                for &w in &list {
+                    rows.write_all(&w.to_le_bytes())?;
+                }
+                offset += ((list.len() + 1) * size_of::<u32>()) as u64;
+            }
+        }
+        terms.finish()?.flush()?;
+        rows.flush()
     }
 }

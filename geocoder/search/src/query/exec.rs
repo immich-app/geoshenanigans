@@ -347,6 +347,7 @@ struct Members<'a> {
     direct: Vec<PostingCursor<'a>>,
     ranges: Vec<Range<u32>>,
     nodes: Vec<PlaceNode>,
+    fuzzy_ranges: Option<Vec<Range<u32>>>,
 }
 
 struct PlaceScore {
@@ -592,7 +593,15 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         t: TermId,
     ) -> Option<f64> {
         if let Some(members) = self.plan.partial_matches.get(&t) {
-            let stored = members.iter().filter(|m| has(field, m.term)).map(|m| m.penalty).min_by(f64::total_cmp);
+            let mut stored: Option<f64> = None;
+            for m in members {
+                if has(field, m.term) {
+                    if m.penalty == 0. {
+                        return Some(0.);
+                    }
+                    stored = Some(stored.map_or(m.penalty, |p| p.min(m.penalty)));
+                }
+            }
             let term = &self.plan.terms[t.0 as usize];
             if field != Field::Address && term.info == TermInfo::CandidatePrefix && stored != Some(0.) {
                 let numeric = term.token.chars().all(|c| crate::text::normalize::decimal_digit(c).is_some());
@@ -693,143 +702,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         data: &SearchData,
         country_found: bool,
     ) -> Vec<SearchResult<'a>> {
-        if !data.postcodes.0.is_empty() || (req.profile == Profile::Immich && !data.qualifiers.0.is_empty()) {
-            return vec![];
-        }
-        // Every place reading has a name constraint, also when the address was estimated cheaper.
-        let drivers = self.drivers(data);
-        let Some(drivers) = drivers else {
-            return vec![];
-        };
-        let cap = if data.qualifiers.0.is_empty() { PLACE_CANDIDATES } else { QUALIFIED_CANDIDATES };
-        let ranges = self.ranges(data);
-        let bias = req.bias.filter(|b| req.mode == MatchMode::Photon && b.zoom >= BIAS_MIN_ZOOM);
-        let request_filters = req.layers.is_some()
-            || !req.categories.is_empty()
-            || !req.photon_layers.is_empty()
-            || !req.osm_tags.is_empty()
-            || !req.countries.is_empty()
-            || req.viewbox.is_some()
-            || self.plan.near.is_some();
-        let walk = bias.map(|b| {
-            let mut ranked = self.engine.records.geo.find_admin(b.lat, b.lon).ranked;
-            ranked.sort_by_key(|p| std::cmp::Reverse(p.rank_address));
-            bias_order(ranges.clone(), ranked.iter().map(|p| self.engine.core.areas.ranges(p.slot).collect()))
-        });
-        let prefix = data
-            .lookups
-            .iter()
-            .filter(|l| l.field == Field::Name)
-            .flat_map(|l| &l.terms)
-            .map(|t| &self.plan.terms[t.0 as usize])
-            .find(|t| t.info == TermInfo::CandidatePrefix);
-        let mut selected = BTreeMap::new();
-        for t in drivers {
-            for list in self.postings(t) {
-                let members = prefix
-                    .filter(|_| {
-                        list.df >= PREFIX_FILTER_DRIVER_MIN
-                            && self.plan.terms[t.0 as usize].info != TermInfo::CandidatePrefix
-                    })
-                    .and_then(|term| {
-                        self.prefix_members
-                            .get_or_init(|| {
-                                self.engine.core.terms.prefix_members(
-                                    &term.token,
-                                    PREFIX_FILTER_KEYS.min(list.df as usize / PREFIX_FILTER_DRIVER_PER_KEY),
-                                    PREFIX_FILTER_ROWS,
-                                )
-                            })
-                            .as_deref()
-                    });
-                let tail_ceiling = bias.and_then(|b| {
-                    // An entity outside a rank's membership can still be at the bias
-                    // point. Its locality is at most one and its raw importance is
-                    // bounded by the last stored head entry.
-                    let last = list.head().last()?;
-                    let raw = f64::from(self.engine.core.candidate_importance(last, &self.engine.records)?) * IMP_UNIT;
-                    Some(rank::biased_importance(raw, (b.lat, b.lon), Some(b)).to_bits())
-                });
-                let ids = list.select(cap, &ranges, walk.as_deref(), tail_ceiling, |id| {
-                    let projection = std::cell::OnceCell::new();
-                    let candidate =
-                        || projection.get_or_init(|| self.engine.core.candidate(id, &self.engine.records)).as_ref();
-                    let prefix_possible = members.is_none_or(|ids| ids.binary_search(&id).is_ok());
-                    let deferred = std::cell::Cell::new(false);
-                    let cost = self.match_cost(id, &candidate, data, &|_, _, _, _| {
-                        if prefix_possible {
-                            deferred.set(true);
-                            Some(0.)
-                        } else {
-                            None
-                        }
-                    })?;
-                    if country_found {
-                        let row = candidate()?;
-                        if row.rank_address.min(row.rank_search) > MAX_ADDRESS_RANK
-                            || row.rank_address.max(row.rank_search) <= COUNTRY_ADDRESS_RANK
-                        {
-                            return None;
-                        }
-                    }
-                    if !data.countries.0.is_empty() {
-                        let row = candidate()?;
-                        if row.rank_address == COUNTRY_ADDRESS_RANK
-                            || !data.countries.0.iter().any(|(cc, _)| Some(*cc) == row.country(&self.engine.records))
-                        {
-                            return None;
-                        }
-                    }
-                    if !data.qualifiers.0.is_empty() {
-                        let category = candidate()?.category(&self.engine.records);
-                        if !data.qualifiers.0.iter().any(|(c, _)| *c == category) {
-                            return None;
-                        }
-                    }
-                    let base = if request_filters { penalty + self.filter(req, candidate()?)? } else { penalty };
-                    let accuracy = base + cost;
-                    let units =
-                        if projection.get().is_none() && self.engine.core.entities.kind(id) == Some(EntityKind::Poi) {
-                            self.engine.records.poi_posting_importance(self.engine.core.entities.get(id)?)?
-                        } else {
-                            candidate()?.importance
-                        };
-                    let raw = f64::from(units) * IMP_UNIT;
-                    let importance = match bias {
-                        Some(b) => rank::biased_importance(raw, candidate()?.point(&self.engine.records)?, Some(b)),
-                        None => raw,
-                    };
-                    let result_imp = match self.plan.near {
-                        Some(n) => {
-                            let (lat, lon) = candidate()?.point(&self.engine.records)?;
-                            -(lat - n.lat).hypot(lon - n.lon)
-                        }
-                        None => importance,
-                    };
-                    Some((
-                        importance.to_bits(),
-                        (
-                            importance.to_bits(),
-                            accuracy.to_bits(),
-                            result_imp.to_bits(),
-                            deferred.get().then(|| base.to_bits()),
-                        ),
-                    ))
-                });
-                for (id, (importance, accuracy, result_imp, deferred_base)) in ids {
-                    selected.entry(id).or_insert(PlaceScore {
-                        id,
-                        walk_importance: f64::from_bits(importance),
-                        deferred_base: deferred_base.map(f64::from_bits),
-                        accuracy: f64::from_bits(accuracy),
-                        importance: f64::from_bits(result_imp),
-                    });
-                }
-            }
-        }
-        let mut selected: Vec<_> = selected.into_values().collect();
-        selected.sort_by(|a, b| b.walk_importance.total_cmp(&a.walk_importance));
-        selected.truncate(cap);
+        let mut selected = self.place_scores(req, penalty, data, country_found, false);
         let window = matches!(req.viewbox, None | Some(Viewbox::Preferred(_)))
             && self.plan.near.is_none()
             && data.qualifiers.0.is_empty();
@@ -884,6 +757,194 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             }
         }
         confirmed.into_iter().map(|(r, record)| self.result(req, r.id, record, r.accuracy)).collect()
+    }
+
+    fn place_scores(
+        &self,
+        req: &SearchRequest,
+        penalty: f64,
+        data: &SearchData,
+        country_found: bool,
+        joined: bool,
+    ) -> Vec<PlaceScore> {
+        if !data.postcodes.0.is_empty() || (req.profile == Profile::Immich && !data.qualifiers.0.is_empty()) {
+            return vec![];
+        }
+        // Every place reading has a name constraint, also when the address was estimated cheaper.
+        let drivers = self.drivers(data);
+        let Some(drivers) = drivers else {
+            return vec![];
+        };
+        let cap = if data.qualifiers.0.is_empty() { PLACE_CANDIDATES } else { QUALIFIED_CANDIDATES };
+        let bias = req.bias.filter(|b| req.mode == MatchMode::Photon && b.zoom >= BIAS_MIN_ZOOM);
+        let request_filters = req.layers.is_some()
+            || !req.categories.is_empty()
+            || !req.photon_layers.is_empty()
+            || !req.osm_tags.is_empty()
+            || !req.countries.is_empty()
+            || req.viewbox.is_some()
+            || self.plan.near.is_some();
+        let prefix = data
+            .lookups
+            .iter()
+            .filter(|l| l.field == Field::Name)
+            .flat_map(|l| &l.terms)
+            .map(|t| &self.plan.terms[t.0 as usize])
+            .find(|t| t.info == TermInfo::CandidatePrefix);
+        let score = |id, members: Option<&[u32]>, confirm: bool| {
+            let projection = std::cell::OnceCell::new();
+            let candidate = || projection.get_or_init(|| self.engine.core.candidate(id, &self.engine.records)).as_ref();
+            let prefix_possible = members.is_none_or(|ids| ids.binary_search(&id).is_ok());
+            let deferred = std::cell::Cell::new(false);
+            let cost = self.match_cost(id, &candidate, data, &|_, _, _, _| {
+                if confirm && prefix_possible {
+                    deferred.set(true);
+                    Some(0.)
+                } else {
+                    None
+                }
+            })?;
+            if country_found {
+                let row = candidate()?;
+                if row.rank_address.min(row.rank_search) > MAX_ADDRESS_RANK
+                    || row.rank_address.max(row.rank_search) <= COUNTRY_ADDRESS_RANK
+                {
+                    return None;
+                }
+            }
+            if !data.countries.0.is_empty() {
+                let row = candidate()?;
+                if row.rank_address == COUNTRY_ADDRESS_RANK
+                    || !data.countries.0.iter().any(|(cc, _)| Some(*cc) == row.country(&self.engine.records))
+                {
+                    return None;
+                }
+            }
+            if !data.qualifiers.0.is_empty() {
+                let category = candidate()?.category(&self.engine.records);
+                if !data.qualifiers.0.iter().any(|(c, _)| *c == category) {
+                    return None;
+                }
+            }
+            let base = if request_filters { penalty + self.filter(req, candidate()?)? } else { penalty };
+            let accuracy = base + cost;
+            let units = if projection.get().is_none() && self.engine.core.entities.kind(id) == Some(EntityKind::Poi) {
+                self.engine.records.poi_posting_importance(self.engine.core.entities.get(id)?)?
+            } else {
+                candidate()?.importance
+            };
+            let raw = f64::from(units) * IMP_UNIT;
+            let importance = match bias {
+                Some(b) => rank::biased_importance(raw, candidate()?.point(&self.engine.records)?, Some(b)),
+                None => raw,
+            };
+            let result_imp = match self.plan.near {
+                Some(n) => {
+                    let (lat, lon) = candidate()?.point(&self.engine.records)?;
+                    -(lat - n.lat).hypot(lon - n.lon)
+                }
+                None => importance,
+            };
+            Some((
+                importance.to_bits(),
+                (
+                    importance.to_bits(),
+                    accuracy.to_bits(),
+                    result_imp.to_bits(),
+                    deferred.get().then(|| base.to_bits()),
+                ),
+            ))
+        };
+        let single_name = matches!(data.lookups.as_slice(), [lookup]
+            if lookup.field == Field::Name && (lookup.terms.len() == 1 || lookup.kind == LookupKind::Any));
+        if joined && !single_name {
+            let ids: Vec<_> = self.candidate_ids(data).collect();
+            let mut scored = Vec::new();
+            let mut admit = |id| {
+                if let Some((_, (walk, accuracy, importance, _))) = score(id, None, false) {
+                    scored.push(PlaceScore {
+                        id,
+                        walk_importance: f64::from_bits(walk),
+                        accuracy: f64::from_bits(accuracy),
+                        importance: f64::from_bits(importance),
+                        deferred_base: None,
+                    });
+                }
+                scored.len()
+            };
+            if bias.is_none() && ids.len() > cap {
+                let mut ranked = Vec::with_capacity(ids.len());
+                self.engine.core.rank_candidates(&ids, &self.engine.records, |id, units| {
+                    ranked.push((std::cmp::Reverse(units), id))
+                });
+                ranked.sort_unstable();
+                for (_, id) in ranked {
+                    if admit(id) == cap {
+                        break;
+                    }
+                }
+            } else {
+                for id in ids {
+                    admit(id);
+                }
+                if scored.len() > cap {
+                    scored.select_nth_unstable_by(cap, |a, b| {
+                        b.walk_importance.total_cmp(&a.walk_importance).then(a.id.cmp(&b.id))
+                    });
+                    scored.truncate(cap);
+                }
+            }
+            return scored;
+        }
+        let ranges = self.ranges(data);
+        let walk = bias.map(|b| {
+            let mut ranked = self.engine.records.geo.find_admin(b.lat, b.lon).ranked;
+            ranked.sort_by_key(|p| std::cmp::Reverse(p.rank_address));
+            bias_order(ranges.clone(), ranked.iter().map(|p| self.engine.core.areas.ranges(p.slot).collect()))
+        });
+        let mut selected = BTreeMap::new();
+        for t in drivers {
+            for list in self.postings(t) {
+                let members = prefix
+                    .filter(|_| {
+                        list.df >= PREFIX_FILTER_DRIVER_MIN
+                            && self.plan.terms[t.0 as usize].info != TermInfo::CandidatePrefix
+                    })
+                    .and_then(|term| {
+                        self.prefix_members
+                            .get_or_init(|| {
+                                self.engine.core.terms.prefix_members(
+                                    &term.token,
+                                    PREFIX_FILTER_KEYS.min(list.df as usize / PREFIX_FILTER_DRIVER_PER_KEY),
+                                    PREFIX_FILTER_ROWS,
+                                )
+                            })
+                            .as_deref()
+                    });
+                let tail_ceiling = bias.and_then(|b| {
+                    // An entity outside a rank's membership can still be at the bias
+                    // point. Its locality is at most one and its raw importance is
+                    // bounded by the last stored head entry.
+                    let last = list.head().last()?;
+                    let raw = f64::from(self.engine.core.candidate_importance(last, &self.engine.records)?) * IMP_UNIT;
+                    Some(rank::biased_importance(raw, (b.lat, b.lon), Some(b)).to_bits())
+                });
+                let ids = list.select(cap, &ranges, walk.as_deref(), tail_ceiling, |id| score(id, members, !joined));
+                for (id, (importance, accuracy, result_imp, deferred_base)) in ids {
+                    selected.entry(id).or_insert(PlaceScore {
+                        id,
+                        walk_importance: f64::from_bits(importance),
+                        deferred_base: deferred_base.map(f64::from_bits),
+                        accuracy: f64::from_bits(accuracy),
+                        importance: f64::from_bits(result_imp),
+                    });
+                }
+            }
+        }
+        let mut selected: Vec<_> = selected.into_values().collect();
+        selected.sort_by(|a, b| b.walk_importance.total_cmp(&a.walk_importance));
+        selected.truncate(cap);
+        selected
     }
 
     fn filter(&self, req: &SearchRequest, row: &Candidate) -> Option<f64> {

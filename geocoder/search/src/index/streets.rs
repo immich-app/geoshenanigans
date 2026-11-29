@@ -5,9 +5,15 @@ use crate::index::entities::{BBox, Category, EntityRef};
 use std::borrow::Cow;
 mod ranges;
 mod records;
+pub(crate) mod spatial;
 pub use ranges::HouseMatches;
 pub(crate) use ranges::{line_centroid, range_type};
+pub(crate) use records::ranked_importance_units;
 pub use records::AddrRecords;
+#[cfg(test)]
+pub(crate) use records::WAY_READS;
+#[cfg(test)]
+thread_local! {pub(crate) static NUMBER_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };}
 
 /// A way of a street.
 #[derive(Clone, Debug, PartialEq)]
@@ -106,23 +112,52 @@ use super::{
 use crate::{constants::NUMBER_BLOCK_ROWS, keys::Keys, text::housenumber, varint};
 use std::{io, path::Path};
 
+pub(crate) struct RankedWay {
+    pub id: u32,
+    pub group: EntityRef,
+    pub way: u32,
+    pub importance: u32,
+}
 pub struct AddrIndex {
     pub entities: EntityTable,
     pub chains: ChainTable,
     pub areas: AreaRanges,
-    pub(crate) numeric_refs: Keys<memmap2::Mmap>,
     pub terms: Dictionary,
     pub cross: Dictionary,
     pub(crate) category_points: super::category_points::CategoryPoints,
     pub prefix: super::prefix::PrefixTable,
+    pub(crate) blocks: spatial::SpatialBlocks,
+    pub(crate) core_blocks: spatial::SpatialBlocks,
     parents: BlobTable,
     ways: BlobTable,
+    aliases: memmap2::Mmap,
+    heads: BlobTable,
+    head_words: Keys<memmap2::Mmap>,
+    pub(crate) numeric_refs: Keys<memmap2::Mmap>,
+    alias_terms: Keys<memmap2::Mmap>,
+    alias_ways: memmap2::Mmap,
     ranges: BlobTable,
     lists: BlobTable,
     forms: BlobTable,
     numbers: Keys<memmap2::Mmap>,
 }
 impl AddrIndex {
+    pub(crate) fn ranked_ways(&self, word: &str) -> Option<Vec<RankedWay>> {
+        let bytes = self.heads.slice(self.head_words.get(word)?.try_into().ok()?)?;
+        let rows = bytes.chunks_exact(size_of::<[u32; 4]>());
+        if !rows.remainder().is_empty() {
+            return None;
+        }
+        rows.map(|b| {
+            Some(RankedWay {
+                id: number(b, 0)?,
+                group: EntityRef::new(EntityKind::Street, number(b, 4)?)?,
+                way: number(b, 8)?,
+                importance: number(b, 12)?,
+            })
+        })
+        .collect()
+    }
     pub(crate) fn house_matches_where(
         &self,
         street: EntityRef,
@@ -141,12 +176,23 @@ impl AddrIndex {
             return Err(invalid("street and number table sizes differ"));
         }
         let parents = BlobTable::open(&dir.join("addr.parents"), 2 * size_of::<u32>())?;
+        let aliases = map(&dir.join(crate::constants::STREET_ALIASES))?;
+        if aliases.len() != ways.rows.div_ceil(u8::BITS as usize) {
+            return Err(invalid("wrong street spelling bitmap size"));
+        }
         Ok(Self {
+            blocks: spatial::SpatialBlocks::open(&dir.join(crate::constants::ADDR_SPATIAL_BLOCKS), n)?,
+            core_blocks: spatial::SpatialBlocks::open(&dir.join(crate::constants::CORE_SPATIAL_BLOCKS), core_entities)?,
+            heads: BlobTable::open(&dir.join(crate::constants::STREET_HEADS), size_of::<u32>())?,
+            head_words: Keys::new(map(&dir.join(crate::constants::STREET_HEAD_WORDS))?).map_err(invalid)?,
+            numeric_refs: Keys::new(map(&dir.join(crate::constants::NUMERIC_REF_COUNTS))?).map_err(invalid)?,
+            alias_terms: Keys::new(map(&dir.join(crate::constants::STREET_ALIAS_TERMS))?).map_err(invalid)?,
+            alias_ways: map(&dir.join(crate::constants::STREET_ALIAS_WAYS))?,
+            aliases,
             parents,
             entities,
             chains: ChainTable::from_file(&dir.join("addr.chn"), n)?,
             areas: AreaRanges::addresses(dir, n)?,
-            numeric_refs: Keys::new(map(&dir.join(crate::constants::NUMERIC_REF_COUNTS))?).map_err(invalid)?,
             terms: Dictionary::for_sub(dir, n, Sub::Addr)?,
             cross: Dictionary::for_sub(dir, core_entities, Sub::AddrX)?,
             category_points: super::category_points::CategoryPoints::open(dir)?,
@@ -167,6 +213,36 @@ impl AddrIndex {
             .filter_map(|r| self.terms.posting(r))
             .flat_map(|p| p.ids().filter_map(|i| self.entities.get(i)).collect::<Vec<_>>())
             .collect()
+    }
+    pub(crate) fn mixed_spellings(&self, street: EntityRef) -> bool {
+        let group = street.record() as usize;
+        self.aliases.get(group / u8::BITS as usize).is_some_and(|b| b & (1 << (group % u8::BITS as usize)) != 0)
+    }
+
+    pub(crate) fn way_has_group_word(&self, street: EntityRef, way: u32, kind: TermKind, word: &str) -> bool {
+        if !self.mixed_spellings(street) {
+            return true;
+        }
+        let mut key = street.record().to_be_bytes().to_vec();
+        key.push(kind as u8);
+        key.extend(word.as_bytes());
+        let Some(offset) = self.alias_terms.get(key) else { return true };
+        let Some(bytes) = self.alias_ways.get(offset as usize..) else { return false };
+        let Some(len) = number(bytes, 0) else { return false };
+        let width = size_of::<u32>();
+        let Some(list) = bytes.get(width..).and_then(|b| b.get(..len as usize * width)) else {
+            return false;
+        };
+        let (mut lo, mut hi) = (0, len as usize);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if number(list, mid * width) < Some(way) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        number(list, lo * width) == Some(way)
     }
     fn read_ways(&self, street: EntityRef) -> Option<Vec<StreetWay<'_>>> {
         if street.kind() != EntityKind::Street {
@@ -225,6 +301,8 @@ impl AddrIndex {
         if street.kind() != EntityKind::Street {
             return None;
         }
+        #[cfg(test)]
+        NUMBER_LOOKUPS.with(|n| n.set(n.get() + 1));
         let key = housenumber::canonical(value)?;
         let want = u32::try_from(self.numbers.get(key)?).ok()?;
         let bytes = self.lists.slice(street.record() as usize)?;

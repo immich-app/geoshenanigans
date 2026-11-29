@@ -9,8 +9,11 @@ pub(super) fn pre_cut(results: &mut Vec<crate::result::SearchResult>) {
 
 pub(super) fn biased_importance(importance: f64, point: (f64, f64), bias: Option<Bias>) -> f64 {
     let Some(b) = bias.filter(|b| b.zoom >= BIAS_MIN_ZOOM) else { return importance };
-    let radius = BIAS_RADIUS_KM * BIAS_ZOOM_BASE.powi(i32::from(BIAS_ZOOM_MAX) - i32::from(b.zoom));
     let km = super::haversine_km((b.lat as f32, b.lon as f32), (point.0 as f32, point.1 as f32));
+    distance_importance(importance, b, km)
+}
+fn distance_importance(importance: f64, b: Bias, km: f64) -> f64 {
+    let radius = BIAS_RADIUS_KM * BIAS_ZOOM_BASE.powi(i32::from(BIAS_ZOOM_MAX) - i32::from(b.zoom));
     let locality = if km < radius {
         1. - BIAS_RADIUS_LOSS * km / radius
     } else {
@@ -18,6 +21,40 @@ pub(super) fn biased_importance(importance: f64, point: (f64, f64), bias: Option
         (1. - BIAS_RADIUS_LOSS) * 0.5f64.powf((km - radius) / decay)
     };
     importance * b.scale + locality * (1. - b.scale)
+}
+
+pub(super) fn box_importance(raw: f64, b: Bias, bbox: crate::index::entities::BBox) -> f64 {
+    // The latitude and longitude contributions to the haversine are nonnegative.
+    // Their separate minima over the box lower-bound the distance to every way middle.
+    let rad = |x: f64| f64::from(x as f32).to_radians();
+    let (lat, lon) = (rad(b.lat), rad(b.lon));
+    let (south, north) = (rad(bbox.min_lat), rad(bbox.max_lat));
+    let (west, east) = (rad(bbox.min_lon), rad(bbox.max_lon));
+    let half_sine = |a: f64, b: f64| ((a - b) * 0.5).sin().powi(2);
+    let longitude = if (west..=east).contains(&lon) { 0. } else { half_sine(lon, west).min(half_sine(lon, east)) };
+    let h = half_sine(lat, lat.clamp(south, north)) + lat.cos() * south.cos().min(north.cos()) * longitude;
+    let km = 2. * EARTH_RADIUS_KM * h.clamp(0., 1.).sqrt().asin();
+    distance_importance(raw, b, km.next_down().max(0.)).next_up()
+}
+
+#[cfg(test)]
+#[test]
+fn bias_bounds_cover_the_box_and_exclude_distant_longitudes() {
+    use crate::index::entities::BBox;
+    let bias = Bias { lat: 45., lon: -179., zoom: 14, scale: 0.4 };
+    for (w, e) in [(175., 179.), (10., 15.), (-180., 180.), (-179., -178.)] {
+        let bb = BBox { min_lat: 44., max_lat: 49., min_lon: w, max_lon: e };
+        let bound = box_importance(0.3, bias, bb);
+        for y in 0..=10 {
+            for x in 0..=10 {
+                let p = (44. + 0.5 * f64::from(y), w + (e - w) * f64::from(x) / 10.);
+                assert!(biased_importance(0.3, p, Some(bias)) <= bound);
+            }
+        }
+        if w == 10. {
+            assert!(bound < 0.2);
+        }
+    }
 }
 
 fn words(s: &str) -> impl Iterator<Item = &str> {

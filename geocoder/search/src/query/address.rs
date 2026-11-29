@@ -7,6 +7,33 @@ use crate::index::{
 };
 use std::cell::OnceCell;
 
+struct IdUnion<'a> {
+    lists: Vec<PostingCursor<'a>>,
+    ranges: Vec<Range<u32>>,
+    size: u64,
+}
+
+impl<'a> IdUnion<'a> {
+    fn new(lists: Vec<PostingCursor<'a>>, ranges: Vec<Range<u32>>) -> Self {
+        let size = lists.iter().map(|p| u64::from(p.list().df)).sum::<u64>()
+            + ranges.iter().map(|r| u64::from(r.end - r.start)).sum::<u64>();
+        Self { lists, ranges, size }
+    }
+
+    fn seek(&mut self, target: u32) -> Option<u32> {
+        let mut next = self.ranges.get(self.ranges.partition_point(|r| r.end <= target)).map(|r| r.start.max(target));
+        for c in &mut self.lists {
+            if next == Some(target) {
+                break;
+            }
+            if let Some(id) = c.advance_to(target) {
+                next = Some(next.map_or(id, |n| n.min(id)));
+            }
+        }
+        next
+    }
+}
+
 impl<'a> Vectors<'a, '_, '_> {
     fn housenumber(&self, r: &mut SearchResult<'a>) {
         if r.rank_address != POI_SEARCH_RANK {
@@ -27,44 +54,106 @@ impl<'a> Vectors<'a, '_, '_> {
         self.by_term[term.0 as usize].iter().any(|&i| cursors[i].advance_to(id) == Some(id))
     }
 
-    // A selective address lookup can be cheaper than opening a common name posting.
-    fn candidate_ids(&self, data: &SearchData) -> Vec<u32> {
-        let names: Vec<_> = self.drivers(data).into_iter().flatten().flat_map(|t| self.postings(t)).collect();
-        let mut size: u64 = names.iter().map(|p| u64::from(p.df)).sum();
-        let mut driver = None;
+    pub(super) fn candidate_ids(&self, data: &SearchData) -> impl Iterator<Item = u32> + use<'a> {
+        let mut constraints = Vec::new();
+        let name_lists = |terms: &[TermId], driver: bool| {
+            let mut indices = Vec::new();
+            for &t in terms {
+                if let Some(members) = self.plan.partial_matches.get(&t).filter(|_| !driver) {
+                    for m in members {
+                        indices.extend_from_slice(&self.by_term[m.term.0 as usize]);
+                    }
+                } else {
+                    indices.extend_from_slice(&self.by_term[t.0 as usize]);
+                }
+            }
+            indices.sort_unstable();
+            indices.dedup();
+            IdUnion::new(indices.into_iter().map(|i| self.lists[i].cursor()).collect(), Vec::new())
+        };
+        let mut driver = name_lists(&self.drivers(data).unwrap_or_default(), true);
+        for l in data.lookups.iter().filter(|l| l.field == Field::Name) {
+            if l.kind == LookupKind::Any {
+                constraints.push(name_lists(&l.terms, false));
+            } else {
+                constraints.extend(l.terms.iter().map(|t| name_lists(std::slice::from_ref(t), false)));
+            }
+        }
+        let mut size = driver.size;
         for l in data.lookups.iter().filter(|l| l.field == Field::Address && l.kind != LookupKind::Any) {
-            for t in &l.terms {
+            for &t in &l.terms {
                 if size < u64::from(SKIP_EVERY) {
                     break;
                 }
-                let m = self.address_members(*t);
+                let m = self.address_members(t);
                 if m.nodes.is_empty() {
-                    let n = m.ranges.iter().map(|r| u64::from(r.end - r.start)).sum::<u64>()
-                        + m.direct.iter().chain(m.parent_word.iter()).map(|p| u64::from(p.list().df)).sum::<u64>();
-                    if n < size {
-                        driver = Some(*t);
-                        size = n;
+                    let count = m.ranges.iter().map(|r| u64::from(r.end - r.start)).sum::<u64>()
+                        + m.direct.iter().chain(&m.parent_word).map(|c| u64::from(c.list().df)).sum::<u64>();
+                    if count < size {
+                        driver =
+                            IdUnion::new(m.direct.iter().chain(&m.parent_word).copied().collect(), m.ranges.clone());
+                        size = count;
                     }
                 }
             }
         }
-        let mut ids = Vec::new();
-        if let Some(t) = driver {
-            let m = self.address_members(t);
-            for range in &m.ranges {
-                ids.extend(range.clone());
-            }
-            for p in m.direct.iter().chain(m.parent_word.iter()) {
-                ids.extend(p.list().ids());
-            }
-        } else {
-            for p in names {
-                ids.extend(p.ids());
+        if size >= u64::from(SKIP_EVERY) {
+            if let Some((full, _)) = self.engine.full.as_ref() {
+                let blocks = if self.sub == Sub::Core { &full.addr.core_blocks } else { &full.addr.blocks };
+                for l in data.lookups.iter().filter(|l| l.field == Field::Address && l.kind != LookupKind::Any) {
+                    for &t in &l.terms {
+                        let mut m = self.address_members(t);
+                        let mut ranges = m.ranges.clone();
+                        if !m.nodes.is_empty() {
+                            if m.fuzzy_ranges.is_none() {
+                                let areas = FuzzyAreas::new(&m.nodes);
+                                m.fuzzy_ranges = Some(blocks.ranges(|b| areas.intersects(b)));
+                            }
+                            ranges.extend_from_slice(m.fuzzy_ranges.as_ref().unwrap());
+                            ranges.sort_unstable_by_key(|r| r.start);
+                            ranges.dedup_by(|next, prev| {
+                                if next.start > prev.end {
+                                    return false;
+                                }
+                                prev.end = prev.end.max(next.end);
+                                true
+                            });
+                        }
+                        let mut lists: Vec<_> =
+                            m.direct.iter().chain(&m.parent_word).map(|p| p.list().cursor()).collect();
+                        drop(m);
+                        if let Some(members) = self.plan.partial_matches.get(&t) {
+                            for word in
+                                members.iter().filter(|m| self.plan.terms[m.term.0 as usize].kind == TermKind::Word)
+                            {
+                                if let Some(c) = self.address_members(word.term).parent_word {
+                                    lists.push(c.list().cursor());
+                                }
+                            }
+                        }
+                        constraints.push(IdUnion::new(lists, ranges));
+                    }
+                }
             }
         }
-        ids.sort_unstable();
-        ids.dedup();
-        ids
+        constraints.push(driver);
+        constraints.sort_by_key(|u| u.size);
+        let mut next = Some(0);
+        std::iter::from_fn(move || {
+            let mut target = next?;
+            'seek: loop {
+                for u in &mut constraints {
+                    let id = u.seek(target)?;
+                    if id > target {
+                        target = id;
+                        continue 'seek;
+                    }
+                }
+                next = target.checked_add(1);
+                return Some(target);
+            }
+        })
+        .fuse()
     }
 
     pub(super) fn full_has(
@@ -72,7 +161,7 @@ impl<'a> Vectors<'a, '_, '_> {
         id: u32,
         field: Field,
         term: TermId,
-        row: &EntityRecord,
+        near: &impl Fn(&[PlaceNode]) -> bool,
         way: Option<(&StreetWay, &[u32])>,
         name_matches: &impl Fn(TermKind, &str) -> bool,
     ) -> bool {
@@ -97,33 +186,7 @@ impl<'a> Vectors<'a, '_, '_> {
         if m.direct.iter_mut().any(|p| p.advance_to(id) == Some(id)) || self.filed_has(id, term, &mut m) {
             return true;
         }
-        !m.nodes.is_empty()
-            && self.near_node(
-                &m.nodes,
-                row.point,
-                if row.rank_address == 0 { row.rank_search } else { row.rank_address },
-                || row.country_code,
-            )
-    }
-
-    pub(super) fn spatial_cost(&self, req: &SearchRequest, row: &EntityRecord) -> Option<f64> {
-        if !req.countries.is_empty() && !row.country_code.is_some_and(|cc| req.countries.contains(&cc)) {
-            return None;
-        }
-        if self.plan.near.is_some_and(|n| (row.point.0 - n.lat).hypot(row.point.1 - n.lon) >= n.radius) {
-            return None;
-        }
-        match req.viewbox {
-            Some(Viewbox::Bounded(b)) => inside(b, row.point, 0.).then_some(0.),
-            Some(Viewbox::Preferred(b)) if !inside(b, row.point, 0.) => {
-                Some(if inside(b, row.point, VIEWBOX_EXTENSION) {
-                    VIEWBOX_EXTENDED_PENALTY
-                } else {
-                    VIEWBOX_OUTSIDE_PENALTY
-                })
-            }
-            _ => Some(0.),
-        }
+        !m.nodes.is_empty() && near(&m.nodes)
     }
 
     pub(super) fn resolved(
@@ -225,13 +288,17 @@ pub(super) fn search<'a>(
         }
         return hits;
     }
-    let candidates = parents(core, addr, reading);
+    let mut candidates = parents(core, addr, reading);
+    if house {
+        candidates.sort_by(|a, b| a.accuracy.total_cmp(&b.accuracy).then(b.importance.total_cmp(&a.importance)));
+    }
+    let mut confirmed_points = 0;
     let mut groups = HashMap::new();
     let mut batches = Vec::new();
     let allow_ranges = req.categories.is_empty()
         && (data.qualifiers.0.is_empty()
             || data.qualifiers.0.iter().any(|(c, _)| c.class == "place" && c.typ == "house"));
-    for (id, mut parent) in candidates {
+    for mut parent in candidates {
         let mut matches = Vec::new();
         if house {
             if let Target::Way { street, way } = parent.target {
@@ -252,25 +319,35 @@ pub(super) fn search<'a>(
                 });
                 matches = group.remove(&way).unwrap_or_default();
             }
-            if parent.rank_address == POI_SEARCH_RANK {
+            if let Some(hit) = parent.record.as_mut().filter(|r| r.rank_address == POI_SEARCH_RANK) {
                 let v = if parent.target.entity().is_some_and(|e| e.kind() == EntityKind::Poi) { core } else { addr };
-                if !own_number(v, id, &parent, data) {
+                if !own_number(v, parent.id, hit, data) {
                     continue;
                 }
-                parent.kind = ResultKind::House;
+                hit.kind = ResultKind::House;
             }
         }
         let source = matches.iter().map(source).min().unwrap_or(Source::Parent);
         let score = if house {
             parent.accuracy + if source == Source::Parent { MISSING_NUMBER_PENALTY } else { 0. }
         } else {
-            parent.ranking
+            parent.accuracy - parent.importance
         };
         batches.push((score, source, parent, matches));
+        if source == Source::Point {
+            confirmed_points += 1;
+            // No remaining parent can precede these points at the outer LIMIT.
+            if confirmed_points == req.fetch_limit() {
+                break;
+            }
+        }
     }
     batches.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(b.2.importance.total_cmp(&a.2.importance)));
     let mut out = Vec::new();
-    for (_, best, mut parent, matches) in batches.into_iter().take(req.fetch_limit()) {
+    let mut taken = 0;
+    for (_, best, parent, matches) in batches {
+        let Some(mut parent) = parent.resolve(addr, req) else { continue };
+        taken += 1;
         for m in matches.into_iter().filter(|m| source(m) == best) {
             children(addr, reading, &parent, m, &mut out);
         }
@@ -280,6 +357,9 @@ pub(super) fn search<'a>(
         }
         if allowed(&addr.engine.records, req, data, &parent, parent.housenumber.is_some()) {
             out.push(parent);
+        }
+        if taken == req.fetch_limit() {
+            break;
         }
     }
     out
@@ -373,6 +453,42 @@ fn children<'a>(
 
 // A way's middle lies in its stored box. If the closest point in that box
 // misses a named node's fuzzy area, reading the way cannot make it match.
+/// Conservative square bounds for testing many index blocks against the same sorted nodes.
+struct FuzzyAreas(Vec<(f64, BBox)>);
+
+impl FuzzyAreas {
+    fn new(nodes: &[PlaceNode]) -> Self {
+        Self(
+            nodes
+                .iter()
+                .map(|n| {
+                    let (lat, lon) = (f64::from(n.lat), f64::from(n.lng));
+                    let half = query_server::place_fuzzy_half_side_m(n.place_type as usize);
+                    let dy = (half / query_server::METRES_PER_DEGREE).next_up();
+                    let dx = (dy / lat.to_radians().cos().abs()).next_up();
+                    (
+                        lat,
+                        BBox {
+                            min_lat: (lat - dy).next_down(),
+                            max_lat: (lat + dy).next_up(),
+                            min_lon: (lon - dx).next_down(),
+                            max_lon: (lon + dx).next_up(),
+                        },
+                    )
+                })
+                .collect(),
+        )
+    }
+    fn intersects(&self, b: BBox) -> bool {
+        let reach = query_server::MAX_PLACE_FUZZY_HALF_SIDE_M / query_server::METRES_PER_DEGREE;
+        let start = self.0.partition_point(|(lat, _)| *lat < (b.min_lat - reach).next_down());
+        let end = self.0.partition_point(|(lat, _)| *lat <= (b.max_lat + reach).next_up());
+        self.0[start..end].iter().any(|(_, n)| {
+            n.max_lat >= b.min_lat && n.min_lat <= b.max_lat && n.max_lon >= b.min_lon && n.min_lon <= b.max_lon
+        })
+    }
+}
+
 fn node_near_box(nodes: &[PlaceNode], b: BBox, rank: u8) -> bool {
     if !(b.min_lat <= b.max_lat && b.min_lon <= b.max_lon) {
         return !nodes.is_empty();
@@ -389,90 +505,185 @@ fn node_near_box(nodes: &[PlaceNode], b: BBox, rank: u8) -> bool {
     })
 }
 
-impl Vectors<'_, '_, '_> {
-    fn group_matches(&self, id: u32, data: &SearchData, way: Option<(&StreetWay, &[u32])>) -> bool {
-        let possible = |field, term| {
-            if field != Field::Address && self.name_has(id, term) {
-                return true;
-            }
-            if field == Field::Name {
-                return false;
-            }
-            let mut m = self.address_members(term);
-            let i = m.ranges.partition_point(|r| r.end <= id);
-            let in_area = m.ranges.get(i).is_some_and(|r| r.contains(&id));
-            if let Some((way, chain)) = way {
-                return in_area && chain.iter().chain(&way.exceptions).any(|s| m.areas.contains(s))
-                    || m.direct.iter_mut().any(|p| p.advance_to(id) == Some(id))
-                    || node_near_box(&m.nodes, way.bbox, way.rank_search);
-            }
-            in_area
-                || !m.nodes.is_empty()
-                || m.direct.iter_mut().chain(m.parent_word.iter_mut()).any(|p| p.advance_to(id) == Some(id))
-        };
-        data.lookups.iter().all(|l| {
-            let mut matches =
-                l.terms.iter().map(|&t| self.field_cost(&possible, &|_, _, _, _| None, l.field, t).is_some());
-            if l.kind == LookupKind::Any {
-                matches.any(|m| m)
-            } else {
-                matches.all(|m| m)
-            }
-        })
-    }
-}
-
 impl Reading<'_> {
-    fn allows_rank_and_country(&self, row: &EntityRecord) -> bool {
+    fn allows_rank_and_country(&self, address: u8, search: u8, country: Option<[u8; 2]>) -> bool {
         let house = !self.data.housenumbers.0.is_empty();
         if house {
             let last = if self.context { POI_SEARCH_RANK } else { MINOR_STREET_RANK };
-            if !(ADDRESS_PARENT_MIN_RANK..=last).contains(&row.rank_address) {
+            if !(ADDRESS_PARENT_MIN_RANK..=last).contains(&address) {
                 return false;
             }
         } else if self.country_found
-            && (row.rank_address.max(row.rank_search) <= COUNTRY_ADDRESS_RANK
-                || row.rank_address.min(row.rank_search) > MAX_ADDRESS_RANK)
+            && (address.max(search) <= COUNTRY_ADDRESS_RANK || address.min(search) > MAX_ADDRESS_RANK)
         {
             return false;
         }
         self.data.countries.0.is_empty()
-            || (house || row.rank_address != COUNTRY_ADDRESS_RANK)
-                && row.country_code.is_some_and(|cc| self.data.countries.penalty_of(&cc).is_some())
+            || (house || address != COUNTRY_ADDRESS_RANK)
+                && country.is_some_and(|cc| self.data.countries.penalty_of(&cc).is_some())
     }
 }
 
-#[derive(Default)]
-struct WaySpellings {
-    entries: HashMap<Vec<u8>, std::rc::Rc<[Vec<u8>]>>,
-    key: Vec<u8>,
+struct Parent<'a> {
+    id: u32,
+    target: Target,
+    country: Option<[u8; 2]>,
+    accuracy: f64,
+    importance: f64,
+    record: Option<SearchResult<'a>>,
 }
-impl WaySpellings {
-    fn keys(&mut self, row: &EntityRecord) -> std::rc::Rc<[Vec<u8>]> {
-        use crate::build::streets::{cc_string, name_keys, way_name_key, way_name_tags};
-        let Some(tags) = &row.tags else { return Default::default() };
-        let cc = row.country_code.unwrap_or_default();
-        let tags = way_name_tags(tags, &row.name);
-        way_name_key(&mut self.key, cc, &tags);
-        if let Some(keys) = self.entries.get(&self.key) {
-            return keys.clone();
+
+impl<'a> Parent<'a> {
+    fn resolve(self, addr: &Vectors<'a, '_, '_>, req: &SearchRequest) -> Option<SearchResult<'a>> {
+        if let Some(hit) = self.record {
+            return Some(hit);
         }
-        let place = crate::text::sanitize::Place::from_tags(tags).sanitized(&cc_string(cc));
-        let keys: std::rc::Rc<[Vec<u8>]> = name_keys(&place).into();
-        if self.entries.len() >= STREET_SPELLINGS_CACHE {
-            self.entries.clear();
+        let (_, records) = addr.engine.full.as_ref()?;
+        if let Target::Entity(e) = self.target {
+            let row = addr.engine.core.record(self.id, &addr.engine.records)?;
+            let mut hit = addr.resolved(req, row, self.target, kind(e), self.accuracy);
+            addr.housenumber(&mut hit);
+            return Some(hit);
         }
-        self.entries.insert(self.key.clone(), keys.clone());
-        keys
+        let row = records.way_with_country(self.target.way()?, self.country)?;
+        Some(addr.resolved(req, row, self.target, ResultKind::Street, self.accuracy))
     }
 }
 
-fn parents<'a>(
-    core: &Vectors<'a, '_, '_>,
-    addr: &Vectors<'a, '_, '_>,
+struct WayGroup {
+    chain: Vec<u32>,
+    country: Option<[u8; 2]>,
+    name_cost: OnceCell<Option<f64>>,
+}
+
+enum CandidateRow<'a> {
+    Place(PlaceScore),
+    RankedWay(u32),
+    Entity,
+    Way(StreetWay<'a>, std::rc::Rc<WayGroup>),
+}
+
+struct ParentWalk<'a> {
+    id: u32,
+    entity: EntityRef,
+    raw: f64,
+    upper: f64,
+    row: CandidateRow<'a>,
+}
+
+type Tie = (Sub, u32, u32);
+
+enum Step<'a> {
+    Parent(ParentWalk<'a>),
+    Block(Vec<u32>),
+}
+struct Pending<'a> {
+    upper: f64,
+    tie: Tie,
+    step: Step<'a>,
+}
+impl Eq for Pending<'_> {}
+impl PartialEq for Pending<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+impl PartialOrd for Pending<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for Pending<'_> {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.upper.total_cmp(&other.upper).then(other.tie.cmp(&self.tie))
+    }
+}
+impl<'a> Pending<'a> {
+    fn parent(sub: Sub, parent: ParentWalk<'a>) -> Self {
+        let way = match &parent.row {
+            CandidateRow::Way(w, _) => w.way,
+            CandidateRow::RankedWay(w) => *w,
+            _ => 0,
+        };
+        Self { upper: parent.upper, tie: (sub, parent.id, way), step: Step::Parent(parent) }
+    }
+}
+
+fn expand_parent<'a>(
+    v: &Vectors<'a, '_, '_>,
+    id: u32,
     reading: Reading,
-) -> Vec<(u32, SearchResult<'a>)> {
-    let Reading { req, data, penalty, context, .. } = reading;
+    need_chain: bool,
+    upper: &impl Fn(f64, Option<BBox>) -> f64,
+    mut emit: impl FnMut(ParentWalk<'a>),
+) {
+    let (full, records) = v.engine.full.as_ref().unwrap();
+    let house = !reading.data.housenumbers.0.is_empty();
+    let context = reading.context;
+    let entities = if v.sub == Sub::Core { &full.core.entities } else { &full.addr.entities };
+    let Some(e) = entities.get(id) else { return };
+    match e.kind() {
+        EntityKind::Postcode | EntityKind::PostalArea => {}
+        EntityKind::Street => {
+            let chain = if need_chain { full.addr.chains.of_entity(id).unwrap_or_default() } else { Vec::new() };
+            let country =
+                v.engine.records.chain_country(chain.first().copied()).map(|cc| cc.map(|c| c.to_ascii_lowercase()));
+            let group = std::rc::Rc::new(WayGroup { chain, country, name_cost: OnceCell::new() });
+            for w in full.addr.ways(e) {
+                let raw = records.way_importance(w.way, w.rank_search);
+                emit(ParentWalk {
+                    id,
+                    entity: e,
+                    raw,
+                    upper: upper(raw, Some(w.bbox)),
+                    row: CandidateRow::Way(w, group.clone()),
+                });
+            }
+        }
+        EntityKind::Address if house && !context => {}
+        EntityKind::Poi
+            if house
+                && !context
+                && full.core.candidate(id, &v.engine.records).is_none_or(|c| c.rank_address > MINOR_STREET_RANK) => {}
+        _ => {
+            let raw = if v.sub == Sub::Core {
+                let Some(i) = full.core.candidate(id, &v.engine.records).map(|c| c.importance) else {
+                    return;
+                };
+                f64::from(i) * IMP_UNIT
+            } else {
+                records.address_importance(e.record())
+            };
+            emit(ParentWalk { id, entity: e, raw, upper: upper(raw, None), row: CandidateRow::Entity });
+        }
+    }
+}
+
+fn ranked_streets(v: &Vectors, reading: Reading, name_only: bool) -> Option<Vec<crate::index::streets::RankedWay>> {
+    let Reading { req, data, context, .. } = reading;
+    if data.housenumbers.0.is_empty()
+        || context
+        || !name_only
+        || !data.postcodes.0.is_empty()
+        || !req.countries.is_empty()
+        || !data.countries.0.is_empty()
+        || req.viewbox.is_some()
+        || req.bias.is_some()
+        || v.plan.near.is_some()
+    {
+        return None;
+    }
+    let [lookup] = &data.lookups[..] else { return None };
+    let [t] = &lookup.terms[..] else { return None };
+    let term = &v.plan.terms[t.0 as usize];
+    if term.kind != TermKind::Partial || v.plan.partial_matches.contains_key(t) {
+        return None;
+    }
+    v.engine.full.as_ref()?.0.addr.ranked_ways(&term.token)
+}
+
+fn parents<'a>(core: &Vectors<'a, '_, '_>, addr: &Vectors<'a, '_, '_>, reading: Reading) -> Vec<Parent<'a>> {
+    let Reading { req, data, penalty, .. } = reading;
     let (full, records) = addr.engine.full.as_ref().unwrap();
     let house = !data.housenumbers.0.is_empty();
     let cap = if house {
@@ -483,120 +694,345 @@ fn parents<'a>(
         QUALIFIED_CANDIDATES
     };
     let codes = postcode::Codes::new(addr, data);
-    let address_filter = data.lookups.iter().any(|l| l.field != Field::Name);
-    let mut candidates: Vec<(f64, u32, SearchResult)> = Vec::new();
-    let cutoff = std::cell::Cell::new(f64::NEG_INFINITY);
-    let fixed_importance = req.bias.is_none() && core.plan.near.is_none();
-    let spellings = RefCell::new(WaySpellings::default());
+    let bias = req.bias.filter(|b| req.mode == MatchMode::Photon && b.zoom >= BIAS_MIN_ZOOM);
+    let upper = |raw, bbox: Option<BBox>| {
+        if let Some(b) = bias {
+            if core.plan.near.is_some() {
+                return 0.;
+            }
+            bbox.map_or_else(
+                || rank::biased_importance(raw, (b.lat, b.lon), Some(b)),
+                |bb| rank::box_importance(raw, b, bb),
+            )
+        } else {
+            raw
+        }
+    };
+    let name_only =
+        data.lookups.iter().all(|l| l.field == Field::Name) && data.rankings.iter().all(|r| r.field == Field::Name);
+    let need_chain =
+        !name_only || !req.countries.is_empty() || !data.countries.0.is_empty() || !data.postcodes.0.is_empty();
+    let mut walk = Vec::new();
     for v in [core, addr] {
-        for id in v.candidate_ids(data) {
-            let e = if v.sub == Sub::Core { full.core.entities.get(id) } else { full.addr.entities.get(id) };
-            let Some(e) = e else { continue };
-            if matches!(e.kind(), EntityKind::Postcode | EntityKind::PostalArea) {
-                continue;
-            }
-            if house
-                && !context
-                && (e.kind() == EntityKind::Address
-                    || e.kind() == EntityKind::Poi
-                        && full
-                            .core
-                            .candidate(id, &v.engine.records)
-                            .is_none_or(|c| c.rank_address > MINOR_STREET_RANK))
-            {
-                continue;
-            }
-            if !v.group_matches(id, data, None) {
-                continue;
-            }
-            if fixed_importance
-                && e.kind() == EntityKind::Poi
-                && v.engine
-                    .records
-                    .poi_posting_importance(e)
-                    .is_some_and(|raw| f64::from(raw) * IMP_UNIT <= cutoff.get())
-            {
-                continue;
-            }
-            let mut admit = |row: EntityRecord<'a>, target: Target, way: Option<(&StreetWay, &[u32], bool)>| {
-                if !reading.allows_rank_and_country(&row) {
-                    return;
+        if v.sub == Sub::Core
+            && !house
+            && data.postcodes.0.is_empty()
+            && !data
+                .lookups
+                .iter()
+                .flat_map(|l| &l.terms)
+                .any(|t| v.plan.terms[t.0 as usize].kind == TermKind::HouseNumber)
+            && !(req.bias.is_some() && core.plan.near.is_some())
+        {
+            for score in v.place_scores(req, penalty, data, reading.country_found, true) {
+                if let Some(entity) = full.core.entities.get(score.id) {
+                    walk.push(Pending::parent(
+                        Sub::Core,
+                        ParentWalk {
+                            id: score.id,
+                            entity,
+                            raw: score.walk_importance,
+                            upper: score.walk_importance,
+                            row: CandidateRow::Place(score),
+                        },
+                    ));
                 }
-                let Some(spatial) = v.spatial_cost(req, &row) else { return };
-                let keys = OnceCell::new();
-                let matches = |k, t: &str| {
-                    way.is_none_or(|(_, _, siblings)| !siblings)
-                        || keys
-                            .get_or_init(|| spellings.borrow_mut().keys(&row))
-                            .iter()
-                            .any(|key| key[0] == k as u8 && crate::build::streets::token(key) == t)
-                };
-                let Some(cost) = v.cost_by(
-                    data,
-                    &|field, t| v.full_has(id, field, t, &row, way.map(|(w, c, _)| (w, c)), &matches),
-                    &|_, _, _, _| None,
-                ) else {
-                    return;
-                };
-                let Some(pc) = codes.cost(&v.engine.records, &row, target, reading) else {
-                    return;
-                };
-                let base = row.importance;
-                let mut r = v.resolved(req, row, target, kind(e), penalty + cost + spatial + pc);
-                v.housenumber(&mut r);
-                if !house
-                    && r.housenumber.is_some()
-                    && data
-                        .lookups
-                        .iter()
-                        .filter(|l| l.field == Field::Name)
-                        .flat_map(|l| &l.terms)
-                        .any(|t| v.plan.terms[t.0 as usize].kind == TermKind::HouseNumber && v.name_has(id, *t))
-                {
-                    r.kind = ResultKind::House;
+            }
+            continue;
+        }
+        if v.sub == Sub::Addr {
+            if let Some(rows) = ranked_streets(v, reading, name_only) {
+                for r in rows {
+                    let raw = f64::from(r.importance) * IMP_UNIT;
+                    walk.push(Pending::parent(
+                        Sub::Addr,
+                        ParentWalk { id: r.id, entity: r.group, raw, upper: raw, row: CandidateRow::RankedWay(r.way) },
+                    ));
                 }
-                if house || allowed(&v.engine.records, req, data, &r, r.housenumber.is_some()) {
-                    let order = if req.mode == MatchMode::Photon && req.bias.is_some() { r.importance } else { base };
-                    if order > cutoff.get() {
-                        candidates.push((order, id, r));
-                        if candidates.len() == 2 * cap {
-                            candidates.sort_by(|a, b| b.0.total_cmp(&a.0));
-                            candidates.truncate(cap);
-                            cutoff.set(candidates[cap - 1].0);
-                        }
-                    }
+                continue;
+            }
+        }
+        let broad = v.sub == Sub::Addr
+            && v.drivers(data).into_iter().flatten().flat_map(|t| v.postings(t)).map(|p| u64::from(p.df)).sum::<u64>()
+                >= u64::from(TOPK_MIN_DF);
+        if broad {
+            let mut ids = Vec::new();
+            let mut block = None;
+            let mut queue_block = |ids: Vec<u32>| {
+                let id = ids[0];
+                let (bbox, units) = full.addr.blocks.upper(id);
+                if bbox.min_lat <= bbox.max_lat {
+                    walk.push(Pending {
+                        upper: upper(f64::from(units) * IMP_UNIT, Some(bbox)),
+                        tie: (Sub::Addr, id, 0),
+                        step: Step::Block(ids),
+                    });
                 }
             };
-            if e.kind() == EntityKind::Street {
-                let ways = full.addr.ways(e);
-                let chain = full.addr.chains.of_entity(id).unwrap_or_default();
-                let country = core.engine.records.chain_country(chain.first().copied());
-                for w in &ways {
-                    if fixed_importance && records.way_importance(w.way, w.rank_search) <= cutoff.get() {
-                        continue;
-                    }
-                    if address_filter && !v.group_matches(id, data, Some((w, &chain))) {
-                        continue;
-                    }
-                    if let Some(row) = records.way_with_country(w.way, country) {
-                        admit(row, Target::Way { street: e, way: w.way }, Some((w, &chain, ways.len() > 1)));
-                    }
+            for id in v.candidate_ids(data) {
+                let next = id / SPATIAL_BLOCK_ROWS;
+                if block.is_some_and(|prior| prior != next) {
+                    queue_block(std::mem::take(&mut ids));
                 }
-            } else if let Some(row) =
-                if v.sub == Sub::Core { full.core.record(id, &v.engine.records) } else { records.read(e) }
-            {
-                admit(row, Target::Entity(e), None);
+                ids.push(id);
+                block = Some(next);
+            }
+            if !ids.is_empty() {
+                queue_block(ids);
+            }
+        } else {
+            for id in v.candidate_ids(data) {
+                expand_parent(v, id, reading, need_chain, &upper, |parent| walk.push(Pending::parent(v.sub, parent)));
             }
         }
     }
-    candidates.sort_by(|a, b| b.0.total_cmp(&a.0));
-    candidates.truncate(cap);
-    candidates.into_iter().map(|(_, id, r)| (id, r)).collect()
+    let mut walk = std::collections::BinaryHeap::from(walk);
+    let mut found = Vec::new();
+    let mut best = std::collections::BinaryHeap::new();
+    let compare_bound = !(req.mode == MatchMode::Photon && req.bias.is_some() && core.plan.near.is_some());
+    while let Some(Pending { upper: ceiling, tie: sequence, step }) = walk.pop() {
+        let bound = (ceiling.to_bits(), std::cmp::Reverse(sequence));
+        if compare_bound && best.len() == cap && best.peek().is_some_and(|&std::cmp::Reverse(worst)| bound <= worst) {
+            break;
+        }
+        let candidate = match step {
+            Step::Block(ids) => {
+                for id in ids {
+                    expand_parent(addr, id, reading, need_chain, &upper, |p| walk.push(Pending::parent(Sub::Addr, p)));
+                }
+                continue;
+            }
+            Step::Parent(p) => p,
+        };
+        let ParentWalk { id, entity, raw, row, .. } = candidate;
+        let target = match &row {
+            CandidateRow::Entity | CandidateRow::Place(_) => Target::Entity(entity),
+            CandidateRow::RankedWay(w) => Target::Way { street: entity, way: *w },
+            CandidateRow::Way(w, _) => Target::Way { street: entity, way: w.way },
+        };
+        let v =
+            if matches!(entity.kind(), EntityKind::Area | EntityKind::Place | EntityKind::Poi) { core } else { addr };
+        if let CandidateRow::RankedWay(w) = row {
+            let has = |_, t: TermId| {
+                let term = &v.plan.terms[t.0 as usize];
+                v.name_has(id, t) && full.addr.way_has_group_word(entity, w, term.kind, &term.token)
+            };
+            if let Some(cost) = v.cost_by(data, &has, &|_, _, _, _| None) {
+                found.push((
+                    raw,
+                    sequence,
+                    Parent { id, target, country: None, accuracy: penalty + cost, importance: raw, record: None },
+                ));
+                if found.len() == cap {
+                    break;
+                }
+            }
+            continue;
+        }
+        if let CandidateRow::Place(score) = row {
+            found.push((
+                raw,
+                sequence,
+                Parent {
+                    id,
+                    target,
+                    country: None,
+                    accuracy: score.accuracy,
+                    importance: score.importance,
+                    record: None,
+                },
+            ));
+            if bias.is_none() && found.len() == cap {
+                break;
+            }
+            best.push(std::cmp::Reverse((raw.to_bits(), std::cmp::Reverse(sequence))));
+            if best.len() > cap {
+                best.pop();
+            }
+            continue;
+        }
+        let full_row = OnceCell::new();
+        let row_record = || {
+            full_row
+                .get_or_init(|| match &row {
+                    CandidateRow::Way(w, g) => records.way_with_country(w.way, g.country),
+                    CandidateRow::Entity if v.sub == Sub::Core => full.core.record(id, &v.engine.records),
+                    CandidateRow::Entity => {
+                        let country = core.engine.records.chain_country(full.addr.chains.outer_slot(id));
+                        records.address_with_country(entity.record(), country)
+                    }
+                    CandidateRow::Place(_) | CandidateRow::RankedWay(_) => unreachable!(),
+                })
+                .as_ref()
+        };
+        let way = match &row {
+            CandidateRow::Way(w, g) => Some((w, g.as_ref())),
+            _ => None,
+        };
+        let point = OnceCell::new();
+        let position = || {
+            *point.get_or_init(|| match &row {
+                CandidateRow::Way(w, _) => records.way_point(w.way),
+                CandidateRow::Entity if entity.kind() == EntityKind::Address => records.address_point(entity.record()),
+                _ => Some(row_record()?.point),
+            })
+        };
+        let needs_country = !req.countries.is_empty() || !data.countries.0.is_empty();
+        let (ra, rs, cc) = if let Some((w, g)) = way {
+            (
+                w.rank_search,
+                w.rank_search,
+                g.country.or_else(|| if needs_country { row_record()?.country_code } else { None }),
+            )
+        } else if entity.kind() == EntityKind::Address && !needs_country {
+            (POI_SEARCH_RANK, POI_SEARCH_RANK, None)
+        } else {
+            let Some(r) = row_record() else { continue };
+            (r.rank_address, r.rank_search, r.country_code)
+        };
+        if !reading.allows_rank_and_country(ra, rs, cc)
+            || !req.countries.is_empty() && !cc.is_some_and(|cc| req.countries.contains(&cc))
+        {
+            continue;
+        }
+        let near = |nodes: &[PlaceNode]| {
+            if way.is_some_and(|(w, _)| !node_near_box(nodes, w.bbox, rs)) {
+                return false;
+            }
+            position().is_some_and(|p| {
+                v.near_node(nodes, p, if ra == 0 { rs } else { ra }, || cc.or_else(|| row_record()?.country_code))
+            })
+        };
+        let matches = |k, t: &str| way.is_none_or(|(w, _)| full.addr.way_has_group_word(entity, w.way, k, t));
+        let has = |field, t| v.full_has(id, field, t, &near, way.map(|(w, g)| (w, g.chain.as_slice())), &matches);
+        let score = || v.cost_by(data, &has, &|_, _, _, _| None);
+        let cost = match way {
+            Some((_, g)) if name_only && !full.addr.mixed_spellings(entity) => *g.name_cost.get_or_init(score),
+            _ => score(),
+        };
+        let Some(cost) = cost else { continue };
+        let Some(spatial) = v.filter_location(req, position) else { continue };
+        let pc = if data.postcodes.0.is_empty() {
+            0.
+        } else {
+            let Some(pc) = row_record().and_then(|r| codes.cost(&v.engine.records, r, target, reading)) else {
+                continue;
+            };
+            pc
+        };
+        let accuracy = penalty + cost + spatial + pc;
+        let need_result = way.is_none()
+            || !house
+                && (req.layers.is_some()
+                    || !req.categories.is_empty()
+                    || !data.qualifiers.0.is_empty()
+                    || !req.photon_layers.is_empty()
+                    || !req.osm_tags.is_empty());
+        let record = if need_result || full_row.get().is_some() {
+            let Some(r) = row_record() else { continue };
+            let mut hit = v.resolved(req, r.clone(), target, kind(entity), accuracy);
+            v.housenumber(&mut hit);
+            if !house
+                && hit.housenumber.is_some()
+                && data
+                    .lookups
+                    .iter()
+                    .filter(|l| l.field == Field::Name)
+                    .flat_map(|l| &l.terms)
+                    .any(|&t| v.plan.terms[t.0 as usize].kind == TermKind::HouseNumber && v.name_has(id, t))
+            {
+                hit.kind = ResultKind::House;
+            }
+            if !house && !allowed(&v.engine.records, req, data, &hit, hit.housenumber.is_some()) {
+                continue;
+            }
+            Some(hit)
+        } else {
+            None
+        };
+        let importance = if let Some(r) = &record {
+            r.importance
+        } else if let Some(n) = core.plan.near {
+            let Some((lat, lon)) = position() else { continue };
+            -(lat - n.lat).hypot(lon - n.lon)
+        } else if bias.is_some() {
+            let Some(p) = position() else { continue };
+            rank::biased_importance(raw, p, bias)
+        } else {
+            raw
+        };
+        let order = if req.mode == MatchMode::Photon && req.bias.is_some() { importance } else { raw };
+        found.push((order, sequence, Parent { id, target, country: cc, accuracy, importance, record }));
+        if bias.is_none() && compare_bound && found.len() == cap {
+            break;
+        }
+        if compare_bound {
+            best.push(std::cmp::Reverse((order.to_bits(), std::cmp::Reverse(sequence))));
+            if best.len() > cap {
+                best.pop();
+            }
+        }
+    }
+    found.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    found.into_iter().take(cap).map(|(_, _, p)| p).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fuzzy_envelopes_retain_exact_matches_near_the_poles_and_edges() {
+        let node = PlaceNode {
+            lat: 89.9,
+            lng: -60.,
+            place_type: 0,
+            rank_address: 16,
+            name_id: 0,
+            _pad1: 0,
+            parent_poly_id: query_server::NO_DATA,
+        };
+        let covers = FuzzyAreas::new(&[node]);
+        for y in [-0.14, -0.01, 0., 0.13, 0.14] {
+            for x in [-80., -60., -1., 0., 50., 80.] {
+                let (lat, lon) = (f64::from(node.lat) + y, f64::from(node.lng) + x);
+                let b = BBox { min_lat: lat, max_lat: lat, min_lon: lon, max_lon: lon };
+                assert_eq!(covers.intersects(b), node_near_box(&[node], b, u8::MAX));
+            }
+        }
+    }
+
+    #[test]
+    fn candidate_ids_intersect_required_words_before_decoding_rows() {
+        use super::plan::FieldLookup;
+        use crate::{
+            build::{build_core, BuildOpts},
+            dataset::core_stamps,
+            fixture::{Geo, TempDir},
+        };
+        let tmp = TempDir::new("intersect-names");
+        let set = tmp.0.join("set");
+        let mut f = Geo::default();
+        for name in ["Maple Elm", "Maple Pine", "Elm Ash"] {
+            f.place(name, 1, 1., 1.);
+        }
+        let geo = f.load(&set);
+        build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, Profile::Full, &BuildOpts::new(tmp.0.join("runs")))
+            .unwrap();
+        let index = CoreIndex::open(&tmp.0).unwrap();
+        let engine = CoreSearch::new(&index, &geo, &set).unwrap();
+        let req = SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new("Maple Elm", Profile::Full) };
+        let p = plan::read(&req, &engine, Pass::First).unwrap();
+        let terms = ["maple", "elm"].map(|word| {
+            TermId(p.terms.iter().position(|t| t.kind == TermKind::Partial && t.token == word).unwrap() as u32)
+        });
+        let data = SearchData {
+            lookups: vec![FieldLookup { field: Field::Name, kind: LookupKind::All, terms: terms.to_vec() }],
+            ..Default::default()
+        };
+        let v = Vectors::new(&engine, &p);
+        assert_eq!(v.candidate_ids(&data).collect::<Vec<_>>(), [0]);
+    }
+
     #[test]
     fn a_node_may_cover_a_way_end_but_cannot_supply_a_distant_or_higher_ranked_way() {
         let node = PlaceNode {
@@ -614,36 +1050,5 @@ mod tests {
         assert!(!node_near_box(&[node], way, 16));
         assert!(!node_near_box(&[PlaceNode { lng: 25., ..node }], way, 26));
         assert!(!node_near_box(&[PlaceNode { lat: 25., ..node }], way, 26));
-    }
-
-    #[test]
-    fn way_spellings_share_road_members_but_preserve_local_aliases() {
-        let row = EntityRecord {
-            point: (0., 0.),
-            bbox: None,
-            rank_search: 26,
-            rank_address: 26,
-            category: crate::index::entities::Category { class: "highway".into(), typ: "residential".into() },
-            importance: 0.,
-            country_code: Some(*b"us"),
-            osm: None,
-            name: "Main Road".into(),
-            tags: None,
-        };
-        let mut names = WaySpellings::default();
-        for member in ["5", "6"] {
-            let tags = crate::tags::encode([
-                ("_road_members", member),
-                ("alt_name", "Front Street"),
-                ("highway", "residential"),
-                ("name", "Main Road"),
-            ])
-            .unwrap();
-            let row = EntityRecord { tags: crate::tags::TagBundle::parse(tags), ..row.clone() };
-            assert!(names.keys(&row).iter().any(|k| crate::build::streets::token(k) == "front street"));
-        }
-        assert_eq!(names.entries.len(), 1);
-        let row = EntityRecord { tags: crate::tags::TagBundle::parse("highway\x1fresidential"), ..row };
-        assert!(!names.keys(&row).iter().any(|k| crate::build::streets::token(k) == "front street"));
     }
 }
