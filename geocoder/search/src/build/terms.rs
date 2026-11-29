@@ -32,11 +32,11 @@ use std::{
     time::Instant,
 };
 
-fn key(kind: TermKind, token: &str, word: &str, lookup: &str, cc: Option<&str>) -> Vec<u8> {
+pub(super) fn key(kind: TermKind, token: &str, word: &str, lookup: &str, cc: Option<&str>) -> Vec<u8> {
     let mut b = vec![kind as u8];
     b.extend_from_slice(token.as_bytes());
     b.push(0);
-    if matches!(kind, TermKind::Word | TermKind::Country) {
+    if matches!(kind, TermKind::Word | TermKind::Country | TermKind::HouseNumber) {
         // The middle tag elides the overwhelmingly common word identical to its token,
         // without moving it ahead of alphabetically earlier variant sources.
         b.push(match word.cmp(token) {
@@ -220,7 +220,7 @@ fn name_keys(records: &CoreRecords, input: NameInput, country: &str, cache: &mut
 // A name posting and an address interval are interleaved by start, so both statistics
 // are final when the last row of a key leaves the merge.
 #[derive(Clone, Copy, Default)]
-struct Occurrence([u32; 2]);
+pub(super) struct Occurrence([u32; 2]);
 impl SortRecord for Occurrence {
     const BYTES: usize = size_of::<Self>();
     const PREFIX_KEYS: bool = true;
@@ -235,9 +235,13 @@ impl SortRecord for Occurrence {
     }
 }
 
-fn occurrence(id: u32, kind: u32, value: u32) -> Occurrence {
+pub(super) fn occurrence(id: u32, kind: u32, value: u32) -> Occurrence {
     // The three core families each have at most 2^29 records, leaving a tag bit.
     Occurrence([id * 2 + kind, value])
+}
+
+pub(super) fn statistic(event: u32, count: u32) -> Occurrence {
+    Occurrence([event, count])
 }
 
 /// The string and label directories stay resident during emission. Leave file pages
@@ -366,6 +370,8 @@ struct ListWriter {
     df: u32,
     last: u32,
     coverage: Coverage,
+    named: u32,
+    addressed: u32,
     scratch: Vec<u8>,
 }
 impl ListWriter {
@@ -377,10 +383,23 @@ impl ListWriter {
             df: 0,
             last: 0,
             coverage: Coverage::default(),
+            named: 0,
+            addressed: 0,
             scratch: Vec::new(),
         })
     }
     fn add(&mut self, Occurrence([tagged, v]): Occurrence) -> io::Result<()> {
+        match tagged {
+            NAME_COUNT_EVENT => {
+                self.named = self.named.checked_add(v).ok_or_else(|| invalid("name count overflow"))?;
+                return Ok(());
+            }
+            ADDRESS_COUNT_EVENT => {
+                self.addressed = self.addressed.checked_add(v).ok_or_else(|| invalid("address count overflow"))?;
+                return Ok(());
+            }
+            _ => {}
+        }
         let id = tagged >> 1;
         if tagged & AREA_MEMBERS != 0 {
             self.coverage.include(id, v);
@@ -408,17 +427,31 @@ impl ListWriter {
         }
         Ok(())
     }
-    fn finish(&mut self, out: &mut impl Write, pos: &mut u64, top: &mut Vec<Ranked>) -> io::Result<u64> {
+    fn finish(
+        &mut self,
+        out: &mut impl Write,
+        pos: &mut u64,
+        top: &mut Vec<Ranked>,
+        sub: crate::index::Sub,
+    ) -> io::Result<u64> {
         top.clear();
         top.extend(self.head.drain().map(|Reverse(r)| r));
         top.sort_unstable_by(|a, b| b.cmp(a));
-        let value = if self.df == 1 && self.coverage.count == 0 {
+        let counted = sub != crate::index::Sub::Core;
+        let count = if counted { self.named } else { self.df };
+        let addr_count =
+            self.coverage.count.checked_add(self.addressed).ok_or_else(|| invalid("address count overflow"))?;
+        let value = if self.df == 1 && count == 1 && addr_count == 0 {
             self.deltas.drain(&mut io::sink())?;
             (u64::from(self.last) << 1) | INLINE_POSTING
         } else {
             let value = *pos << 1;
             self.scratch.clear();
-            for v in [self.df, self.coverage.count, self.deltas.len] {
+            varint::put(&mut self.scratch, count.into());
+            if counted {
+                varint::put(&mut self.scratch, self.df.into());
+            }
+            for v in [addr_count, self.deltas.len] {
                 varint::put(&mut self.scratch, v.into());
             }
             *pos += self.scratch.len() as u64 + u64::from(self.deltas.len) + u64::from(self.skips.len);
@@ -434,6 +467,8 @@ impl ListWriter {
             value
         };
         self.df = 0;
+        self.named = 0;
+        self.addressed = 0;
         self.last = 0;
         self.coverage = Coverage::default();
         Ok(value)
@@ -483,11 +518,11 @@ impl Prefix {
 
 /// For each name kind and character length, prefixes left the term merge in byte order.
 /// At most one row of each of these streams is needed beside the prefix FST builder.
-fn prefix_files(prefixes: Vec<Prefix>, out: &Path) -> io::Result<()> {
+fn prefix_files(prefixes: Vec<Prefix>, out: &Path, stem: &str) -> io::Result<()> {
     let mut readers = prefixes.into_iter().map(Prefix::reader).collect::<io::Result<Vec<_>>>()?;
     let mut heads = readers.iter_mut().map(super::read_prefix).collect::<io::Result<Vec<_>>>()?;
-    let mut fst = FstWriter::new(writer(&out.join("core.pfx.fst"))?)?;
-    let mut data = writer(&out.join("core.pfx"))?;
+    let mut fst = FstWriter::new(writer(&out.join(format!("{stem}.pfx.fst")))?)?;
+    let mut data = writer(&out.join(format!("{stem}.pfx")))?;
     let (mut best, mut buf, mut pos) = (Vec::new(), Vec::new(), 0u64);
     while let Some(first) = heads.iter().flatten().map(|(k, _)| k).min() {
         let key = first.clone();
@@ -562,12 +597,17 @@ pub(super) fn build(
     drop(areas);
     drop(records);
     let emit_s = start.elapsed().as_secs_f64();
-    let mut stats = merge(names, out, tmp)?;
+    let mut stats = merge(names, out, tmp, crate::index::Sub::Core)?;
     stats.emit_s = emit_s;
     Ok(stats)
 }
 
-fn merge(names: SortedRuns<Occurrence>, out: &Path, tmp: &Path) -> io::Result<TermStats> {
+pub(super) fn merge(
+    names: SortedRuns<Occurrence>,
+    out: &Path,
+    tmp: &Path,
+    sub: crate::index::Sub,
+) -> io::Result<TermStats> {
     let start = Instant::now();
     let mut stats = TermStats {
         spilled_bytes: names.spilled_bytes(),
@@ -583,8 +623,8 @@ fn merge(names: SortedRuns<Occurrence>, out: &Path, tmp: &Path) -> io::Result<Te
     let start = Instant::now();
     let mut list = ListWriter::new(tmp)?;
     let mut prefixes = (0..2 * PREFIX_TABLE_MAX_CHARS).map(|i| Prefix::new(tmp, i)).collect::<io::Result<Vec<_>>>()?;
-    let mut dictionary = TermBlocks::new(out)?;
-    let mut post = writer(&out.join("core.post"))?;
+    let mut dictionary = TermBlocks::new(out, sub.as_str())?;
+    let mut post = writer(&out.join(format!("{}.post", sub.as_str())))?;
     let (mut prev, mut top, mut pos, mut terms, mut postings) = (Vec::new(), Vec::new(), 0u64, 0u64, 0u64);
     let mut flush = |k: &[u8], list: &mut ListWriter| -> io::Result<()> {
         if k.is_empty() {
@@ -592,7 +632,7 @@ fn merge(names: SortedRuns<Occurrence>, out: &Path, tmp: &Path) -> io::Result<Te
         }
         postings += u64::from(list.df);
         terms += 1;
-        let value = list.finish(&mut post, &mut pos, &mut top)?;
+        let value = list.finish(&mut post, &mut pos, &mut top, sub)?;
         dictionary.add(k, value, &mut post, &mut pos)?;
         if k[0] == TermKind::Word as u8 || k[0] == TermKind::Partial as u8 {
             let token = std::str::from_utf8(k[1..].split(|&b| b == 0).next().unwrap()).map_err(io::Error::other)?;
@@ -641,7 +681,9 @@ fn merge(names: SortedRuns<Occurrence>, out: &Path, tmp: &Path) -> io::Result<Te
     stats.fst_s = (start.elapsed() - final_read).as_secs_f64();
     stats.merge_s += final_read.as_secs_f64();
     let start = Instant::now();
-    prefix_files(prefixes, out)?;
+    if sub != crate::index::Sub::AddrX {
+        prefix_files(prefixes, out, sub.as_str())?;
+    }
     stats.prefix_s = start.elapsed().as_secs_f64();
     stats.terms = terms;
     stats.postings = postings;
@@ -683,7 +725,7 @@ mod tests {
         sort.push(&empty, occurrence(2, AREA_MEMBERS, 19)).unwrap();
         let runs = sort.finish().unwrap();
         assert!(runs.spilled_bytes() < u64::from(N) * 11, "repeated keys occupied {} bytes", runs.spilled_bytes());
-        let stats = merge(runs, &dir.0, &dir.0).unwrap();
+        let stats = merge(runs, &dir.0, &dir.0, crate::index::Sub::Core).unwrap();
         assert_eq!((stats.terms, stats.postings), (2, N.into()));
         let terms = Dictionary::open(&dir.0, N).unwrap();
         let term = &terms.exact(TermKind::Partial, "de")[0];
@@ -708,7 +750,7 @@ mod encoding_tests {
         list.add(occurrence(2, NAME_OCCURRENCE, 5)).unwrap();
         list.add(occurrence(3, NAME_OCCURRENCE, 7)).unwrap();
         let mut out = Vec::new();
-        list.finish(&mut out, &mut 0, &mut Vec::new()).unwrap();
+        list.finish(&mut out, &mut 0, &mut Vec::new(), crate::index::Sub::Core).unwrap();
         assert_eq!(out, [2, 0, 2, 2, 1]);
     }
 

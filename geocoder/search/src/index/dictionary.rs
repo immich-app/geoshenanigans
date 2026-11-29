@@ -12,20 +12,25 @@ pub struct Dictionary {
     fst: Keys<Mmap>,
     post: Mmap,
     entities: u32,
+    sub: Sub,
 }
 impl Dictionary {
     pub(crate) fn open(dir: &Path, entities: u32) -> io::Result<Self> {
+        Self::for_sub(dir, entities, Sub::Core)
+    }
+    pub(crate) fn for_sub(dir: &Path, entities: u32, sub: Sub) -> io::Result<Self> {
         Ok(Self {
-            fst: Keys::new(map(&dir.join("core.fst"))?).map_err(invalid)?,
-            post: map(&dir.join("core.post"))?,
+            sub,
+            fst: Keys::new(map(&dir.join(format!("{}.fst", sub.as_str())))?).map_err(invalid)?,
+            post: map(&dir.join(format!("{}.post", sub.as_str())))?,
             entities,
         })
     }
     pub fn posting(&self, reference: PostingRef) -> Option<PostingList<'_>> {
-        if reference.sub != Sub::Core {
+        if reference.sub != self.sub {
             return None;
         }
-        PostingList::read(&self.post, reference.offset, self.entities)
+        PostingList::read(&self.post, reference.offset, self.entities, self.sub != Sub::Core)
     }
     fn decode(&self, key: &[u8], value: u64) -> Option<Term> {
         let (&byte, tail) = key.split_first()?;
@@ -34,7 +39,7 @@ impl Dictionary {
         let token = std::str::from_utf8(&tail[..sep]).ok()?;
         let mut suffix = &tail[sep + 1..];
         let mut word = token.to_string();
-        if matches!(kind, TermKind::Word | TermKind::Country) {
+        if matches!(kind, TermKind::Word | TermKind::Country | TermKind::HouseNumber) {
             let (&order, rest) = suffix.split_first()?;
             suffix = rest;
             if order != crate::constants::WORD_SAME {
@@ -62,12 +67,15 @@ impl Dictionary {
             Some(s) => std::str::from_utf8(s).ok()?,
         }
         .to_owned();
-        let info =
-            if kind == TermKind::Country { TermInfo::Country(fields.next()?.try_into().ok()?) } else { TermInfo::None };
+        let info = if matches!(kind, TermKind::Country | TermKind::Postcode) {
+            TermInfo::Country(fields.next()?.try_into().ok()?)
+        } else {
+            TermInfo::None
+        };
         if fields.next().is_some() {
             return None;
         }
-        let posting = PostingRef { sub: Sub::Core, offset: value };
+        let posting = PostingRef { sub: self.sub, offset: value };
         let list = self.posting(posting)?;
         Some(Term {
             kind,

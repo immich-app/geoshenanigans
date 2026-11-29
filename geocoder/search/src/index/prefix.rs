@@ -9,9 +9,12 @@ pub struct PrefixTable {
 }
 impl PrefixTable {
     pub(crate) fn open(dir: &Path, entities: u32) -> io::Result<Self> {
+        Self::for_sub(dir, entities, super::Sub::Core)
+    }
+    pub(crate) fn for_sub(dir: &Path, entities: u32, sub: super::Sub) -> io::Result<Self> {
         Ok(Self {
-            fst: Keys::new(map(&dir.join("core.pfx.fst"))?).map_err(invalid)?,
-            bytes: map(&dir.join("core.pfx"))?,
+            fst: Keys::new(map(&dir.join(format!("{}.pfx.fst", sub.as_str())))?).map_err(invalid)?,
+            bytes: map(&dir.join(format!("{}.pfx", sub.as_str())))?,
             entities,
         })
     }

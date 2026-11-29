@@ -21,9 +21,12 @@ impl AreaRanges {
         Ok(Self { table: BlobTable::open(&dir.join("core.area"), stride)?, entities, profile })
     }
 
+    pub(crate) fn addresses(dir: &Path, entities: u32) -> io::Result<Self> {
+        Ok(Self { table: BlobTable::open(&dir.join("addr.area"), size_of::<u32>())?, entities, profile: Profile::Full })
+    }
     pub fn bbox(&self, slot: u32) -> Option<BBox> {
         let row = slot as usize;
-        if self.profile != Profile::Full || row >= self.table.rows {
+        if self.table.stride <= BBOX_BYTES || row >= self.table.rows {
             return None;
         }
         let coord = |i| self.table.field(row, i * size_of::<i32>()).map(|n| i64::from(n as i32));
@@ -61,15 +64,27 @@ impl AreaRanges {
 /// Address-word unions shared by the alternate searches of one query.
 pub struct AddressWords<'a> {
     core: &'a super::CoreIndex,
+    members: &'a AreaRanges,
+    direct: Option<&'a super::Dictionary>,
     words: std::collections::HashMap<String, Vec<Range<u32>>>,
 }
 
 impl super::CoreIndex {
     pub fn address_words(&self) -> AddressWords<'_> {
-        AddressWords { core: self, words: Default::default() }
+        AddressWords { core: self, members: &self.areas, direct: None, words: Default::default() }
     }
 }
 
+impl super::FullIndex {
+    /// Address vectors in the entity-id space of the requested posting list.
+    pub fn address_words(&self, sub: super::Sub) -> AddressWords<'_> {
+        let (members, direct) = match sub {
+            super::Sub::Addr => (&self.addr.areas, &self.addr.terms),
+            super::Sub::Core | super::Sub::AddrX => (&self.core.areas, &self.addr.cross),
+        };
+        AddressWords { core: &self.core, members, direct: Some(direct), words: Default::default() }
+    }
+}
 impl AddressWords<'_> {
     pub fn ranges(&mut self, word: &str) -> &[Range<u32>] {
         use super::{
@@ -83,8 +98,15 @@ impl AddressWords<'_> {
                     let Some(list) = self.core.terms.posting(posting) else { continue };
                     for id in list.ids().filter(|&id| self.core.entities.kind(id) == Some(EntityKind::Area)) {
                         if let Some(entity) = self.core.entities.get(id) {
-                            ranges.extend(self.core.areas.ranges(entity.record()));
+                            ranges.extend(self.members.ranges(entity.record()));
                         }
+                    }
+                }
+            }
+            if let Some(d) = self.direct {
+                for t in d.exact(TermKind::AddressWord, word) {
+                    for list in t.postings.into_iter().filter_map(|r| d.posting(r)) {
+                        ranges.extend(list.ids().map(|i| i..i + 1));
                     }
                 }
             }

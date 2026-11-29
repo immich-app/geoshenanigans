@@ -102,9 +102,9 @@ impl SourceRow {
 }
 /// Full-profile object identities come from the builder's stable slot sidecars.
 /// The four-byte slot prefix carries its type, tombstone flag and tier.
-struct OsmRows(memmap2::Mmap);
+pub(crate) struct OsmRows(memmap2::Mmap);
 impl OsmRows {
-    fn open(path: &Path, count: u32) -> io::Result<Option<Self>> {
+    pub(crate) fn open(path: &Path, count: u32) -> io::Result<Option<Self>> {
         if !path.try_exists()? {
             return Ok(None);
         }
@@ -119,7 +119,7 @@ impl OsmRows {
         }
         Ok(Some(Self(bytes)))
     }
-    fn get(&self, i: u32) -> Option<OsmRef> {
+    pub(crate) fn get(&self, i: u32) -> Option<OsmRef> {
         let at = (i as usize).checked_mul(OSM_SLOT_BYTES)?.checked_add(OSM_SLOT_HEADER)?;
         let bytes = self.0.get(at..)?.get(..OSM_SLOT_BYTES)?;
         if bytes[1] & OSM_SLOT_TOMBSTONE != 0 {

@@ -14,10 +14,11 @@ mod counts;
 mod dictionary;
 mod fst_writer;
 pub(crate) mod sources;
+pub(crate) mod streets;
 mod terms;
 mod write;
-pub use write::build_core;
-pub(crate) use write::build_core_held;
+pub use write::{build_core, build_full};
+pub(crate) use write::{build_core_held, build_profile_held, Contents};
 
 use crate::constants::*;
 use crate::dataset::SearchFiles;

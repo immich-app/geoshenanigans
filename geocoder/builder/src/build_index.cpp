@@ -2738,8 +2738,12 @@ static int run(int argc, char* argv[]) {
                         std::lock_guard<std::mutex> lock(interpolation_refs_mutex);
                         interpolation_refs.insert(ids.begin(), ids.end());
                     }
-                    if (roads && t.highway && is_included_highway_full(t.highway, t.footway))
-                        for (int64_t ref : refs.get()) roads->mark(ref);
+                    if (roads && t.highway && is_included_highway_full(t.highway, t.footway) &&
+                        ((t.best_name() && *t.best_name()) || is_unnamed_address_road(t.highway))) {
+                        const auto& nodes = refs.get();
+                        if (nodes.size() >= 2)
+                            for (int64_t ref : nodes) roads->mark(ref);
+                    }
                     if (!way_needs_nodes(t, relation_member) &&
                         !water_way_wanted(t, is_water_way(way_id), in_waterway(way_id), [&] {
                             const auto& r = refs.get();
@@ -2764,6 +2768,7 @@ static int run(int argc, char* argv[]) {
                 struct NodeThreadLocal {
                     std::vector<std::pair<int64_t, InterpolationMember>> interpolation_members;
                     tag_bundles::Collections tags;
+                    std::vector<int64_t> road_members;
                     // Strings below are codes into `strings` (kNone: none).
                     StringDict strings;
                     // Address locations as stored (float) and street cells of
@@ -2921,7 +2926,11 @@ static int run(int argc, char* argv[]) {
                         }
                         housenumber = address_number(housenumber, street_number, conscription_number);
                         if (housenumber) {
-                            if (host_data) tl_node_data->tags.add(Use::Address, key, each, roads->contains(id));
+                            if (host_data) {
+                                const bool member = roads->contains(id);
+                                tl_node_data->tags.add(Use::Address, key, each, member);
+                                if (member) tl_node_data->road_members.push_back(id);
+                            }
                             // Nominatim's IsAddressPoint accepts any
                             // rank-30 row with a housenumber, even
                             // without addr:street — it resolves the
@@ -2955,8 +2964,9 @@ static int run(int argc, char* argv[]) {
                                 n_highway, n_shop, n_landuse, n_emergency, /*footway=*/nullptr, /*area=*/false);
                             const char* name = poi_name(n_name_en, n_name);
                             if (cls && name) {
-                                tl_node_data->tags.add_poi(key, each, cls->class_key, false, host_data,
-                                                          host_data && roads->contains(id));
+                                const bool member = host_data && roads->contains(id);
+                                tl_node_data->tags.add_poi(key, each, cls->class_key, false, host_data, member);
+                                if (member && !housenumber) tl_node_data->road_members.push_back(id);
                                 PoiRecord pr{};
                                 pr.lat = static_cast<float>(lat);
                                 pr.lng = static_cast<float>(lng);
@@ -3037,6 +3047,11 @@ static int run(int argc, char* argv[]) {
 
                 // Reset thread_local for next use
                 roads.reset();
+                if (host_data) {
+                    roads = std::make_unique<SparseNodeIndex>(MAX_NODE_ID_DEFAULT);
+                    for (const auto& local : ntld)
+                        for (const auto id : local.road_members) roads->mark(id);
+                }
                 interpolation_refs = {};
                 for (auto& local : ntld) data.search_tags->absorb(local.tags);
                 tl_node_data = nullptr;
@@ -3470,7 +3485,10 @@ static int run(int argc, char* argv[]) {
                         local.way_strings.push_back(local.strings.add(t_best_name));
                         local.way_orig_names.push_back(orig_name[0] ? local.strings.add(orig_name) : StringDict::kNone);
                         local.deferred_ways.push_back({wid, noff, header.node_count});
-                        if (host_data) local.tags.add(Use::Street, key, each);
+                        if (host_data) {
+                            auto members = [&](int64_t node) { return roads->contains(node); };
+                            local.tags.values[size_t(Use::Street)].add(key, tag_bundles::street_bundle(each, refs_data, refs_size, members));
+                        }
                         local.way_count++;
                     }
 
@@ -3629,6 +3647,7 @@ static int run(int argc, char* argv[]) {
                         }
                     }
                 });
+                roads.reset();
                 for (auto& local : tld) data.search_tags->absorb(local.tags);
                 tl_way_data = nullptr;
                 std::cerr << "  Parallel way processing complete." << std::endl;

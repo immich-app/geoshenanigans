@@ -32,6 +32,29 @@ pub(crate) fn core_stamps(dir: &Path) -> std::io::Result<Stamps> {
     Ok(stamps)
 }
 
+fn full_stamps(dir: &Path) -> std::io::Result<Stamps> {
+    let mut stamps = core_stamps(dir)?;
+    stamps.0.extend(stamps_of(dir, ADDR_INPUTS)?);
+    Ok(stamps)
+}
+pub fn load_full<T>(dir: &Path, load: impl FnOnce() -> Result<T, String>) -> Result<(T, Stamps), String> {
+    let stamps = full_stamps(dir).map_err(|e| e.to_string())?;
+    let (geo, _) = self::load(dir, load)?;
+    if full_stamps(dir).map_err(|e| e.to_string())? != stamps {
+        return Err(format!("The dataset in {} changed while it was loading", dir.display()));
+    }
+    Ok((geo, stamps))
+}
+pub(crate) fn full_fingerprint(dir: &Path, loaded: &Stamps, hashes: &mut HashCache) -> Result<Fingerprint, String> {
+    checked_fingerprint(dir, loaded, full_stamps, || hashes.fingerprint_inputs(dir, loaded))
+}
+pub(crate) fn addr_inputs(fp: &Fingerprint) -> Fingerprint {
+    fp.iter().filter(|(k, _)| ADDR_INPUTS.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect()
+}
+pub(crate) fn core_inputs(mut fp: Fingerprint) -> Fingerprint {
+    fp.retain(|k, _| DATASET_FILES.contains(&k.as_str()) || CHAIN_INPUTS.contains(&k.as_str()) || RASTER_FILES.contains(&k.as_str()));
+    fp
+}
 /// Search-only files. Opening reverse data never reads a bundle or importance column.
 #[derive(Default)]
 pub struct SearchFiles {
@@ -425,6 +448,54 @@ pub fn open_core(
     let core = CoreIndex::open_held(index, &held).map_err(|e| e.to_string())?;
     let _ = hashes.save(&cache);
     Ok((core, Origin::Built))
+}
+
+fn matches_full(index: &Path, fp: Fingerprint) -> bool {
+    let addr = addr_inputs(&fp);
+    meta_of(index).is_some_and(|m| {
+        m["profile"] == Profile::Full.as_str()
+            && m["poi_max_tier"] == MAX_CORE_POI_TIER
+            && m["core"][META_DATASET_KEY] == json!(core_inputs(fp))
+            && m["addr"][META_DATASET_KEY] == json!(addr)
+    })
+}
+/// Check a published full index against both sets of inputs without rebuilding it.
+pub fn read_full(dir: &Path, index: &Path) -> Result<crate::index::FullIndex, String> {
+    let held = HeldIndexDir::take(index, Contended::Wait)?;
+    let loaded = full_stamps(dir).map_err(|e| e.to_string())?;
+    let path = index.join(FULL_HASH_CACHE_FILE);
+    let mut hashes = HashCache::load(&path);
+    if !matches_full(index, full_fingerprint(dir, &loaded, &mut hashes)?) {
+        return Err(format!("{} does not match the requested full dataset", index.display()));
+    }
+    let full = crate::index::FullIndex::open_held(index, &held).map_err(|e| e.to_string())?;
+    let _ = hashes.save(&path);
+    Ok(full)
+}
+/// Map both sides of the address-to-POI join under the same generation lock.
+pub fn open_full(
+    geo: &Index,
+    loaded: &Stamps,
+    dir: &Path,
+    index: &Path,
+    opts: &BuildOnDevice,
+) -> Result<(crate::index::FullIndex, Origin), String> {
+    let held = HeldIndexDir::take(index, Contended::Wait)?;
+    let path = index.join(FULL_HASH_CACHE_FILE);
+    let mut hashes = HashCache::load(&path);
+    let fp = full_fingerprint(dir, loaded, &mut hashes)?;
+    let current = matches_full(index, fp);
+    if current {
+        if let Ok(full) = crate::index::FullIndex::open_held(index, &held) {
+            let _ = hashes.save(&path);
+            return Ok((full, Origin::Current));
+        }
+    }
+    let opts = BuildOpts { threads: opts.threads, mem_mb: opts.mem_mb, ..BuildOpts::new(index.join("tmp")) };
+    build::build_profile_held(geo, loaded, dir, &held, build::Contents::Full, &opts, &mut hashes)?;
+    let full = crate::index::FullIndex::open_held(index, &held).map_err(|e| e.to_string())?;
+    let _ = hashes.save(&path);
+    Ok((full, Origin::Built))
 }
 
 /// A place search `open` opened, held with the geocoder index its postings point into, so that it
