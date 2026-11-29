@@ -92,6 +92,8 @@ fn full_streets_keep_their_ways_numbers_and_filed_address_words() {
         ],
     );
     blob(&set.join("poi_addr.host"), &[&[]]);
+    let raster = set.join("poi_raster.host");
+    fs::write(&raster, query_server::side_blocks::encode(&[100])).unwrap();
     let (geo, stamps) = dataset::load_full(&set, || {
         query_server::Index::load(
             set.to_str().unwrap(),
@@ -101,8 +103,9 @@ fn full_streets_keep_their_ways_numbers_and_filed_address_words() {
         )
     })
     .unwrap();
-    let (full, _) =
-        dataset::open_full(&geo, &stamps, &set, &tmp.0.join("index"), &dataset::BuildOnDevice::default()).unwrap();
+    let out = tmp.0.join("index");
+    let (full, _) = dataset::open_full(&geo, &stamps, &set, &out, &dataset::BuildOnDevice::default()).unwrap();
+    assert!(dataset::read_core(&set, &out, crate::profile::Profile::Full).is_ok());
     let addr = &full.addr;
     let names = addr.terms.exact(TermKind::Word, "liberty park drive");
     assert_eq!(names.iter().map(|n| n.count).max(), Some(3));
@@ -169,6 +172,8 @@ fn full_streets_keep_their_ways_numbers_and_filed_address_words() {
     let joined = full.exact(TermKind::Partial, "liberty");
     assert_eq!(joined[0].count, 3);
     assert!(joined[0].addr_count >= 1);
+    fs::write(raster, query_server::side_blocks::encode(&[200])).unwrap();
+    assert!(dataset::read_full(&set, &out).is_err());
 }
 
 #[test]
