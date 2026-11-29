@@ -118,6 +118,16 @@ static bool read_whole_file(const std::string& path, std::string& out) {
     return true;
 }
 
+static bool has_numeric_ref(const char* ref) {
+    if (!ref) return false;
+    size_t digits = 0;
+    for (; *ref; ++ref) {
+        digits = *ref >= '0' && *ref <= '9' ? digits + 1 : 0;
+        if (digits == US_ZIP_DIGITS) return true;
+    }
+    return false;
+}
+
 // The TIGER CSVs to load, sorted: those in the directory given, or in the
 // tarball's extraction, which lives as long as this does.
 struct TigerCsvFiles {
@@ -2793,7 +2803,6 @@ static int run(int argc, char* argv[]) {
             std::cerr << "  Pass 2: processing nodes with " << num_threads << " threads..." << std::endl;
             {
                 struct NodeThreadLocal {
-                    std::vector<std::string> numeric_refs;
                     std::vector<std::pair<int64_t, InterpolationMember>> interpolation_members;
                     tag_bundles::Collections tags;
                     std::vector<int64_t> road_members;
@@ -2943,20 +2952,11 @@ static int run(int argc, char* argv[]) {
                         }
                         const auto each = tag_bundles::indexed_tags(tag_keys, tag_vals, ntags, st);
                         const auto key = pack_osm_id(gc::id_alloc::ObjectType::OSM_NODE, id);
-                        if (host_data && n_ref && !n_name && !n_name_en) {
-                            std::string_view ref(n_ref);
-                            size_t digits = 0;
-                            bool numeric = false;
-                            for (char c : ref) {
-                                digits = c >= '0' && c <= '9' ? digits + 1 : 0;
-                                if (digits == US_ZIP_DIGITS) { numeric = true; break; }
-                            }
-                            if (numeric) {
-                                everything::Tags tags;
-                                each([&](const auto& k, const auto& v) { tags.emplace_back(k, v); });
-                                if (!everything::classify(tags, everything::Geometry::Point).empty())
-                                    tl_node_data->numeric_refs.emplace_back(ref);
-                            }
+                        if (host_data && !n_name && !n_name_en && has_numeric_ref(n_ref)) {
+                            everything::Tags tags;
+                            each([&](const auto& k, const auto& v) { tags.emplace_back(k, v); });
+                            if (!everything::classify(tags, everything::Geometry::Point).empty())
+                                tl_node_data->tags.numeric_refs.emplace_back(n_ref);
                         }
                         if (n_place) {
                             tl_node_data->tags.add(Use::Core, key, each);
@@ -3097,13 +3097,7 @@ static int run(int argc, char* argv[]) {
                         for (const auto id : local.road_members) roads->mark(id);
                 }
                 interpolation_refs = {};
-                for (auto& local : ntld) {
-                    data.search_tags->absorb(local.tags);
-                    auto& refs = data.search_tags->numeric_refs;
-                    refs.insert(refs.end(), std::make_move_iterator(local.numeric_refs.begin()),
-                                std::make_move_iterator(local.numeric_refs.end()));
-                }
-                std::sort(data.search_tags->numeric_refs.begin(), data.search_tags->numeric_refs.end());
+                for (auto& local : ntld) data.search_tags->absorb(local.tags);
                 tl_node_data = nullptr;
                 uint64_t total_nodes = 0;
                 for (const auto& local : ntld) total_nodes += local.nodes;
@@ -3340,6 +3334,12 @@ static int run(int argc, char* argv[]) {
 
                     const WayTags t = parse_way_tags(tag_keys, tag_vals, ntags, st);
                     const char* t_best_name = t.best_name();
+                    if (host_data && !t_best_name && poi_highway_ranks_street(t.highway) && has_numeric_ref(t.ref)) {
+                        const auto& rules = everything::import_rules().at("highway");
+                        const auto rule = rules.values.find(t.highway);
+                        if ((rule == rules.values.end() ? rules.other : rule->second) == everything::Rule::Always)
+                            local.tags.numeric_refs.emplace_back(t.ref);
+                    }
                     bool has_poi_tags = t.has_poi_tags();
 
                     // Early exit: if no relevant tags, skip expensive node resolution

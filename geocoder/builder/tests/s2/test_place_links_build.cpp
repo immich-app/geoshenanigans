@@ -83,21 +83,23 @@ TEST(capital_importance_survives_a_build_without_a_raster) {
     CHECK(!std::filesystem::exists(full + "admin_raster.host"));
 }
 
-TEST(ref_only_searchable_nodes_supply_numeric_name_frequency) {
+TEST(ref_only_features_supply_numeric_name_frequency) {
     Fixture f;
     f.node(1, 1, {{"emergency", "phone"}, {"ref", "10336"}});
     f.node(1, 2, {{"amenity", "charging_station"}, {"ref", "SGZH2-10336"}});
     f.node(1, 3, {{"emergency", "fire_hydrant"}, {"ref", "22345"}});
     f.node(1, 4, {{"emergency", "phone"}, {"ref", "SHORT-99"}});
+    f.line({{2, 1}, {2, 2}}, {{"highway", "tertiary"}, {"ref", "10218"}});
+    f.line({{3, 1}, {3, 2}}, {{"highway", "tertiary"}, {"ref", "10218"}, {"name", "Parsons Road"}});
     ScratchDir scratch("numeric-refs");
     const auto pbf = scratch.path() + "/fixture.pbf", out = scratch.path() + "/out";
     write_test_pbf(pbf, f.objects(), 1000);
-    REQUIRE(gctest::run({GEOCODER_BUILD_INDEX_BIN, out, pbf, "--multi-output", "--host-data"}, out + ".log"));
+    REQUIRE(gctest::run({GEOCODER_BUILD_INDEX_BIN, out, pbf, "--multi-output", "--multi-quality", "--host-data"}, out + ".log"));
     const auto bytes = file_bytes(out + "/planet/full/numeric_refs.host");
     REQUIRE(bytes.size() >= sizeof(uint32_t));
     uint32_t count;
     std::memcpy(&count, bytes.data() + bytes.size() - sizeof(count), sizeof(count));
-    CHECK(count == 2);
+    CHECK(count == 3);
 }
 
 TEST(wikimedia_importance_uses_tag_precedence_and_the_linked_place_maximum) {

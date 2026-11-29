@@ -487,6 +487,7 @@ std::string poi_class(Each each, const char* class_key) {
 }
 
 struct Collections {
+    std::vector<std::string> numeric_refs;
     std::array<Collector, size_t(Use::Count)> values;
     template <class Each>
     void add(Use use, uint64_t id, Each each, bool member = false) {
@@ -524,12 +525,15 @@ struct SearchTags {
     bool host = false;
     std::array<Store, size_t(Use::Count)> stores;
     void absorb(Collections& part) {
+        numeric_refs.insert(numeric_refs.end(), std::make_move_iterator(part.numeric_refs.begin()),
+                            std::make_move_iterator(part.numeric_refs.end()));
         for (size_t i = 0; i < stores.size(); ++i) stores[i].absorb(part.values[i]);
     }
     std::string_view get(Use use, uint64_t packed) const {
         return stores[size_t(use)].find(key_of(packed));
     }
     void sort(unsigned threads) {
+        std::sort(numeric_refs.begin(), numeric_refs.end());
         for (auto& store : stores) store.sort(threads);
     }
 };
