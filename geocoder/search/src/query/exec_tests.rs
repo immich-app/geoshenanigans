@@ -847,3 +847,18 @@ fn a_poi_name_without_spatial_filters_reads_rows_only_for_results() {
     let reads = SOURCE_ROWS.with(|n| n.get());
     assert!(reads <= req.fetch_limit() * answer.rounds, "{reads} record reads");
 }
+
+#[test]
+fn an_exact_whole_name_can_answer_beyond_the_prefix_confirmation_window() {
+    let mut names = (0..100).map(|i| format!("King Church {i}")).collect::<Vec<_>>();
+    names.extend((0..80).map(|i| format!("Budura {i}")));
+    names.push("King Budu".into());
+    query_fixture(&names.iter().map(String::as_str).collect::<Vec<_>>(), |engine| {
+        let req = SearchRequest::new("King Budu", Profile::Immich);
+        let answer = engine.search(&req).unwrap();
+        assert_eq!(answer.searches, answer.plan.searches.len(), "exact name needed a retry");
+        let first = answer.results.first().expect("exact whole name");
+        assert_eq!(first.immich.name, "King Budu");
+        assert_eq!(first.result.accuracy, 0.);
+    });
+}
