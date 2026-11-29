@@ -1181,6 +1181,37 @@ mod tests {
         };
         let v = Vectors::new(&engine, &p);
         assert_eq!(v.candidate_ids(&data).collect::<Vec<_>>(), [0]);
+
+        let mut p = p;
+        let widened = TermId(p.terms.len() as u32);
+        p.terms.push(p.terms[terms[0].0 as usize].clone());
+        p.partial_matches
+            .insert(widened, terms.iter().map(|&term| crate::query::lookup::Token { term, penalty: 0.25 }).collect());
+        let v = Vectors::new(&engine, &p);
+        let data = SearchData {
+            lookups: vec![
+                FieldLookup { field: Field::Address, kind: LookupKind::All, terms: vec![terms[1]] },
+                FieldLookup { field: Field::Name, kind: LookupKind::Restrict, terms: vec![widened] },
+            ],
+            ..Default::default()
+        };
+        let probes = RefCell::new(Vec::new());
+        let score = |address_matches| {
+            v.cost_by(
+                &data,
+                &[],
+                &|field, _| {
+                    probes.borrow_mut().push(field);
+                    field == Field::Name || address_matches
+                },
+                &|_, _, _, _| None,
+            )
+        };
+        assert_eq!(score(false), None);
+        assert_eq!(*probes.borrow(), [Field::Address], "a rejected address drove the widened name");
+        probes.borrow_mut().clear();
+        assert_eq!(score(true), Some(0.25));
+        assert_eq!(probes.borrow().iter().filter(|&&f| f == Field::Address).count(), 1);
     }
 
     #[test]

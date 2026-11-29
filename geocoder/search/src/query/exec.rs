@@ -647,6 +647,26 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         has: &impl Fn(Field, TermId) -> bool,
         prefix_cost: &impl Fn(&str, &str, bool, bool) -> Option<f64>,
     ) -> Option<f64> {
+        let lookup_cost = |l: &plan::FieldLookup| {
+            let values = l.terms.iter().map(|&t| self.field_cost(has, prefix_cost, l.field, t));
+            match l.kind {
+                LookupKind::Any => values.flatten().min_by(f64::total_cmp),
+                LookupKind::All | LookupKind::Restrict => values.sum::<Option<f64>>(),
+            }
+        };
+        // A selective address driver can reject the row before expanding a restricted name.
+        let mut address_cost = None;
+        if !self.plan.partial_matches.is_empty() {
+            if let Some(first) = data.lookups.first().filter(|l| l.field == Field::Address) {
+                if data.lookups.iter().any(|l| {
+                    l.field == Field::Name
+                        && l.kind == LookupKind::Restrict
+                        && l.terms.iter().any(|t| self.plan.partial_matches.contains_key(t))
+                }) {
+                    address_cost = Some(lookup_cost(first)?);
+                }
+            }
+        }
         let mut cost = 0.;
         let mut name_cost = 0.;
         for l in data
@@ -655,10 +675,10 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             .filter(|l| l.field == Field::Name)
             .chain(data.lookups.iter().filter(|l| l.field != Field::Name))
         {
-            let values = l.terms.iter().map(|&t| self.field_cost(has, prefix_cost, l.field, t));
-            let extra = match l.kind {
-                LookupKind::Any => values.flatten().min_by(f64::total_cmp)?,
-                LookupKind::All | LookupKind::Restrict => values.sum::<Option<f64>>()?,
+            let extra = if l.field == Field::Name {
+                lookup_cost(l)?
+            } else {
+                address_cost.take().or_else(|| lookup_cost(l))?
             };
             if l.field == Field::Name && data.name_prefix.is_some() {
                 name_cost += extra;
