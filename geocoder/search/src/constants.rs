@@ -293,7 +293,8 @@ pub const PREFIX_CHECK_MARGIN: usize = 4;
 /// Maximum total postings decoded for a complete prefix union.
 pub const PREFIX_FILTER_ROWS: usize = 64 * 1024;
 pub const PREFIX_FILTER_KEYS: usize = 4096;
-pub const PREFIX_FILTER_DRIVER_MIN: u32 = 256;
+/// A medium driver can already exhaust the confirmation window before finding a rare completion.
+pub const PREFIX_FILTER_DRIVER_MIN: u32 = 128;
 /// Give each potential dictionary read at least two candidate spelling checks to save.
 pub const PREFIX_FILTER_DRIVER_PER_KEY: usize = 2;
 /// Retain the spellings of popular prefix candidates across keystrokes.
