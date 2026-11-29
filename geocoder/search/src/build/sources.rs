@@ -228,7 +228,7 @@ impl<'a> CoreRecords<'a> {
         let mut records = Self::with_areas(
             geo,
             set,
-            (core.areas.profile == crate::profile::Profile::Full).then_some(&core.areas),
+            Some(&core.areas),
             core.areas.profile,
             false,
         )?;
@@ -360,7 +360,7 @@ impl<'a> CoreRecords<'a> {
     pub(super) fn importance(&self, e: EntityRef, row: SourceRow, cc: &str) -> u32 {
         self.resolve_importance(e, || row.ranks(cc).0)
     }
-    fn chain_country(&self, outer: Option<u32>) -> Option<[u8; 2]> {
+    pub(super) fn chain_country(&self, outer: Option<u32>) -> Option<[u8; 2]> {
         let slot = outer?;
         let poly = self.geo.admin_polygon(slot)?;
         if poly.admin_level != COUNTRY_LEVEL
@@ -392,6 +392,7 @@ impl<'a> CoreRecords<'a> {
         let country = row
             .country()
             .or_else(|| self.indexed_centres.then(|| self.chain_country(outer)).flatten())
+            .or_else(|| self.areas?.fallback_country(e.record()))
             .or_else(|| self.country_at(point));
         let label = AreaLabel { point, country };
         let mut cache = self.area_centres.lock().unwrap();
@@ -412,7 +413,10 @@ impl<'a> CoreRecords<'a> {
             _ => Some(self.centre(e, row, outer)?),
         };
         let area_country = match row {
-            SourceRow::Area(_) => label.map_or_else(|| row.country().or_else(|| self.chain_country(outer)), |l| l.country),
+            SourceRow::Area(_) => label.map_or_else(
+                || row.country().or_else(|| self.chain_country(outer)).or_else(|| self.areas?.fallback_country(e.record())),
+                |l| l.country,
+            ),
             _ => None,
         };
         let centre = label.map_or_else(std::cell::OnceCell::new, |l| std::cell::OnceCell::from(Some(l)));

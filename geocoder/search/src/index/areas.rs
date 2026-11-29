@@ -51,6 +51,12 @@ impl AreaRanges {
         query_server::coords_in_range(lat, lon)
             .then_some(AreaLabel { point: (lat, lon), country: query_server::country_code_bytes(code) })
     }
+    /// Two zero varints terminate the ranges. Their lengths are otherwise positive,
+    /// so this suffix cannot occur in the minimal encoding of a regular interval.
+    pub(crate) fn fallback_country(&self, slot: u32) -> Option<[u8; 2]> {
+        let [0, 0, hi, lo] = *self.table.slice(slot as usize)?.last_chunk()? else { return None };
+        Some([hi, lo])
+    }
     /// Disjoint half-open ranges, including any sampled intersections.
     pub fn ranges(&self, slot: u32) -> impl Iterator<Item = Range<u32>> + '_ {
         let bytes = self.table.slice(slot as usize).unwrap_or_default();

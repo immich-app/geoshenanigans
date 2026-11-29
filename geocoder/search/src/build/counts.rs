@@ -50,6 +50,7 @@ pub(super) fn write(
         table.begin(&fields)?;
         let mut active: Option<Range<u32>> = None;
         let mut last = 0;
+        let mut country = None;
         let mut flush = |r: Range<u32>| -> io::Result<()> {
             bytes.clear();
             varint::put(&mut bytes, u64::from(r.start - last));
@@ -60,6 +61,11 @@ pub(super) fn write(
         while let Some([s, start, end]) = next {
             if s != slot {
                 break;
+            }
+            if start == u32::MAX {
+                country = Some(u16::try_from(end).map_err(|_| invalid("invalid area country"))?.to_be_bytes());
+                next = rows.next(&mut key)?;
+                continue;
             }
             match &mut active {
                 Some(r) if start <= r.end => r.end = r.end.max(end),
@@ -73,6 +79,9 @@ pub(super) fn write(
         }
         if let Some(r) = active {
             flush(r)?
+        }
+        if let Some([hi, lo]) = country {
+            table.append(&[0, 0, hi, lo])?;
         }
     }
     if next.is_some() {

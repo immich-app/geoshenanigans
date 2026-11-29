@@ -207,6 +207,7 @@ pub(super) fn build(
     let mut previous_rank = 0;
     let mut n = 0u32;
     let mut cc = 0;
+    let mut chain_has_country = false;
     let mut blob = Vec::new();
     while let Some([id, packed, rank]) = input.next(&mut key)? {
         if id != last_id || prev.as_ref() != Some(&key) {
@@ -235,6 +236,7 @@ pub(super) fn build(
                 .and_then(|&s| records.geo.admin_polygon(s))
                 .filter(|p| p.admin_level == COUNTRY_LEVEL)
                 .map_or(0, |p| p.country_code as u32);
+            chain_has_country = cc != 0 && records.chain_country(slots.first().copied()).is_some();
             prev.get_or_insert_with(Vec::new).clone_from(&key);
         }
         let e = EntityRef::unpack(packed).unwrap();
@@ -242,6 +244,18 @@ pub(super) fn build(
         if previous_rank != max_rank {
             transition(&mut parents, max_rank, n, &mut ranges)?;
             previous_rank = max_rank;
+        }
+        // A country way outside the address hierarchy may still set an area's
+        // search rank. Only those exceptions need extra bytes in the device core.
+        if profile == Profile::Immich && !chain_has_country && e.kind() == EntityKind::Area {
+            let row = records.row(e).ok_or_else(|| invalid("missing area"))?;
+            if row.country().is_none() {
+                if let Some(country) = row.point(records.geo)
+                    .and_then(|(lat, lon)| records.geo.find_admin(lat, lon).country_code)
+                {
+                    ranges.push(&[], [e.record(), u32::MAX, u32::from(u16::from_be_bytes(country))])?;
+                }
+            }
         }
         ents.push(n, e)?;
         by_record.push(&[], [packed, n, cc])?;
