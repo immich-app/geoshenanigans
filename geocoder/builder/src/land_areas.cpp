@@ -173,7 +173,7 @@ void add_turned(water::Build& out, water::Build across, int64_t shift) {
         out.objects.push_back(std::move(o));
     }
     using namespace water::split_detail;
-    // The cut's frame runs y = -lon: side 1 lies east of the antimeridian.
+    // The cut's frame runs y = -lon: side 1 lies west of the antimeridian.
     const int64_t seam = water::kAntimeridianE7 - shift;
     std::vector<uint32_t> rank(across.objects.size());
     for (size_t i = 0; i < across.rings.polygons.size(); ++i) {
