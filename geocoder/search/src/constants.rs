@@ -288,8 +288,8 @@ pub const MATCH_PENALTY_FACTOR_OTHER: f64 = 2.0;
 pub const PREFIX_TERMS_MAX: usize = 64;
 /// Maximum dictionary keys inspected for a longer completion before ranking by frequency.
 pub const PREFIX_SCAN_KEYS: usize = 256;
-/// Backstop on uncached entity spellings resolved by one importance-ordered search.
-pub const PREFIX_REBUILDS_MAX: usize = 12;
+/// Extra candidates beyond the fetch limit that may need their own spelling checked.
+pub const PREFIX_CHECK_MARGIN: usize = 4;
 /// Maximum total postings decoded for a complete prefix union.
 pub const PREFIX_FILTER_ROWS: usize = 64 * 1024;
 pub const PREFIX_FILTER_KEYS: usize = 4096;

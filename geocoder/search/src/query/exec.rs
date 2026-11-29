@@ -669,7 +669,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         };
         selected.sort_by(order);
         let limit = req.fetch_limit();
-        let budget = std::cell::Cell::new(PREFIX_REBUILDS_MAX.min(limit));
+        let mut checks_left = limit.saturating_add(PREFIX_CHECK_MARGIN);
         let mut confirmed = Vec::<PlaceScore>::new();
         for mut r in selected {
             if confirmed.first().is_some_and(|best| window && r.ranking() >= best.ranking() + RESULT_WINDOW)
@@ -678,12 +678,16 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                 break;
             }
             if let Some(base) = r.deferred_base {
+                if checks_left == 0 {
+                    break;
+                }
+                checks_left -= 1;
                 let projection = std::cell::OnceCell::new();
                 let candidate =
                     || projection.get_or_init(|| self.engine.core.candidate(r.id, &self.engine.records)).as_ref();
                 let keys = std::cell::OnceCell::new();
                 let Some(cost) = self.match_cost(r.id, &candidate, data, &|token, lookup, numeric, whole| {
-                    let bytes = keys.get_or_init(|| self.engine.prefix_keys(r.id, Some(&budget))).as_deref()?;
+                    let bytes = keys.get_or_init(|| self.engine.prefix_keys(r.id, false)).as_deref()?;
                     CoreSearch::candidate_prefix_cost(bytes, token, lookup, numeric, whole)
                 }) else {
                     continue;

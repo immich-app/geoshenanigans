@@ -8,7 +8,6 @@ use crate::{
     },
 };
 use std::{
-    cell::Cell,
     collections::{BTreeMap, BTreeSet, HashMap},
     sync::Arc,
 };
@@ -51,7 +50,7 @@ impl PrefixKeys {
 
     fn insert(&mut self, id: u32, keys: Arc<[u8]>, table: bool) {
         #[cfg(test)]
-        let capacity = KEY_CACHE_LIMIT.with(Cell::get);
+        let capacity = KEY_CACHE_LIMIT.with(std::cell::Cell::get);
         #[cfg(not(test))]
         let capacity = PREFIX_KEY_CACHE_BYTES;
         let size = Entry::bytes(&keys);
@@ -76,13 +75,9 @@ impl PrefixKeys {
 }
 
 impl CoreSearch<'_> {
-    pub(super) fn prefix_keys(&self, id: u32, budget: Option<&Cell<usize>>) -> Option<Arc<[u8]>> {
-        let table = budget.is_none();
+    pub(super) fn prefix_keys(&self, id: u32, table: bool) -> Option<Arc<[u8]>> {
         if let Some(keys) = self.prefix_keys.lock().unwrap().get(id, table) {
             return Some(keys);
-        }
-        if let Some(remaining) = budget {
-            remaining.set(remaining.get().checked_sub(1)?);
         }
         #[cfg(test)]
         KEY_BUILDS.with(|n| n.set(n.get() + 1));
@@ -140,7 +135,7 @@ impl TermSource for CoreSearch<'_> {
     fn short_prefix(&self, prefix: &str, ngrams: &[&str]) -> Option<Vec<Term>> {
         let mut matched = BTreeMap::<Vec<u8>, Vec<PostingRef>>::new();
         for id in self.core.prefix.get(prefix) {
-            let Some(keys) = self.prefix_keys(id, None) else { continue };
+            let Some(keys) = self.prefix_keys(id, true) else { continue };
             for key in packed_keys(&keys) {
                 let word = key[1..].split(|&b| b == 0).next().unwrap_or_default();
                 let matches = if key[0] == TermKind::Partial as u8 {
