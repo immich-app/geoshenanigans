@@ -511,6 +511,8 @@ pub const LENIENT_TWO_WORDS: usize = 7;
 /// Bound the cost of reading alternate queries, including ones with no executable searches.
 pub const LENIENT_SUBSETS_MAX: usize = SEARCHES_MAX;
 pub const LENIENT_PENALTY: f64 = 1.;
+/// Direct-mapped slots bound the query reader's label-point and country cache.
+pub const AREA_CENTRE_CACHE_SIZE: usize = 4096;
 pub const AREA_BOX_CACHE_SIZE: usize = 512;
 pub const POINT_EXTENT: f64 = 0.00005;
 pub const POINT_EXTENTS: &[(&str, &str, f64)] = &[

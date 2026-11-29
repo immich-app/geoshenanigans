@@ -146,7 +146,34 @@ thread_local! {
     pub(crate) static FULL_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+pub(crate) struct Candidate {
+    pub entity: EntityRef,
+    row: SourceRow,
+    pub point: (f64, f64),
+    pub rank_search: u8,
+    pub rank_address: u8,
+    pub importance: u32,
+    outer: Option<u32>,
+    area_country: Option<[u8; 2]>,
+}
+
+impl Candidate {
+    pub(crate) fn country(&self, records: &CoreRecords<'_>) -> Option<[u8; 2]> {
+        if self.entity.kind() == EntityKind::Area { return self.area_country }
+        records.chain_country(self.outer).or_else(|| records.country_at(self.point))
+            .map(|cc| cc.map(|b| b.to_ascii_lowercase()))
+    }
+
+    pub(crate) fn category<'a>(&self, records: &'a CoreRecords<'_>) -> Category<'a> {
+        records.category(self.entity, self.row)
+    }
+}
+
+type CachedArea = Option<(u32, AreaLabel)>;
+
 pub struct CoreRecords<'a> {
+    area_centres: std::sync::Mutex<Vec<CachedArea>>,
+    indexed_centres: bool,
     pub(crate) geo: &'a Index,
     files: crate::dataset::SearchFiles,
     pub(super) sizes: [u32; 3],
@@ -176,13 +203,15 @@ impl<'a> CoreRecords<'a> {
 
     /// A resolver for the same generation as the index's entities and outline bounds.
     pub fn for_index(geo: &'a Index, set: &Path, core: &'a crate::index::CoreIndex) -> io::Result<Self> {
-        Self::with_areas(
+        let mut records = Self::with_areas(
             geo,
             set,
             (core.areas.profile == crate::profile::Profile::Full).then_some(&core.areas),
             core.areas.profile,
             false,
-        )
+        )?;
+        records.indexed_centres = true;
+        Ok(records)
     }
 
     fn with_areas(
@@ -243,6 +272,8 @@ impl<'a> CoreRecords<'a> {
             None
         };
         Ok(Self {
+            area_centres: Default::default(),
+            indexed_centres: false,
             geo,
             files: crate::dataset::SearchFiles::with_access(set, geo, sequential).map_err(invalid)?,
             sizes,
@@ -306,21 +337,48 @@ impl<'a> CoreRecords<'a> {
         }
         own
     }
-    pub(crate) fn candidate_importance(&self, e: EntityRef) -> Option<u32> {
-        let row = self.row(e)?;
-        let label = self.area_label(e);
-        let point = label.map(|label| label.point).or_else(|| row.point(self.geo))?;
-        if self.geo.get_string(row.name_id()).is_empty() {
+    fn chain_country(&self, outer: Option<u32>) -> Option<[u8; 2]> {
+        let slot = outer?;
+        let poly = self.geo.admin_polygon(slot)?;
+        if poly.admin_level != COUNTRY_LEVEL || query_server::polygon_field(&query_server::RankedPoly::of(slot, poly)) != Some("country") {
             return None;
         }
-        let cc = match row {
-            SourceRow::Area(_) => label
-                .map(|label| label.country)
-                .unwrap_or_else(|| row.country().or_else(|| self.country_at(point))),
-            _ => None,
-        };
-        let cc = cc.unwrap_or_default().map(|b| b.to_ascii_uppercase());
-        Some(self.importance(e, row, std::str::from_utf8(&cc).unwrap_or("")))
+        query_server::country_code_bytes(poly.country_code)
+    }
+
+    fn centre(&self, e: EntityRef, row: SourceRow, outer: Option<u32>) -> Option<AreaLabel> {
+        if e.kind() != EntityKind::Area {
+            return Some(AreaLabel {point:row.point(self.geo)?, country:None});
+        }
+        if let Some(label) = self.area_label(e) { return Some(label) }
+        let pos = e.record() as usize % AREA_CENTRE_CACHE_SIZE;
+        if let Some((slot, label)) = self.area_centres.lock().unwrap().get(pos).copied().flatten() {
+            if slot == e.record() { return Some(label) }
+        }
+        let point = row.point(self.geo)?;
+        // Both chain writers sample an area's label point. A standalone reader
+        // has no associated chain generation, so it resolves that point itself.
+        let country = row.country().or_else(|| self.indexed_centres.then(|| self.chain_country(outer)).flatten())
+            .or_else(|| self.country_at(point));
+        let label = AreaLabel {point, country};
+        let mut cache = self.area_centres.lock().unwrap();
+        if cache.is_empty() { cache.resize(AREA_CENTRE_CACHE_SIZE, None); }
+        cache[pos] = Some((e.record(), label));
+        Some(label)
+    }
+
+    pub(crate) fn candidate(&self, e: EntityRef, outer: Option<u32>) -> Option<Candidate> {
+        let candidate = self.project(e, outer)?;
+        (!self.geo.get_string(candidate.row.name_id()).is_empty()).then_some(candidate)
+    }
+    fn project(&self, e: EntityRef, outer: Option<u32>) -> Option<Candidate> {
+        let row = self.row(e)?;
+        let centre = self.centre(e, row, outer)?;
+        let cc = centre.country.unwrap_or_default().map(|b| b.to_ascii_uppercase());
+        let cc = std::str::from_utf8(&cc).unwrap_or("");
+        let (rank_search, rank_address) = row.ranks(cc);
+        Some(Candidate { entity:e, row, point:centre.point, outer, area_country:centre.country.map(|v| v.map(|b| b.to_ascii_lowercase())),
+            rank_search, rank_address, importance:self.importance(e,row,cc) })
     }
 
     fn country_at(&self, point: (f64, f64)) -> Option<[u8; 2]> {
@@ -329,49 +387,7 @@ impl<'a> CoreRecords<'a> {
         self.geo.find_admin(point.0, point.1).country_code
     }
 
-    fn area_label(&self, e: EntityRef) -> Option<AreaLabel> {
-        if e.kind() == EntityKind::Area {
-            self.areas?.label(e.record())
-        } else {
-            None
-        }
-    }
-}
-impl Entities for CoreRecords<'_> {
-    fn read(&self, e: EntityRef) -> Option<EntityRecord<'_>> {
-        self.read_in_chain(e, None)
-    }
-    fn read_in_chain(&self, e: EntityRef, outer_slot: Option<u32>) -> Option<EntityRecord<'_>> {
-        #[cfg(test)]
-        FULL_READS.with(|n| n.set(n.get() + 1));
-        let row = self.row(e)?;
-        let label = self.area_label(e);
-        let point = label.map(|label| label.point).or_else(|| row.point(self.geo))?;
-        // A point chain starts with its containing country. An area's parent chain can
-        // cross a border away from its label point, and a closed country way can have no rank.
-        let mut country_code = label.map(|label| label.country).unwrap_or_else(|| {
-            row.country()
-                .or_else(|| {
-                    if matches!(row, SourceRow::Area(_)) {
-                        return None;
-                    }
-                    let slot = outer_slot?;
-                    let poly = self.geo.admin_polygon(slot)?;
-                    if poly.admin_level != COUNTRY_LEVEL
-                        || query_server::polygon_field(&query_server::RankedPoly::of(slot, poly)) != Some("country")
-                    {
-                        return None;
-                    }
-                    query_server::country_code_bytes(poly.country_code)
-                })
-                .or_else(|| self.country_at(point))
-        });
-        if let Some(cc) = &mut country_code {
-            cc.make_ascii_lowercase();
-        }
-        let cc = country_code.unwrap_or_default().map(|b| b.to_ascii_uppercase());
-        let cc = std::str::from_utf8(&cc).unwrap_or("");
-        let (rank_search, rank_address) = row.ranks(cc);
+    fn category(&self, e: EntityRef, row: SourceRow) -> Category<'_> {
         let (class, typ) = match row {
             SourceRow::Place(p) => ("place", PLACE_NODE_TYPES[p.place_type as usize]),
             SourceRow::Area(a) if a.admin_level == PLACE_AREA_LEVEL => {
@@ -389,23 +405,40 @@ impl Entities for CoreRecords<'_> {
                     )
                 }),
         };
-        let name = self.geo.get_string(row.name_id());
-        if name.is_empty() {
-            return None;
+        Category { class: class.into(), typ: typ.into() }
+    }
+    fn area_label(&self, e: EntityRef) -> Option<AreaLabel> {
+        if e.kind() == EntityKind::Area {
+            self.areas?.label(e.record())
+        } else {
+            None
         }
+    }
+}
+impl Entities for CoreRecords<'_> {
+    fn read(&self, e: EntityRef) -> Option<EntityRecord<'_>> {
+        self.read_in_chain(e, None)
+    }
+    fn read_in_chain(&self, e: EntityRef, outer_slot: Option<u32>) -> Option<EntityRecord<'_>> {
+        #[cfg(test)]
+        FULL_READS.with(|n| n.set(n.get() + 1));
+        let candidate = self.project(e, outer_slot)?;
+        let row = candidate.row;
+        let name = self.geo.get_string(row.name_id());
+        if name.is_empty() { return None }
         let bbox = match row {
             SourceRow::Area(_) => self.areas.and_then(|areas| areas.bbox(e.record())),
             _ => None,
         };
         let osm = self.osm[e.kind() as usize].as_ref().and_then(|map| map.get(e.record()));
         Some(EntityRecord {
-            point,
+            point: candidate.point,
             bbox,
-            category: Category { class: class.into(), typ: typ.into() },
-            rank_search,
-            rank_address,
-            importance: self.importance(e, row, cc) as f64 * IMP_UNIT,
-            country_code,
+            category: candidate.category(self),
+            rank_search:candidate.rank_search,
+            rank_address:candidate.rank_address,
+            importance: f64::from(candidate.importance) * IMP_UNIT,
+            country_code:candidate.country(self),
             name,
             tags: self.tags(e),
             osm,
