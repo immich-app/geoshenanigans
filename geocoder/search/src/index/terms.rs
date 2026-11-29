@@ -196,8 +196,12 @@ impl TermSource for MemTerms {
     fn fuzzy_phrase(&self, words: &[FuzzyWord<'_>], max: usize) -> Vec<Term> {
         self.matching(TermKind::Word, max, |token| {
             let mut parts = token.split(' ');
-            words.iter().all(|w| parts.next().is_some_and(|p| p.as_bytes().starts_with(w.anchor)
-                && matches!(w.dfa.eval(p), levenshtein_automata::Distance::Exact(_)))) && parts.next().is_none()
+            words.iter().all(|w| {
+                parts.next().is_some_and(|p| {
+                    p.as_bytes().starts_with(w.anchor)
+                        && matches!(w.dfa.eval(p), levenshtein_automata::Distance::Exact(_))
+                })
+            }) && parts.next().is_none()
         })
     }
 

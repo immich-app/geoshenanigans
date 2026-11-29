@@ -694,8 +694,11 @@ fn query_fixture(places: &[&str], check: impl FnOnce(&CoreSearch<'_>)) {
 #[test]
 fn misspelled_complete_names_beat_partial_namesakes() {
     query_fixture(&["Hien", "Albert Heijn", "Tor", "Brandenburger Tor", "Central Garden Market"], |engine| {
-        for (q, expected) in [("Albert Hiejn", "Albert Heijn"), ("Brandenburegr Tor", "Brandenburger Tor"),
-                              ("Cetnral Gadren Market", "Central Garden Market")] {
+        for (q, expected) in [
+            ("Albert Hiejn", "Albert Heijn"),
+            ("Brandenburegr Tor", "Brandenburger Tor"),
+            ("Cetnral Gadren Market", "Central Garden Market"),
+        ] {
             let req = SearchRequest::new(q, Profile::Immich);
             let answer = engine.search(&req).unwrap();
             assert_eq!(answer.results.first().map(|r| r.immich.name.as_str()), Some(expected), "{q}");

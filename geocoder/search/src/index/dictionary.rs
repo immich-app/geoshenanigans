@@ -258,7 +258,9 @@ impl Automaton for Fuzzy<'_> {
     }
     fn accept(&self, s: &State, b: u8) -> State {
         match *s {
-            State::Kind if b == self.kind && !self.words.is_empty() => State::Token(0, self.words[0].dfa.initial_state(), 0),
+            State::Kind if b == self.kind && !self.words.is_empty() => {
+                State::Token(0, self.words[0].dfa.initial_state(), 0)
+            }
             State::Token(i, q, pos) => {
                 let word = &self.words[i];
                 if b == 0 || (b == b' ' && self.words.len() > 1) {

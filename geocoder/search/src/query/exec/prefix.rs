@@ -55,10 +55,14 @@ impl PrefixKeys {
         #[cfg(not(test))]
         let capacity = PREFIX_KEY_CACHE_BYTES;
         let size = Entry::bytes(&keys);
-        if size > capacity || self.get(id, table).is_some() { return; }
+        if size > capacity || self.get(id, table).is_some() {
+            return;
+        }
         while self.bytes + size > capacity {
             let &oldest = self.order.first().expect("occupied cache");
-            if !table && oldest.0 { return; }
+            if !table && oldest.0 {
+                return;
+            }
             self.order.remove(&oldest);
             let entry = self.entities.remove(&oldest.2).expect("occupied entry");
             self.bytes -= Entry::bytes(&entry.keys);

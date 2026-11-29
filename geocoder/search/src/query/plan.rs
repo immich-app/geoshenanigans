@@ -560,9 +560,12 @@ impl Builder<'_> {
         // A matched whole spelling is its own witness. Its individual words can
         // miss the capped partial expansions or carry costs the full span already paid.
         if name.end > name.start + 1 {
-            let spellings: Vec<_> = fulls.iter().filter(|(t, _)| matches!(self.g.term(*t).info, TermInfo::Fuzzy | TermInfo::WholePrefix)).collect();
+            let spellings: Vec<_> = fulls
+                .iter()
+                .filter(|(t, _)| matches!(self.g.term(*t).info, TermInfo::Fuzzy | TermInfo::WholePrefix))
+                .collect();
             if !spellings.is_empty() {
-                let ids  = spellings.iter().map(|(t, _)| *t).collect();
+                let ids = spellings.iter().map(|(t, _)| *t).collect();
                 out.push((0., spellings.iter().map(|(_, n)| *n).sum(), by_any_name(ids, addresses.terms())));
             }
         }

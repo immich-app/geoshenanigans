@@ -442,14 +442,11 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             let stored =
                 members.iter().filter(|m| self.has(id, row, field, m.term)).map(|m| m.penalty).min_by(f64::total_cmp);
             let term = &self.plan.terms[t.0 as usize];
-            if field != Field::Address
-                && term.info == TermInfo::CandidatePrefix
-                && stored != Some(0.)
-            {
+            if field != Field::Address && term.info == TermInfo::CandidatePrefix && stored != Some(0.) {
                 let numeric = term.token.chars().all(|c| crate::text::normalize::decimal_digit(c).is_some());
                 return stored
                     .into_iter()
-                    .chain(prefix_cost( &term.token, &term.lookup_word, numeric, false))
+                    .chain(prefix_cost(&term.token, &term.lookup_word, numeric, false))
                     .min_by(f64::total_cmp);
             }
             return stored;
@@ -492,7 +489,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                 cost += if known <= prefix.in_word {
                     known
                 } else {
-                    prefix_cost( &prefix.token, &prefix.lookup, prefix.numeric, true)
+                    prefix_cost(&prefix.token, &prefix.lookup, prefix.numeric, true)
                         .map_or(known, |p| known.min(p + prefix.in_word))
                 };
             } else {
@@ -590,7 +587,12 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                     let prefix_possible = members.is_none_or(|ids| ids.binary_search(&id).is_ok());
                     let deferred = std::cell::Cell::new(false);
                     let cost = self.match_cost(id, &candidate, data, &|_, _, _, _| {
-                        if prefix_possible { deferred.set(true); Some(0.) } else { None }
+                        if prefix_possible {
+                            deferred.set(true);
+                            Some(0.)
+                        } else {
+                            None
+                        }
                     })?;
                     let row = candidate()?;
                     if country_found
@@ -615,7 +617,15 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                     let importance = rank::biased_importance(f64::from(row.importance) * IMP_UNIT, row.point, bias);
                     let result_imp =
                         self.plan.near.map_or(importance, |n| -(row.point.0 - n.lat).hypot(row.point.1 - n.lon));
-                    Some((importance.to_bits(), (importance.to_bits(), accuracy.to_bits(), result_imp.to_bits(), deferred.get().then(|| base.to_bits()))))
+                    Some((
+                        importance.to_bits(),
+                        (
+                            importance.to_bits(),
+                            accuracy.to_bits(),
+                            result_imp.to_bits(),
+                            deferred.get().then(|| base.to_bits()),
+                        ),
+                    ))
                 });
                 for (id, (importance, accuracy, result_imp, deferred_base)) in ids {
                     selected.entry(id).or_insert(PlaceScore {
@@ -632,11 +642,17 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         selected.sort_by(|a, b| b.walk_importance.total_cmp(&a.walk_importance));
         selected.truncate(cap);
         let window = matches!(req.viewbox, None | Some(Viewbox::Preferred(_)))
-            && self.plan.near.is_none() && data.qualifiers.0.is_empty();
+            && self.plan.near.is_none()
+            && data.qualifiers.0.is_empty();
         let order = |a: &PlaceScore, b: &PlaceScore| {
-            let cmp = if self.plan.near.is_some() { b.importance.total_cmp(&a.importance) }
-                else { a.ranking().total_cmp(&b.ranking()) };
-            cmp.then(a.accuracy.total_cmp(&b.accuracy)).then(b.walk_importance.total_cmp(&a.walk_importance)).then(a.id.cmp(&b.id))
+            let cmp = if self.plan.near.is_some() {
+                b.importance.total_cmp(&a.importance)
+            } else {
+                a.ranking().total_cmp(&b.ranking())
+            };
+            cmp.then(a.accuracy.total_cmp(&b.accuracy))
+                .then(b.walk_importance.total_cmp(&a.walk_importance))
+                .then(a.id.cmp(&b.id))
         };
         selected.sort_by(order);
         let limit = req.fetch_limit();
@@ -644,15 +660,21 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         let mut confirmed = Vec::<PlaceScore>::new();
         for mut r in selected {
             if confirmed.first().is_some_and(|best| window && r.ranking() >= best.ranking() + RESULT_WINDOW)
-                || (confirmed.len() == limit && !order(&r, confirmed.last().unwrap()).is_lt()) { break; }
+                || (confirmed.len() == limit && !order(&r, confirmed.last().unwrap()).is_lt())
+            {
+                break;
+            }
             if let Some(base) = r.deferred_base {
                 let projection = std::cell::OnceCell::new();
-                let candidate = || projection.get_or_init(|| self.engine.core.candidate(r.id, &self.engine.records)).as_ref();
+                let candidate =
+                    || projection.get_or_init(|| self.engine.core.candidate(r.id, &self.engine.records)).as_ref();
                 let keys = std::cell::OnceCell::new();
                 let Some(cost) = self.match_cost(r.id, &candidate, data, &|token, lookup, numeric, whole| {
                     let bytes = keys.get_or_init(|| self.engine.prefix_keys(r.id, Some(&budget))).as_deref()?;
                     CoreSearch::candidate_prefix_cost(bytes, token, lookup, numeric, whole)
-                }) else { continue };
+                }) else {
+                    continue;
+                };
                 r.accuracy = base + cost;
             }
             let pos = confirmed.partition_point(|v| !order(v, &r).is_gt());
@@ -667,7 +689,8 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                 confirmed.retain(|r| r.ranking() < end);
             }
         }
-        confirmed.into_iter()
+        confirmed
+            .into_iter()
             .filter_map(|r| {
                 Some(self.result(req, r.id, self.engine.core.record(r.id, &self.engine.records)?, r.accuracy))
             })

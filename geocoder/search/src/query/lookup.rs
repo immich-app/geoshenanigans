@@ -417,20 +417,30 @@ impl QueryGraph {
         for i in 0..slots {
             let token = &spellings[i];
             let chars = token.chars().count();
-            let edits = if token.chars().any(|c| decimal_digit(c).is_some()) { 0 }
-                else if chars >= TYPO_TWO_EDITS_MIN_CHARS { 2 }
-                else if chars >= TYPO_ONE_EDIT_MIN_CHARS { 1 } else { 0 };
+            let edits = if token.chars().any(|c| decimal_digit(c).is_some()) {
+                0
+            } else if chars >= TYPO_TWO_EDITS_MIN_CHARS {
+                2
+            } else if chars >= TYPO_ONE_EDIT_MIN_CHARS {
+                1
+            } else {
+                0
+            };
             let anchor = if chars <= TYPO_ANCHOR_SHORT_MAX_CHARS { TYPO_ANCHOR_SHORT } else { TYPO_ANCHOR_LONG };
             if slots > 1 {
                 compiled.push(FuzzyWord::new(token, Fuzz { edits, anchor }).expect("supported edit distance"));
             }
-            if edits == 0 { continue; }
+            if edits == 0 {
+                continue;
+            }
             let fuzz = Fuzz { edits, anchor };
             for mut term in source.fuzzy(TermKind::Word, token, fuzz, FUZZY_TERMS_MAX) {
-                if term.token != *token && !self.tokens(Span::new(i, i + 1), TokenType::Word).iter().any(|t| {
-                    let existing = self.term(t.term);
-                    existing.word == term.word && existing.token == term.token
-                }) {
+                if term.token != *token
+                    && !self.tokens(Span::new(i, i + 1), TokenType::Word).iter().any(|t| {
+                        let existing = self.term(t.term);
+                        existing.word == term.word && existing.token == term.token
+                    })
+                {
                     term.info = TermInfo::Fuzzy;
                     self.add_term(&[Span::new(i, i + 1)], term);
                 }
@@ -448,17 +458,25 @@ impl QueryGraph {
         for len in (2..=slots.min(NGRAM_MAX_NODES)).rev() {
             for start in 0..=slots - len {
                 let end = start + len;
-                if self.nodes[start + 1..end].iter().any(|n| n.node.btype == Break::Phrase) { continue; }
+                if self.nodes[start + 1..end].iter().any(|n| n.node.btype == Break::Phrase) {
+                    continue;
+                }
                 let text = spellings[start..end].join(" ");
-                if text.chars().count() > NGRAM_MAX_CHARS { continue; }
-                if remaining == 0 { return; }
+                if text.chars().count() > NGRAM_MAX_CHARS {
+                    continue;
+                }
+                if remaining == 0 {
+                    return;
+                }
                 remaining -= 1;
                 let span = Span::new(start, end);
                 for mut term in source.fuzzy_phrase(&compiled[start..end], FUZZY_TERMS_MAX) {
-                    if term.token != text && !self.tokens(span, TokenType::Word).iter().any(|t| {
-                        let existing = self.term(t.term);
-                        existing.word == term.word && existing.token == term.token
-                    }) {
+                    if term.token != text
+                        && !self.tokens(span, TokenType::Word).iter().any(|t| {
+                            let existing = self.term(t.term);
+                            existing.word == term.word && existing.token == term.token
+                        })
+                    {
                         term.info = TermInfo::Fuzzy;
                         self.add_term(&[span], term);
                     }
@@ -647,8 +665,13 @@ impl QueryGraph {
         let norm = self.span_text(span);
         for ttype in types {
             let factor = if ttype == TokenType::Word { 1.0 } else { MATCH_PENALTY_FACTOR_OTHER };
-            let lookups: Vec<f64> = self.tokens(span, ttype).iter().map(|t| spelling_penalty(self.term(t.term), &norm) * factor).collect();
-            let list = self.nodes[span.start].starting.iter_mut().find(|l| l.end == span.end && l.ttype == ttype).expect("a type of the span");
+            let lookups: Vec<f64> =
+                self.tokens(span, ttype).iter().map(|t| spelling_penalty(self.term(t.term), &norm) * factor).collect();
+            let list = self.nodes[span.start]
+                .starting
+                .iter_mut()
+                .find(|l| l.end == span.end && l.ttype == ttype)
+                .expect("a type of the span");
             for (token, extra) in list.tokens.iter_mut().zip(lookups) {
                 token.penalty += extra;
             }
@@ -748,7 +771,8 @@ fn base_penalty(term: &Term) -> f64 {
 
 fn spelling_penalty(term: &Term, typed: &str) -> f64 {
     if term.info == TermInfo::Fuzzy && !term.lookup_word.is_empty() {
-        crate::text::distance::damerau_levenshtein(&term.lookup_word, typed) as f64 / term.lookup_word.chars().count() as f64
+        crate::text::distance::damerau_levenshtein(&term.lookup_word, typed) as f64
+            / term.lookup_word.chars().count() as f64
     } else {
         match_penalty(&term.lookup_word, typed)
     }
