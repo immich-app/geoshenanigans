@@ -417,12 +417,22 @@ impl QueryGraph {
             }
             let anchor = if chars <= TYPO_ANCHOR_SHORT_MAX_CHARS { TYPO_ANCHOR_SHORT } else { TYPO_ANCHOR_LONG };
             let fuzz = Fuzz { edits, anchor };
-            for term in source.fuzzy(TermKind::Word, &token, fuzz, FUZZY_TERMS_MAX) {
-                if term.token != token {
+            for mut term in source.fuzzy(TermKind::Word, &token, fuzz, FUZZY_TERMS_MAX) {
+                if term.token != token && !self.tokens(Span::new(i, i + 1), TokenType::Word).iter().any(|t| {
+                    let existing = self.term(t.term);
+                    existing.word == term.word && existing.token == term.token
+                }) {
+                    term.info = TermInfo::Fuzzy;
                     self.add_term(&[Span::new(i, i + 1)], term);
                 }
             }
-            members.entry(i).or_default().extend(source.fuzzy(TermKind::Partial, &token, fuzz, FUZZY_TERMS_MAX));
+            let partials = members.entry(i).or_default();
+            for mut term in source.fuzzy(TermKind::Partial, &token, fuzz, FUZZY_TERMS_MAX) {
+                if term.token != token && !partials.iter().any(|t| t.token == term.token && t.word == term.word) {
+                    term.info = TermInfo::Fuzzy;
+                    partials.push(term);
+                }
+            }
         }
     }
 
@@ -467,7 +477,7 @@ impl QueryGraph {
             .into_iter()
             .map(|member| {
                 let id = self.intern(member);
-                Token { term: id, penalty: match_penalty(&self.term(id).lookup_word, &term.lookup_word) }
+                Token { term: id, penalty: spelling_penalty(self.term(id), &term.lookup_word) }
             })
             .collect();
         let best =
@@ -606,7 +616,7 @@ impl QueryGraph {
         let norm = self.span_text(span);
         for ttype in types {
             let factor = if ttype == TokenType::Word { 1.0 } else { MATCH_PENALTY_FACTOR_OTHER };
-            let lookups: Vec<f64> = self.tokens(span, ttype).iter().map(|t| match_penalty(&self.term(t.term).lookup_word, &norm) * factor).collect();
+            let lookups: Vec<f64> = self.tokens(span, ttype).iter().map(|t| spelling_penalty(self.term(t.term), &norm) * factor).collect();
             let list = self.nodes[span.start].starting.iter_mut().find(|l| l.end == span.end && l.ttype == ttype).expect("a type of the span");
             for (token, extra) in list.tokens.iter_mut().zip(lookups) {
                 token.penalty += extra;
@@ -702,6 +712,14 @@ fn base_penalty(term: &Term) -> f64 {
         }
         TermKind::Country if token.len() == 1 => COUNTRY_ONE_CHAR_PENALTY,
         _ => 0.0,
+    }
+}
+
+fn spelling_penalty(term: &Term, typed: &str) -> f64 {
+    if term.info == TermInfo::Fuzzy && !term.lookup_word.is_empty() {
+        crate::text::distance::damerau_levenshtein(&term.lookup_word, typed) as f64 / term.lookup_word.chars().count() as f64
+    } else {
+        match_penalty(&term.lookup_word, typed)
     }
 }
 
