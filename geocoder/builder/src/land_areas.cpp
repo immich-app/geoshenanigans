@@ -128,50 +128,44 @@ std::vector<CoastRing> cut_seam(CoastRing ring) {
     return pieces;
 }
 
-}  // namespace
+// p on the map turned `shift` e7 units of longitude west, shift in
+// [0, kFullTurnE7).
+PackedLocation turned(PackedLocation p, int64_t shift) {
+    int64_t lon = p.lon_e7 - shift;
+    if (lon < -water::kAntimeridianE7) lon += kFullTurnE7;
+    p.lon_e7 = static_cast<int32_t>(lon);
+    return p;
+}
 
-// Assemble crossing relations in a frame centred on the antimeridian. In
-// that frame their inner ways nest on the correct side of the outer ways.
-water::Build assemble_islands(water::Collected& input, unsigned threads) {
-    auto rotate = [](PackedLocation p) {
-        p.lon_e7 += p.lon_e7 >= 0 ? -water::kAntimeridianE7 : water::kAntimeridianE7;
-        return p;
-    };
-    auto wraps = [](const auto& v) {
-        return std::adjacent_find(v.begin(), v.end(), water::segment_wraps) != v.end();
-    };
-    water::Collected seam;
-    auto w = std::stable_partition(input.closed_ways.begin(), input.closed_ways.end(),
-                                   [&](const auto& way) { return !wraps(way.vertices); });
-    for (auto it = w; it != input.closed_ways.end(); ++it) {
-        for (auto& p : it->vertices) p = rotate(p);
-        seam.closed_ways.push_back(std::move(*it));
-    }
-    input.closed_ways.erase(w, input.closed_ways.end());
-    const auto& geoms = input.member_geometries;
-    auto r = std::stable_partition(input.relations.begin(), input.relations.end(), [&](const auto& rel) {
-        return std::none_of(rel.members.begin(), rel.members.end(), [&](const auto& member) {
-            const auto* g = geoms.find(member.first);
-            return g && wraps(geoms.coords_of(*g));
-        });
-    });
-    for (auto it = r; it != input.relations.end(); ++it) {
-        auto& local = seam.member_geometries;
-        for (const auto& member : it->members) {
-            const auto* g = geoms.find(member.first);
-            if (!g || local.ways.count(member.first)) continue;
-            auto copy = *g;
-            copy.offset = local.coords.size();
-            local.ways.emplace(member.first, copy);
-            for (auto p : geoms.coords_of(*g)) local.coords.push_back(rotate(p));
-        }
-        seam.relations.push_back(std::move(*it));
-    }
-    input.relations.erase(r, input.relations.end());
-    auto out = water::assemble(input, threads);
-    if (seam.closed_ways.empty() && seam.relations.empty()) return out;
+template <class Coords>
+bool wraps(const Coords& v, int64_t shift) {
+    for (size_t i = 1; i < v.size(); ++i)
+        if (water::segment_wraps(turned(v[i - 1], shift), turned(v[i], shift))) return true;
+    return false;
+}
 
-    auto across = water::assemble(seam, threads);
+// The turn of the map an object's rings assemble on: none where none of them
+// crosses its edge, else a half turn, which keeps the inner ways of a
+// crossing relation on the right side of its outer ways, else the first
+// whole degree that keeps all of them off the edge (an archipelago with an
+// island across the prime meridian too). None works for rings round a pole.
+template <class EachRing>
+std::optional<int64_t> frame_of(const EachRing& each_ring) {
+    auto clear = [&](int64_t shift) {
+        bool ok = true;
+        each_ring([&](const auto& v) { ok = ok && !wraps(v, shift); });
+        return ok;
+    };
+    if (clear(0)) return 0;
+    if (clear(water::kAntimeridianE7)) return water::kAntimeridianE7;
+    for (int64_t shift = kDegreeE7; shift < kFullTurnE7; shift += kDegreeE7)
+        if (clear(shift)) return shift;
+    return std::nullopt;
+}
+
+// Adds the polygons of `across`, assembled on the map turned `shift`, to
+// `out`, cut at the antimeridian and turned back.
+void add_turned(water::Build& out, water::Build across, int64_t shift) {
     const size_t base = out.objects.size();
     for (auto& o : across.objects) {
         // Each half needs an independent stable polygon slot.
@@ -179,6 +173,8 @@ water::Build assemble_islands(water::Collected& input, unsigned threads) {
         out.objects.push_back(std::move(o));
     }
     using namespace water::split_detail;
+    // The cut's frame runs y = -lon: side 1 lies east of the antimeridian.
+    const int64_t seam = water::kAntimeridianE7 - shift;
     std::vector<uint32_t> rank(across.objects.size());
     for (size_t i = 0; i < across.rings.polygons.size(); ++i) {
         std::vector<FrameRing> input_rings, sides[2];
@@ -195,7 +191,7 @@ water::Build assemble_islands(water::Collected& input, unsigned threads) {
             }
             input_rings.push_back(std::move(f));
         }
-        if (!cut(input_rings, 0, cut_way_of(0, true), sides)) throw std::runtime_error("island antimeridian cut failed");
+        if (!cut(input_rings, -seam, cut_way_of(0, true), sides)) throw std::runtime_error("island antimeridian cut failed");
         for (int side = 0; side < 2; ++side) {
             std::vector<Ring> rings;
             std::vector<std::vector<WayRun>> runs;
@@ -204,7 +200,7 @@ water::Build assemble_islands(water::Collected& input, unsigned threads) {
                 std::vector<WayRun> ways;
                 for (size_t k = 0; k < f.v.size(); ++k) {
                     auto p = from_frame(f.v[k], true);
-                    p.lon_e7 += side ? water::kAntimeridianE7 : -water::kAntimeridianE7;
+                    p.lon_e7 = static_cast<int32_t>(p.lon_e7 + shift - (side ? 0 : kFullTurnE7));
                     v.push_back(p);
                     const auto way = f.way[k];
                     if (!ways.empty() && ways.back().way == way) ++ways.back().edges;
@@ -227,6 +223,54 @@ water::Build assemble_islands(water::Collected& input, unsigned threads) {
             }
         }
     }
+}
+
+}  // namespace
+
+// Assemble each object across the antimeridian on a turned map (frame_of),
+// then cut it there.
+water::Build assemble_islands(water::Collected& input, unsigned threads) {
+    std::map<int64_t, water::Collected> frames;
+    size_t round_a_pole = 0;
+    std::vector<water::ClosedWayArea> flat_ways;
+    for (auto& way : input.closed_ways) {
+        const auto shift = frame_of([&](const auto& ring) { ring(way.vertices); });
+        if (!shift) { ++round_a_pole; continue; }
+        if (!*shift) { flat_ways.push_back(std::move(way)); continue; }
+        for (auto& p : way.vertices) p = turned(p, *shift);
+        frames[*shift].closed_ways.push_back(std::move(way));
+    }
+    input.closed_ways = std::move(flat_ways);
+    const auto& geoms = input.member_geometries;
+    std::vector<water::CollectedArea> flat_relations;
+    for (auto& rel : input.relations) {
+        const auto shift = frame_of([&](const auto& ring) {
+            for (const auto& member : rel.members)
+                if (const auto* g = geoms.find(member.first)) ring(geoms.coords_of(*g));
+        });
+        if (!shift) { ++round_a_pole; continue; }
+        if (!*shift) { flat_relations.push_back(std::move(rel)); continue; }
+        auto& frame = frames[*shift];
+        auto& local = frame.member_geometries;
+        for (const auto& member : rel.members) {
+            const auto* g = geoms.find(member.first);
+            if (!g || local.ways.count(member.first)) continue;
+            auto copy = *g;
+            copy.offset = local.coords.size();
+            local.ways.emplace(member.first, copy);
+            for (auto p : geoms.coords_of(*g)) local.coords.push_back(turned(p, *shift));
+        }
+        frame.relations.push_back(std::move(rel));
+    }
+    input.relations = std::move(flat_relations);
+    auto out = water::assemble(input, threads);
+    size_t across = 0;
+    for (auto& [shift, frame] : frames) {
+        across += frame.closed_ways.size() + frame.relations.size();
+        add_turned(out, water::assemble(frame, threads), shift);
+    }
+    std::cerr << "Islands across the antimeridian: " << across << " in " << frames.size() << " frames, "
+              << round_a_pole << " round a pole left out\n";
     return out;
 }
 

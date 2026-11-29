@@ -161,3 +161,15 @@ TEST(sea_across_the_seam_inside_the_continent_has_no_country) {
     for (size_t i = 0; i < 2; ++i) CHECK(got[i].find("\"country\"") == std::string::npos);
     for (size_t i = 2; i < got.size(); ++i) CHECK(names(got[i], "country_code", "AQ"));
 }
+
+TEST(an_archipelago_across_both_seams_holds_only_its_islands) {
+    Fixture f;
+    const auto greenwich = f.square(-17.5, -0.2, -17.3, 0.2);
+    f.area(-18, 179.6, -17, -179.6, {{"place","archipelago"}, {"type","multipolygon"}, {"name","Both Seams"}},
+           {{OsmType::Way, greenwich, "outer"}});
+    const auto got = answers_of(f, "both-seams", {{-17.9,179.9}, {-17.9,-179.9}, {-17.4,0.1}, {-17.4,-0.1},
+                                                  {-17.4,90}, {-17.4,-90}, {-17.4,1}, {-17.5,179}});
+    REQUIRE(got.size() == 8);
+    for (size_t i = 0; i < 4; ++i) CHECK(names(got[i], "name", "Both Seams"));
+    for (size_t i = 4; i < got.size(); ++i) CHECK(got[i].find("\"island\":") == std::string::npos);
+}
