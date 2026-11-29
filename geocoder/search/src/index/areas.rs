@@ -135,8 +135,8 @@ impl super::CoreIndex {
         }
     }
 
-    pub(crate) fn address_ranges<'a>(
-        &'a self,
+    pub(crate) fn address_ranges(
+        &self,
         members: &AreaRanges,
         lists: impl Iterator<Item = super::terms::PostingRef>,
         mut ranges: Vec<Range<u32>>,
