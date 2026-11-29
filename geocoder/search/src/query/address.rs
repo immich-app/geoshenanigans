@@ -207,25 +207,6 @@ enum Source {
     Parent,
 }
 
-// A street returned with the soft postcode mismatch can carry the very
-// number read as a postal code. Confirm it in the filed number list before
-// spending another round. The ordinary address filters and limits still apply.
-pub(super) fn confirmed_number(
-    addr: &crate::index::streets::AddrIndex,
-    plan: usize,
-    house: &SearchData,
-    streets: &[(usize, &SearchData, EntityRef)],
-) -> bool {
-    streets.iter().any(|&(p, postal, street)| {
-        p == plan
-            && house.lookups == postal.lookups
-            && house.housenumbers.0.iter().any(|(number, _)| {
-                postal.postcodes.penalty_of(number).is_some()
-                    && addr.numbers(street, number).iter().any(|row| !row.partial)
-            })
-    })
-}
-
 pub(super) fn search<'a>(
     core: &Vectors<'a, '_, '_>,
     addr: &Vectors<'a, '_, '_>,

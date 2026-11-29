@@ -1123,11 +1123,15 @@ fn a_zip_shaped_house_number_resolves_on_its_street_after_a_postcode_mismatch() 
     let country = f.boundary("United States", 2, [0., 0., 1., 1.]);
     f.country(country, *b"US");
     f.street("Tanner Road", &[(0.05, 0.04), (0.05, 0.06)]);
-    for i in 0..50 {
+    for i in 0..3 {
         f.street(&format!("Woodland {i} Road"), &[(0.15, 0.14), (0.15, 0.16)]);
     }
     f.address("10336", 0.05, 0.05, Some("Tanner Road"), None);
-    let full = filed_fixture(&tmp.0, f, &[&[("highway", "residential")][..]; 51], &[&[]]);
+    fs::create_dir_all(&set).unwrap();
+    string_blob(&set.join("numeric_refs.host"), &["10336", "SGZH2-10336", "14399:1", "14399:2"]);
+    let mut roads: [&[(&str, &str)]; 4] = [&[("highway", "residential")]; 4];
+    roads[1] = &[("highway", "residential"), ("ref", "14399")];
+    let full = filed_fixture(&tmp.0, f, &roads, &[&[]]);
     let geo = query_server::Index::load(
         set.to_str().unwrap(),
         query_server::DEFAULT_STREET_CELL_LEVEL,
@@ -1138,8 +1142,14 @@ fn a_zip_shaped_house_number_resolves_on_its_street_after_a_postcode_mismatch() 
     let engine = CoreSearch::full(&full, &geo, &set).unwrap();
     let req = SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new("10336 Tanner Road", Profile::Full) };
     let result = engine.search(&req).unwrap();
+    use crate::index::terms::{TermKind, TermSource};
+    assert_eq!(full.exact(TermKind::Partial, "10336")[0].count, 2);
+    assert_eq!(full.exact(TermKind::Word, "10336")[0].count, 1);
+    assert_eq!(full.exact(TermKind::Partial, "14399")[0].count, 3);
     assert_eq!(result.results[0].result.kind, ResultKind::House);
     assert_eq!(result.results[0].result.housenumber.as_deref(), Some("10336"));
+    let us = SearchRequest { countries: [*b"us"].into(), ..req };
+    assert_eq!(engine.search(&us).unwrap().results[0].result.kind, ResultKind::House);
 }
 
 #[test]

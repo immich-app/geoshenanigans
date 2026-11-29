@@ -255,6 +255,7 @@ pub(super) fn build(
 ) -> io::Result<serde_json::Value> {
     let start = std::time::Instant::now();
     let budget = (opts.mem_mb << 20) / NUMBER_OF_ADDR_SORTS;
+    write_numeric_refs(set, out)?;
     let mut points = AddrChains::new(geo);
     let mut roads = Roads::make(geo, set, out, tmp, budget, opts.threads)?;
     let road_s = start.elapsed().as_secs_f64();
@@ -629,6 +630,31 @@ pub(super) fn build(
         serde_json::json!({"entities":n,"groups":roads.groups.len(),"number_rows":number_rows,"interpolations":links,"name_analyses":name_analyses,"terms":stats.terms,"postings":stats.postings,
         "cross_terms":x.terms,"cross_postings":x.postings,"category_postings":category_postings,"ways_with_exceptions":roads.exceptions.len(),"street_exceptions":ex_count,"street_exception_bytes":ex_bytes,"road_s":road_s,"filing_s":file_s,"wall_s":start.elapsed().as_secs_f64(),"vm_hwm_kb":super::vm_hwm_kb()}),
     )
+}
+
+fn write_numeric_refs(set: &Path, out: &Path) -> io::Result<()> {
+    use std::{collections::BTreeMap, io::Write};
+    let mut counts = BTreeMap::<Vec<u8>, u32>::new();
+    let path = set.join(NUMERIC_REFS);
+    if path.try_exists()? {
+        let refs = host_tags(&path).map_err(invalid)?;
+        for i in 0..refs.count() {
+            let value = refs.get(i).ok_or_else(|| invalid("invalid numeric reference"))?;
+            let name = Place::from_tags([("ref", value)]).sanitized("");
+            for key in name_keys(&name) {
+                let word = token(&key);
+                if word.len() == US_ZIP_DIGITS && word.bytes().all(|c| c.is_ascii_digit())
+                {
+                    *counts.entry(key[..1 + US_ZIP_DIGITS].to_vec()).or_default() += 1;
+                }
+            }
+        }
+    }
+    let mut dict = super::fst_writer::FstWriter::new(super::write::writer(&out.join(NUMERIC_REF_COUNTS))?)?;
+    for (word, count) in counts {
+        dict.insert(&word, count.into())?;
+    }
+    dict.finish()?.flush()
 }
 
 fn write_categories(

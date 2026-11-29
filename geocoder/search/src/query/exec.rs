@@ -186,24 +186,10 @@ impl<'a> CoreSearch<'a> {
         let mut merged = Vec::<SearchResult>::new();
         let mut positions = HashMap::<_, usize>::new();
         let mut country_found = false;
-        let mut postcode_streets = Vec::new();
-        let mut stopped = false;
         for (i, search) in searches {
             let vectors = &vectors[i];
-            if !stopped {
-                stopped = !rounds.start(search.penalty());
-            }
-            if stopped {
-                if rounds.count == rounds.available || postcode_streets.is_empty() {
-                    break;
-                }
-                let Search::Address { data, .. } = search else { continue };
-                let Some((full, _)) = &self.full else { break };
-                if !address::confirmed_number(&full.addr, i, data, &postcode_streets) {
-                    continue;
-                }
-                rounds.count += 1;
-                postcode_streets.clear();
+            if !rounds.start(search.penalty()) {
+                break;
             }
             let found = match search {
                 Search::Address { data, expected_count, has_address_terms, .. }
@@ -236,16 +222,6 @@ impl<'a> CoreSearch<'a> {
                 Search::Near { categories, base, penalty } => vectors.near(req, categories, base, *penalty),
                 Search::Address { .. } | Search::Postcode { .. } => Vec::new(),
             };
-            if let Search::Place { data, has_address_terms: false, penalty, .. } = search {
-                if !data.postcodes.0.is_empty()
-                    && found.iter().all(|r| r.accuracy >= penalty + MISMATCH_POSTCODE_PENALTY)
-                {
-                    postcode_streets.extend(found.iter().filter_map(|r| match r.target {
-                        Target::Way { street, .. } => Some((i, data, street)),
-                        _ => None,
-                    }));
-                }
-            }
             for r in found {
                 rounds.found(r.accuracy);
                 let key = (r.target.place_id(), r.housenumber.clone(), r.country_code);

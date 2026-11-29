@@ -665,6 +665,9 @@ pub const PARTIAL_NUMBER_PENALTY: f64 = 0.6;
 pub const NUMBER_BLOCK_ROWS: usize = 64;
 pub const POSTCODE_RANK_EXTENTS: [(f64, u8); 3] = [(100., 25), (3000., 23), (f64::INFINITY, 21)];
 pub const NUMBER_OF_ADDR_SORTS: usize = 6;
+pub const US_ZIP_DIGITS: usize = 5;
+pub const NUMERIC_REF_COUNTS: &str = "addr.refcounts";
+pub const NUMERIC_REFS: &str = "numeric_refs.host";
 pub const ADDR_FILES: &[&str] = &[
     CATEGORY_DIRECTORY,
     CATEGORY_POINTS,
@@ -681,6 +684,7 @@ pub const ADDR_FILES: &[&str] = &[
     "addr.hn",
     "addr.str",
     "addr.ways",
+    NUMERIC_REF_COUNTS,
     "addr.parents",
     "addr.ip",
 ];
@@ -689,6 +693,7 @@ pub const ADDR_INPUTS: &[&str] = &[
     "street_nodes.bin",
     "way_postcodes.bin",
     "street_tags.host",
+    NUMERIC_REFS,
     "street_imp.host",
     "addr_imp.host",
     "street_raster.host",

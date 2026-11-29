@@ -255,7 +255,33 @@ impl FullIndex {
 }
 impl terms::TermSource for FullIndex {
     fn exact(&self, k: terms::TermKind, s: &str) -> Vec<terms::Term> {
-        self.terms_from(|d| d.exact(k, s), usize::MAX)
+        use terms::{Term, TermInfo, TermKind};
+        let mut result = self.terms_from(|d| d.exact(k, s), usize::MAX);
+        if matches!(k, TermKind::Partial | TermKind::Word)
+            && s.len() == crate::constants::US_ZIP_DIGITS
+            && s.bytes().all(|c| c.is_ascii_digit())
+        {
+            let mut key = [0; crate::constants::US_ZIP_DIGITS + 1];
+            key[0] = k as u8;
+            key[1..].copy_from_slice(s.as_bytes());
+            if let Some(count) = self.addr.numeric_refs.get(key).and_then(|n| u32::try_from(n).ok()) {
+                if let Some(term) = result.iter_mut().find(|t| t.word == s) {
+                    term.count = term.count.saturating_add(count);
+                } else {
+                    result.push(Term {
+                        kind: k,
+                        token: s.into(),
+                        word: s.into(),
+                        lookup_word: s.into(),
+                        count,
+                        addr_count: 0,
+                        info: TermInfo::None,
+                        postings: Vec::new(),
+                    });
+                }
+            }
+        }
+        result
     }
     fn prefix(&self, k: terms::TermKind, s: &str, max: usize) -> Vec<terms::Term> {
         self.terms_from(|d| d.prefix(k, s, max), max)
