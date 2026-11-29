@@ -19,6 +19,15 @@ add_library(libdeflate::libdeflate UNKNOWN IMPORTED)
 set_target_properties(libdeflate::libdeflate PROPERTIES
     IMPORTED_LOCATION "${LIBDEFLATE_LIBRARY}"
     INTERFACE_INCLUDE_DIRECTORIES "${LIBDEFLATE_INCLUDE_DIR}")
+find_path(GEOS_C_INCLUDE_DIR geos_c.h)
+find_library(GEOS_C_LIBRARY NAMES geos_c)
+if(NOT GEOS_C_INCLUDE_DIR OR NOT GEOS_C_LIBRARY)
+    message(FATAL_ERROR "GEOS C library not found (Debian/Ubuntu: libgeos-dev, Homebrew: geos). For a separate installation, set CMAKE_PREFIX_PATH.")
+endif()
+add_library(GEOS::C UNKNOWN IMPORTED)
+set_target_properties(GEOS::C PROPERTIES
+    IMPORTED_LOCATION "${GEOS_C_LIBRARY}"
+    INTERFACE_INCLUDE_DIRECTORIES "${GEOS_C_INCLUDE_DIR}")
 # GEOCODER_S2_PREFIX links the static S2 and abseil that tools/build_s2.sh
 # installed there (both without their debug checks, as CI builds them).
 # Without it the system S2 (and abseil) are used; they are only looked up
@@ -189,7 +198,7 @@ function(geocoder_link_s2 target)
     endif()
 endfunction()
 geocoder_link_s2(build-index)
-target_link_libraries(build-index PRIVATE geos_c)
+target_link_libraries(build-index PRIVATE GEOS::C)
 target_link_libraries(build-index PRIVATE
     ZLIB::ZLIB
     libdeflate::libdeflate
@@ -261,7 +270,7 @@ add_executable(geocoder-s2-tests
     src/water_layer.cpp
     src/water_names_s2.cpp
 )
-target_link_libraries(geocoder-s2-tests PRIVATE geos_c)
+target_link_libraries(geocoder-s2-tests PRIVATE GEOS::C)
 target_include_directories(geocoder-s2-tests PRIVATE src tools tests)
 # tests/s2/test_admin_dirs_build.cpp runs build-index on a PBF it writes.
 target_compile_definitions(geocoder-s2-tests PRIVATE GEOCODER_BUILD_INDEX_BIN="$<TARGET_FILE:build-index>"
