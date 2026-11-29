@@ -80,6 +80,9 @@ fn uint(b: &[u8]) -> u64 {
     v
 }
 
+#[cfg(test)]
+thread_local! { static NODES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 impl Node {
     const EMPTY: Node =
         Node { shape: Shape::Empty, end: EMPTY, ntrans: 0, is_final: true, final_output: 0, tsize: 0, osize: 0, input: 0, inputs_end: 0 };
@@ -88,6 +91,8 @@ impl Node {
     /// between the header and the footer, or of sizes no build writes.
     #[inline]
     fn read(b: &[u8], addr: usize) -> Option<Node> {
+        #[cfg(test)]
+        NODES_READ.with(|n| n.set(n.get() + 1));
         if addr == EMPTY {
             return Some(Node::EMPTY);
         }
@@ -330,7 +335,7 @@ impl<A: Automaton> Stream<'_, A> {
             self.steps_left -= 1;
             // A transition, or a node it leads to, that does not read is as if it were not there,
             // as is one whose outputs add up past 64 bits (and every key below it).
-            let Some((t, next)) = f.node.trans(b, f.trans).and_then(|t| Some((t, Node::read(b, t.addr)?))) else {
+            let Some(t) = f.node.trans(b, f.trans) else {
                 self.stack.push(Frame { trans: f.trans + 1, ..f });
                 continue;
             };
@@ -339,6 +344,11 @@ impl<A: Automaton> Stream<'_, A> {
                 continue;
             };
             let state = self.aut.accept(&f.state, t.input);
+            self.stack.push(Frame { trans: f.trans + 1, ..f });
+            if !self.aut.can_match(&state) {
+                continue;
+            }
+            let Some(next) = Node::read(b, t.addr) else { continue };
             let mut is_match = self.aut.is_match(&state);
             if next.is_final {
                 if let Some(eof) = self.aut.accept_eof(&state) {
@@ -346,7 +356,6 @@ impl<A: Automaton> Stream<'_, A> {
                 }
             }
             self.key.push(t.input);
-            self.stack.push(Frame { trans: f.trans + 1, ..f });
             let found = (next.is_final && is_match).then(|| map(&state));
             self.stack.push(Frame { node: next, trans: 0, out, state });
             // A key whose value is past 64 bits is none, the keys below it still are.
@@ -478,6 +487,15 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn an_anchored_stream_reads_only_nodes_on_matching_paths() {
+        let entries: Vec<_> = (b'!'..=b'~').map(|b| (vec![b, b'x'], u64::from(b))).collect();
+        let keys = Keys::new(build(&entries)).unwrap();
+        NODES_READ.with(|n| n.set(0));
+        assert_eq!(pairs!(keys.search(Str::new("!").starts_with())), vec![(b"!x".to_vec(), u64::from(b'!'))]);
+        assert_eq!(NODES_READ.with(|n| n.get()), 3);
     }
 
     /// fst's header and footer around `nodes` (written from HEADER_BYTES), the last node's state
