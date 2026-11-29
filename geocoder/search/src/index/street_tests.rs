@@ -1070,6 +1070,9 @@ fn full_search_returns_numbered_objects_and_sibling_ranges_before_streets() {
     for mode in [MatchMode::Nominatim, MatchMode::Photon] {
         let ask =
             |q: &str| engine.search(&SearchRequest { mode, ..SearchRequest::new(q, Profile::Full) }).unwrap().results;
+        crate::query::exec::WAY_ADDRESS_SEEKS.with(|n| n.set(0));
+        let _ = ask("Liberty Park Drive, Liberty Park");
+        assert_eq!(crate::query::exec::WAY_ADDRESS_SEEKS.with(|n| n.get()), 0);
         let hits = ask("1044 Liberty Park Drive");
         assert_eq!(hits.iter().map(|h| h.result.kind).collect::<Vec<_>>(), [ResultKind::House, ResultKind::Tiger]);
         assert_eq!(hits[0].result.name, "FUTO");

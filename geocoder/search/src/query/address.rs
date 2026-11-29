@@ -206,7 +206,8 @@ impl<'a> Vectors<'a, '_, '_> {
                 return true;
             }
         }
-        if m.direct.iter_mut().any(|p| p.advance_to(id) == Some(id)) || self.filed_has(id, term, &mut m) {
+        // Only points and POIs have explicit address words and a filing parent.
+        if way.is_none() && self.explicit_has(id, term, &mut m) {
             return true;
         }
         !m.nodes.is_empty() && near(&m.nodes)

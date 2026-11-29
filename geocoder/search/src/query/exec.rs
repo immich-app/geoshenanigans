@@ -14,6 +14,8 @@ pub(super) use prefix::{KEY_BUILDS, KEY_CACHE_LIMIT};
 
 #[cfg(test)]
 thread_local! { pub(super) static SUBSETS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+#[cfg(test)]
+thread_local! { pub(crate) static WAY_ADDRESS_SEEKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
 struct Rounds {
     available: usize,
@@ -484,6 +486,17 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         m
     }
 
+    fn explicit_has(&self, id: u32, term: TermId, m: &mut Members) -> bool {
+        #[cfg(test)]
+        if self.sub == Sub::Addr
+            && (!m.direct.is_empty() || m.parent_word.is_some())
+            && self.engine.full.as_ref().is_some_and(|(f, _)| f.addr.entities.kind(id) == Some(EntityKind::Street))
+        {
+            WAY_ADDRESS_SEEKS.with(|n| n.set(n.get() + 1));
+        }
+        m.direct.iter_mut().any(|p| p.advance_to(id) == Some(id)) || self.filed_has(id, term, m)
+    }
+
     fn filed_has(&self, id: u32, term: TermId, m: &mut Members) -> bool {
         if m.parent_word.as_mut().is_none_or(|p| p.advance_to(id) != Some(id)) {
             return false;
@@ -516,7 +529,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         if m.ranges.get(idx).is_some_and(|r| r.contains(&id)) {
             return true;
         }
-        if m.direct.iter_mut().any(|p| p.advance_to(id) == Some(id)) || self.filed_has(id, term, &mut m) {
+        if self.explicit_has(id, term, &mut m) {
             return true;
         }
         if m.nodes.is_empty() {
