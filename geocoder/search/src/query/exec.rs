@@ -218,7 +218,7 @@ impl<'a> CoreSearch<'a> {
         let mut cache = HashMap::new();
         let mut optional = Vec::new();
         for (i, phrase) in phrases.iter().enumerate() {
-            let mut protected: Vec<_> = phrase.iter().map(|w| w.chars().any(char::is_numeric)).collect();
+            let mut protected = vec![false; phrase.len()];
             for start in 0..phrase.len() {
                 for end in start + 1..=phrase.len().min(start + NGRAM_MAX_NODES) {
                     let span = &mut protected[start..end];

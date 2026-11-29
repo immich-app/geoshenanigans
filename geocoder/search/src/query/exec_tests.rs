@@ -618,6 +618,7 @@ fn a_lenient_retry_protects_complete_geographic_names_and_bounds_subset_reads() 
     let search = CoreSearch::new(&core, &geo, &set).unwrap();
     for (q, name) in [
         ("Bakery, Austin holiday", Some("Bakery")),
+        ("Bakery, Austin summer2024", Some("Bakery")),
         ("Futo holiday, Austin", None),
         ("Futo, Holiday Lakes trip", Some("Futo")),
         ("Bakery, Holiday Lakes", None),
