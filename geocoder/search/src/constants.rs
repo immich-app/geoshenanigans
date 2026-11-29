@@ -272,11 +272,16 @@ pub const BREAK_PENALTY_TOKEN: f64 = 0.4;
 pub const NEAR_RADIUS_DEG: f64 = 0.1;
 // Nominatim search/db_searches/near_search.py.
 pub const CATEGORY_BASE_LIMIT: usize = 5;
+pub const CATEGORY_STREET_WAY_LIMIT: usize = 10_000;
 pub const CATEGORY_BASE_ACCURACY_WINDOW: f64 = 0.5;
 pub const CATEGORY_BASE_BBOX_AREA_MAX: f64 = 20.;
 pub const CATEGORY_BASE_RANK_WINDOW: u8 = 4;
 pub const CATEGORY_POLYGON_MIN_RANK: u8 = 10;
 pub const CATEGORY_BOX_HALF_SIDE: f64 = 0.05;
+pub const CATEGORY_BAND_SCALE: f32 = 16.;
+pub const CATEGORY_DIRECTORY: &str = "addr.xy.fst";
+pub const CATEGORY_POINTS: &str = "addr.xy";
+pub const CATEGORY_POINT_BYTES: usize = 3 * size_of::<u32>();
 /// N-grams a query's words are looked up as: at most this many nodes and characters
 /// (query.py:474-480).
 pub const NGRAM_MAX_NODES: usize = 20;
@@ -659,6 +664,8 @@ pub const NUMBER_BLOCK_ROWS: usize = 64;
 pub const POSTCODE_RANK_EXTENTS: [(f64, u8); 3] = [(100., 25), (3000., 23), (f64::INFINITY, 21)];
 pub const NUMBER_OF_ADDR_SORTS: usize = 6;
 pub const ADDR_FILES: &[&str] = &[
+    CATEGORY_DIRECTORY,
+    CATEGORY_POINTS,
     "addr.ent",
     "addr.chn",
     "addr.area",

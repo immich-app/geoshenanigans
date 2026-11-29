@@ -274,7 +274,7 @@ pub(super) fn build(
     let mut core_ids = names.records.sizes.map(|n| vec![NO_DATA; n as usize]);
     let rows = crate::index::map(&tmp.join("records"))?;
     let mut cross = ExternalSort::<Occurrence>::new(budget, tmp, "cross-postings".into())?;
-    let category_postings = write_categories(geo, set, &rows, &mut cross)?;
+    let category_postings = write_categories(geo, set, out, tmp, &rows, &mut cross, budget)?;
     for b in rows.chunks_exact(CORE_RECORD_BYTES) {
         let e = E::unpack(crate::index::number(b, 0).unwrap()).unwrap();
         let id = crate::index::number(b, 4).unwrap();
@@ -604,11 +604,20 @@ pub(super) fn build(
 fn write_categories(
     geo: &Index,
     set: &Path,
+    out: &Path,
+    tmp: &Path,
     rows: &[u8],
     cross: &mut ExternalSort<Occurrence>,
+    budget: usize,
 ) -> io::Result<u32> {
-    use crate::index::number;
+    use crate::index::{
+        areas::AreaRanges,
+        category_points::{band, float_bits, ordered_float},
+        number,
+    };
     let records = CoreRecords::for_categories(geo, set)?;
+    let areas = AreaRanges::open(out, (rows.len() / CORE_RECORD_BYTES) as u32, crate::profile::Profile::Full)?;
+    let mut points = ExternalSort::<[u32; 4]>::new(budget, tmp, "category-points".into())?;
     let mut keys = HashMap::new();
     let mut count = 0;
     for b in rows.chunks_exact(CORE_RECORD_BYTES) {
@@ -618,21 +627,54 @@ fn write_categories(
         if category.class.is_empty() || category.typ.is_empty() {
             continue;
         }
-        let (key, n) = keys.entry(category).or_insert_with_key(|category| {
+        let (token, key, n) = keys.entry(category).or_insert_with_key(|category| {
             let token = category.key();
-            (terms::key(T::Category, &token, &token, &token, None), 0)
+            let key = terms::key(T::Category, &token, &token, &token, None);
+            (token, key, 0)
         });
         let id = number(b, 4).unwrap();
         let cc = row.country().or_else(|| query_server::country_code_bytes(number(b, 8).unwrap() as u16));
         let cc = cc.unwrap_or_default().map(|v| v.to_ascii_uppercase());
         let imp = records.importance(entity, row, std::str::from_utf8(&cc).unwrap_or(""));
         cross.push(key, terms::occurrence(id, NAME_OCCURRENCE, imp))?;
+        let point = if entity.kind() == K::Area {
+            areas.label(entity.record()).map(|label| label.point).or_else(|| row.point(geo))
+        } else {
+            row.point(geo)
+        };
+        let (lat, lon) = point.ok_or_else(|| invalid("missing indexed category point"))?;
+        let (lat, lon) = (lat as f32, lon as f32);
+        points.push(
+            token.as_bytes(),
+            [(band(lat) as u32) ^ (1 << (u32::BITS - 1)), ordered_float(lon), ordered_float(lat), id],
+        )?;
         *n += 1;
         count += 1;
     }
-    for (key, n) in keys.into_values() {
+    for (_, key, n) in keys.into_values() {
         cross.push(&key, terms::statistic(NAME_COUNT_EVENT, n))?;
     }
+    let mut points = points.finish()?.merge(tmp, "category-point-merge")?;
+    let mut table = TableWriter::new(out, CATEGORY_POINTS, tmp)?;
+    let mut directory =
+        fst::MapBuilder::new(super::write::writer(&out.join(CATEGORY_DIRECTORY))?).map_err(io::Error::other)?;
+    let (mut category, mut previous) = (Vec::new(), Vec::new());
+    let mut partition = 0u64;
+    while let Some([_, lon, lat, id]) = points.next(&mut category)? {
+        if category != previous {
+            directory.insert(&category, partition).map_err(io::Error::other)?;
+            table.begin(&[])?;
+            previous.clone_from(&category);
+            partition += 1;
+        }
+        let mut bytes = [0; CATEGORY_POINT_BYTES];
+        for (b, v) in bytes.chunks_exact_mut(size_of::<u32>()).zip([id, float_bits(lat), float_bits(lon)]) {
+            b.copy_from_slice(&v.to_le_bytes());
+        }
+        table.append(&bytes)?;
+    }
+    directory.finish().map_err(io::Error::other)?;
+    table.finish(&[], &tmp.join(format!("{CATEGORY_POINTS}.blob")))?;
     Ok(count)
 }
 

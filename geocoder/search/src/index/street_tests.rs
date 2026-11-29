@@ -50,14 +50,27 @@ fn street_map(path: &Path, n: u64) {
     osm(&path.join("street_ways.osm_ids"), &(1..=n).map(|i| (2, i)).collect::<Vec<_>>())
 }
 
-mod category_tests {
+pub(crate) mod category_tests {
     use super::*;
     use crate::{
         index::entities::BBox,
         profile::{Layer, MatchMode, Profile, SearchRequest, Viewbox},
     };
 
-    fn check_dataset(everything: bool, check: impl FnOnce(&Path, &super::super::FullIndex, &dataset::FullPlaceSearch)) {
+    pub(crate) fn check_dataset(
+        everything: bool,
+        outside: usize,
+        check: impl FnOnce(&Path, &super::super::FullIndex, &dataset::FullPlaceSearch),
+    ) {
+        check_dataset_with_bases(everything, outside, false, check);
+    }
+
+    fn check_dataset_with_bases(
+        everything: bool,
+        outside: usize,
+        additional_bases: bool,
+        check: impl FnOnce(&Path, &super::super::FullIndex, &dataset::FullPlaceSearch),
+    ) {
         let tmp = TempDir::new("category-search");
         let set = tmp.0.join("data");
         let mut f = Geo::default();
@@ -95,6 +108,17 @@ mod category_tests {
         poi("Farther State Coffee", 1.06, 1.04, 0);
         poi("Street Lot", 0.45, 0.37, 1);
         poi("Too Far Lot", 0.48, 0.4, 1);
+        for i in 0..outside {
+            let (lat, lon) = if i % 2 == 0 { (0.34, 0.34) } else { (0.4, 2.) };
+            poi("Distant Roast", lat, lon, 0);
+        }
+        if additional_bases {
+            poi("National Coffee", 2.01, 2.02, 0);
+            poi("Triangle Lot", 3.31, 3.31, 1);
+            poi("Outside Triangle", 3.6, 3.55, 1);
+            let base = poi("Campus Polygon", 3.39, 3.39, 2);
+            f.poi_polygon(base, &[(3.3, 3.3), (3.7, 3.3), (3.3, 3.7), (3.3, 3.3)]);
+        }
         if everything {
             classes.push(1);
             let unnamed = f.unnamed_poi(0.41, 0.4);
@@ -128,7 +152,7 @@ mod category_tests {
 
     #[test]
     fn category_postings_include_core_places_and_exact_host_poi_classes() {
-        check_dataset(false, |set, full, _| {
+        check_dataset(false, 0, |set, full, _| {
             for (key, n) in [("amenity=cafe", 6), ("amenity=parking", 2), ("place=city", 1), ("shop=coffee", 1)] {
                 let terms = full.addr.cross.exact(TermKind::Category, key);
                 assert_eq!(terms.len(), 1, "{key}");
@@ -141,7 +165,7 @@ mod category_tests {
 
     #[test]
     fn category_phrases_search_names_polygons_and_centroid_boxes() {
-        check_dataset(false, |_, _, search| {
+        check_dataset(false, 0, |_, _, search| {
             for (q, names) in [
                 ("cafe Austin", &["Cafe", "Austin"][..]),
                 ("cafes in Austin", &["City Coffee", "Austin", "Annex Coffee"]),
@@ -163,7 +187,7 @@ mod category_tests {
 
     #[test]
     fn standalone_categories_need_geography_and_filter_before_the_limit() {
-        check_dataset(false, |_, _, search| {
+        check_dataset(false, 0, |_, _, search| {
             let near = req("cafes 0.4 0.38");
             let answer = search.search(&near).unwrap();
             assert_eq!(answer.results[0].result.name, "City Coffee");
@@ -173,6 +197,8 @@ mod category_tests {
             let box_ = BBox { min_lat: 0.6 - 0.01, min_lon: 0.6 - 0.01, max_lat: 0.7, max_lon: 0.7 };
             let bounded = SearchRequest { limit: 1, viewbox: Some(Viewbox::Bounded(box_)), ..req("cafes") };
             assert_eq!(search.search(&bounded).unwrap().results[0].result.name, "Austin");
+            let layers = SearchRequest { layers: Some([Layer::Address].into()), ..bounded.clone() };
+            assert_eq!(search.search(&layers).unwrap().results[0].result.name, "Austin");
             for empty in [
                 SearchRequest { viewbox: Some(Viewbox::Preferred(box_)), ..req("cafes") },
                 SearchRequest { countries: [*b"nl"].into(), ..bounded.clone() },
@@ -184,20 +210,69 @@ mod category_tests {
     }
 
     #[test]
+    fn category_regions_reject_outside_points_before_decoding_records() {
+        use crate::index::{FULL_READS, SOURCE_ROWS};
+        let measure = |outside| {
+            let mut counts = Vec::new();
+            check_dataset(false, outside, |_, _, search| {
+                let bounded = BBox { min_lat: 0.39, max_lat: 0.42, min_lon: 0.38, max_lon: 0.42 };
+                for request in [
+                    req("cafes in Austin"),
+                    req("cafes 0.43 0.41"),
+                    SearchRequest { viewbox: Some(Viewbox::Bounded(bounded)), ..req("cafes") },
+                ] {
+                    SOURCE_ROWS.with(|count| count.set(0));
+                    FULL_READS.with(|count| count.set(0));
+                    let answer = search.search(&request).unwrap();
+                    assert!(!answer.results.is_empty(), "{}", request.q);
+                    counts.push((SOURCE_ROWS.with(std::cell::Cell::get), FULL_READS.with(std::cell::Cell::get)));
+                }
+            });
+            counts
+        };
+        assert_eq!(measure(512), measure(0));
+    }
+
+    #[test]
+    fn categories_expand_country_and_poi_bases_and_cover_the_outline_of_a_poi() {
+        check_dataset_with_bases(false, 0, true, |_, _, search| {
+            for (q, expected) in [
+                ("[amenity=cafe] US", &["National Coffee"][..]),
+                ("[amenity=parking] cafes 0.4 0.38", &["Street Lot"]),
+                ("[amenity=parking] Campus Polygon", &["Triangle Lot"]),
+            ] {
+                let result = search.search(&req(q)).unwrap();
+                let found: Vec<_> = result.results.iter().map(|r| r.result.name.as_ref()).collect();
+                assert_eq!(found, expected, "{q}\n{:#?}", result.plan.searches);
+            }
+        });
+    }
+
+    #[test]
     fn unnamed_parking_preserves_name_and_address_statistics() {
         let snapshot = |everything| {
             let mut observed = None;
-            check_dataset(everything, |_, full, _| {
-                let counts: Vec<_> = [TermKind::Word, TermKind::Partial].into_iter()
+            check_dataset(everything, 0, |_, full, _| {
+                let counts: Vec<_> = [TermKind::Word, TermKind::Partial]
+                    .into_iter()
                     .flat_map(|kind| full.exact(kind, "austin"))
-                    .map(|term| (term.count, term.addr_count)).collect();
-                let filed_terms: Vec<_> = full.addr.cross.prefix(TermKind::AddressWord, "", usize::MAX).into_iter()
+                    .map(|term| (term.count, term.addr_count))
+                    .collect();
+                let filed_terms: Vec<_> = full
+                    .addr
+                    .cross
+                    .prefix(TermKind::AddressWord, "", usize::MAX)
+                    .into_iter()
                     .map(|term| {
-                        let ids: Vec<_> = term.postings.iter().flat_map(|r| {
-                            full.posting(*r).unwrap().ids().collect::<Vec<_>>()
-                        }).map(|id| full.core.entities.get(id).unwrap().packed()).collect();
+                        let ids: Vec<_> = term
+                            .postings
+                            .iter()
+                            .flat_map(|r| full.posting(*r).unwrap().ids().collect::<Vec<_>>())
+                            .map(|id| full.core.entities.get(id).unwrap().packed())
+                            .collect();
                         (term.token, term.addr_count, ids)
-                    }).collect();
+                    })
+                    .collect();
                 let parking = &full.addr.cross.exact(TermKind::Category, "amenity=parking")[0];
                 assert_eq!(parking.count, if everything { 3 } else { 2 });
                 if everything {
@@ -214,7 +289,7 @@ mod category_tests {
     #[test]
     fn unnamed_parking_is_searchable_only_from_everything() {
         for everything in [false, true] {
-            check_dataset(everything, |set, full, search| {
+            check_dataset(everything, 0, |set, full, search| {
                 let answer = search.search(&req("parking near Liberty Park Drive")).unwrap();
                 let names: Vec<_> = answer.results.iter().map(|r| r.result.name.as_ref()).collect();
                 assert_eq!(names, if everything { &["", "Street Lot"][..] } else { &["Street Lot"][..] });

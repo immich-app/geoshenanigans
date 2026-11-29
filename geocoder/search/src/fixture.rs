@@ -109,6 +109,7 @@ pub struct Geo {
     polygons: Vec<(AdminPolygon, Vec<Vec<(f32, f32)>>)>,
     nodes: Vec<PlaceNode>,
     pois: Vec<PoiRecord>,
+    poi_polygons: BTreeMap<u32, poi_files::PoiPolygon>,
     /// admin_own_names.bin: (polygon, own name) of each polygon that goes by its place node's
     /// English name.
     own_names: Vec<(u32, u32)>,
@@ -198,6 +199,18 @@ impl Geo {
         self.classify_poi(id, 0, query_server::POI_EVERYTHING_TIER, query_server::POI_FLAG_UNNAMED);
         self.pois[id as usize].name_id = NO_DATA;
         id
+    }
+
+    pub fn poi_polygon(&mut self, poi: u32, ring: &[(f32, f32)]) {
+        let encoding = 3;
+        let scale = query_server::vertex_scale(encoding);
+        let bmin_lat = ring.iter().map(|p| p.0).min_by(f32::total_cmp).unwrap();
+        let bmin_lng = ring.iter().map(|p| p.1).min_by(f32::total_cmp).unwrap();
+        let q = ring.iter().map(|&(lat, lon)| (
+            ((f64::from(lat) - f64::from(bmin_lat)) / scale).round() as u32,
+            ((f64::from(lon) - f64::from(bmin_lng)) / scale).round() as u32,
+        )).collect();
+        self.poi_polygons.insert(poi, poi_files::PoiPolygon { encoding, bmin_lat, bmin_lng, q });
     }
 
     /// A street named `name` through `nodes`, (lat, lng); returns its way index.
@@ -357,7 +370,8 @@ impl Geo {
                 self.pois.iter().enumerate().map(|(i, p)| (cell(p.lat, p.lng), i as u32)),
                 cell_pairs::POI,
             );
-            let (records, vertices) = poi_files::encode(&self.pois.iter().map(|&p| (p, None)).collect::<Vec<_>>());
+            let (records, vertices) = poi_files::encode(&self.pois.iter().enumerate()
+                .map(|(i, &p)| (p, self.poi_polygons.get(&(i as u32)).cloned())).collect::<Vec<_>>());
             files.extend([
                 ("poi_records.bin", records),
                 ("poi_cells.bin", poi_cells), ("poi_entries.bin", poi_entries), ("poi_vertices.bin", vertices),
