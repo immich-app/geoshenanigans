@@ -173,3 +173,22 @@ TEST(an_archipelago_across_both_seams_holds_only_its_islands) {
     for (size_t i = 0; i < 4; ++i) CHECK(names(got[i], "name", "Both Seams"));
     for (size_t i = 4; i < got.size(); ++i) CHECK(got[i].find("\"island\":") == std::string::npos);
 }
+
+TEST(a_closed_island_across_the_antimeridian_is_cut_and_one_round_the_pole_left_out) {
+    Fixture f;
+    f.square(-18, 179.6, -17, -179.6, {{"place","island"}, {"name","Seam Way"}});
+    f.ring({{-89,0}, {-88,90}, {-89,180}, {-88,-90}}, {{"place","island"}, {"name","Polar"}});
+    const ScratchDir root("island-frames");
+    const auto pbf = root.path() + "/islands.pbf", log = root.path() + "/build.log", out = root.path() + "/out";
+    write_test_pbf(pbf, f.objects(), 1000);
+    REQUIRE(gctest::run({GEOCODER_BUILD_INDEX_BIN, out, pbf}, log));
+    const auto bytes = read_file(log);
+    CHECK(std::string(bytes.begin(), bytes.end()).find("Islands across the antimeridian: 1 in 1 frames, 1 round a pole left out")
+          != std::string::npos);
+    const auto got = server_answers(out + "/planet", {{-17.5,179.9}, {-17.5,-179.9}, {-17.5,0}, {-89.5,45}},
+                                    root.path() + "/answers", log);
+    REQUIRE(got.size() == 4);
+    CHECK(names(got[0], "name", "Seam Way"));
+    CHECK(names(got[1], "name", "Seam Way"));
+    for (size_t i = 2; i < got.size(); ++i) CHECK(got[i].find("\"island\":") == std::string::npos);
+}
