@@ -193,14 +193,12 @@ impl<'a, 'b> Objects<'a, 'b> {
         if !direct {
             return Ok(Some(prepared));
         }
-        let imp = if record.kind() == K::Poi {
-            self.names
-                .records
-                .row(record)
-                .map(|r| self.names.records.importance(record, r, &cc_string(cc)))
-                .unwrap_or_default()
+        let (imp, stored_name) = if record.kind() == K::Poi {
+            self.names.records.row(record).map_or((0, false), |r| {
+                (self.names.records.importance(record, r, &cc_string(cc)), !r.is_unnamed_poi())
+            })
         } else {
-            default_importance_units(POI_SEARCH_RANK)
+            (default_importance_units(POI_SEARCH_RANK), false)
         };
         let mut keys = name_keys(&place);
         if record.kind() == K::Poi && !keys.is_empty() {
@@ -238,7 +236,7 @@ impl<'a, 'b> Objects<'a, 'b> {
             keys,
             extra,
             parent: packed,
-            named: !place.names.is_empty(),
+            named: stored_name || !place.names.is_empty(),
             number_is_name,
         });
         Ok(Some(prepared))
@@ -279,11 +277,13 @@ impl Prepared {
             out.add(record, &d.tuple)?;
             out.cover(d.areas);
         }
-        for k in d.keys {
-            out.term(record, k, d.importance, true)?;
-        }
-        for w in d.extra {
-            out.address_word(record, &w, d.importance)?;
+        if d.named || !d.keys.is_empty() || !seen.is_empty() {
+            for k in d.keys {
+                out.term(record, k, d.importance, true)?;
+            }
+            for w in d.extra {
+                out.address_word(record, &w, d.importance)?;
+            }
         }
         out.parents.push(&[], [record.packed(), d.parent, address.unwrap_or(NO_DATA)])
     }

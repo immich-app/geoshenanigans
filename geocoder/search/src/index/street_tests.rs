@@ -184,6 +184,34 @@ mod category_tests {
     }
 
     #[test]
+    fn unnamed_parking_preserves_name_and_address_statistics() {
+        let snapshot = |everything| {
+            let mut observed = None;
+            check_dataset(everything, |_, full, _| {
+                let counts: Vec<_> = [TermKind::Word, TermKind::Partial].into_iter()
+                    .flat_map(|kind| full.exact(kind, "austin"))
+                    .map(|term| (term.count, term.addr_count)).collect();
+                let filed_terms: Vec<_> = full.addr.cross.prefix(TermKind::AddressWord, "", usize::MAX).into_iter()
+                    .map(|term| {
+                        let ids: Vec<_> = term.postings.iter().flat_map(|r| {
+                            full.posting(*r).unwrap().ids().collect::<Vec<_>>()
+                        }).map(|id| full.core.entities.get(id).unwrap().packed()).collect();
+                        (term.token, term.addr_count, ids)
+                    }).collect();
+                let parking = &full.addr.cross.exact(TermKind::Category, "amenity=parking")[0];
+                assert_eq!(parking.count, if everything { 3 } else { 2 });
+                if everything {
+                    let unnamed = EntityRef::new(EntityKind::Poi, 9).unwrap();
+                    assert!(full.addr.filing(unnamed).unwrap().parent.is_some());
+                }
+                observed = Some((counts, filed_terms));
+            });
+            observed.unwrap()
+        };
+        assert_eq!(snapshot(true), snapshot(false));
+    }
+
+    #[test]
     fn unnamed_parking_is_searchable_only_from_everything() {
         for everything in [false, true] {
             check_dataset(everything, |set, full, search| {

@@ -226,9 +226,9 @@ pub(crate) fn build_profile_held(
         let built = (|| -> io::Result<()> {
             let start = Instant::now();
             let records = CoreRecords::for_build(geo, set, profile)?;
-            let n = chains::build(&records, set, &stage, &tmp, opts, profile)?;
+            let (n, named) = chains::build(&records, set, &stage, &tmp, opts, profile)?;
             let chain_s = start.elapsed().as_secs_f64();
-            let stats = terms::build(records, &stage, &tmp, opts, n, profile)?;
+            let stats = terms::build(records, &stage, &tmp, opts, (n, named), profile)?;
             let core_wall = start.elapsed().as_secs_f64();
             let core_rss = super::vm_hwm_kb();
             let mut addr = None;

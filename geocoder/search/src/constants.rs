@@ -503,6 +503,7 @@ pub const MAX_CORE_POI_TIER: u8 = 3;
 pub const PLACE_NODE_FUZZY_RADII: [(u8, u32); 5] =
     [(16, 15_000), (18, 4_000), (19, 2_000), (20, 1_000), (u8::MAX, 500)];
 pub const CORE_RECORD_BYTES: usize = 3 * size_of::<u32>();
+pub const CHAIN_UNNAMED_ROW: u32 = 1 << u8::BITS;
 pub const OSM_ID_FILES: [&str; 3] = ["place_nodes.osm_ids", "admin_polygons.osm_ids", "poi_rows.osm_ids"];
 pub const OSM_SLOT_MAGIC: u32 = 0xd0510ead;
 pub const OSM_SLOT_VERSION: u32 = 1;

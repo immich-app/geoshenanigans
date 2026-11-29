@@ -125,7 +125,7 @@ pub(super) fn build(
     tmp: &Path,
     opts: &BuildOpts,
     profile: Profile,
-) -> io::Result<u32> {
+) -> io::Result<(u32, counts::NamedRows)> {
     let mut points = PointChains::new(records.geo);
     let budget = opts.mem_mb << 20;
     let dict = set.join(CHAIN_DICTIONARY);
@@ -194,7 +194,11 @@ pub(super) fn build(
                 }
                 0
             };
-            sort.push(&key, [chain_id, e.packed(), u32::from(row.max_rank(records.geo, (lat, lon)))])?;
+            let mut rank = u32::from(row.max_rank(records.geo, (lat, lon)));
+            if row.is_unnamed_poi() {
+                rank |= CHAIN_UNNAMED_ROW;
+            }
+            sort.push(&key, [chain_id, e.packed(), rank])?;
         }
     }
     let mut input = sort.finish()?.merge(tmp, "chain-merge")?;
@@ -208,6 +212,7 @@ pub(super) fn build(
     let mut parents = Vec::new();
     let mut previous_rank = 0;
     let mut n = 0u32;
+    let mut named = counts::NamedRows::default();
     let mut cc = 0;
     let mut chain_has_country = false;
     let mut blob = Vec::new();
@@ -242,6 +247,9 @@ pub(super) fn build(
             prev.get_or_insert_with(Vec::new).clone_from(&key);
         }
         let e = EntityRef::unpack(packed).unwrap();
+        if rank & CHAIN_UNNAMED_ROW != 0 {
+            named.exclude(n);
+        }
         let max_rank = rank as u8;
         if previous_rank != max_rank {
             transition(&mut parents, max_rank, n, &mut ranges)?;
@@ -325,5 +333,6 @@ pub(super) fn build(
         }
     }
     sorted.flush()?;
-    Ok(n)
+    named.finish();
+    Ok((n, named))
 }
