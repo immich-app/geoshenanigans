@@ -426,7 +426,7 @@ fn read_core_held(dir: &Path, index: &Path, profile: Profile, held: &HeldIndexDi
 
 /// The generation to open for queries. A standalone core has no address postings.
 pub enum QueryIndex {
-    Core(crate::index::CoreIndex),
+    Core(Box<crate::index::CoreIndex>),
     Full(Box<crate::index::FullIndex>),
 }
 
@@ -436,7 +436,7 @@ impl QueryIndex {
         if profile == Profile::Full && meta_of(index).is_some_and(|m| m["addr"].is_object()) {
             return read_full_held(dir, index, &held).map(|full| Self::Full(Box::new(full)));
         }
-        read_core_held(dir, index, profile, &held).map(Self::Core)
+        read_core_held(dir, index, profile, &held).map(|core| Self::Core(Box::new(core)))
     }
 
     pub fn searcher<'a>(&'a self, geo: &'a Index, dir: &Path) -> std::io::Result<crate::query::exec::CoreSearch<'a>> {
