@@ -713,6 +713,11 @@ fn an_unranked_area_uses_its_label_points_country_for_its_search_rank() {
     let records = CoreRecords::open(&geo, &set).unwrap();
     let id = (0..core.entities.len()).find(|&id| core.entities.get(id).unwrap().record() == region).unwrap();
     assert_eq!(core.record(id, &records).unwrap().rank_search, 10);
+    let indexed = CoreRecords::for_index(&geo, &set, &core).unwrap();
+    crate::index::AREA_CENTRES.with(|count| count.set(0));
+    assert_eq!(core.candidate(id, &indexed).unwrap().rank_search, 10);
+    assert_eq!(crate::index::AREA_CENTRES.with(|count| count.get()), 0);
+
     assert!(!core.areas.ranges(county).any(|r| r.contains(&id)));
 }
 
