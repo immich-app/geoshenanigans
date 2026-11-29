@@ -2262,7 +2262,7 @@ static int run(int argc, char* argv[]) {
                 std::vector<Collected> collected(pbf.thread_count());
                 pbf.read_blocks([&](PbfBlock& block, unsigned thread) {
                     Collected& mine = collected[thread];
-                    auto collect = [&](const PbfRelation& rel, Use use, const char* class_key = nullptr) {
+                    auto collect = [&](const PbfRelation& rel, Use use, const char* class_key = nullptr, bool has_address = false) {
                         const uint64_t id = relation_boundary_id(rel.id);
                         auto each = [&](auto f) {
                             const auto& st = *rel.tags.string_table;
@@ -2273,7 +2273,7 @@ static int run(int argc, char* argv[]) {
                         mine.tags.add(Use::Wiki, id, each);
                         if (host_data && use == Use::Poi) {
                             mine.tags.add(Use::PoiAddress, id, each);
-                            if (rel.tag("addr:housenumber")) mine.tags.add(Use::Address, id, each);
+                            if (has_address) mine.tags.add(Use::Address, id, each);
                             mine.tags.values[size_t(Use::PoiClass)].add(id, tag_bundles::poi_class(each, class_key));
                         }
                     };
@@ -2603,7 +2603,8 @@ static int run(int argc, char* argv[]) {
                                 // Relation-level addr tags (see CollectedPoiRelation
                                 // header for rationale — rank-30 rows with
                                 // addr:housenumber become AddrPoints too).
-                                const char* r_hn = rel.tag("addr:housenumber");
+                                const char* r_hn = address_number(rel.tag("addr:housenumber"), rel.tag("addr:streetnumber"),
+                                                                  rel.tag("addr:conscriptionnumber"));
                                 if (r_hn && !no_address) {
                                     cpr.addr_housenumber = r_hn;
                                     const char* r_st = rel.tag("addr:street");
@@ -2621,7 +2622,7 @@ static int run(int argc, char* argv[]) {
                                 }
 
                                 if (!cpr.members.empty()) {
-                                    collect(rel, Use::Poi, class_key);
+                                    collect(rel, Use::Poi, class_key, !cpr.addr_housenumber.empty());
                                     mine.poi_relations.push_back(std::move(cpr));
                                 }
                             }
@@ -2820,6 +2821,8 @@ static int run(int argc, char* argv[]) {
                     // Check for address + POI tags (fast — no string copies for tagless nodes)
                     if (ntags > 0) {
                         const char* housenumber = nullptr;
+                        const char* street_number = nullptr;
+                        const char* conscription_number = nullptr;
                         const char* street = nullptr;
                         const char* postcode = nullptr;
                         const char* city = nullptr;
@@ -2855,6 +2858,8 @@ static int run(int argc, char* argv[]) {
                             switch (k.size() > 0 ? k[0] : 0) {
                                 case 'a':
                                     if (k == "addr:housenumber") housenumber = v;
+                                    else if (k == "addr:streetnumber") street_number = v;
+                                    else if (k == "addr:conscriptionnumber") conscription_number = v;
                                     else if (k == "addr:street") street = v;
                                     else if (k == "addr:postcode") postcode = v;
                                     else if (k == "addr:city") city = v;
@@ -2910,6 +2915,7 @@ static int run(int argc, char* argv[]) {
                             tl_node_data->tags.add(Use::Core, key, each);
                             tl_node_data->tags.add(Use::Wiki, key, each);
                         }
+                        housenumber = address_number(housenumber, street_number, conscription_number);
                         if (housenumber) {
                             if (host_data) tl_node_data->tags.add(Use::Address, key, each, roads->contains(id));
                             // Nominatim's IsAddressPoint accepts any
