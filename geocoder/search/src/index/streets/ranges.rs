@@ -174,17 +174,19 @@ pub(super) fn house_matches<'a, I: StreetIndex + ?Sized>(
     index: &'a I,
     street: EntityRef,
     number: &str,
+    accept: impl Fn(NumberTarget) -> bool,
+    allow_ranges: bool,
 ) -> Vec<(u32, HouseMatches<'a>)> {
     use std::collections::btree_map::Entry;
     let mut results = BTreeMap::new();
-    for row in index.numbers(street, number) {
+    for row in index.numbers(street, number).into_iter().filter(|r| accept(r.target)) {
         let HouseMatches::Points(points) = results.entry(row.way).or_insert_with(|| HouseMatches::Points(Vec::new()))
         else {
             unreachable!()
         };
         points.push(row);
     }
-    if number.len() <= MAX_INTERPOLATION_QUERY_DIGITS && number.bytes().all(|b| b.is_ascii_digit()) {
+    if allow_ranges && number.len() <= MAX_INTERPOLATION_QUERY_DIGITS && number.bytes().all(|b| b.is_ascii_digit()) {
         if let Ok(number) = number.parse::<u32>() {
             for row in index.interpolations(street).into_iter().filter(|row| row.contains(number)) {
                 match results.entry(row.way) {

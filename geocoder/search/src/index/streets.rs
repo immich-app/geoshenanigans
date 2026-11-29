@@ -91,7 +91,7 @@ pub trait StreetIndex {
     fn interpolations(&self, street: EntityRef) -> Vec<InterpolationRow>;
     /// Choose the best source for a canonical house number on each way of the group.
     fn house_matches(&self, street: EntityRef, number: &str) -> Vec<(u32, HouseMatches<'_>)> {
-        ranges::house_matches(self, street, number)
+        ranges::house_matches(self, street, number, |_| true, true)
     }
 }
 
@@ -121,6 +121,15 @@ pub struct AddrIndex {
     numbers: Keys<memmap2::Mmap>,
 }
 impl AddrIndex {
+    pub(crate) fn house_matches_where(
+        &self,
+        street: EntityRef,
+        number: &str,
+        accept: impl Fn(NumberTarget) -> bool,
+        allow_ranges: bool,
+    ) -> Vec<(u32, HouseMatches<'_>)> {
+        ranges::house_matches(self, street, number, accept, allow_ranges)
+    }
     pub(crate) fn open(dir: &Path, core_entities: u32) -> io::Result<Self> {
         let entities = EntityTable::from_file(&dir.join("addr.ent"), EntityKind::Street)?;
         let n = entities.len();

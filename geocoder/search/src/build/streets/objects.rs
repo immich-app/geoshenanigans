@@ -87,7 +87,8 @@ impl<'a, 'b> Objects<'a, 'b> {
         }
         let tuple = self.points.get(point.0, point.1);
         let cc = cc_of(self.geo, &tuple);
-        let mut values: Vec<_> = tags.iter().copied().filter(|(k, _)| !k.starts_with('_')).collect();
+        let mut values: Vec<_> =
+            tags.iter().copied().filter(|(k, _)| *k != "building" && !k.starts_with('_')).collect();
         if !fallback_number.is_empty() && !values.iter().any(|(k, _)| *k == "addr:housenumber") {
             values.push(("addr:housenumber", fallback_number));
         }

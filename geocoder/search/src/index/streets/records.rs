@@ -4,6 +4,10 @@ use super::*;
 pub struct AddrRecords<'a> {
     geo: &'a query_server::Index,
     addr: &'a AddrIndex,
+    street_wiki: Option<query_server::SideBlocks>,
+    address_wiki: Option<query_server::SideBlocks>,
+    street_raster: Option<query_server::SideBlocks>,
+    address_raster: Option<query_server::SideBlocks>,
     street_tags: Option<crate::tags::TagBlob>,
     address_tags: Option<crate::tags::TagBlob>,
     ways: Option<crate::build::sources::OsmRows>,
@@ -19,6 +23,10 @@ impl<'a> AddrRecords<'a> {
         Ok(Self {
             geo,
             addr,
+            street_wiki: crate::build::sources::side(&set.join("street_imp.host"), count)?,
+            address_wiki: crate::build::sources::side(&set.join("addr_imp.host"), n)?,
+            street_raster: crate::build::sources::side(&set.join("street_raster.host"), count)?,
+            address_raster: crate::build::sources::side(&set.join("addr_raster.host"), n)?,
             street_tags: crate::build::streets::column(set, "street_tags.host", count)?,
             address_tags: crate::build::streets::column(set, "addr_tags.host", n)?,
             ways: OsmRows::open(&set.join("street_ways.osm_ids"), count)?,
@@ -45,7 +53,17 @@ impl<'a> AddrRecords<'a> {
         let value = self.geo.get_string(id);
         (!value.is_empty()).then_some(value)
     }
+    pub(crate) fn way_importance(&self, w: u32, rank: u8) -> f64 {
+        ranked_importance(&self.street_wiki, &self.street_raster, w, rank)
+    }
     pub fn way(&self, w: u32) -> Option<crate::index::entities::EntityRecord<'_>> {
+        self.way_with_country(w, None)
+    }
+    pub(crate) fn way_with_country(
+        &self,
+        w: u32,
+        country: Option<[u8; 2]>,
+    ) -> Option<crate::index::entities::EntityRecord<'_>> {
         let ways = self.geo.streets.as_ref()?;
         let row = ways.row(w)?;
         let mut nodes = Vec::new();
@@ -67,8 +85,10 @@ impl<'a> AddrRecords<'a> {
             rank_search: rank,
             rank_address: rank,
             category: Category { class: "highway".into(), typ: typ.to_owned().into() },
-            importance: default_importance(rank),
-            country_code: self.geo.find_admin(p.0, p.1).country_code.map(|cc| cc.map(|x| x.to_ascii_lowercase())),
+            importance: self.way_importance(w, rank),
+            country_code: country
+                .or_else(|| self.geo.find_admin(p.0, p.1).country_code)
+                .map(|cc| cc.map(|x| x.to_ascii_lowercase())),
             osm: Some(self.ways.as_ref()?.get(w)?),
             tags: Some(tags),
             name,
@@ -88,12 +108,15 @@ impl<'a> AddrRecords<'a> {
         let osm = self.addresses.as_ref()?.get(i)?;
         let value = self.address_tags.as_ref()?.get(i)?;
         let tags = if value.is_empty() { None } else { Some(crate::tags::TagBundle::parse(value)?) };
-        let number = self.geo.get_string(a.housenumber_id);
         let name = tags
             .as_ref()
             .and_then(|b| b.get("name").or_else(|| b.get("addr:housename")))
             .map(|s| s.to_owned().into())
-            .unwrap_or(number);
+            .unwrap_or_default();
+        let category = tags.as_ref().and_then(|b| b.get("building")).map_or_else(
+            || Category { class: "place".into(), typ: "house".into() },
+            |typ| Category { class: "building".into(), typ: typ.to_owned().into() },
+        );
         let p = (a.lat.into(), a.lng.into());
         if !query_server::coords_in_range(p.0, p.1) {
             return None;
@@ -107,8 +130,13 @@ impl<'a> AddrRecords<'a> {
             country_code: self.geo.find_admin(p.0, p.1).country_code.map(|cc| cc.map(|x| x.to_ascii_lowercase())),
             rank_search: crate::constants::POI_SEARCH_RANK,
             rank_address: crate::constants::POI_SEARCH_RANK,
-            importance: default_importance(crate::constants::POI_SEARCH_RANK),
-            category: Category { class: "place".into(), typ: "house".into() },
+            importance: ranked_importance(
+                &self.address_wiki,
+                &self.address_raster,
+                i,
+                crate::constants::POI_SEARCH_RANK,
+            ),
+            category,
         })
     }
     fn postcode(&self, e: EntityRef) -> Option<crate::index::entities::EntityRecord<'_>> {
@@ -156,6 +184,20 @@ impl<'a> AddrRecords<'a> {
         })
     }
 }
+fn ranked_importance(
+    wiki: &Option<query_server::SideBlocks>,
+    raster: &Option<query_server::SideBlocks>,
+    i: u32,
+    rank: u8,
+) -> f64 {
+    let units = match wiki.as_ref().and_then(|c| c.get(i)).unwrap_or(0) {
+        0 => crate::model::default_importance_units(rank) + raster.as_ref().and_then(|c| c.get(i)).unwrap_or(0),
+        crate::constants::IMPORTANCE_WIKI_ZERO => 0,
+        v => v,
+    };
+    f64::from(units) * crate::constants::IMP_UNIT
+}
+
 fn default_importance(rank: u8) -> f64 {
     f64::from(crate::model::default_importance_units(rank)) * crate::constants::IMP_UNIT
 }
@@ -168,5 +210,17 @@ impl crate::index::entities::Entities for AddrRecords<'_> {
             EntityKind::Postcode | EntityKind::PostalArea => self.postcode(e),
             _ => None,
         }
+    }
+}
+
+impl AddrRecords<'_> {
+    pub(crate) fn display_number(&self, target: NumberTarget) -> Option<Cow<'_, str>> {
+        let i = match target {
+            NumberTarget::Address(i) => i,
+            NumberTarget::Entity(e) if e.kind() == EntityKind::Address => e.record(),
+            NumberTarget::Entity(e) => self.addr.filing(e)?.address?,
+        };
+        let value = self.geo.get_string(self.geo.addrs.as_ref()?.record(i)?.housenumber_id);
+        (!value.is_empty()).then_some(value)
     }
 }
