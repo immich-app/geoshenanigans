@@ -17,12 +17,19 @@ inline const char* address_number(const char* house, const char* street, const c
     return conscription && *conscription ? conscription : nullptr;
 }
 
+inline const char* address_postcode(const char* tagged, const char* postal, const char* bare) {
+    for (const auto* value : {tagged, postal, bare})
+        if (value && *value) return value;
+    return nullptr;
+}
+
 struct WayTags {
     const char* interpolation = nullptr;
     const char* housenumber = nullptr;
     const char* street = nullptr;
     const char* addr_place = nullptr;
     const char* postcode = nullptr;
+    const char* bare_postcode = nullptr;
     // A building address's addr:city (addr_cities.bin, and the postal
     // cities' votes: postal_cities_build.h).
     const char* city = nullptr;
@@ -143,6 +150,7 @@ inline WayTags parse_way_tags(const uint32_t* tag_keys, const uint32_t* tag_vals
                 break;
             case 'p':
                 if (k == "postal_code") t.postal_code = v;
+                else if (k == "postcode") t.bare_postcode = v;
                 else if (k == "place") t.place = v;
                 else if (k == "power") t.power = v;
                 break;
@@ -158,6 +166,7 @@ inline WayTags parse_way_tags(const uint32_t* tag_keys, const uint32_t* tag_vals
                 break;
         }
     }
+    t.postcode = address_postcode(t.postcode, t.postal_code, t.bare_postcode);
     t.housenumber = address_number(t.housenumber, street_number, conscription_number);
     return t;
 }
@@ -185,7 +194,7 @@ inline bool is_place_area_way(const char* place) {
 // landuse/shop never do; a place area's way (is_place_area_way) on
 // best_name(), as the way pass names the area.
 inline bool way_needs_nodes(const WayTags& t, bool relation_member) {
-    return t.interpolation || t.housenumber ||
+    return t.interpolation || t.housenumber || t.postcode ||
         (t.highway && is_included_highway_full(t.highway, t.footway) && t.name) ||
         t.boundary ||
         relation_member ||
