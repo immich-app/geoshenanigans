@@ -3,7 +3,7 @@ use super::{inside, output, Vectors};
 use crate::{
     constants::*,
     index::{
-        entities::{BBox, Category, EntityKind},
+        entities::{BBox, Category, EntityKind, OsmRef},
         streets::StreetIndex,
         terms::{TermKind, TermSource},
         Sub,
@@ -13,7 +13,7 @@ use crate::{
     result::{SearchResult, Target},
 };
 use query_server::{AdminPoint, AdminPolygon, NodeCoord};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 struct Anchor {
     point: (f64, f64),
@@ -26,7 +26,7 @@ struct Anchor {
 
 enum Geometry {
     Box,
-    Area(AdminPolygon),
+    Area { osm: Option<OsmRef>, polygons: Vec<AdminPolygon> },
     Poi(Vec<NodeCoord>),
 }
 
@@ -38,10 +38,35 @@ impl Anchor {
         let (lat, lon) = point;
         let covered = match &self.geometry {
             Geometry::Box => true,
-            Geometry::Area(poly) => geo.admin_geometry.contains_once(poly, AdminPoint::new(lat, lon)),
+            Geometry::Area { polygons, .. } => {
+                let point = AdminPoint::new(lat, lon);
+                polygons.iter().any(|poly| geo.admin_geometry.contains_once(poly, point))
+            }
             Geometry::Poi(vertices) => query_server::point_in_polygon(lat as f32, lon as f32, vertices),
         };
         covered.then(|| (lat - self.point.0).hypot(lon - self.point.1))
+    }
+
+    fn join_area(&mut self, part: Self) {
+        let (Geometry::Area { polygons, .. }, Geometry::Area { polygons: incoming, .. }) =
+            (&mut self.geometry, part.geometry)
+        else {
+            unreachable!("only area anchors share polygon parts");
+        };
+        let first = polygons.len();
+        if incoming[0].area > polygons[0].area {
+            self.point = part.point;
+            polygons.extend(incoming);
+            polygons.swap(0, first);
+        } else {
+            polygons.extend(incoming);
+        }
+        self.accuracy = self.accuracy.min(part.accuracy);
+        let bounds = &mut self.bounds;
+        bounds.min_lat = bounds.min_lat.min(part.bounds.min_lat);
+        bounds.min_lon = bounds.min_lon.min(part.bounds.min_lon);
+        bounds.max_lat = bounds.max_lat.max(part.bounds.max_lat);
+        bounds.max_lon = bounds.max_lon.max(part.bounds.max_lon);
     }
 
     fn prepare(&mut self) {
@@ -52,6 +77,22 @@ impl Anchor {
             self.geometry = Geometry::Box;
         }
     }
+}
+
+fn join_area_parts(anchors: Vec<Anchor>) -> Vec<Anchor> {
+    let mut by_osm = HashMap::<_, usize>::new();
+    let mut objects: Vec<Anchor> = Vec::with_capacity(anchors.len());
+    for anchor in anchors {
+        if let Geometry::Area { osm: Some(osm), .. } = &anchor.geometry {
+            let pos = *by_osm.entry(*osm).or_insert(objects.len());
+            if let Some(area) = objects.get_mut(pos) {
+                area.join_area(anchor);
+                continue;
+            }
+        }
+        objects.push(anchor);
+    }
+    objects
 }
 
 fn select_anchors(anchors: &mut Vec<Anchor>) {
@@ -122,7 +163,7 @@ impl<'a> Vectors<'a, '_, '_> {
         if self.engine.full.is_none() {
             return Vec::new();
         }
-        let mut anchors: Vec<_> = match base {
+        let anchors: Vec<_> = match base {
             Search::Place { data, .. } => self
                 .places(req, base.penalty(), data, false)
                 .into_iter()
@@ -141,6 +182,7 @@ impl<'a> Vectors<'a, '_, '_> {
             _ => Vec::new(),
         };
 
+        let mut anchors = join_area_parts(anchors);
         select_anchors(&mut anchors);
         if anchors.is_empty() {
             return Vec::new();
@@ -213,7 +255,7 @@ impl<'a> Vectors<'a, '_, '_> {
         let geometry = match entity.kind() {
             EntityKind::Area => {
                 bounds = bounds.or_else(|| self.engine.boxes.get(geo, entity.record()));
-                Geometry::Area(geo.admin_polygon(entity.record())?)
+                Geometry::Area { osm: result.osm, polygons: vec![geo.admin_polygon(entity.record())?] }
             }
             EntityKind::Place => Geometry::Box,
             EntityKind::Poi => {
