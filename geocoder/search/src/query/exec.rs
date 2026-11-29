@@ -2,6 +2,7 @@
 use crate::constants::*;
 use super::lookup::PhraseLookups;
 
+pub(super) mod cache;
 mod prefix;
 mod category;
 #[path = "address.rs"]
@@ -75,6 +76,9 @@ pub struct CoreSearch<'a> {
     full: Option<(&'a FullIndex, AddrRecords<'a>)>,
     records: CoreRecords<'a>,
     boxes: output::AreaBoxes,
+    descriptions: output::Descriptions,
+    geography: cache::Cache<Vec<PostingRef>, Geography, DEVICE_GEOGRAPHY_CACHE_SLOTS>,
+    dictionary: prefix::DeviceTerms,
     prefix_keys: std::sync::Mutex<prefix::PrefixKeys>,
 }
 
@@ -92,6 +96,9 @@ impl<'a> CoreSearch<'a> {
             full: None,
             records: CoreRecords::for_index(geo, set, core)?,
             boxes: Default::default(),
+            descriptions: Default::default(),
+            geography: Default::default(),
+            dictionary: Default::default(),
             prefix_keys: Default::default(),
         })
     }
@@ -100,6 +107,13 @@ impl<'a> CoreSearch<'a> {
         let mut search = Self::new(&full.core, geo, set)?;
         search.full = Some((full, AddrRecords::open(geo, set, &full.addr)?));
         Ok(search)
+    }
+
+    fn describe<'s>(&'s self, req: &SearchRequest, r: SearchResult<'s>) -> PlaceMatch<'s> {
+        if req.profile == Profile::Immich && req.langs.is_empty() {
+            return self.descriptions.describe(&self.records, &self.boxes, req, r);
+        }
+        output::describe(&self.records, self.full.as_ref().map(|(f, _)| &f.addr), &self.boxes, req, r)
     }
 
     fn terms(&self) -> &dyn TermSource {
@@ -176,11 +190,7 @@ impl<'a> CoreSearch<'a> {
         let mut rounds = Rounds::after(searches.first().map_or(0., |(_, s)| s.penalty()), spent);
         let count = searches.len();
         if let Some(v) = vectors.first().filter(|v| v.plan.reverse) {
-            let results = v
-                .reverse(req)
-                .map(|r| output::describe(&self.records, self.full.as_ref().map(|(f, _)| &f.addr), &self.boxes, req, r))
-                .into_iter()
-                .collect();
+            let results = v.reverse(req).map(|r| self.describe(req, r)).into_iter().collect();
             return (results, 0, 0);
         }
         let mut merged = Vec::<SearchResult>::new();
@@ -238,10 +248,7 @@ impl<'a> CoreSearch<'a> {
             }
         }
         rank::pre_cut(&mut merged);
-        let mut results: Vec<_> = merged
-            .into_iter()
-            .map(|r| output::describe(&self.records, self.full.as_ref().map(|(f, _)| &f.addr), &self.boxes, req, r))
-            .collect();
+        let mut results: Vec<_> = merged.into_iter().map(|r| self.describe(req, r)).collect();
         output::finish(req, &mut results);
         (results, rounds.count, count)
     }
@@ -345,9 +352,22 @@ struct Members<'a> {
     parent_word: Option<PostingCursor<'a>>,
     way_matches: HashMap<u32, bool>,
     direct: Vec<PostingCursor<'a>>,
+    geography: std::sync::Arc<Geography>,
+    last_block: Option<(u32, bool)>,
+}
+
+#[derive(Default)]
+struct Geography {
     ranges: Vec<Range<u32>>,
     nodes: Vec<PlaceNode>,
-    last_block: Option<(u32, bool)>,
+}
+
+impl std::ops::Deref for Members<'_> {
+    type Target = Geography;
+
+    fn deref(&self) -> &Geography {
+        &self.geography
+    }
 }
 
 struct PlaceScore {
@@ -463,11 +483,15 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         } else {
             &self.engine.core.areas
         };
-        let lists = terms
-            .iter()
-            .flat_map(|t| &self.plan.terms[t.0 as usize].postings)
-            .filter_map(|p| self.engine.core.terms.posting(*p));
-        m.ranges = self.engine.core.address_ranges(areas, lists, Vec::new(), |e| {
+        let postings = || terms.iter().flat_map(|t| self.plan.terms[t.0 as usize].postings.iter().copied());
+        let cache_key = self.engine.full.is_none().then(|| postings().collect::<Vec<_>>());
+        if let Some(hit) = cache_key.as_ref().and_then(|k| self.engine.geography.get(k)) {
+            m.geography = hit;
+            return m;
+        }
+        let lists = postings().filter_map(|p| self.engine.core.terms.posting(p));
+        let mut nodes = Vec::new();
+        let ranges = self.engine.core.address_ranges(areas, lists, Vec::new(), |e| {
             if m.parent_word.is_some() {
                 m.parents.insert(e);
             }
@@ -476,10 +500,19 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                     m.areas.insert(e.record());
                 }
             } else if let Some(n) = self.engine.records.geo.place_node_record(e.record()).filter(|n| n.is_visible()) {
-                m.nodes.push(n);
+                nodes.push(n);
             }
         });
-        m.nodes.sort_unstable_by(|a, b| a.lat.total_cmp(&b.lat));
+        nodes.sort_unstable_by(|a, b| a.lat.total_cmp(&b.lat));
+        let bytes = ranges.capacity() * size_of::<Range<u32>>() + nodes.capacity() * size_of::<PlaceNode>();
+        let geography = Geography { ranges, nodes };
+        m.geography = if let Some(key) =
+            cache_key.filter(|k| bytes + k.capacity() * size_of::<PostingRef>() <= DEVICE_GEOGRAPHY_ENTRY_BYTES)
+        {
+            self.engine.geography.put(key, geography)
+        } else {
+            std::sync::Arc::new(geography)
+        };
         m
     }
 

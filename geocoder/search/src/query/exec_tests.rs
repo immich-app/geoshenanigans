@@ -887,3 +887,61 @@ fn a_place_node_address_does_not_read_distant_name_matches() {
     let reads = SOURCE_ROWS.with(|n| n.get());
     assert!(reads <= 32, "{reads} source rows");
 }
+
+#[test]
+fn repeated_device_results_reuse_their_address_and_keep_the_requests_scores() {
+    use super::output::DESCRIPTIONS;
+    query_fixture(&["Central Station"], |engine| {
+        let req = SearchRequest::new("Central Station", Profile::Immich);
+        let first = engine.search(&req).unwrap();
+        assert_eq!(first.results.len(), 1);
+        DESCRIPTIONS.with(|n| n.set(0));
+        let biased = SearchRequest { bias: Some(Bias { lat: 0., lon: 0., zoom: 18, scale: 0.5 }), ..req.clone() };
+        let answer = engine.search(&biased).unwrap();
+        assert_ne!(first.results[0].result.importance, answer.results[0].result.importance);
+        assert_eq!(first.results[0].immich.to_json(), answer.results[0].immich.to_json());
+        assert_eq!(DESCRIPTIONS.with(|n| n.get()), 0);
+        let localized = SearchRequest { langs: vec!["de".into()], ..req };
+        assert_eq!(engine.search(&localized).unwrap().results.len(), 1);
+        assert!(DESCRIPTIONS.with(|n| n.get()) > 0);
+    });
+}
+
+#[test]
+fn repeated_dictionary_lookups_skip_the_posting_headers() {
+    use crate::index::{
+        terms::{Fuzz, TermKind, TermSource},
+        HEADER_READS,
+    };
+    query_fixture(&["Central Station"], |engine| {
+        for lookup in [
+            &|e: &CoreSearch| e.exact(TermKind::Word, "central station"),
+            &|e: &CoreSearch| e.prefix(TermKind::Word, "cent", 8),
+            &|e: &CoreSearch| e.fuzzy(TermKind::Partial, "centrol", Fuzz { edits: 1, anchor: 2 }, 8),
+        ] as [&dyn Fn(&CoreSearch) -> Vec<crate::index::terms::Term>; 3]
+        {
+            let first = lookup(engine);
+            assert!(!first.is_empty());
+            HEADER_READS.with(|n| n.set(0));
+            assert_eq!(lookup(engine), first);
+            assert_eq!(HEADER_READS.with(|n| n.get()), 0);
+        }
+    });
+}
+
+#[test]
+fn repeated_address_terms_reuse_their_geographic_members() {
+    use crate::index::areas::GEOGRAPHIC_LISTS;
+    query_fixture(&["Central Station"], |engine| {
+        let req = SearchRequest {
+            mode: MatchMode::Nominatim,
+            ..SearchRequest::new("Central Station, Albert", Profile::Immich)
+        };
+        GEOGRAPHIC_LISTS.with(|n| n.set(0));
+        assert_eq!(engine.search(&req).unwrap().results.len(), 1);
+        assert!(GEOGRAPHIC_LISTS.with(|n| n.get()) > 0);
+        GEOGRAPHIC_LISTS.with(|n| n.set(0));
+        assert_eq!(engine.search(&req).unwrap().results.len(), 1);
+        assert_eq!(GEOGRAPHIC_LISTS.with(|n| n.get()), 0);
+    });
+}

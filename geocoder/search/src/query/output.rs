@@ -14,6 +14,7 @@ use query_server::{format_address, polygon_field, AddressDetails, AdminScan, Pla
 use serde_json::{json, Value};
 use std::{borrow::Cow, collections::HashSet};
 
+#[derive(Clone)]
 pub struct ImmichPlace {
     pub name: String,
     pub latitude: f32,
@@ -33,6 +34,7 @@ impl ImmichPlace {
     }
 }
 
+#[derive(Clone)]
 pub struct NominatimJsonV2 {
     pub display_name: String,
     pub address: Value,
@@ -46,6 +48,81 @@ pub struct PlaceMatch<'a> {
     pub kind: Kind,
     country_names: Vec<String>,
     linked_place: Option<query_server::PlaceNode>,
+}
+
+struct Description {
+    immich: ImmichPlace,
+    full: NominatimJsonV2,
+    kind: Kind,
+    bbox: Option<BBox>,
+    linked_place: Option<query_server::PlaceNode>,
+    country_names: Vec<String>,
+}
+
+#[derive(Default)]
+pub(super) struct Descriptions(super::exec::cache::Cache<EntityRef, Description, DEVICE_DESCRIPTION_CACHE_SLOTS>);
+
+impl Descriptions {
+    pub(super) fn describe<'a>(
+        &self,
+        records: &'a CoreRecords,
+        boxes: &AreaBoxes,
+        req: &SearchRequest,
+        mut r: SearchResult<'a>,
+    ) -> PlaceMatch<'a> {
+        let Target::Entity(e) = r.target else { return describe(records, None, boxes, req, r) };
+        if let Some(d) = self.0.get(&e) {
+            if r.name != d.immich.name {
+                r.name = Cow::Owned(d.immich.name.clone());
+            }
+            r.bbox = d.bbox;
+            return PlaceMatch {
+                result: r,
+                immich: d.immich.clone(),
+                full: d.full.clone(),
+                kind: d.kind,
+                linked_place: d.linked_place,
+                country_names: d.country_names.clone(),
+            };
+        }
+        let m = describe(records, None, boxes, req, r);
+        let i = &m.immich;
+        let bytes = [
+            &i.name,
+            &i.admin1name,
+            &i.admin2name,
+            &i.country,
+            &i.country_code,
+            &i.typ,
+            &m.full.display_name,
+            &m.full.address_type,
+        ]
+        .iter()
+        .map(|s| s.len())
+        .sum::<usize>()
+            + m.country_names.iter().map(String::len).sum::<usize>()
+            + m.full
+                .address
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(k, v)| k.len() + v.as_str().map_or(0, str::len))
+                .sum::<usize>();
+        if bytes <= DEVICE_DESCRIPTION_ENTRY_BYTES {
+            self.0.put(
+                e,
+                Description {
+                    immich: m.immich.clone(),
+                    full: m.full.clone(),
+                    kind: m.kind,
+                    bbox: m.result.bbox,
+                    linked_place: m.linked_place,
+                    country_names: m.country_names.clone(),
+                },
+            );
+        }
+        m
+    }
 }
 
 pub(super) fn name<'a>(req: &SearchRequest, row: &EntityRecord<'a>) -> Cow<'a, str> {
@@ -122,6 +199,9 @@ fn filed_place<'a>(
     Some(query_server::AddressRow { rank, name: name(req, &row), label })
 }
 
+#[cfg(test)]
+thread_local! { pub(crate) static DESCRIPTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 pub(super) fn describe<'a>(
     records: &'a CoreRecords,
     addr_index: Option<&crate::index::streets::AddrIndex>,
@@ -129,6 +209,8 @@ pub(super) fn describe<'a>(
     req: &SearchRequest,
     mut r: SearchResult<'a>,
 ) -> PlaceMatch<'a> {
+    #[cfg(test)]
+    DESCRIPTIONS.with(|n| n.set(n.get() + 1));
     let entity = r.target.entity();
     let area = entity.filter(|e| e.kind() == EntityKind::Area);
     let geo = records.geo;
