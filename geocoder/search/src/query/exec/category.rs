@@ -481,13 +481,8 @@ impl<'a> Vectors<'a, '_, '_> {
                     }
                     if field != Field::Name {
                         // Explicit A postings in addr refer to address records, never street groups.
-                        let lists = full
-                            .core
-                            .terms
-                            .exact(TermKind::Partial, &term.token)
-                            .into_iter()
-                            .flat_map(|t| t.postings)
-                            .filter_map(|p| full.core.terms.posting(p));
+                        let lists =
+                            full.core.terms.exact(TermKind::Partial, &term.token).into_iter().flat_map(|t| t.postings);
                         m.addresses.extend(full.core.address_ranges(&addr.areas, lists, Vec::new(), |_| {}));
                     }
                 }

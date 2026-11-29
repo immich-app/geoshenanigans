@@ -63,6 +63,7 @@ pub(crate) fn small(bytes: &[u8], at: &mut usize) -> Option<u32> {
 
 /// The mapped core of a published index. The directory lock spans every map.
 pub struct CoreIndex {
+    geographic_postings: std::sync::Mutex<areas::GeographicPostings>,
     pub entities: entities::EntityTable,
     pub chains: chains::ChainTable,
     pub areas: areas::AreaRanges,
@@ -89,6 +90,7 @@ impl CoreIndex {
             meta["profile"].as_str().and_then(|s| s.parse().ok()).ok_or_else(|| invalid("unknown core profile"))?;
         let entities = entities::EntityTable::open(dir)?;
         Ok(Self {
+            geographic_postings: Default::default(),
             chains: chains::ChainTable::open(dir, entities.len())?,
             areas: areas::AreaRanges::open(dir, entities.len(), profile)?,
             terms: Dictionary::open(dir, entities.len())?,

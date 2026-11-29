@@ -462,10 +462,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         } else {
             &self.engine.core.areas
         };
-        let lists = terms
-            .iter()
-            .flat_map(|t| &self.plan.terms[t.0 as usize].postings)
-            .filter_map(|p| self.engine.core.terms.posting(*p));
+        let lists = terms.iter().flat_map(|t| &self.plan.terms[t.0 as usize].postings).copied();
         m.ranges = self.engine.core.address_ranges(areas, lists, Vec::new(), |e| {
             if m.parent_word.is_some() {
                 m.parents.insert(e);

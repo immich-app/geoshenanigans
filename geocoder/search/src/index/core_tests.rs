@@ -1340,3 +1340,32 @@ fn only_full_search_indexes_localities_dwellings_farms_squares_and_boroughs() {
         assert!(search.search(name, 5).0.is_empty(), "{name}");
     }
 }
+
+#[test]
+fn both_address_vectors_reuse_geographic_rows_of_a_frequent_name() {
+    let tmp = TempDir::new("geographic-postings");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    f.boundary("Maple", 8, [0., 0., 1., 1.]);
+    for i in 0..crate::constants::SKIP_EVERY {
+        f.poi("Maple", 0.5, (i as f32) / 1000., 0);
+    }
+    let geo = f.load(&set);
+    let index = tmp.0.join("index");
+    build_core(
+        &geo,
+        &crate::dataset::core_stamps(&set).unwrap(),
+        &set,
+        &index,
+        Profile::Full,
+        &BuildOpts::new(tmp.0.join("tmp")),
+    )
+    .unwrap();
+    let core = CoreIndex::open(&index).unwrap();
+    let ranges = || core.address_words().ranges("maple").to_vec();
+    let first = ranges();
+    assert!(!first.is_empty());
+    super::entities::ROW_LOOKUPS.with(|n| n.set(0));
+    assert_eq!(ranges(), first);
+    assert_eq!(super::entities::ROW_LOOKUPS.with(|n| n.get()), 0);
+}

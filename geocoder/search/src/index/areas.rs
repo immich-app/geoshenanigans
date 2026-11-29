@@ -6,7 +6,13 @@ use crate::{
     constants::{AREA_DETAIL_BYTES, BBOX_BYTES},
     profile::Profile,
 };
-use std::{io, ops::Range, path::Path};
+use std::{collections::HashMap, io, ops::Range, path::Path, sync::Arc};
+
+#[derive(Default)]
+pub(super) struct GeographicPostings {
+    rows: HashMap<u64, Arc<[EntityRef]>>,
+    bytes: usize,
+}
 #[derive(Clone, Copy)]
 pub(crate) struct AreaLabel {
     pub point: (f64, f64),
@@ -100,18 +106,49 @@ impl super::CoreIndex {
         })
     }
 
+    fn visit_geographic(&self, posting: super::terms::PostingRef, mut visit: impl FnMut(EntityRef)) {
+        use crate::constants::{GEO_POSTING_CACHE_BYTES, GEO_POSTING_CACHE_ENTRIES, SKIP_EVERY};
+        let Some(list) = self.terms.posting(posting) else { return };
+        if list.df < SKIP_EVERY || self.areas.profile != Profile::Full {
+            self.geographic_entities(list).for_each(visit);
+            return;
+        }
+        let cached = self.geographic_postings.lock().unwrap().rows.get(&posting.offset).cloned();
+        let rows = cached.unwrap_or_else(|| {
+            let rows: Arc<[EntityRef]> = self.geographic_entities(list).collect();
+            let bytes = std::mem::size_of_val(rows.as_ref());
+            if bytes <= GEO_POSTING_CACHE_BYTES {
+                let mut cache = self.geographic_postings.lock().unwrap();
+                if cache.bytes + bytes > GEO_POSTING_CACHE_BYTES || cache.rows.len() >= GEO_POSTING_CACHE_ENTRIES {
+                    cache.rows.clear();
+                    cache.bytes = 0;
+                }
+                if let std::collections::hash_map::Entry::Vacant(slot) = cache.rows.entry(posting.offset) {
+                    slot.insert(Arc::clone(&rows));
+                    cache.bytes += bytes;
+                }
+            }
+            rows
+        });
+        for &row in rows.iter() {
+            visit(row);
+        }
+    }
+
     pub(crate) fn address_ranges<'a>(
         &'a self,
         members: &AreaRanges,
-        lists: impl Iterator<Item = PostingList<'a>>,
+        lists: impl Iterator<Item = super::terms::PostingRef>,
         mut ranges: Vec<Range<u32>>,
         mut visit: impl FnMut(EntityRef),
     ) -> Vec<Range<u32>> {
-        for entity in lists.flat_map(|list| self.geographic_entities(list)) {
-            visit(entity);
-            if entity.kind() == EntityKind::Area {
-                ranges.extend(members.ranges(entity.record()));
-            }
+        for posting in lists {
+            self.visit_geographic(posting, |entity| {
+                visit(entity);
+                if entity.kind() == EntityKind::Area {
+                    ranges.extend(members.ranges(entity.record()));
+                }
+            });
         }
         ranges.sort_unstable_by_key(|r| r.start);
         ranges.dedup_by(|next, prev| {
@@ -143,13 +180,7 @@ impl AddressWords<'_> {
     pub fn ranges(&mut self, word: &str) -> &[Range<u32>] {
         use super::terms::{TermKind, TermSource};
         self.words.entry(word.to_owned()).or_insert_with(|| {
-            let lists = self
-                .core
-                .terms
-                .exact(TermKind::Partial, word)
-                .into_iter()
-                .flat_map(|term| term.postings)
-                .filter_map(|posting| self.core.terms.posting(posting));
+            let lists = self.core.terms.exact(TermKind::Partial, word).into_iter().flat_map(|term| term.postings);
             let mut ranges = Vec::new();
             if let Some(d) = self.direct {
                 for t in d.exact(TermKind::AddressWord, word) {
