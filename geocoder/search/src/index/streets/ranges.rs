@@ -32,6 +32,44 @@ mod tests {
         }
         assert_eq!(range_type(u32::from(u8::MAX) + 1), None);
     }
+
+    struct Ranges(Vec<InterpolationRow>);
+    impl StreetIndex for Ranges {
+        fn ways(&self, _: EntityRef) -> Vec<StreetWay<'_>> {
+            Vec::new()
+        }
+        fn numbers(&self, _: EntityRef, _: &str) -> Vec<NumberRow<'_>> {
+            Vec::new()
+        }
+        fn interpolations(&self, _: EntityRef) -> Vec<InterpolationRow> {
+            self.0.clone()
+        }
+    }
+
+    #[test]
+    fn an_osm_range_replaces_a_tiger_range_read_before_it_on_the_same_way() {
+        let range = |interpolation, way, source| InterpolationRow {
+            interpolation,
+            way,
+            source,
+            start: 1,
+            end: u32::MAX,
+            step: 1,
+        };
+        let tiger = range(0, 7, RangeSource::Tiger);
+        let osm = range(1, 7, RangeSource::Osm);
+        let sibling = range(2, 8, RangeSource::Tiger);
+        let index = Ranges(vec![tiger, osm, sibling]);
+        let street = EntityRef::new(EntityKind::Street, 0).unwrap();
+        assert_eq!(
+            index.house_matches(street, "1234567"),
+            [
+                (7, HouseMatches::Ranges { number: 1_234_567, rows: vec![osm] }),
+                (8, HouseMatches::Ranges { number: 1_234_567, rows: vec![sibling] }),
+            ]
+        );
+        assert!(index.house_matches(street, "12345678").is_empty());
+    }
 }
 
 impl AddrIndex {
