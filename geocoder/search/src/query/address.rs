@@ -336,35 +336,63 @@ pub(super) fn search<'a>(
         }
         return hits;
     }
-    let mut candidates = parents(core, addr, reading);
+    let allow_ranges = req.categories.is_empty()
+        && (data.qualifiers.0.is_empty()
+            || data.qualifiers.0.iter().any(|(c, _)| c.class == "place" && c.typ == "house"));
+    let numbers = |&street: &EntityRef| {
+        let (full, records) = addr.engine.full.as_ref().unwrap();
+        let mut by_way = BTreeMap::<u32, Vec<HouseMatches>>::new();
+        let eligible = |target| {
+            data.qualifiers.0.is_empty()
+                || point_record(&core.engine.records, records, target)
+                    .is_some_and(|r| data.qualifiers.0.iter().any(|(q, _)| *q == r.category))
+        };
+        for (number, _) in &data.housenumbers.0 {
+            for (w, found) in full.addr.house_matches_where(street, number, eligible, allow_ranges) {
+                by_way.entry(w).or_default().push(found);
+            }
+        }
+        by_way
+    };
+    let floor = (house
+        && req.mode == MatchMode::Nominatim
+        && req.bias.is_none()
+        && core.plan.near.is_none()
+        && req.viewbox.is_none()
+        && data.postcodes.0.is_empty())
+    .then(|| {
+        penalty
+            + data
+                .rankings
+                .iter()
+                .map(|r| r.rankings.iter().fold(r.default, |p, choice| p.min(choice.penalty)))
+                .sum::<f64>()
+    });
+    let mut groups = HashMap::new();
+    let mut best_points = 0;
+    let mut candidates = parents(core, addr, reading, |target, accuracy| {
+        if Some(accuracy) != floor {
+            return false;
+        }
+        let Target::Way { street, way } = target else { return false };
+        let group = groups.entry(street).or_insert_with_key(&numbers);
+        if group.get(&way).is_some_and(|rows| rows.iter().any(|m| matches!(m, HouseMatches::Points(_)))) {
+            best_points += 1;
+        }
+        // At the lowest possible accuracy and first source, only importance breaks
+        // ties. The inner walk already visits those parents in the outer order.
+        best_points == req.fetch_limit()
+    });
     if house {
         candidates.sort_by(|a, b| a.accuracy.total_cmp(&b.accuracy).then(b.importance.total_cmp(&a.importance)));
     }
     let mut confirmed_points = 0;
-    let mut groups = HashMap::new();
     let mut batches = Vec::new();
-    let allow_ranges = req.categories.is_empty()
-        && (data.qualifiers.0.is_empty()
-            || data.qualifiers.0.iter().any(|(c, _)| c.class == "place" && c.typ == "house"));
     for mut parent in candidates {
         let mut matches = Vec::new();
         if house {
             if let Target::Way { street, way } = parent.target {
-                let group = groups.entry(street).or_insert_with(|| {
-                    let (full, records) = addr.engine.full.as_ref().unwrap();
-                    let mut by_way = BTreeMap::<u32, Vec<HouseMatches>>::new();
-                    let eligible = |target| {
-                        data.qualifiers.0.is_empty()
-                            || point_record(&core.engine.records, records, target)
-                                .is_some_and(|r| data.qualifiers.0.iter().any(|(q, _)| *q == r.category))
-                    };
-                    for (number, _) in &data.housenumbers.0 {
-                        for (w, found) in full.addr.house_matches_where(street, number, eligible, allow_ranges) {
-                            by_way.entry(w).or_default().push(found);
-                        }
-                    }
-                    by_way
-                });
+                let group = groups.entry(street).or_insert_with_key(&numbers);
                 matches = group.remove(&way).unwrap_or_default();
             }
             if let Some(hit) = parent.record.as_mut().filter(|r| r.rank_address == POI_SEARCH_RANK) {
@@ -730,7 +758,12 @@ fn ranked_streets(v: &Vectors, reading: Reading, name_only: bool) -> Option<Vec<
     v.engine.full.as_ref()?.0.addr.ranked_ways(&term.token)
 }
 
-fn parents<'a>(core: &Vectors<'a, '_, '_>, addr: &Vectors<'a, '_, '_>, reading: Reading) -> Vec<Parent<'a>> {
+fn parents<'a>(
+    core: &Vectors<'a, '_, '_>,
+    addr: &Vectors<'a, '_, '_>,
+    reading: Reading,
+    mut outer_limit: impl FnMut(Target, f64) -> bool,
+) -> Vec<Parent<'a>> {
     let Reading { req, data, penalty, .. } = reading;
     let (full, records) = addr.engine.full.as_ref().unwrap();
     let house = !data.housenumbers.0.is_empty();
@@ -855,6 +888,10 @@ fn parents<'a>(core: &Vectors<'a, '_, '_>, addr: &Vectors<'a, '_, '_>, reading: 
             Step::Parent(p) => p,
         };
         let ParentWalk { id, entity, raw, row, .. } = candidate;
+        #[cfg(test)]
+        if house && entity.kind() == EntityKind::Street {
+            HOUSE_PARENT_SCORES.with(|n| n.set(n.get() + 1));
+        }
         let target = match &row {
             CandidateRow::Entity | CandidateRow::Place(_) => Target::Entity(entity),
             CandidateRow::RankedWay(w) => Target::Way { street: entity, way: *w },
@@ -873,7 +910,7 @@ fn parents<'a>(core: &Vectors<'a, '_, '_>, addr: &Vectors<'a, '_, '_>, reading: 
                     sequence,
                     Parent { id, target, country: None, accuracy: penalty + cost, importance: raw, record: None },
                 ));
-                if found.len() == cap {
+                if found.len() == cap || outer_limit(target, penalty + cost) {
                     break;
                 }
             }
@@ -1017,7 +1054,7 @@ fn parents<'a>(core: &Vectors<'a, '_, '_>, addr: &Vectors<'a, '_, '_>, reading: 
         };
         let order = if req.mode == MatchMode::Photon && req.bias.is_some() { importance } else { raw };
         found.push((order, sequence, Parent { id, target, country: cc, accuracy, importance, record }));
-        if bias.is_none() && compare_bound && found.len() == cap {
+        if bias.is_none() && compare_bound && (found.len() == cap || outer_limit(target, accuracy)) {
             break;
         }
         if compare_bound {
@@ -1084,6 +1121,7 @@ mod tests {
             &core,
             &addr,
             Reading { req: &req, data: &data, penalty: 0., expected: 16, context: true, country_found: false },
+            |_, _| false,
         );
         assert_eq!(found.len(), 16);
         assert!(found.iter().all(|p| p.accuracy == 0.375));
