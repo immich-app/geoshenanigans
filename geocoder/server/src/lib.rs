@@ -3306,7 +3306,9 @@ impl Index {
                 let poi_id = (id & ID_MASK) as u32;
                 let Some(poi) = self.poi_record(poi_id) else { return; };
 
-                if poi.name_id == NO_DATA { return; }
+                if poi.name_id == NO_DATA || (poi.tier == POI_EVERYTHING_TIER && poi.flags & POI_FLAG_BELOW_RANK30 != 0) {
+                    return;
+                }
                 let line = poi.tier == POI_EVERYTHING_TIER && poi.flags & POI_FLAG_LINE != 0;
                 let ref_dist = self.poi_meta.reference_distance(poi.category);
                 let importance = if poi.importance > 0 {
@@ -11669,6 +11671,30 @@ mod query_path_tests {
             assert_eq!(idx.find_nearest_poi_or_water_with_parent(p.lat.into(),p.lng.into()).is_some(),expected);
             if expected { assert!(idx.find_pois(p.lat.into(),p.lng.into()).is_empty()); }
         }
+    }
+
+    #[test]
+    fn nearby_places_keep_rank_thirty_features_with_the_everything_tier() {
+        let mut dataset = TestIndex::new();
+        let cafe = dataset.string("Corner Cafe");
+        let names = ["America/Chicago Timezone", "Texas DPS Region 6", "Contiguous United States"];
+        let mut pois: Vec<_> = names.into_iter()
+            .map(|name| {
+                ((170, POI_FLAG_BELOW_RANK30), dataset.string(name), (NO_DATA, NO_DATA), (-30.0, -30.0, 30.0, 30.0), true)
+            })
+            .collect();
+        pois.push(((40, 0), cafe, (NO_DATA, NO_DATA), (0.0, 0.0, 0.0, 0.0), false));
+        let p = at(0.0, 0.0);
+
+        let everything = with_pois_of_tier(dataset.load(), &pois, POI_EVERYTHING_TIER);
+        let names_at = |index: &Index| {
+            index.query(p.lat.into(), p.lng.into()).places.into_iter().map(|poi| poi.name).collect::<Vec<_>>()
+        };
+        assert_eq!(names_at(&everything), ["Corner Cafe"]);
+
+        let regular = with_pois(dataset.load(), &pois);
+        let names = names_at(&regular);
+        assert!(names.iter().any(|name| name == "America/Chicago Timezone"), "{names:?}");
     }
 
     /// with_pois, every record of `tier`.
