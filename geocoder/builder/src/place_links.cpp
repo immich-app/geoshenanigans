@@ -407,10 +407,12 @@ LinkStats find_linked_places(ParsedData& data, const RankLookups& lookups, unsig
         const AdminObject& o = objects[k];
         const PlaceLink& link = links[k];
         const auto own_wiki = importance.wiki(o.id);
-        const unsigned own_rank = o.initial.search - (o.initial.search > 0 && importance.capital(o.id));
+        const bool own_capital = o.initial.search > 0 && importance.capital(o.id);
+        const unsigned own_rank = o.initial.search - own_capital;
         const auto own_sample = importance.raster.sample(o.point.lat(), o.point.lon());
         search_importance::Admin scores{
-            own_wiki, own_wiki || importance.raster.empty() ? 0 : search_importance::packed_raster(own_rank, own_sample)};
+            own_wiki || !own_capital ? own_wiki : IMPORTANCE_RANK_FLAG | own_rank,
+            own_wiki || importance.raster.empty() ? 0 : search_importance::packed_raster(own_rank, own_sample)};
         AdminPlaceType label = AdminPlaceType::NONE;
         if (link.step != LinkStep::NONE) {
             const LinkCandidate& c = nodes[link.candidate];

@@ -505,12 +505,17 @@ struct Collections {
             add(Use::PoiAddress, id, each, member);
             values[size_t(Use::PoiClass)].add(id, poi_class(each, class_key));
         }
-        if (!class_key) return;
+        std::string_view category, type;
+        bool capital = false;
         each([&](std::string_view key, std::string_view value) {
-            if (key != class_key) return;
-            const auto rank = search_importance::poi_rank(key, value, area);
-            if (rank != POI_DEFAULT_SEARCH_RANK) values[size_t(Use::PoiRank)].add(id, std::string(1, char(rank)));
+            if (class_key && key == class_key) {
+                category = key;
+                type = value;
+            }
+            if (key == "capital") capital = value == "yes";
         });
+        const auto rank = search_importance::poi_rank(category, type, area, capital);
+        if (rank != POI_DEFAULT_SEARCH_RANK) values[size_t(Use::PoiRank)].add(id, std::string(1, char(rank)));
     }
 };
 

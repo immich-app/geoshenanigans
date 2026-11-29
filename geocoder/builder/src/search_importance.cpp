@@ -273,11 +273,11 @@ uint32_t packed_raster(unsigned rank, uint16_t sample) {
     return ((rank + 1) << IMPORTANCE_RASTER_BITS) | sample;
 }
 
-uint8_t poi_rank(std::string_view key, std::string_view value, bool area) {
+uint8_t poi_rank(std::string_view key, std::string_view value, bool area, bool capital) {
     if (!area && (key == "landuse" || key == "highway")) return POI_DEFAULT_SEARCH_RANK;
     for (const auto& rule : POI_IMPORTANCE_RANKS)
-        if (rule.key == key && (!*rule.value || rule.value == value)) return rule.rank;
-    return POI_DEFAULT_SEARCH_RANK;
+        if (rule.key == key && (!*rule.value || rule.value == value)) return rule.rank - capital;
+    return POI_DEFAULT_SEARCH_RANK - capital;
 }
 
 Admin linked(uint32_t own_wiki, unsigned own_rank, uint16_t own_raster,

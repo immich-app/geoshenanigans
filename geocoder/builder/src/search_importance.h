@@ -49,7 +49,7 @@ private:
 };
 
 uint32_t packed_raster(unsigned rank, uint16_t sample);
-uint8_t poi_rank(std::string_view key, std::string_view value, bool area);
+uint8_t poi_rank(std::string_view key, std::string_view value, bool area, bool capital);
 Admin linked(uint32_t own_wiki, unsigned own_rank, uint16_t own_raster,
              uint32_t linked_wiki, unsigned linked_rank, uint16_t linked_raster);
 

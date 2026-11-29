@@ -834,6 +834,50 @@ fn raster_breaks_default_importance_ties_only_in_the_full_profile() {
 }
 
 #[test]
+fn capital_place_and_area_importance_use_the_promoted_rank_without_a_raster() {
+    use crate::constants::{
+        DEFAULT_IMPORTANCE_BASE_UNITS, IMPORTANCE_CAPITAL_FLAG, IMPORTANCE_RANK_FLAG, IMPORTANCE_RANK_STEP, IMP_UNIT,
+    };
+
+    let tmp = TempDir::new("capital-importance");
+    let set = tmp.0.join("dataset");
+    let mut f = Geo::default();
+    f.place("Capital City", 0, 1., 1.);
+    f.boundary("Capital County", 6, [2., 2., 3., 3.]);
+    let geo = f.load(&set);
+    let write = |name: &str, value| {
+        fs::write(set.join(name), query_server::side_blocks::encode(&[value])).unwrap();
+    };
+    write("place_imp.bin", IMPORTANCE_RANK_FLAG | IMPORTANCE_CAPITAL_FLAG);
+    write("admin_imp.bin", IMPORTANCE_RANK_FLAG | 11);
+    for profile in [Profile::Full, Profile::Immich] {
+        let out = tmp.0.join(profile.as_str());
+        build_core(
+            &geo,
+            &crate::dataset::core_stamps(&set).unwrap(),
+            &set,
+            &out,
+            profile,
+            &BuildOpts::new(tmp.0.join("runs")),
+        )
+        .unwrap();
+        let core = CoreIndex::open(&out).unwrap();
+        let rows = CoreRecords::for_index(&geo, &set, &core).unwrap();
+        assert_eq!(core.entities.len(), 2);
+        for id in 0..core.entities.len() {
+            let rank = match core.entities.get(id).unwrap().kind() {
+                EntityKind::Place => 15,
+                EntityKind::Area => 11,
+                _ => unreachable!(),
+            };
+            let expected = DEFAULT_IMPORTANCE_BASE_UNITS - rank * IMPORTANCE_RANK_STEP;
+            assert_eq!(core.candidate_importance(id, &rows), Some(expected));
+            assert_eq!(core.record(id, &rows).unwrap().importance, f64::from(expected) * IMP_UNIT);
+        }
+    }
+}
+
+#[test]
 fn linked_fallback_can_overtake_a_wiki_score_with_the_raster_tie_break() {
     use crate::constants::{
         DEFAULT_IMPORTANCE_BASE_UNITS, IMPORTANCE_RANK_FLAG, IMPORTANCE_RANK_STEP, IMPORTANCE_RASTER_BITS, IMP_UNIT,

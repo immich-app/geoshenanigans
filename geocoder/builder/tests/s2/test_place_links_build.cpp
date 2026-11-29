@@ -55,6 +55,33 @@ std::vector<uint32_t> importance_values(const std::string& path) {
 
 }  // namespace
 
+TEST(capital_importance_survives_a_build_without_a_raster) {
+    Fixture f;
+    f.country(10, 10, 12, 12, "Country", "US");
+    f.node(10.2, 10.2, {{"name", "Capital"}, {"place", "city"}, {"capital", "yes"}});
+    const auto label = f.node(11.2, 11.2, {{"name", "Seat"}, {"place", "city"}, {"capital", "yes"}});
+    f.boundary(11, 11, 11.5, 11.5, 9, "District", {}, {{OsmType::Node, label, "label"}});
+    f.boundary(10.4, 10.4, 10.8, 10.8, 6, "County", {{"capital", "yes"}});
+    f.area(10.4, 11, 10.8, 11.5, {{"type", "multipolygon"}, {"name", "Town"},
+                                   {"place", "town"}, {"capital", "yes"}});
+    f.node(11.6, 11.6, {{"name", "Summit"}, {"natural", "peak"}, {"capital", "yes"}});
+
+    ScratchDir scratch("capital-importance");
+    const auto pbf = scratch.path() + "/fixture.pbf";
+    const auto out = scratch.path() + "/out";
+    write_test_pbf(pbf, f.objects(), 1000);
+    REQUIRE(gctest::run({GEOCODER_BUILD_INDEX_BIN, out, pbf, "--multi-output", "--multi-quality"}, out + ".log"));
+    const auto full = out + "/planet/full/";
+    const auto capital_node = IMPORTANCE_RANK_FLAG | IMPORTANCE_CAPITAL_FLAG;
+    CHECK((importance_values(full + "place_imp.bin") == std::vector<uint32_t>{capital_node, capital_node}));
+    auto admins = importance_values(full + "admin_imp.bin");
+    std::sort(admins.begin(), admins.end());
+    CHECK((admins == std::vector<uint32_t>{0, IMPORTANCE_RANK_FLAG | 11, IMPORTANCE_RANK_FLAG | 15,
+                                         IMPORTANCE_RANK_FLAG | 17}));
+    CHECK(importance_values(out + "/planet/poi/all/poi_imp.bin") == std::vector<uint32_t>{IMPORTANCE_RANK_FLAG | 17});
+    CHECK(!std::filesystem::exists(full + "admin_raster.host"));
+}
+
 TEST(wikimedia_importance_uses_tag_precedence_and_the_linked_place_maximum) {
     Fixture f;
     f.country(-2, -2, 2, 2, "Test Country", "US");

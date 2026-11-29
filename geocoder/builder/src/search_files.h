@@ -124,9 +124,7 @@ inline void write_poi_importance(const ParsedData& d, const std::string& dir, co
         const auto id = object(d.poi_osm_ids, selected[i]);
         if (const auto wiki = importance.wiki(id)) return wiki;
         const auto rank = d.search_tags->get(Use::PoiRank, id);
-        const bool capital = importance.capital(id);
-        if (rank.empty() && !capital) return uint32_t(0);
-        return IMPORTANCE_RANK_FLAG | ((rank.empty() ? POI_DEFAULT_SEARCH_RANK : uint8_t(rank.front())) - capital);
+        return rank.empty() ? 0u : IMPORTANCE_RANK_FLAG | uint8_t(rank.front());
     });
     if (importance.raster.empty()) return;
     write_importance_rows(dir, "poi", "_raster.host", selected.size(), [&](size_t i) {
