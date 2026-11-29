@@ -412,6 +412,27 @@ fn explicit_place_measures_polygons_at_their_interior_and_edges() {
             Some(super::streets::FiledParent::Place(EntityRef::new(expected.0, expected.1).unwrap()))
         );
     }
+    let set = tmp.0.join("data");
+    let geo = query_server::Index::load(
+        set.to_str().unwrap(),
+        query_server::DEFAULT_STREET_CELL_LEVEL,
+        query_server::DEFAULT_ADMIN_CELL_LEVEL,
+        query_server::DEFAULT_SEARCH_DISTANCE,
+    )
+    .unwrap();
+    let engine = crate::query::exec::CoreSearch::full(&full, &geo, &set).unwrap();
+    let req = crate::profile::SearchRequest {
+        mode: crate::profile::MatchMode::Nominatim,
+        dedupe: false,
+        ..crate::profile::SearchRequest::new("Broad Parish 8", crate::profile::Profile::Full)
+    };
+    let answer = engine.search(&req).unwrap();
+    let houses: Vec<_> = answer.results.iter().filter(|r| r.result.housenumber.is_some()).collect();
+    assert!(!houses.is_empty());
+    for hit in houses {
+        assert!(hit.full.display_name.starts_with("8, Broad Parish"), "{}", hit.full.display_name);
+        assert_eq!(hit.full.address["house_number"], "8");
+    }
 }
 
 #[test]

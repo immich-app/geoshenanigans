@@ -3,7 +3,7 @@ use crate::{
     constants::*,
     entities::boundary_type,
     index::{
-        entities::{BBox, EntityKind, EntityRecord, EntityRef, OsmKind},
+        entities::{BBox, Entities, EntityKind, EntityRecord, EntityRef, OsmKind},
         CoreRecords,
     },
     model::{place_node_kind, Kind},
@@ -99,6 +99,26 @@ impl AreaBoxes {
         cache.insert(slot, b);
         b
     }
+}
+
+fn filed_place<'a>(
+    records: &'a CoreRecords,
+    req: &SearchRequest,
+    e: EntityRef,
+) -> Option<query_server::AddressRow<'a>> {
+    let row = records.read(e)?;
+    let label = match e.kind() {
+        EntityKind::Place => {
+            let node = records.geo.place_node_record(e.record())?;
+            query_server::PLACE_NODE_FIELDS.get(node.place_type as usize).copied()
+        }
+        EntityKind::Area => {
+            polygon_field(&query_server::RankedPoly::of(e.record(), records.geo.admin_polygon(e.record())?))
+        }
+        _ => return None,
+    };
+    let rank = if row.rank_address == 0 { row.rank_search } else { row.rank_address };
+    Some(query_server::AddressRow { rank, name: name(req, &row), label })
 }
 
 pub(super) fn describe<'a>(
@@ -287,6 +307,15 @@ pub(super) fn describe<'a>(
         && !matches!(r.kind, ResultKind::Postcode | ResultKind::Street)
         && house_number.as_deref() != Some(r.name.as_ref()))
     .then(|| r.name.clone());
+    if let Some(FiledParent::Place(parent)) = filing.and_then(|f| f.parent) {
+        if let Some(place) = filed_place(records, req, parent) {
+            rows.retain(|r| r.rank < place.rank && r.name != place.name);
+            rows.insert(0, place);
+        }
+    }
+    if let Some(n) = house_number.as_ref().filter(|_| road.is_none()) {
+        rows.insert(0, query_server::AddressRow { rank: POI_SEARCH_RANK, name: n.clone(), label: None });
+    }
     let mut addr = AddressDetails {
         road,
         house_number,
