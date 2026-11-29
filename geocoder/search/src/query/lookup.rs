@@ -341,7 +341,11 @@ impl QueryGraph {
     /// The photon mode's completions of the last word: every n-gram that ends with it gets the
     /// names, house numbers and countries it starts; the last word's partial terms that it starts
     /// are returned, its own among them.
-    fn completions(&mut self, words: &[(String, Vec<Span>)], source: &dyn TermSource) -> (BTreeMap<usize, Vec<Term>>, bool) {
+    fn completions(
+        &mut self,
+        words: &[(String, Vec<Span>)],
+        source: &dyn TermSource,
+    ) -> (BTreeMap<usize, Vec<Term>>, bool) {
         let slots = self.slots();
         let last = slots - 1;
         let last_word = &self.nodes[last].node.token;
@@ -465,7 +469,8 @@ impl QueryGraph {
                 Token { term: id, penalty: match_penalty(&self.term(id).lookup_word, &term.lookup_word) }
             })
             .collect();
-        let best = if candidate_prefix { 0. } else { members.iter().map(|m| m.penalty).min_by(f64::total_cmp).unwrap_or(0.) };
+        let best =
+            if candidate_prefix { 0. } else { members.iter().map(|m| m.penalty).min_by(f64::total_cmp).unwrap_or(0.) };
         for member in &mut members {
             member.penalty -= best;
         }

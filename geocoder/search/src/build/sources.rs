@@ -159,8 +159,12 @@ pub(crate) struct Candidate {
 
 impl Candidate {
     pub(crate) fn country(&self, records: &CoreRecords<'_>) -> Option<[u8; 2]> {
-        if self.entity.kind() == EntityKind::Area { return self.area_country }
-        records.chain_country(self.outer).or_else(|| records.country_at(self.point))
+        if self.entity.kind() == EntityKind::Area {
+            return self.area_country;
+        }
+        records
+            .chain_country(self.outer)
+            .or_else(|| records.country_at(self.point))
             .map(|cc| cc.map(|b| b.to_ascii_lowercase()))
     }
 
@@ -340,7 +344,9 @@ impl<'a> CoreRecords<'a> {
     fn chain_country(&self, outer: Option<u32>) -> Option<[u8; 2]> {
         let slot = outer?;
         let poly = self.geo.admin_polygon(slot)?;
-        if poly.admin_level != COUNTRY_LEVEL || query_server::polygon_field(&query_server::RankedPoly::of(slot, poly)) != Some("country") {
+        if poly.admin_level != COUNTRY_LEVEL
+            || query_server::polygon_field(&query_server::RankedPoly::of(slot, poly)) != Some("country")
+        {
             return None;
         }
         query_server::country_code_bytes(poly.country_code)
@@ -348,21 +354,29 @@ impl<'a> CoreRecords<'a> {
 
     fn centre(&self, e: EntityRef, row: SourceRow, outer: Option<u32>) -> Option<AreaLabel> {
         if e.kind() != EntityKind::Area {
-            return Some(AreaLabel {point:row.point(self.geo)?, country:None});
+            return Some(AreaLabel { point: row.point(self.geo)?, country: None });
         }
-        if let Some(label) = self.area_label(e) { return Some(label) }
+        if let Some(label) = self.area_label(e) {
+            return Some(label);
+        }
         let pos = e.record() as usize % AREA_CENTRE_CACHE_SIZE;
         if let Some((slot, label)) = self.area_centres.lock().unwrap().get(pos).copied().flatten() {
-            if slot == e.record() { return Some(label) }
+            if slot == e.record() {
+                return Some(label);
+            }
         }
         let point = row.point(self.geo)?;
         // Both chain writers sample an area's label point. A standalone reader
         // has no associated chain generation, so it resolves that point itself.
-        let country = row.country().or_else(|| self.indexed_centres.then(|| self.chain_country(outer)).flatten())
+        let country = row
+            .country()
+            .or_else(|| self.indexed_centres.then(|| self.chain_country(outer)).flatten())
             .or_else(|| self.country_at(point));
-        let label = AreaLabel {point, country};
+        let label = AreaLabel { point, country };
         let mut cache = self.area_centres.lock().unwrap();
-        if cache.is_empty() { cache.resize(AREA_CENTRE_CACHE_SIZE, None); }
+        if cache.is_empty() {
+            cache.resize(AREA_CENTRE_CACHE_SIZE, None);
+        }
         cache[pos] = Some((e.record(), label));
         Some(label)
     }
@@ -377,8 +391,16 @@ impl<'a> CoreRecords<'a> {
         let cc = centre.country.unwrap_or_default().map(|b| b.to_ascii_uppercase());
         let cc = std::str::from_utf8(&cc).unwrap_or("");
         let (rank_search, rank_address) = row.ranks(cc);
-        Some(Candidate { entity:e, row, point:centre.point, outer, area_country:centre.country.map(|v| v.map(|b| b.to_ascii_lowercase())),
-            rank_search, rank_address, importance:self.importance(e,row,cc) })
+        Some(Candidate {
+            entity: e,
+            row,
+            point: centre.point,
+            outer,
+            area_country: centre.country.map(|v| v.map(|b| b.to_ascii_lowercase())),
+            rank_search,
+            rank_address,
+            importance: self.importance(e, row, cc),
+        })
     }
 
     fn country_at(&self, point: (f64, f64)) -> Option<[u8; 2]> {
@@ -425,7 +447,9 @@ impl Entities for CoreRecords<'_> {
         let candidate = self.project(e, outer_slot)?;
         let row = candidate.row;
         let name = self.geo.get_string(row.name_id());
-        if name.is_empty() { return None }
+        if name.is_empty() {
+            return None;
+        }
         let bbox = match row {
             SourceRow::Area(_) => self.areas.and_then(|areas| areas.bbox(e.record())),
             _ => None,
@@ -435,10 +459,10 @@ impl Entities for CoreRecords<'_> {
             point: candidate.point,
             bbox,
             category: candidate.category(self),
-            rank_search:candidate.rank_search,
-            rank_address:candidate.rank_address,
+            rank_search: candidate.rank_search,
+            rank_address: candidate.rank_address,
             importance: f64::from(candidate.importance) * IMP_UNIT,
-            country_code:candidate.country(self),
+            country_code: candidate.country(self),
             name,
             tags: self.tags(e),
             osm,

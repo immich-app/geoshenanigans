@@ -556,9 +556,15 @@ fn another_name_word_can_drive_a_completion_outside_the_short_table() {
     build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
     let core = CoreIndex::open(&tmp.0).unwrap();
     let search = CoreSearch::new(&core, &geo, &set).unwrap();
-    for (prefix, q, target) in [("to", "Brandenburger To", "Brandenburger Tor"), ("ex", "Holiday Inn Ex", "Holiday Inn Express")] {
+    for (prefix, q, target) in
+        [("to", "Brandenburger To", "Brandenburger Tor"), ("ex", "Holiday Inn Ex", "Holiday Inn Express")]
+    {
         assert_eq!(core.prefix.get(prefix).len(), PREFIX_TABLE_TOP);
-        assert!(core.prefix.get(prefix).iter().all(|&id| (core.entities.get(id).unwrap().record() as usize) < PREFIX_TABLE_TOP * 2));
+        assert!(core
+            .prefix
+            .get(prefix)
+            .iter()
+            .all(|&id| (core.entities.get(id).unwrap().record() as usize) < PREFIX_TABLE_TOP * 2));
         let answer = search.search(&SearchRequest::new(q, profile)).unwrap();
         assert!(answer.results.iter().any(|h| h.immich.name == target), "{q}");
     }
@@ -586,7 +592,8 @@ fn projected_area_candidates_leave_full_reads_and_country_scans_bounded() {
     let search = CoreSearch::new(&core, &geo, &set).unwrap();
     FULL_READS.with(|n| n.set(0));
     COUNTRY_SCANS.with(|n| n.set(0));
-    let req = SearchRequest { limit: 2, dedupe: false, mode: MatchMode::Nominatim, ..SearchRequest::new("County", profile) };
+    let req =
+        SearchRequest { limit: 2, dedupe: false, mode: MatchMode::Nominatim, ..SearchRequest::new("County", profile) };
     let answer = search.search(&req).unwrap();
     assert_eq!(answer.results.len(), 2);
     let limit = req.fetch_limit() * answer.rounds;
@@ -608,7 +615,12 @@ fn a_lenient_retry_protects_complete_geographic_names_and_bounds_subset_reads() 
     build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
     let core = CoreIndex::open(&tmp.0).unwrap();
     let search = CoreSearch::new(&core, &geo, &set).unwrap();
-    for (q, name) in [("Bakery, Austin holiday", Some("Bakery")), ("Futo holiday, Austin", None), ("Futo, Holiday Lakes trip", Some("Futo")), ("Bakery, Holiday Lakes", None)] {
+    for (q, name) in [
+        ("Bakery, Austin holiday", Some("Bakery")),
+        ("Futo holiday, Austin", None),
+        ("Futo, Holiday Lakes trip", Some("Futo")),
+        ("Bakery, Holiday Lakes", None),
+    ] {
         let answer = search.search(&SearchRequest::new(q, profile)).unwrap();
         assert_eq!(answer.results.first().map(|h| h.immich.name.as_str()), name, "{q}");
     }
@@ -629,5 +641,9 @@ fn a_long_lenient_query_reads_a_bounded_number_of_subsets_even_without_matches()
     let query = "red blue grey pink rose lime teal gold jade green silk dale fern palm twig pine plum sand ash mint";
     SUBSETS_READ.with(|n| n.set(0));
     assert!(search.search(&SearchRequest::new(query, profile)).unwrap().results.is_empty());
-    assert!(SUBSETS_READ.with(|n| n.get()) <= crate::constants::SEARCHES_MAX, "{} subsets", SUBSETS_READ.with(|n| n.get()));
+    assert!(
+        SUBSETS_READ.with(|n| n.get()) <= crate::constants::SEARCHES_MAX,
+        "{} subsets",
+        SUBSETS_READ.with(|n| n.get())
+    );
 }

@@ -59,7 +59,6 @@ impl CoreSearch<'_> {
             .map(|key| match_penalty(&key.lookup_word, &term.lookup_word))
             .min_by(f64::total_cmp)
     }
-
 }
 
 fn packed_keys(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {

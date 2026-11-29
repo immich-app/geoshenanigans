@@ -1,4 +1,7 @@
-use super::{entities::{BBox, EntityRef, EntityKind}, small, BlobTable, PostingList};
+use super::{
+    entities::{BBox, EntityRef, EntityKind},
+    small, BlobTable, PostingList,
+};
 use crate::{
     constants::{AREA_DETAIL_BYTES, BBOX_BYTES},
     profile::Profile,
@@ -73,7 +76,9 @@ impl super::CoreIndex {
             target = id + 1;
             match self.entities.kind(id) {
                 Some(EntityKind::Place | EntityKind::Area) => {
-                    if let Some(e) = self.entities.get(id) { return Some(e); }
+                    if let Some(e) = self.entities.get(id) {
+                        return Some(e);
+                    }
                 }
                 // POIs follow the geographic rows within each chain.
                 Some(EntityKind::Poi) if list.df >= crate::constants::SKIP_EVERY => {
@@ -84,7 +89,11 @@ impl super::CoreIndex {
         })
     }
 
-    pub(crate) fn address_ranges<'a>(&'a self, lists: impl Iterator<Item = PostingList<'a>>, mut place: impl FnMut(u32)) -> Vec<Range<u32>> {
+    pub(crate) fn address_ranges<'a>(
+        &'a self,
+        lists: impl Iterator<Item = PostingList<'a>>,
+        mut place: impl FnMut(u32),
+    ) -> Vec<Range<u32>> {
         let mut ranges = Vec::new();
         for entity in lists.flat_map(|list| self.geographic_entities(list)) {
             match entity.kind() {
@@ -95,7 +104,9 @@ impl super::CoreIndex {
         }
         ranges.sort_unstable_by_key(|r| r.start);
         ranges.dedup_by(|next, prev| {
-            if next.start > prev.end { return false }
+            if next.start > prev.end {
+                return false;
+            }
             prev.end = prev.end.max(next.end);
             true
         });
@@ -111,8 +122,13 @@ impl AddressWords<'_> {
     pub fn ranges(&mut self, word: &str) -> &[Range<u32>] {
         use super::terms::{TermKind, TermSource};
         self.words.entry(word.to_owned()).or_insert_with(|| {
-            let lists = self.core.terms.exact(TermKind::Partial, word).into_iter()
-                .flat_map(|term| term.postings).filter_map(|posting| self.core.terms.posting(posting));
+            let lists = self
+                .core
+                .terms
+                .exact(TermKind::Partial, word)
+                .into_iter()
+                .flat_map(|term| term.postings)
+                .filter_map(|posting| self.core.terms.posting(posting));
             self.core.address_ranges(lists, |_| {})
         })
     }

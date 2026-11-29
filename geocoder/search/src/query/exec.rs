@@ -201,10 +201,19 @@ impl<'a> CoreSearch<'a> {
         }
         let geographic = |term: &str| {
             !self.core.terms.exact(TermKind::Country, term).is_empty()
-                || self.core.terms.exact(TermKind::Word, term).into_iter().flat_map(|t| t.postings)
-                    .filter_map(|p| self.core.terms.posting(p)).any(|p| self.core.geographic_entities(p).any(|e| {
-                        e.kind() == EntityKind::Area || self.records.geo.place_node_record(e.record()).is_some_and(|p| p.is_visible())
-                    }))
+                || self
+                    .core
+                    .terms
+                    .exact(TermKind::Word, term)
+                    .into_iter()
+                    .flat_map(|t| t.postings)
+                    .filter_map(|p| self.core.terms.posting(p))
+                    .any(|p| {
+                        self.core.geographic_entities(p).any(|e| {
+                            e.kind() == EntityKind::Area
+                                || self.records.geo.place_node_record(e.record()).is_some_and(|p| p.is_visible())
+                        })
+                    })
         };
         let mut cache = HashMap::new();
         let mut optional = Vec::new();
@@ -213,10 +222,16 @@ impl<'a> CoreSearch<'a> {
             for start in 0..phrase.len() {
                 for end in start + 1..=phrase.len().min(start + NGRAM_MAX_NODES) {
                     let span = &mut protected[start..end];
-                    if span.iter().all(|&p| p) { continue }
+                    if span.iter().all(|&p| p) {
+                        continue;
+                    }
                     let term = transliterated(&normalized(&phrase[start..end].join(" ")));
-                    if term.chars().count() > NGRAM_MAX_CHARS { break }
-                    if *cache.entry(term.clone()).or_insert_with(|| geographic(&term)) { span.fill(true); }
+                    if term.chars().count() > NGRAM_MAX_CHARS {
+                        break;
+                    }
+                    if *cache.entry(term.clone()).or_insert_with(|| geographic(&term)) {
+                        span.fill(true);
+                    }
                 }
             }
             optional.extend(protected.iter().enumerate().filter(|(_, p)| !**p).map(|(j, _)| (i, j)));
@@ -229,15 +244,25 @@ impl<'a> CoreSearch<'a> {
         let mut searches = 0;
         let mut reads = 0;
         for (a, b) in singles.chain(pairs.take_while(|_| total >= LENIENT_TWO_WORDS)) {
-            if reads == LENIENT_SUBSETS_MAX || searches >= SEARCHES_MAX { break }
+            if reads == LENIENT_SUBSETS_MAX || searches >= SEARCHES_MAX {
+                break;
+            }
             let mut kept = Vec::new();
             for (i, phrase) in phrases.iter().enumerate() {
-                let words: Vec<_> = phrase.iter().enumerate()
-                    .filter(|(j, _)| (i, *j) != a && Some((i, *j)) != b).map(|(_, w)| *w).collect();
-                if words.is_empty() { break }
+                let words: Vec<_> = phrase
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, _)| (i, *j) != a && Some((i, *j)) != b)
+                    .map(|(_, w)| *w)
+                    .collect();
+                if words.is_empty() {
+                    break;
+                }
                 kept.push(words.join(" "));
             }
-            if kept.len() != phrases.len() { continue }
+            if kept.len() != phrases.len() {
+                continue;
+            }
             reads += 1;
             #[cfg(test)]
             SUBSETS_READ.with(|n| n.set(n.get() + 1));
@@ -245,7 +270,9 @@ impl<'a> CoreSearch<'a> {
                 .map_err(|e| e.to_string())?;
             p.searches.truncate(SEARCHES_MAX - searches);
             searches += p.searches.len();
-            if !p.searches.is_empty() { plans.push(p); }
+            if !p.searches.is_empty() {
+                plans.push(p);
+            }
         }
         Ok(plans)
     }
@@ -265,7 +292,9 @@ struct PlaceScore {
 }
 
 impl PlaceScore {
-    fn ranking(&self) -> f64 { self.accuracy - self.importance }
+    fn ranking(&self) -> f64 {
+        self.accuracy - self.importance
+    }
 }
 
 struct Vectors<'a, 'g, 'p> {
@@ -339,7 +368,9 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         if m.ranges.get(idx).is_some_and(|r| r.contains(&id)) {
             return true;
         }
-        if m.nodes.is_empty() { return false }
+        if m.nodes.is_empty() {
+            return false;
+        }
         let Some(row) = candidate() else { return false };
         let geo = self.engine.records.geo;
         let (lat, lon) = row.point;
@@ -355,7 +386,11 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                 continue;
             }
             let gates = boundaries.get_or_insert_with(|| {
-                geo.find_current_boundaries(&mut AdminScan::new(geo, lat, lon), row.country(&self.engine.records), feature)
+                geo.find_current_boundaries(
+                    &mut AdminScan::new(geo, lat, lon),
+                    row.country(&self.engine.records),
+                    feature,
+                )
             });
             if geo
                 .find_places(feature, gates, gates.accepted_ranks, Some(node.name_id))
@@ -391,13 +426,16 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         best
     }
 
-    fn field_cost<'c>(&self, id: u32, row: &impl Fn() -> Option<&'c Candidate>, field: Field, t: TermId) -> Option<f64> {
+    fn field_cost<'c>(
+        &self,
+        id: u32,
+        row: &impl Fn() -> Option<&'c Candidate>,
+        field: Field,
+        t: TermId,
+    ) -> Option<f64> {
         if let Some(members) = self.plan.partial_matches.get(&t) {
-            let stored = members
-                .iter()
-                .filter(|m| self.has(id, row, field, m.term))
-                .map(|m| m.penalty)
-                .min_by(f64::total_cmp);
+            let stored =
+                members.iter().filter(|m| self.has(id, row, field, m.term)).map(|m| m.penalty).min_by(f64::total_cmp);
             let term = &self.plan.terms[t.0 as usize];
             if field != Field::Address && term.info == TermInfo::CandidatePrefix && stored != Some(0.) {
                 return stored.into_iter().chain(self.engine.candidate_prefix_cost(id, term)).min_by(f64::total_cmp);
@@ -409,8 +447,12 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
 
     fn match_cost<'c>(&self, id: u32, row: &impl Fn() -> Option<&'c Candidate>, data: &SearchData) -> Option<f64> {
         let mut cost = 0.;
-        for l in data.lookups.iter().filter(|l| l.field == Field::Name)
-            .chain(data.lookups.iter().filter(|l| l.field != Field::Name)) {
+        for l in data
+            .lookups
+            .iter()
+            .filter(|l| l.field == Field::Name)
+            .chain(data.lookups.iter().filter(|l| l.field != Field::Name))
+        {
             let values = l.terms.iter().map(|&t| self.field_cost(id, row, l.field, t));
             cost += match l.kind {
                 LookupKind::Any => values.flatten().min_by(f64::total_cmp)?,
@@ -446,15 +488,22 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                 if l.kind == LookupKind::Any {
                     l.terms.clone()
                 } else {
-                    l.terms.iter().min_by_key(|t| {
-                        let term = &self.plan.terms[t.0 as usize];
-                        (term.info == TermInfo::CandidatePrefix, term.count)
-                    }).copied().into_iter().collect()
+                    l.terms
+                        .iter()
+                        .min_by_key(|t| {
+                            let term = &self.plan.terms[t.0 as usize];
+                            (term.info == TermInfo::CandidatePrefix, term.count)
+                        })
+                        .copied()
+                        .into_iter()
+                        .collect()
                 }
             })
             .min_by_key(|terms: &Vec<TermId>| {
-                (terms.iter().any(|t| self.plan.terms[t.0 as usize].info == TermInfo::CandidatePrefix),
-                 terms.iter().map(|t| u64::from(self.plan.terms[t.0 as usize].count)).sum::<u64>())
+                (
+                    terms.iter().any(|t| self.plan.terms[t.0 as usize].info == TermInfo::CandidatePrefix),
+                    terms.iter().map(|t| u64::from(self.plan.terms[t.0 as usize].count)).sum::<u64>(),
+                )
             });
         let Some(drivers) = drivers else {
             return vec![];
@@ -480,55 +529,75 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                 });
                 let ids = list.select(cap, &ranges, walk.as_deref(), tail_ceiling, |id| {
                     let projection = std::cell::OnceCell::new();
-                    let candidate = || projection.get_or_init(|| self.engine.core.candidate(id, &self.engine.records)).as_ref();
+                    let candidate =
+                        || projection.get_or_init(|| self.engine.core.candidate(id, &self.engine.records)).as_ref();
                     let cost = self.match_cost(id, &candidate, data)?;
                     let row = candidate()?;
-            if country_found
-                && (row.rank_address.min(row.rank_search) > MAX_ADDRESS_RANK
-                    || row.rank_address.max(row.rank_search) <= COUNTRY_ADDRESS_RANK)
-            {
-                return None;
-            }
-            if !data.countries.0.is_empty()
-                && (row.rank_address == COUNTRY_ADDRESS_RANK
-                    || !data.countries.0.iter().any(|(cc, _)| Some(*cc) == row.country(&self.engine.records)))
-            {
-                return None;
-            }
-            if !data.qualifiers.0.is_empty() && !data.qualifiers.0.iter().any(|(c, _)| *c == row.category(&self.engine.records)) {
-                return None;
-            }
+                    if country_found
+                        && (row.rank_address.min(row.rank_search) > MAX_ADDRESS_RANK
+                            || row.rank_address.max(row.rank_search) <= COUNTRY_ADDRESS_RANK)
+                    {
+                        return None;
+                    }
+                    if !data.countries.0.is_empty()
+                        && (row.rank_address == COUNTRY_ADDRESS_RANK
+                            || !data.countries.0.iter().any(|(cc, _)| Some(*cc) == row.country(&self.engine.records)))
+                    {
+                        return None;
+                    }
+                    if !data.qualifiers.0.is_empty()
+                        && !data.qualifiers.0.iter().any(|(c, _)| *c == row.category(&self.engine.records))
+                    {
+                        return None;
+                    }
                     let accuracy = penalty + cost + self.filter(req, row)?;
                     let importance = rank::biased_importance(f64::from(row.importance) * IMP_UNIT, row.point, bias);
-                    let result_imp = self.plan.near.map_or(importance, |n| -(row.point.0 - n.lat).hypot(row.point.1 - n.lon));
+                    let result_imp =
+                        self.plan.near.map_or(importance, |n| -(row.point.0 - n.lat).hypot(row.point.1 - n.lon));
                     Some((importance.to_bits(), (importance.to_bits(), accuracy.to_bits(), result_imp.to_bits())))
                 });
                 for (id, (importance, accuracy, result_imp)) in ids {
-                    selected.entry(id).or_insert(PlaceScore { id, walk_importance: f64::from_bits(importance),
-                        accuracy: f64::from_bits(accuracy), importance: f64::from_bits(result_imp) });
+                    selected.entry(id).or_insert(PlaceScore {
+                        id,
+                        walk_importance: f64::from_bits(importance),
+                        accuracy: f64::from_bits(accuracy),
+                        importance: f64::from_bits(result_imp),
+                    });
                 }
             }
         }
         let mut selected: Vec<_> = selected.into_values().collect();
         selected.sort_by(|a, b| b.walk_importance.total_cmp(&a.walk_importance));
         selected.truncate(cap);
-        if matches!(req.viewbox, None | Some(Viewbox::Preferred(_))) && self.plan.near.is_none() && data.qualifiers.0.is_empty() {
+        if matches!(req.viewbox, None | Some(Viewbox::Preferred(_)))
+            && self.plan.near.is_none()
+            && data.qualifiers.0.is_empty()
+        {
             let best = selected.iter().map(PlaceScore::ranking).fold(f64::INFINITY, f64::min);
             selected.retain(|r| r.ranking() < best + RESULT_WINDOW);
         }
         selected.sort_by(|a, b| {
-            let ordering = if self.plan.near.is_some() { b.importance.total_cmp(&a.importance) } else { a.ranking().total_cmp(&b.ranking()) };
+            let ordering = if self.plan.near.is_some() {
+                b.importance.total_cmp(&a.importance)
+            } else {
+                a.ranking().total_cmp(&b.ranking())
+            };
             ordering.then(a.accuracy.total_cmp(&b.accuracy))
         });
-        selected.into_iter().take(req.fetch_limit()).filter_map(|r| {
-            Some(self.result(req, r.id, self.engine.core.record(r.id, &self.engine.records)?, r.accuracy))
-        }).collect()
+        selected
+            .into_iter()
+            .take(req.fetch_limit())
+            .filter_map(|r| {
+                Some(self.result(req, r.id, self.engine.core.record(r.id, &self.engine.records)?, r.accuracy))
+            })
+            .collect()
     }
 
     fn filter(&self, req: &SearchRequest, row: &Candidate) -> Option<f64> {
         if req.layers.as_ref().is_some_and(|layers| !self.in_layers(row, layers))
             || (!req.categories.is_empty() && !req.categories.iter().any(|c| *c == row.category(&self.engine.records)))
-            || (!req.countries.is_empty() && !row.country(&self.engine.records).is_some_and(|cc| req.countries.contains(&cc)))
+            || (!req.countries.is_empty()
+                && !row.country(&self.engine.records).is_some_and(|cc| req.countries.contains(&cc)))
         {
             return None;
         }
@@ -638,10 +707,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                     }
                     let Some(row) = self.engine.core.candidate(id, &self.engine.records) else { continue };
                     let d = (row.point.0 - near.lat).hypot(row.point.1 - near.lon);
-                    if rank.is_none_or(|r| r == row.rank_address)
-                        && d < distance
-                        && self.filter(req, &row).is_some()
-                    {
+                    if rank.is_none_or(|r| r == row.rank_address) && d < distance && self.filter(req, &row).is_some() {
                         let Some(row) = self.engine.core.record(id, &self.engine.records) else { continue };
                         distance = d;
                         best = Some(self.result(req, id, row, 0.));
@@ -719,28 +785,41 @@ mod tests {
     use super::*;
     #[test]
     fn a_context_posting_decodes_only_geographic_entity_rows() {
-        use crate::{fixture::{Geo, TempDir}, build::{BuildOpts,build_core}, dataset::core_stamps, index::entities::ROW_LOOKUPS, index::terms::TermKind};
+        use crate::{
+            fixture::{Geo, TempDir},
+            build::{BuildOpts, build_core},
+            dataset::core_stamps,
+            index::entities::ROW_LOOKUPS,
+            index::terms::TermKind,
+        };
         let tmp = TempDir::new("context-kinds");
         let set = tmp.0.join("set");
         let mut f = Geo::default();
         f.place("Maple", 1, 1., 1.);
         f.boundary("Maple", 8, [0., 0., 2., 2.]);
-        for _ in 0..70 { f.poi("Maple", 1., 1., 0); }
+        for _ in 0..70 {
+            f.poi("Maple", 1., 1., 0);
+        }
         let geo = f.load(&set);
         let profile = Profile::Immich;
-        build_core(&geo, &core_stamps(&set).unwrap(), &set,&tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+        build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs")))
+            .unwrap();
         let core = CoreIndex::open(&tmp.0).unwrap();
-        let s = CoreSearch::new(&core,&geo,&set).unwrap();
-        let p = plan::read(&SearchRequest {mode: MatchMode::Nominatim, ..SearchRequest::new("Maple",profile)}, &s, Pass::First).unwrap();
-        let id = p.terms.iter().position(|t| t.kind == TermKind::Partial && t.token=="maple").unwrap();
+        let s = CoreSearch::new(&core, &geo, &set).unwrap();
+        let p = plan::read(
+            &SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new("Maple", profile) },
+            &s,
+            Pass::First,
+        )
+        .unwrap();
+        let id = p.terms.iter().position(|t| t.kind == TermKind::Partial && t.token == "maple").unwrap();
         let v = Vectors::new(&s, &p);
         ROW_LOOKUPS.with(|v| v.set(0));
         let m = v.members(TermId(id as u32));
-        assert_eq!(m.nodes.len(),1);
+        assert_eq!(m.nodes.len(), 1);
         assert!(!m.ranges.is_empty());
-        assert_eq!(ROW_LOOKUPS.with(|v| v.get()),2);
+        assert_eq!(ROW_LOOKUPS.with(|v| v.get()), 2);
     }
-
 
     #[test]
     fn equal_cost_rounds_continue_after_round_fifteen_until_the_hard_cap() {
