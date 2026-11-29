@@ -142,6 +142,8 @@ impl OsmRows {
 
 #[cfg(test)]
 thread_local! {
+    pub(crate) static AREA_CENTRES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static NAME_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static COUNTRY_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static FULL_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -375,6 +377,8 @@ impl<'a> CoreRecords<'a> {
                 return Some(label);
             }
         }
+        #[cfg(test)]
+        AREA_CENTRES.with(|n| n.set(n.get() + 1));
         let point = row.point(self.geo)?;
         // Both chain writers sample an area's label point. A standalone reader
         // has no associated chain generation, so it resolves that point itself.
@@ -393,7 +397,7 @@ impl<'a> CoreRecords<'a> {
 
     pub(crate) fn candidate(&self, e: EntityRef, outer: Option<u32>) -> Option<Candidate> {
         let candidate = self.project(e, outer)?;
-        (!self.geo.get_string(candidate.row.name_id()).is_empty()).then_some(candidate)
+        (!self.name(candidate.row).is_empty()).then_some(candidate)
     }
     fn project(&self, e: EntityRef, outer: Option<u32>) -> Option<Candidate> {
         let row = self.row(e)?;
@@ -411,6 +415,12 @@ impl<'a> CoreRecords<'a> {
             rank_address,
             importance: self.importance(e, row, cc),
         })
+    }
+
+    fn name(&self, row: SourceRow) -> std::borrow::Cow<'_, str> {
+        #[cfg(test)]
+        NAME_READS.with(|n| n.set(n.get() + 1));
+        self.geo.get_string(row.name_id())
     }
 
     fn country_at(&self, point: (f64, f64)) -> Option<[u8; 2]> {
@@ -456,7 +466,7 @@ impl Entities for CoreRecords<'_> {
         FULL_READS.with(|n| n.set(n.get() + 1));
         let candidate = self.project(e, outer_slot)?;
         let row = candidate.row;
-        let name = self.geo.get_string(row.name_id());
+        let name = self.name(row);
         if name.is_empty() {
             return None;
         }

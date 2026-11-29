@@ -576,7 +576,7 @@ fn another_name_word_can_drive_a_completion_outside_the_short_table() {
 
 #[test]
 fn projected_area_candidates_leave_full_reads_and_country_scans_bounded() {
-    use crate::index::{COUNTRY_SCANS, FULL_READS};
+    use crate::index::{AREA_CENTRES, COUNTRY_SCANS, FULL_READS, NAME_READS};
     let tmp = TempDir::new("area-projection");
     let set = tmp.0.join("set");
     let mut f = Geo::default();
@@ -593,11 +593,15 @@ fn projected_area_candidates_leave_full_reads_and_country_scans_bounded() {
     let search = CoreSearch::new(&core, &geo, &set).unwrap();
     FULL_READS.with(|n| n.set(0));
     COUNTRY_SCANS.with(|n| n.set(0));
+    AREA_CENTRES.with(|n| n.set(0));
+    NAME_READS.with(|n| n.set(0));
     let req =
         SearchRequest { limit: 2, dedupe: false, mode: MatchMode::Nominatim, ..SearchRequest::new("County", profile) };
     let answer = search.search(&req).unwrap();
     assert_eq!(answer.results.len(), 2);
     let limit = req.fetch_limit() * answer.rounds;
+    assert!(AREA_CENTRES.with(|n| n.get()) <= limit, "area centres {}", AREA_CENTRES.with(|n| n.get()));
+    assert!(NAME_READS.with(|n| n.get()) <= limit, "name reads {}", NAME_READS.with(|n| n.get()));
     assert!(COUNTRY_SCANS.with(|n| n.get()) <= limit, "country scans {}", COUNTRY_SCANS.with(|n| n.get()));
     assert!(FULL_READS.with(|n| n.get()) <= limit, "full reads {}", FULL_READS.with(|n| n.get()));
 }
