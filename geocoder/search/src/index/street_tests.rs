@@ -155,6 +155,9 @@ mod category_tests {
                 let found: Vec<_> = result.results.iter().map(|r| r.result.name.as_ref()).collect();
                 assert_eq!(found, names, "{q}\nsearches: {:#?}", result.plan.searches);
             }
+            let limited = SearchRequest { limit: 1, ..req("cafes in Austin") };
+            let answer = search.search(&limited).unwrap();
+            assert_eq!(answer.results[0].result.name, "City Coffee");
         });
     }
 

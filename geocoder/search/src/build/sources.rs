@@ -197,6 +197,7 @@ pub struct CoreRecords<'a> {
     pub(super) sizes: [u32; 3],
     areas: Option<&'a crate::index::areas::AreaRanges>,
     osm: [Option<OsmRows>; 3],
+    boundary_parts: std::sync::OnceLock<std::collections::HashMap<OsmRef, Box<[u32]>>>,
     raster: [Option<SideBlocks>; 3],
     classes: Option<(SideBlocks, crate::tags::TagBlob)>,
     poi_addresses: Option<crate::tags::TagBlob>,
@@ -294,11 +295,29 @@ impl<'a> CoreRecords<'a> {
             sizes,
             areas,
             osm,
+            boundary_parts: Default::default(),
             raster,
             display_labels: Default::default(),
             classes,
             poi_addresses,
         })
+    }
+
+    pub(crate) fn boundary_parts(&self, osm: OsmRef) -> &[u32] {
+        let Some(rows) = &self.osm[EntityKind::Area as usize] else { return &[] };
+        self.boundary_parts
+            .get_or_init(|| {
+                let mut ids: Vec<_> = (0..self.sizes[EntityKind::Area as usize])
+                    .filter_map(|slot| rows.get(slot).map(|osm| (osm, slot)))
+                    .collect();
+                ids.sort_unstable_by_key(|(osm, slot)| (osm.kind as u8, osm.id, *slot));
+                ids.chunk_by(|a, b| a.0 == b.0)
+                    .filter(|parts| parts.len() > 1)
+                    .map(|parts| (parts[0].0, parts.iter().map(|&(_, slot)| slot).collect()))
+                    .collect()
+            })
+            .get(&osm)
+            .map_or(&[], |slots| slots.as_ref())
     }
     pub(super) fn row(&self, e: EntityRef) -> Option<SourceRow> {
         #[cfg(test)]

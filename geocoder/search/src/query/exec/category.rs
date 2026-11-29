@@ -183,6 +183,9 @@ impl<'a> Vectors<'a, '_, '_> {
         };
 
         let mut anchors = join_area_parts(anchors);
+        for anchor in &mut anchors {
+            self.complete_boundary(anchor);
+        }
         select_anchors(&mut anchors);
         if anchors.is_empty() {
             return Vec::new();
@@ -282,6 +285,38 @@ impl<'a> Vectors<'a, '_, '_> {
             search_rank: result.rank_search,
             address_rank: result.rank_address,
         })
+    }
+
+    fn complete_boundary(&self, anchor: &mut Anchor) {
+        let Geometry::Area { osm: Some(osm), polygons } = &anchor.geometry else { return };
+        let parts = self.engine.records.boundary_parts(*osm);
+        if parts.len() <= polygons.len() {
+            return;
+        }
+        let osm = *osm;
+        let level = polygons[0].admin_level;
+        let present: BTreeSet<_> = polygons.iter().map(|p| p.ring_offset).collect();
+        let geo = self.engine.records.geo;
+        for &slot in parts {
+            let Some(poly) = geo.admin_polygon(slot).filter(|p| {
+                p.admin_level == level && !present.contains(&p.ring_offset) && geo.admin_geometry.has_rings(p)
+            }) else {
+                continue;
+            };
+            let areas = &self.engine.core.areas;
+            let Some(bounds) = areas.bbox(slot).or_else(|| self.engine.boxes.get(geo, slot)) else { continue };
+            let Some(point) = areas.label(slot).map(|label| label.point).or_else(|| geo.area_centre(&poly)) else {
+                continue;
+            };
+            anchor.join_area(Anchor {
+                point,
+                bounds,
+                geometry: Geometry::Area { osm: Some(osm), polygons: vec![poly] },
+                accuracy: anchor.accuracy,
+                search_rank: anchor.search_rank,
+                address_rank: anchor.address_rank,
+            });
+        }
     }
 
     fn street_anchors(&self, req: &SearchRequest, data: &SearchData, penalty: f64) -> Vec<Anchor> {
