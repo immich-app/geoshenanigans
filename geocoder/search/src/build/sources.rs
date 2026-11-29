@@ -171,7 +171,7 @@ impl Candidate {
 
     pub(crate) fn country(&self, records: &CoreRecords<'_>) -> Option<[u8; 2]> {
         let cc = if self.entity.kind() == EntityKind::Area {
-            self.area_country.or_else(|| self.centre(records)?.country)
+            self.area_country
         } else {
             records.chain_country(self.outer).or_else(|| records.country_at(self.point(records)?))
         };
