@@ -801,6 +801,9 @@ fn full_search_returns_numbered_objects_and_sibling_ranges_before_streets() {
         let way = ask("99 Liberty Park Drive");
         assert!(way.iter().all(|h| h.result.kind == ResultKind::Street));
         assert!(way[0].result.accuracy >= 1.);
+        assert_eq!(way[0].full.address_type, "residential");
+        assert_eq!(way[0].full.address["road"], "Liberty Park Drive");
+        assert!(way[0].full.address.get("residential").is_none());
         let partial = ask("12 Liberty Park Drive");
         assert_eq!(partial[0].result.kind, ResultKind::House);
         assert!(partial[0].result.accuracy >= 0.6);

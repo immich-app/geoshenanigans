@@ -204,7 +204,8 @@ pub(super) fn describe<'a>(
     let own_label = match r.kind {
         ResultKind::Area if kind == Kind::Linked || !immich.typ.starts_with("admin") => immich.typ.as_str(),
         ResultKind::Area => query_server::rank_to_field(r.rank_address).unwrap_or("administrative"),
-        ResultKind::Street => "road",
+        ResultKind::Street if r.rank_address == MINOR_STREET_RANK => "road",
+        ResultKind::Street if r.category.typ != "yes" => &r.category.typ,
         ResultKind::Postcode => "postcode",
         ResultKind::Place => &r.category.typ,
         _ => &r.category.class,
@@ -329,7 +330,7 @@ pub(super) fn describe<'a>(
     let mut address = json!(&addr);
     let obj = address.as_object_mut().unwrap();
     obj.remove("landmark");
-    if !r.name.is_empty() {
+    if !r.name.is_empty() && r.kind != ResultKind::Street {
         obj.insert(address_type.clone(), json!(r.name));
     }
     let mut country_names = Vec::new();
