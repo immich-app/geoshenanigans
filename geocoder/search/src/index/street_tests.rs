@@ -1111,6 +1111,38 @@ fn full_search_returns_numbered_objects_and_sibling_ranges_before_streets() {
 }
 
 #[test]
+fn a_zip_shaped_house_number_resolves_on_its_street_after_a_postcode_mismatch() {
+    use crate::{
+        profile::{MatchMode, Profile, SearchRequest},
+        query::exec::CoreSearch,
+        result::ResultKind,
+    };
+    let tmp = TempDir::new("zip-shaped-number");
+    let set = tmp.0.join("data");
+    let mut f = Geo::default();
+    let country = f.boundary("United States", 2, [0., 0., 1., 1.]);
+    f.country(country, *b"US");
+    f.street("Tanner Road", &[(0.05, 0.04), (0.05, 0.06)]);
+    for i in 0..50 {
+        f.street(&format!("Woodland {i} Road"), &[(0.15, 0.14), (0.15, 0.16)]);
+    }
+    f.address("10336", 0.05, 0.05, Some("Tanner Road"), None);
+    let full = filed_fixture(&tmp.0, f, &[&[("highway", "residential")][..]; 51], &[&[]]);
+    let geo = query_server::Index::load(
+        set.to_str().unwrap(),
+        query_server::DEFAULT_STREET_CELL_LEVEL,
+        query_server::DEFAULT_ADMIN_CELL_LEVEL,
+        query_server::DEFAULT_SEARCH_DISTANCE,
+    )
+    .unwrap();
+    let engine = CoreSearch::full(&full, &geo, &set).unwrap();
+    let req = SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new("10336 Tanner Road", Profile::Full) };
+    let result = engine.search(&req).unwrap();
+    assert_eq!(result.results[0].result.kind, ResultKind::House);
+    assert_eq!(result.results[0].result.housenumber.as_deref(), Some("10336"));
+}
+
+#[test]
 fn the_way_cap_counts_individual_eligible_parents_in_importance_order() {
     use crate::{
         profile::{MatchMode, Profile, SearchRequest, Viewbox},
