@@ -644,7 +644,12 @@ fn neighbouring_way_bounds_round_trip_across_zero_and_keep_unusual_highway_types
     assert!(dataset::open_full(&geo, &other, &set, &dir, &dataset::BuildOnDevice::default()).is_err());
 }
 
-fn filed_fixture(dir: &Path, f: Geo, roads: &[&[(&str, &str)]], addresses: &[&[(&str, &str)]]) -> super::FullIndex {
+pub(crate) fn filed_fixture(
+    dir: &Path,
+    f: Geo,
+    roads: &[&[(&str, &str)]],
+    addresses: &[&[(&str, &str)]],
+) -> super::FullIndex {
     let set = dir.join("data");
     f.write(&set);
     street_map(&set, roads.len() as u64);

@@ -635,12 +635,13 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         data: &SearchData,
         prefix_cost: &impl Fn(&str, &str, bool, bool) -> Option<f64>,
     ) -> Option<f64> {
-        self.cost_by(data, &|field, t| self.has(id, row, field, t), prefix_cost)
+        self.cost_by(data, &data.rankings, &|field, t| self.has(id, row, field, t), prefix_cost)
     }
 
     fn cost_by(
         &self,
         data: &SearchData,
+        rankings: &[plan::FieldRanking],
         has: &impl Fn(Field, TermId) -> bool,
         prefix_cost: &impl Fn(&str, &str, bool, bool) -> Option<f64>,
     ) -> Option<f64> {
@@ -663,7 +664,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                 cost += extra;
             }
         }
-        for ranking in &data.rankings {
+        for ranking in rankings {
             let matched = ranking.rankings.iter().find(|r| r.terms.iter().all(|&t| has(ranking.field, t)));
             if let Some(prefix) = data.name_prefix.as_ref().filter(|_| ranking.field == Field::Name) {
                 // A complete matching spelling replaces the partial-name fallback and all its spelling costs.

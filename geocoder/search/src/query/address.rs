@@ -8,6 +8,9 @@ use crate::index::{
 };
 use std::{cell::OnceCell, rc::Rc};
 
+#[cfg(test)]
+thread_local! { static EMPTY_WAY_RANKINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 struct IdUnion<'a> {
     lists: Vec<PostingCursor<'a>>,
     ranges: Vec<Range<u32>>,
@@ -196,6 +199,10 @@ impl<'a> Vectors<'a, '_, '_> {
             return false;
         }
         let mut m = self.address_members(term);
+        #[cfg(test)]
+        if way.is_some() && m.ranges.is_empty() && m.nodes.is_empty() {
+            EMPTY_WAY_RANKINGS.with(|n| n.set(n.get() + 1));
+        }
         let idx = m.ranges.partition_point(|r| r.end <= id);
         if m.ranges.get(idx).is_some_and(|r| r.contains(&id)) {
             if let Some((way, chain)) = way {
@@ -211,6 +218,23 @@ impl<'a> Vectors<'a, '_, '_> {
             return true;
         }
         !m.nodes.is_empty() && near(&m.nodes)
+    }
+
+    fn street_rankings(&self, rankings: &[plan::FieldRanking]) -> Vec<plan::FieldRanking> {
+        let mut rankings = rankings.to_vec();
+        for field in rankings.iter_mut().filter(|r| r.field == Field::Address) {
+            // Only areas and visible place nodes can supply a street's address.
+            // Keep untested alternatives lazy even when their postings are large.
+            field.rankings.retain(|choice| {
+                choice.terms.iter().all(|t| {
+                    self.address[t.0 as usize].get().is_none_or(|members| {
+                        let members = members.borrow();
+                        !members.ranges.is_empty() || !members.nodes.is_empty()
+                    })
+                })
+            });
+        }
+        rankings
     }
 
     pub(super) fn resolved(
@@ -813,6 +837,8 @@ fn parents<'a>(core: &Vectors<'a, '_, '_>, addr: &Vectors<'a, '_, '_>, reading: 
     let mut walk = std::collections::BinaryHeap::from(walk);
     let mut found = Vec::new();
     let mut best = std::collections::BinaryHeap::new();
+    let share_address_rankings = data.rankings.iter().any(|r| r.field == Field::Address && r.rankings.len() > 1);
+    let mut street_rankings = None;
     let compare_bound = !(req.mode == MatchMode::Photon && req.bias.is_some() && core.plan.near.is_some());
     while let Some(Pending { upper: ceiling, tie: sequence, step }) = walk.pop() {
         let bound = (ceiling.to_bits(), std::cmp::Reverse(sequence));
@@ -841,7 +867,7 @@ fn parents<'a>(core: &Vectors<'a, '_, '_>, addr: &Vectors<'a, '_, '_>, reading: 
                 let term = &v.plan.terms[t.0 as usize];
                 v.name_has(id, t) && full.addr.way_has_group_word(entity, w, term.kind, &term.token)
             };
-            if let Some(cost) = v.cost_by(data, &has, &|_, _, _, _| None) {
+            if let Some(cost) = v.cost_by(data, &data.rankings, &has, &|_, _, _, _| None) {
                 found.push((
                     raw,
                     sequence,
@@ -929,11 +955,15 @@ fn parents<'a>(core: &Vectors<'a, '_, '_>, addr: &Vectors<'a, '_, '_>, reading: 
         };
         let matches = |k, t: &str| way.is_none_or(|(w, _)| full.addr.way_has_group_word(entity, w.way, k, t));
         let has = |field, t| v.full_has(id, field, t, &near, way.map(|(w, g)| (w, g.chain.as_slice())), &matches);
-        let score = || v.cost_by(data, &has, &|_, _, _, _| None);
+        let rankings = way.and(street_rankings.as_deref()).unwrap_or(data.rankings.as_slice());
+        let score = || v.cost_by(data, rankings, &has, &|_, _, _, _| None);
         let cost = match way {
             Some((_, g)) if name_only && !full.addr.mixed_spellings(entity) => *g.name_cost.get_or_init(score),
             _ => score(),
         };
+        if way.is_some() && share_address_rankings && street_rankings.is_none() {
+            street_rankings = Some(v.street_rankings(&data.rankings));
+        }
         let Some(cost) = cost else { continue };
         let Some(spatial) = v.filter_location(req, position) else { continue };
         let pc = if data.postcodes.0.is_empty() {
@@ -1004,6 +1034,66 @@ fn parents<'a>(core: &Vectors<'a, '_, '_>, addr: &Vectors<'a, '_, '_>, reading: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn streets_share_the_rejection_of_non_geographic_address_rankings() {
+        use crate::{
+            fixture::{Geo, TempDir},
+            index::street_tests::filed_fixture,
+        };
+        use plan::{FieldLookup, FieldRanking, RankedTerms};
+        let tmp = TempDir::new("street-address-rankings");
+        let mut f = Geo::default();
+        f.place_area("Harbor", 1, [0.01, 0.01, 0.5, 0.5]);
+        for _ in 0..16 {
+            f.street("Lane", &[(0.11, 0.11), (0.12, 0.12)]);
+        }
+        for name in ["Lantern", "Lanterns"] {
+            f.street(name, &[(0.21, 0.21), (0.22, 0.22)]);
+        }
+        let full = filed_fixture(&tmp.0, f, &[&[("highway", "residential")][..]; 18], &[]);
+        let set = tmp.0.join("data");
+        let geo = query_server::Index::load(
+            set.to_str().unwrap(),
+            query_server::DEFAULT_STREET_CELL_LEVEL,
+            query_server::DEFAULT_ADMIN_CELL_LEVEL,
+            query_server::DEFAULT_SEARCH_DISTANCE,
+        )
+        .unwrap();
+        let engine = CoreSearch::full(&full, &geo, &set).unwrap();
+        let plan = SearchPlan {
+            terms: ["lane", "lantern", "lanterns", "harbor"]
+                .iter()
+                .map(|w| full.exact(TermKind::Word, w).remove(0))
+                .collect(),
+            ..Default::default()
+        };
+        let req = SearchRequest::new("Lane, Harbor", Profile::Full);
+        let data = SearchData {
+            lookups: vec![FieldLookup { field: Field::Name, kind: LookupKind::All, terms: vec![TermId(0)] }],
+            rankings: vec![FieldRanking {
+                field: Field::Address,
+                default: 1.,
+                rankings: (1..=3).map(|i| RankedTerms { terms: vec![TermId(i)], penalty: f64::from(i) / 8. }).collect(),
+            }],
+            ..Default::default()
+        };
+        EMPTY_WAY_RANKINGS.with(|n| n.set(0));
+        let core = Vectors::new(&engine, &plan);
+        let addr = Vectors::for_sub(&engine, &plan, Sub::Addr);
+        let found = parents(
+            &core,
+            &addr,
+            Reading { req: &req, data: &data, penalty: 0., expected: 16, context: true, country_found: false },
+        );
+        assert_eq!(found.len(), 16);
+        assert!(found.iter().all(|p| p.accuracy == 0.375));
+        assert!(
+            EMPTY_WAY_RANKINGS.with(|n| n.get()) <= 2,
+            "{} empty street address probes",
+            EMPTY_WAY_RANKINGS.with(|n| n.get())
+        );
+    }
+
     #[test]
     fn fuzzy_envelopes_retain_exact_matches_near_the_poles_and_edges() {
         let node = PlaceNode {
