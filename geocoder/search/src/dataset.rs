@@ -411,7 +411,12 @@ pub fn read_core(dir: &Path, index: &Path, profile: Profile) -> Result<crate::in
     read_core_held(dir, index, profile, &held)
 }
 
-fn read_core_held(dir: &Path, index: &Path, profile: Profile, held: &HeldIndexDir) -> Result<crate::index::CoreIndex, String> {
+fn read_core_held(
+    dir: &Path,
+    index: &Path,
+    profile: Profile,
+    held: &HeldIndexDir,
+) -> Result<crate::index::CoreIndex, String> {
     let loaded = core_stamps(dir).map_err(|e| e.to_string())?;
     let cache = index.join(HASH_CACHE_FILE);
     let mut hashes = HashCache::load(&cache);
@@ -517,7 +522,8 @@ pub fn open_full(
     let path = index.join(FULL_HASH_CACHE_FILE);
     let mut hashes = HashCache::load(&path);
     let fp = full_fingerprint(dir, loaded, &mut hashes)?;
-    let current = meta_of(index).is_some_and(|m| m["poi_max_tier"] == query_server::POI_EVERYTHING_TIER && matches_full(&m, fp));
+    let current = meta_of(index)
+        .is_some_and(|m| m["poi_max_tier"] == query_server::POI_EVERYTHING_TIER && matches_full(&m, fp));
     if current {
         if let Ok(full) = crate::index::FullIndex::open_held(index, &held) {
             let _ = hashes.save(&path);
@@ -543,11 +549,7 @@ impl FullPlaceSearch {
         let host_data = index.join(HOST_SEARCH_DATA_DIR);
         let has_host_data = host_data.try_exists().map_err(|e| e.to_string())?;
         let dir = if has_host_data { host_data.as_path() } else { dir };
-        let current = || -> Result<Stamps, String> {
-            let mut stamps = core_stamps(dir).map_err(|e| e.to_string())?;
-            stamps.0.extend(stamps_of(dir, ADDR_INPUTS).map_err(|e| e.to_string())?);
-            Ok(stamps)
-        };
+        let current = || full_stamps(dir).map_err(|e| e.to_string());
         let changed = || format!("The dataset in {} does not match the loaded dataset", dir.display());
         let snapshot = current()?;
         let mut base = snapshot.clone();

@@ -1,12 +1,12 @@
 //! Geographic category lookups, following Nominatim's PoiSearch and NearSearch.
-use super::{Vectors, inside, output};
+use super::{inside, output, Vectors};
 use crate::{
     constants::*,
     index::{
-        Sub,
         entities::{BBox, Category, EntityKind},
         streets::StreetIndex,
         terms::{TermKind, TermSource},
+        Sub,
     },
     profile::{Layer, MatchMode, OsmTagFilter, SearchRequest, Viewbox},
     query::plan::{Field, LookupKind, Search, SearchData, TermId, Weighted},
@@ -48,23 +48,14 @@ impl Anchor {
         if matches!(self.geometry, Geometry::Box) || self.address_rank < CATEGORY_POLYGON_MIN_RANK {
             let (lat, lon) = self.point;
             let side = CATEGORY_BOX_HALF_SIDE;
-            self.bounds = BBox {
-                min_lat: lat - side,
-                min_lon: lon - side,
-                max_lat: lat + side,
-                max_lon: lon + side,
-            };
+            self.bounds = BBox { min_lat: lat - side, min_lon: lon - side, max_lat: lat + side, max_lon: lon + side };
             self.geometry = Geometry::Box;
         }
     }
 }
 
 fn select_anchors(anchors: &mut Vec<Anchor>) {
-    anchors.sort_by(|a, b| {
-        a.accuracy
-            .total_cmp(&b.accuracy)
-            .then(a.search_rank.cmp(&b.search_rank))
-    });
+    anchors.sort_by(|a, b| a.accuracy.total_cmp(&b.accuracy).then(a.search_rank.cmp(&b.search_rank)));
     let Some(best) = anchors.first() else { return };
     let ranks = match best.address_rank {
         0 => 0..=0,
@@ -96,28 +87,23 @@ impl<'a> Vectors<'a, '_, '_> {
         // PoiSearch applies the category and countries directly, without the free-text layer filter.
         let unrestricted;
         let req = if req.mode == MatchMode::Nominatim && req.layers.is_some() {
-            unrestricted = SearchRequest {
-                layers: None,
-                ..req.clone()
-            };
+            unrestricted = SearchRequest { layers: None, ..req.clone() };
             &unrestricted
         } else {
             req
         };
         let mut found = Vec::new();
         for (category, extra) in &qualifiers.0 {
-            found.extend(
-                self.category(req, category, penalty + extra, countries, near.is_some(), |point| {
-                    if bounded.is_some_and(|b| !inside(b, point, 0.)) {
-                        return None;
-                    }
-                    if let Some(n) = near {
-                        let d = (point.0 - n.lat).hypot(point.1 - n.lon);
-                        return (d <= n.radius).then_some(d);
-                    }
-                    Some(0.)
-                }),
-            );
+            found.extend(self.category(req, category, penalty + extra, countries, near.is_some(), |point| {
+                if bounded.is_some_and(|b| !inside(b, point, 0.)) {
+                    return None;
+                }
+                if let Some(n) = near {
+                    let d = (point.0 - n.lat).hypot(point.1 - n.lon);
+                    return (d <= n.radius).then_some(d);
+                }
+                Some(0.)
+            }));
         }
         if near.is_some() {
             found.sort_by(|a, b| b.importance.total_cmp(&a.importance));
@@ -143,29 +129,15 @@ impl<'a> Vectors<'a, '_, '_> {
                 .filter_map(|r| self.anchor(r))
                 .chain(self.street_anchors(req, data, base.penalty()))
                 .collect(),
-            Search::Country { countries, penalty } => self
-                .countries(req, countries, *penalty)
-                .into_iter()
-                .filter_map(|r| self.anchor(r))
-                .collect(),
-            Search::Poi {
-                qualifiers,
-                countries,
-                penalty,
-            } => self
-                .poi(req, qualifiers, countries, *penalty)
-                .into_iter()
-                .filter_map(|r| self.anchor(r))
-                .collect(),
-            Search::Near {
-                categories,
-                base,
-                penalty,
-            } => self
-                .near(req, categories, base, *penalty)
-                .into_iter()
-                .filter_map(|r| self.anchor(r))
-                .collect(),
+            Search::Country { countries, penalty } => {
+                self.countries(req, countries, *penalty).into_iter().filter_map(|r| self.anchor(r)).collect()
+            }
+            Search::Poi { qualifiers, countries, penalty } => {
+                self.poi(req, qualifiers, countries, *penalty).into_iter().filter_map(|r| self.anchor(r)).collect()
+            }
+            Search::Near { categories, base, penalty } => {
+                self.near(req, categories, base, *penalty).into_iter().filter_map(|r| self.anchor(r)).collect()
+            }
             _ => Vec::new(),
         };
 
@@ -177,14 +149,9 @@ impl<'a> Vectors<'a, '_, '_> {
         let geo = self.engine.records.geo;
         let mut found = Vec::new();
         for (category, extra) in &categories.0 {
-            found.extend(
-                self.category(req, category, penalty + extra, &Weighted::default(), true, |point| {
-                    anchors
-                        .iter()
-                        .filter_map(|a| a.distance(geo, point))
-                        .min_by(f64::total_cmp)
-                }),
-            );
+            found.extend(self.category(req, category, penalty + extra, &Weighted::default(), true, |point| {
+                anchors.iter().filter_map(|a| a.distance(geo, point)).min_by(f64::total_cmp)
+            }));
             if found.len() >= req.fetch_limit() {
                 break;
             }
@@ -267,12 +234,7 @@ impl<'a> Vectors<'a, '_, '_> {
         let (lat, lon) = result.point;
         Some(Anchor {
             point: result.point,
-            bounds: bounds.unwrap_or(BBox {
-                min_lat: lat,
-                min_lon: lon,
-                max_lat: lat,
-                max_lon: lon,
-            }),
+            bounds: bounds.unwrap_or(BBox { min_lat: lat, min_lon: lon, max_lat: lat, max_lon: lon }),
             geometry,
             accuracy: result.accuracy,
             search_rank: result.rank_search,
@@ -284,11 +246,7 @@ impl<'a> Vectors<'a, '_, '_> {
         let Some((full, records)) = &self.engine.full else {
             return Vec::new();
         };
-        if req
-            .layers
-            .as_ref()
-            .is_some_and(|layers| !layers.contains(&Layer::Address))
-        {
+        if req.layers.as_ref().is_some_and(|layers| !layers.contains(&Layer::Address)) {
             return Vec::new();
         }
         let addr = &full.addr;
@@ -331,9 +289,7 @@ impl<'a> Vectors<'a, '_, '_> {
                 let Some(row) = records.way(way.way) else { continue };
                 let Some(location_cost) = self.filter_location(req, || Some(row.point)) else { continue };
                 if (!data.countries.0.is_empty()
-                        && row
-                            .country_code
-                            .is_none_or(|cc| data.countries.penalty_of(&cc).is_none()))
+                    && row.country_code.is_none_or(|cc| data.countries.penalty_of(&cc).is_none()))
                     || (!data.qualifiers.0.is_empty() && data.qualifiers.penalty_of(&row.category).is_none())
                     || !OsmTagFilter::allows(&req.osm_tags, &row.category)
                     || (!req.photon_layers.is_empty()
@@ -349,12 +305,11 @@ impl<'a> Vectors<'a, '_, '_> {
                         let t = &self.plan.terms[t.0 as usize];
                         if field == Field::Address {
                             let r = words.ranges(&t.token);
-                            r.get(r.partition_point(|r| r.end <= id))
-                                .is_some_and(|r| r.contains(&id))
+                            r.get(r.partition_point(|r| r.end <= id)).is_some_and(|r| r.contains(&id))
                         } else {
-                            spellings.iter().any(|key| {
-                                key[0] == t.kind as u8 && crate::build::streets::token(key) == t.token
-                            })
+                            spellings
+                                .iter()
+                                .any(|key| key[0] == t.kind as u8 && crate::build::streets::token(key) == t.token)
                         }
                     })
                 };
@@ -387,11 +342,7 @@ impl<'a> Vectors<'a, '_, '_> {
                 });
             }
         }
-        found.sort_by(|a, b| {
-            a.accuracy
-                .total_cmp(&b.accuracy)
-                .then(a.search_rank.cmp(&b.search_rank))
-        });
+        found.sort_by(|a, b| a.accuracy.total_cmp(&b.accuracy).then(a.search_rank.cmp(&b.search_rank)));
         found.truncate(req.fetch_limit());
         found
     }
@@ -409,12 +360,7 @@ mod tests {
             search_rank,
             address_rank,
             geometry: Geometry::Box,
-            bounds: BBox {
-                min_lat: 0.,
-                min_lon: 0.,
-                max_lat: 1.,
-                max_lon: width,
-            },
+            bounds: BBox { min_lat: 0., min_lon: 0., max_lat: 1., max_lon: width },
         };
         let mut anchors = vec![
             make(0.51, 16, 16, 2.),
@@ -430,9 +376,6 @@ mod tests {
         assert_eq!(anchors.iter().map(|a| a.search_rank).collect::<Vec<_>>(), [16, 8, 20]);
         anchors.extend((1..=6).map(|rank| make(0.25, rank, rank, 2.)));
         select_anchors(&mut anchors);
-        assert_eq!(
-            anchors.iter().map(|a| a.search_rank).collect::<Vec<_>>(),
-            [16, 1, 2, 3, 4]
-        );
+        assert_eq!(anchors.iter().map(|a| a.search_rank).collect::<Vec<_>>(), [16, 1, 2, 3, 4]);
     }
 }

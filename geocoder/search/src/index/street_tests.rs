@@ -92,19 +92,9 @@ mod category_tests {
             f.poi_tags(unnamed, &[("brand", "Parking Brand")]);
         }
         f.write(&set);
-        osm(
-            &set.join("poi_rows.osm_ids"),
-            &(1..=classes.len() as u64).map(|i| (1, i)).collect::<Vec<_>>(),
-        );
-        string_blob(
-            &set.join("poi_class_names.host"),
-            &["amenity=cafe", "amenity=parking", "shop=coffee"],
-        );
-        fs::write(
-            set.join("poi_classes.host"),
-            query_server::side_blocks::encode(&classes),
-        )
-        .unwrap();
+        osm(&set.join("poi_rows.osm_ids"), &(1..=classes.len() as u64).map(|i| (1, i)).collect::<Vec<_>>());
+        string_blob(&set.join("poi_class_names.host"), &["amenity=cafe", "amenity=parking", "shop=coffee"]);
+        fs::write(set.join("poi_classes.host"), query_server::side_blocks::encode(&classes)).unwrap();
         string_blob(&set.join("poi_addr.host"), &vec![""; classes.len()]);
         street_map(&set, 1);
         blob(&set.join("street_tags.host"), &[&[("highway", "residential")]]);
@@ -118,22 +108,13 @@ mod category_tests {
     }
 
     fn req(q: &str) -> SearchRequest {
-        SearchRequest {
-            mode: MatchMode::Nominatim,
-            dedupe: false,
-            ..SearchRequest::new(q, Profile::Full)
-        }
+        SearchRequest { mode: MatchMode::Nominatim, dedupe: false, ..SearchRequest::new(q, Profile::Full) }
     }
 
     #[test]
     fn category_postings_include_core_places_and_exact_host_poi_classes() {
         check_dataset(false, |set, full, _| {
-            for (key, n) in [
-                ("amenity=cafe", 5),
-                ("amenity=parking", 2),
-                ("place=city", 1),
-                ("shop=coffee", 1),
-            ] {
+            for (key, n) in [("amenity=cafe", 5), ("amenity=parking", 2), ("place=city", 1), ("shop=coffee", 1)] {
                 let terms = full.addr.cross.exact(TermKind::Category, key);
                 assert_eq!(terms.len(), 1, "{key}");
                 assert_eq!(full.posting(terms[0].postings[0]).unwrap().ids().count(), n, "{key}");
@@ -171,32 +152,13 @@ mod category_tests {
             assert!((answer.results[0].result.importance + 0.02).abs() < 1e-6);
             let explicit = search.search(&req("[amenity=cafe]")).unwrap();
             assert_eq!(explicit.results.len(), 5);
-            let box_ = BBox {
-                min_lat: 0.6 - 0.01,
-                min_lon: 0.6 - 0.01,
-                max_lat: 0.7,
-                max_lon: 0.7,
-            };
-            let bounded = SearchRequest {
-                limit: 1,
-                viewbox: Some(Viewbox::Bounded(box_)),
-                ..req("cafes")
-            };
+            let box_ = BBox { min_lat: 0.6 - 0.01, min_lon: 0.6 - 0.01, max_lat: 0.7, max_lon: 0.7 };
+            let bounded = SearchRequest { limit: 1, viewbox: Some(Viewbox::Bounded(box_)), ..req("cafes") };
             assert_eq!(search.search(&bounded).unwrap().results[0].result.name, "Austin");
             for empty in [
-                SearchRequest {
-                    viewbox: Some(Viewbox::Preferred(box_)),
-                    ..req("cafes")
-                },
-                SearchRequest {
-                    countries: [*b"nl"].into(),
-                    ..bounded.clone()
-                },
-                SearchRequest {
-                    layers: Some([Layer::Address].into()),
-                    mode: MatchMode::Photon,
-                    ..bounded
-                },
+                SearchRequest { viewbox: Some(Viewbox::Preferred(box_)), ..req("cafes") },
+                SearchRequest { countries: [*b"nl"].into(), ..bounded.clone() },
+                SearchRequest { layers: Some([Layer::Address].into()), mode: MatchMode::Photon, ..bounded },
             ] {
                 assert!(search.search(&empty).unwrap().results.is_empty());
             }
@@ -209,14 +171,7 @@ mod category_tests {
             check_dataset(everything, |set, full, search| {
                 let answer = search.search(&req("parking near Liberty Park Drive")).unwrap();
                 let names: Vec<_> = answer.results.iter().map(|r| r.result.name.as_ref()).collect();
-                assert_eq!(
-                    names,
-                    if everything {
-                        &["", "Street Lot"][..]
-                    } else {
-                        &["Street Lot"][..]
-                    }
-                );
+                assert_eq!(names, if everything { &["", "Street Lot"][..] } else { &["Street Lot"][..] });
                 if everything {
                     let unnamed = &answer.results[0];
                     assert_eq!(unnamed.result.osm.unwrap().id, 9);
