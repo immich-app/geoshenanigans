@@ -233,8 +233,6 @@ pub const IMPORTANCE_RANK_FLAG: u32 = 1 << 31;
 pub const IMPORTANCE_WIKI_ZERO: u32 = 1 << 30;
 pub const IMPORTANCE_CAPITAL_FLAG: u32 = 1 << 29;
 pub const IMPORTANCE_RASTER_BITS: u32 = u16::BITS;
-pub const DEFAULT_IMPORTANCE_BASE_UNITS: u32 = 262_146_554;
-pub const IMPORTANCE_RANK_STEP: u32 = 8_738_000;
 
 // ---- reading a query (query/): Nominatim's penalties, thresholds and limits, each named after
 // the line of Nominatim's search/ that sets it
@@ -404,8 +402,8 @@ pub const SKIP_EVERY: u32 = 128;
 pub const TOPK_MIN_DF: u32 = 1024;
 pub const TOPK_PER_TERM: usize = 256;
 pub const IMP_UNIT: f64 = 1.0 / 655_350_000.0;
-pub const DEFAULT_IMPORTANCE_BASE: f64 = 0.40001;
-pub const IMPORTANCE_RANK_DIVISOR: f64 = 75.0;
+pub const DEFAULT_IMPORTANCE_BASE_UNITS: u32 = 262_146_554;
+pub const IMPORTANCE_RANK_STEP: u32 = 8_738_000;
 pub const MAX_ADDRESS_RANK: u8 = 25;
 /// Nominatim addresses a ranked polygon from its centroid. An unranked one whose rank
 /// is above this takes the areas its outline meets (placex_triggers.sql:1183-1197).

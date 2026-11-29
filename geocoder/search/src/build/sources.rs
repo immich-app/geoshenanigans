@@ -1,7 +1,7 @@
 use crate::{
     constants::*,
     index::{areas::AreaLabel, entities::*, invalid},
-    model::PLACE_NODE_TYPES,
+    model::{default_importance_units, PLACE_NODE_TYPES},
     profile::Profile,
     tags::TagBundle,
 };
@@ -217,9 +217,6 @@ impl<'a> CoreRecords<'a> {
     pub(super) fn tags(&self, e: EntityRef) -> Option<TagBundle<'_>> {
         self.files.bundle(Self::kind(e), e.record())
     }
-    fn default_importance(rank: u8) -> u32 {
-        DEFAULT_IMPORTANCE_BASE_UNITS.saturating_sub(u32::from(rank) * IMPORTANCE_RANK_STEP)
-    }
     fn resolve_importance(&self, e: EntityRef, rank: impl FnOnce() -> u8) -> u32 {
         let column = match e.kind() {
             EntityKind::Place => 0,
@@ -233,7 +230,7 @@ impl<'a> CoreRecords<'a> {
             // The two candidates may have different centres. The builder keeps
             // the better of the candidates that fell back to rank and raster.
             let base = (raster >> IMPORTANCE_RASTER_BITS).saturating_sub(1) as u8;
-            let fallback = Self::default_importance(base) + u32::from(raster as u16);
+            let fallback = default_importance_units(base) + u32::from(raster as u16);
             return fallback.max(match raw {
                 IMPORTANCE_WIKI_ZERO => 0,
                 v if v & IMPORTANCE_RANK_FLAG != 0 => 0,
@@ -247,7 +244,7 @@ impl<'a> CoreRecords<'a> {
             v if v & IMPORTANCE_RANK_FLAG != 0 => v as u8,
             wiki => return wiki,
         };
-        Self::default_importance(fallback_rank) + raster
+        default_importance_units(fallback_rank) + raster
     }
     pub(super) fn importance(&self, e: EntityRef, row: SourceRow, cc: &str) -> u32 {
         self.resolve_importance(e, || row.ranks(cc).0)

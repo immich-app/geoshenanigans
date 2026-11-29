@@ -157,7 +157,7 @@ impl<'a> AddrRecords<'a> {
     }
 }
 fn default_importance(rank: u8) -> f64 {
-    crate::constants::DEFAULT_IMPORTANCE_BASE - f64::from(rank) / crate::constants::IMPORTANCE_RANK_DIVISOR
+    f64::from(crate::model::default_importance_units(rank)) * crate::constants::IMP_UNIT
 }
 
 impl crate::index::entities::Entities for AddrRecords<'_> {

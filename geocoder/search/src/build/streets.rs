@@ -28,6 +28,7 @@ use crate::{
         terms::TermKind as T,
         Sub,
     },
+    model::default_importance_units,
     sort::ExternalSort,
     tags::{TagBlob, TagBundle},
     text::{
@@ -228,9 +229,6 @@ impl Emissions {
         *self.coverage.entry(slots).or_default() += 1;
     }
 }
-fn importance(rank: u8) -> u32 {
-    ((DEFAULT_IMPORTANCE_BASE - f64::from(rank) / IMPORTANCE_RANK_DIVISOR) / IMP_UNIT).round() as u32
-}
 fn hkeys(canonical: &str) -> Vec<Vec<u8>> {
     let spellings = crate::text::housenumber::variants(canonical);
     spellings.iter().map(|s| terms::key(T::HouseNumber, s, canonical, &spellings[0], None)).collect()
@@ -311,7 +309,7 @@ pub(super) fn build(
         uses[r.analysis as usize] += 1;
         if w == first || r.analysis != roads.rows[first].analysis {
             for &k in &roads.names[r.analysis as usize] {
-                emit.rows.push(&[], [e.packed(), k, importance(r.rank)])?;
+                emit.rows.push(&[], [e.packed(), k, default_importance_units(r.rank)])?;
             }
         }
     }
@@ -450,7 +448,7 @@ pub(super) fn build(
         emit.cover(ranked(geo, &tuple, rank));
         emit.add(e, &tuple)?;
         let key = terms::key(T::Postcode, &code, &code, &code, Some(&country));
-        emit.term(e, key.clone(), importance(rank), false)?;
+        emit.term(e, key.clone(), default_importance_units(rank), false)?;
         let id = emit.keys.intern(key);
         emit.counts.entry((Sub::Addr, id)).or_default()[0] = 1;
         Ok(())
