@@ -62,7 +62,7 @@ impl<'a> PostingList<'a> {
     }
 
     pub(crate) fn cursor(self) -> PostingCursor<'a> {
-        PostingCursor { list: self, row: 0, at: 0, last: 0, requested: None, current: None }
+        PostingCursor { list: self, row: 0, at: 0, last: 0, known_from: None, current: None }
     }
     /// Top eligible entities by their stored importance order. The callback returns the
     /// build-time importance for each eligible id. A selective filter may exhaust the head.
@@ -145,25 +145,28 @@ pub(crate) struct PostingCursor<'a> {
     row: u32,
     at: usize,
     last: u32,
-    requested: Option<u32>,
+    /// First target for which the last decoded successor still applies.
+    known_from: Option<u32>,
     current: Option<u32>,
 }
+#[cfg(test)]
+thread_local! { static DECODED_DELTAS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 impl<'a> PostingCursor<'a> {
     pub(crate) fn list(&self) -> PostingList<'a> {
         self.list
     }
 
     pub(crate) fn advance_to(&mut self, target: u32) -> Option<u32> {
-        let back = self.requested.is_some_and(|previous| target < previous);
-        if !back && self.requested.is_some() && self.current.is_none_or(|n| n >= target) {
-            self.requested = Some(target);
+        let back = self.known_from.is_some_and(|first| target < first);
+        if !back && self.known_from.is_some() && self.current.is_none_or(|n| n >= target) {
             return self.current;
         }
-        self.requested = Some(target);
+        self.known_from = Some(target);
         self.current = None;
         let list = self.list;
         if let Some(id) = list.singleton {
             self.current = (id >= target).then_some(id);
+            self.known_from = Some(if self.current.is_some() { 0 } else { id + 1 });
             return self.current;
         }
         let block = self.row as usize / SKIP_EVERY as usize;
@@ -189,20 +192,62 @@ impl<'a> PostingCursor<'a> {
             self.row = lo as u32 * SKIP_EVERY;
         }
         while self.row < list.df {
+            #[cfg(test)]
+            DECODED_DELTAS.with(|n| n.set(n.get() + 1));
             let delta = small(list.deltas, &mut self.at)?;
             if self.row != 0 && delta == 0 {
                 break;
             }
-            self.last = self.last.checked_add(delta)?;
+            let previous = self.last;
+            self.last = previous.checked_add(delta)?;
             self.row += 1;
             if self.last >= list.entities {
                 break;
             }
             if self.last >= target {
                 self.current = Some(self.last);
+                self.known_from = Some(if self.row == 1 { 0 } else { previous + 1 });
                 break;
             }
         }
+        if self.current.is_none() && self.row == list.df && self.last < list.entities {
+            self.known_from = Some(if list.df == 0 { 0 } else { self.last + 1 });
+        }
         self.current
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ranked_probes_within_a_posting_gap_reuse_its_successor() {
+        let mut deltas = Vec::new();
+        for delta in [7, 1000, 32] {
+            crate::varint::put(&mut deltas, delta);
+        }
+        let list = PostingList {
+            count: 3,
+            addr_count: 0,
+            df: 3,
+            skips: &[],
+            deltas: &deltas,
+            head: &[],
+            singleton: None,
+            entities: 2000,
+        };
+        let mut cursor = list.cursor();
+        assert_eq!(cursor.advance_to(500), Some(1007));
+        DECODED_DELTAS.with(|n| n.set(0));
+        for id in [1007, 8, 400, 14, 999] {
+            assert_eq!(cursor.advance_to(id), Some(1007));
+        }
+        assert_eq!(DECODED_DELTAS.with(|n| n.get()), 0);
+        for (id, want) in
+            [(7, Some(7)), (1, Some(7)), (1008, Some(1039)), (2000, None), (1040, None), (1039, Some(1039))]
+        {
+            assert_eq!(cursor.advance_to(id), want);
+        }
     }
 }
