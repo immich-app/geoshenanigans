@@ -970,6 +970,8 @@ pub fn rank_to_field(rank: u8) -> Option<&'static str> {
     }
 }
 
+// Farms and isolated dwellings are the lowest-search-rank primary place nodes.
+const MIN_PRIMARY_PLACE_SEARCH_RANK: u8 = 22;
 const SQUARE_NODE_TYPE: u8 = 10;
 const BOROUGH_NODE_TYPE: usize = 11;
 
@@ -2636,8 +2638,9 @@ impl Index {
         // The farthest a node can answer from: the diameter of the lowest rank_search above the
         // area's that a place node has.
         let lowest = PLACE_NODE_SEARCH_RANK.iter().zip(PLACE_NODE_RANK)
-            .filter(|(_, rank)| *rank <= AREA_RESULT_RANK && (area.rank_address == AREA_RESULT_RANK || *rank == AREA_RESULT_RANK))
-            .map(|(&search, _)| search).filter(|&search| search > rank_search).min();
+            .filter(|(&search, rank)| *rank <= AREA_RESULT_RANK && search > rank_search
+                && (area.rank_address == AREA_RESULT_RANK || search >= MIN_PRIMARY_PLACE_SEARCH_RANK))
+            .map(|(&search, _)| search).min();
         if let Some(lowest) = lowest {
             let (lat, lng) = scan.pip.point.degrees();
             let cells = cells_near_point(lat, lng, reverse_place_diameter(lowest) * METRES_PER_DEGREE, self.admin_cell_level);
@@ -2646,8 +2649,7 @@ impl Index {
             self.for_each_place_in(cells, |pn| {
                 let Some(&node_search) = PLACE_NODE_SEARCH_RANK.get(pn.place_type as usize) else { return };
                 if node_search <= rank_search || pn.name_id == NO_DATA || !(1..=AREA_RESULT_RANK).contains(&pn.rank_address) { return; }
-                // Existing enclosing nodes are handled by the address walk outside a rank-25 area.
-                if area.rank_address != AREA_RESULT_RANK && pn.rank_address < AREA_RESULT_RANK { return; }
+                if node_search < lowest { return; }
                 let distance = (f64::from(pn.lat) - lat).hypot(f64::from(pn.lng) - lng);
                 if distance >= reverse_place_diameter(node_search) { return; }
                 if best.is_some_and(|(r, d, _)| (r, -d) >= (node_search, -distance)) { return; }
@@ -2656,6 +2658,8 @@ impl Index {
                 }
             });
             if let Some((_, _, node)) = best {
+                // A higher-ranked enclosing node already answers through the address walk.
+                if area.rank_address != AREA_RESULT_RANK && node.rank_address != AREA_RESULT_RANK { return None; }
                 return Some(AreaAnswer::Node(AddressRow {
                     rank: node.rank_address, name: self.get_string(node.name_id), label: Some(PLACE_NODE_FIELDS[node.place_type as usize]),
                 }, (f64::from(node.lat), f64::from(node.lng))));

@@ -518,3 +518,27 @@ TEST(a_square_competes_with_nearby_streets_and_a_locality_can_answer_in_an_area)
     CHECK(!names(answers[1], "square", "Market Square"));
     CHECK(names(answers[2], "locality", "Meadow"));
 }
+
+TEST(a_country_alone_can_supply_a_nearby_farm) {
+    Fixture f;
+    f.country(49, 13, 51, 16, "Czechia", "CZ");
+    f.node(50.001, 14, {{"place", "farm"}, {"name", "Oak Farm"}});
+    const auto answers = answers_of(f, "country-farm", {{50, 14}});
+    REQUIRE(answers.size() == 1);
+    CHECK(names(answers[0], "farm", "Oak Farm"));
+}
+
+TEST(a_neighbourhood_outranks_a_farm_but_a_hamlet_does_not) {
+    Fixture f;
+    f.country(49, 13, 51, 16, "Czechia", "CZ");
+    f.boundary(49.8, 13.8, 50.2, 14.2, 6, "District");
+    f.node(50, 14, {{"place", "farm"}, {"name", "Oak Farm"}});
+    f.node(50.001, 14, {{"place", "neighbourhood"}, {"name", "Upper Meadow"}});
+    f.node(50.1, 14, {{"place", "farm"}, {"name", "Elm Farm"}});
+    f.node(50.101, 14, {{"place", "hamlet"}, {"name", "Lower Meadow"}});
+    const auto answers = answers_of(f, "farm-neighbours", {{50, 14}, {50.1, 14}});
+    REQUIRE(answers.size() == 2);
+    CHECK(!names(answers[0], "farm", "Oak Farm"));
+    CHECK(names(answers[0], "neighbourhood", "Upper Meadow"));
+    CHECK(names(answers[1], "farm", "Elm Farm"));
+}
