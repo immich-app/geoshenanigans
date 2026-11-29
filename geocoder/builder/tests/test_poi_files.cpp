@@ -420,3 +420,11 @@ TEST(poi_files_are_the_shared_vectors_byte_for_byte) {
     CHECK(cases >= 6);
     CHECK_EQ(unlisted, size_t(1));
 }
+
+TEST(poi_patch_addresses_a_large_logical_geometry_in_halfwords) {
+    const uint64_t four_gib = uint64_t{1} << 32;
+    CHECK(poi_files::patch_vertex_unit(four_gib - 2, 0) == 1);
+    CHECK(poi_files::patch_vertex_unit(0, four_gib) == 2);
+    CHECK(poi_files::patch_vertex_unit(four_gib, 0) == 2);
+    CHECK(poi_files::patch_vertex_offset(four_gib + 10, 2) == (four_gib + 10) / 2);
+}

@@ -76,6 +76,15 @@ inline constexpr size_t ROW_LAT = 0, ROW_VOFF = 8, ROW_NAME = 12, ROW_STREET = 1
 // Logical POIs these files can't hold.
 [[noreturn]] inline void unencodable(const std::string& what) { throw std::runtime_error("POI files can't hold " + what); }
 
+// Both the logical header and every vertex are a whole number of halfwords.
+inline uint32_t patch_vertex_unit(uint64_t old_bytes, uint64_t new_bytes) {
+    return std::max(old_bytes, new_bytes) >= NO ? sizeof(uint16_t) : 1;
+}
+inline uint32_t patch_vertex_offset(uint64_t bytes, uint32_t unit) {
+    if (bytes % unit || bytes / unit >= NO) unencodable("a vertex offset outside the patch address space");
+    return static_cast<uint32_t>(bytes / unit);
+}
+
 inline uint32_t rd32(const uint8_t* p) { uint32_t v; memcpy(&v, p, 4); return v; }
 inline uint64_t rd64(const uint8_t* p) { uint64_t v; memcpy(&v, p, 8); return v; }
 inline void wr32(uint8_t* p, uint32_t v) { memcpy(p, &v, 4); }
@@ -541,7 +550,7 @@ public:
         rows_.encode(rec, voff_, row);
         rs_(row, ROW_BYTES);
         if (!vc) return;
-        if (vo != logical_)
+        if (vo != uint32_t(logical_))
             unencodable("record " + std::to_string(rows_.rows() - 1) + ": a polygon at " + std::to_string(vo) +
                         " where the last one ended at " + std::to_string(logical_));
         buf_.clear();
@@ -579,10 +588,11 @@ inline Files encode(const uint8_t* records, uint64_t n, const uint8_t* vertices,
         const uint32_t vo = rd32(rec + OFF_VERTEX_OFFSET), vc = rd32(rec + OFF_VERTEX_COUNT);
         const uint8_t* block = nullptr;
         if (vc && vo != NO) {
-            if (vo >= vertices_size || vertices_size - vo < LOGICAL_HEADER ||
-                (vertices_size - vo - LOGICAL_HEADER) / vertex_bytes(vertices[vo]) < vc)
+            const uint64_t at = w.logical();
+            if (at >= vertices_size || vertices_size - at < LOGICAL_HEADER ||
+                (vertices_size - at - LOGICAL_HEADER) / vertex_bytes(vertices[at]) < vc)
                 unencodable("record " + std::to_string(i) + ": a polygon past the end of its vertex stream");
-            block = vertices + vo;
+            block = vertices + at;
         }
         w.add(rec, block);
     }
@@ -595,7 +605,7 @@ inline Files encode(const uint8_t* records, uint64_t n, const uint8_t* vertices,
 // handed to the sinks in order (a record, then its polygon's bytes).
 template <typename RecordSink, typename VertexSink>
 inline void decode(const uint8_t* r2, uint64_t r2_size, const uint8_t* v2, uint64_t v2_size, RecordSink&& on_record,
-                   VertexSink&& on_vertices) {
+                   VertexSink&& on_vertices, bool patch_offsets = false) {
     const Footer ft = read_footer(r2 + (r2_size >= FOOTER_BYTES ? r2_size - FOOTER_BYTES : 0), r2_size);
     RowDecoder rows(ft, r2 + ft.rows_end());
     if (v2_size < VERTEX_PAD) malformed("poi_vertices.bin is shorter than its pad");
@@ -617,8 +627,7 @@ inline void decode(const uint8_t* r2, uint64_t r2_size, const uint8_t* v2, uint6
                                           rd32(rec + OFF_LAT), rd32(rec + OFF_LNG));
         if (b.bytes() > blocks_end - at) malformed("row " + std::to_string(i) + ": a block past the end of poi_vertices.bin");
         if (b.logical_bytes() > ft.logical_vertex_bytes - logical) past_vertex_stream(i, ft);
-        if (logical >= NO) malformed("a logical vertex stream of 4 GiB or more");
-        wr32(rec + OFF_VERTEX_OFFSET, uint32_t(logical));
+        wr32(rec + OFF_VERTEX_OFFSET, patch_offsets ? patch_vertex_offset(logical, patch_vertex_unit(0, ft.logical_vertex_bytes)) : uint32_t(logical));
         wr32(rec + OFF_VERTEX_COUNT, uint32_t(b.vertex_count()));
         on_record(rec);
         out.resize(size_t(b.logical_bytes()));

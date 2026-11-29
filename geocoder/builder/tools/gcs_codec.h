@@ -851,7 +851,6 @@ struct Dec : Decoder {
         blk = poi_files::read_block_header(h, size_t(std::min<uint64_t>(left, poi_files::MAX_BLOCK_HEADER)), rd32(rec), rd32(rec + 4));
         if (blk.bytes() > left) poi_files::malformed("row " + std::to_string(i - 1) + ": a block past the end of poi_vertices.bin");
         if (blk.logical_bytes() > rows.footer().logical_vertex_bytes - logical) poi_files::past_vertex_stream(i - 1, rows.footer());
-        if (logical >= NO) poi_files::malformed("a logical vertex stream of 4 GiB or more");
         if (vertices_only && drop[1] >= blk.logical_bytes()) {
             logical += blk.logical_bytes();
             V->seek(V->tell() + blk.bytes());
@@ -892,6 +891,10 @@ struct Enc : Encoder {
     poi_files::RowEncoder rows;
     std::vector<uint8_t> blk;
     uint64_t logical = 0;
+    uint32_t patch_unit = 0;
+    uint32_t record_offset() const {
+        return patch_unit ? poi_files::patch_vertex_offset(logical, patch_unit) : uint32_t(logical);
+    }
     std::string opath;
     // a block in pieces
     bool big = false;
@@ -938,7 +941,7 @@ struct Enc : Encoder {
     void put_coded_row(const uint8_t* rec) {
         if (big || in[0].size() || in[1].size()) die("poi: a copied block among queued records");
         const uint32_t vo = rd32(rec + poi_files::OFF_VERTEX_OFFSET);
-        if (vo != logical) die("poi_records %llu: polygons not back to back in record order", (unsigned long long)rows.rows());
+        if (vo != record_offset()) die("poi_records %llu: polygons not back to back in record order", (unsigned long long)rows.rows());
         uint8_t row[poi_files::ROW_BYTES];
         rows.encode(rec, O->tell(), row);
         RW->put(row, poi_files::ROW_BYTES);
@@ -982,7 +985,7 @@ struct Enc : Encoder {
             const uint32_t lat = rd32(r), lng = rd32(r + 4);
             R.pop(poi_files::LOGICAL_STRIDE);
             if (!vc) continue;
-            if (vo != logical) die("poi_records %llu: polygons not back to back in record order", (unsigned long long)(rows.rows() - 1));
+            if (vo != record_offset()) die("poi_records %llu: polygons not back to back in record order", (unsigned long long)(rows.rows() - 1));
             const uint8_t* s = V.data();
             if (size <= big_block()) {
                 blk.clear();

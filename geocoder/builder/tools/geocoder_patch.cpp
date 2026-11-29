@@ -1430,7 +1430,7 @@ static int run(int argc, char* argv[]) {
             fixups.finish(n_old_records);
             string_fixups.finish();
             if (r.child.kind == ChildOps::MERGE)
-                merge_seqs[(uint32_t)PatchFileId::POI_VERTICES] = {r.child.seq, r.child.seq_end - r.child.seq, 1};
+                merge_seqs[(uint32_t)PatchFileId::POI_VERTICES] = {r.child.seq, r.child.seq_end - r.child.seq, r.child.stride};
             pos = r.child.section_end;
             if (track) remap.finish_runs();
             const std::string fixed_strings =

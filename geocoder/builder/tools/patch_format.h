@@ -311,7 +311,8 @@ static constexpr char GCPATCH_MAGIC[8] = {'G','C','P','A','T','C','H','\0'};
 // sent as tuple edits and remapped row merges under CHAIN_DELTA_STRIDE.
 // v30: place files use four type bits in visible and hidden rows. A hidden
 // label's polygon identifies it without spending a bit of its type.
-static constexpr uint32_t GCPATCH_VERSION = 30;
+// v31: the optional eighth string tier uses file id 43.
+static constexpr uint32_t GCPATCH_VERSION = 31;
 // The zstd window a patch is compressed with (8 MiB, level 19's own): a decoder that runs the zstd
 // command holds the window, so the diff pins it and the patcher refuses a larger one.
 static constexpr int PATCH_ZSTD_WINDOW_LOG = 23;
@@ -568,7 +569,7 @@ inline bool is_geo_list_id(uint32_t id) {
 // which named no file in v22, is the postal cities' from v23.
 inline bool names_no_file(uint32_t id) {
     return id == uint32_t(PatchFileId::STRINGS) || is_geo_list_id(id) || id == uint32_t(PatchFileId::POSTCODE_CENTROID_CELLS) ||
-           id == uint32_t(PatchFileId::POSTCODE_CENTROID_ENTRIES) || id == uint32_t(PatchFileId::STRINGS_POI_EVERYTHING);
+           id == uint32_t(PatchFileId::POSTCODE_CENTROID_ENTRIES);
 }
 
 // Secondary ID remap marker: 0xFFFFFFF6
@@ -2275,10 +2276,10 @@ private:
 // The string tier files, in global offset order: tier t's strings sit at
 // [sum of the sizes of tiers < t, + its own size). Same as the builder's
 // STR_TIER_FILENAMES.
-static constexpr int STRING_TIER_COUNT = 7;
+static constexpr int STRING_TIER_COUNT = 8;
 static constexpr const char* STRING_TIER_FILES[STRING_TIER_COUNT] = {
     "strings_core.bin", "strings_street.bin", "strings_addr.bin",
-    "strings_postcode.bin", "strings_poi.bin", "strings_tags_core.bin", "strings_tags_poi.bin"
+    "strings_postcode.bin", "strings_poi.bin", "strings_tags_core.bin", "strings_tags_poi.bin", "strings_poi_everything.bin"
 };
 
 // A tier's edit between two days: the strings both pools hold that keep

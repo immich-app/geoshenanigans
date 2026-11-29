@@ -115,6 +115,7 @@ static std::optional<NameParent> name_parent(const std::string& dir) {
 }
 
 static std::vector<std::string> tier_paths(const std::string& dir, const std::optional<NameParent>& parent, size_t tier) {
+    if (tier == STR_TIER_POI_EVERYTHING && parent) return {parent->dir + "/" + STRING_TIER_FILES[tier]};
     if (tier >= STR_TIER_TAGS_CORE) return {dir + "/" + STRING_TIER_FILES[tier]};
     const auto& source = parent ? parent->dir : dir;
     std::vector<std::string> paths = {source + "/" + STRING_TIER_FILES[tier]};
@@ -133,13 +134,17 @@ static std::vector<std::string> tier_paths(const std::string& dir, const std::op
 // later tier has references, its base comes from the writer's layout.
 static TierBases tier_bases(const std::string& dir, const TierMaps& maps) {
     TierBases bases{};
-    if (maps[STR_TIER_TAGS_CORE].size || maps[STR_TIER_TAGS_POI].size) {
+    if (maps[STR_TIER_TAGS_CORE].size || maps[STR_TIER_TAGS_POI].size || maps[STR_TIER_POI_EVERYTHING].size) {
         std::ifstream layout(dir + "/strings_layout.json");
         if (layout) {
             std::string json((std::istreambuf_iterator<char>(layout)), {});
             size_t at = 0;
             for (int t = 0; t < STRING_TIER_COUNT; ++t) {
                 at = json.find("\"end\"", at);
+                if (at == json.npos && size_t(t) == STR_TIER_POI_EVERYTHING && !maps[t].size) {
+                    bases[t + 1] = bases[t];
+                    break;
+                }
                 if (at == json.npos || (at = json.find(':', at)) == json.npos)
                     throw std::runtime_error("missing tier end in " + dir);
                 size_t consumed;
@@ -160,7 +165,7 @@ static SortedU32Map tier_remap(const TierMaps& old_maps, const TierBases& ob, co
     std::vector<SortedU32Map::Pair> pairs;
     // Normal names can change tier. Tag tiers each own their copy of a bundle.
     for (auto [first, end] : {std::pair<size_t, size_t>{0, STR_TIER_TAGS_CORE},
-                              {STR_TIER_TAGS_CORE, STR_TIER_TAGS_POI}, {STR_TIER_TAGS_POI, STRING_TIER_COUNT}}) {
+                              {STR_TIER_TAGS_CORE, STR_TIER_TAGS_POI}, {STR_TIER_TAGS_POI, STR_TIER_POI_EVERYTHING}, {STR_TIER_POI_EVERYTHING, STRING_TIER_COUNT}}) {
         std::vector<StringPoolSegment> olds, news;
         for (size_t t = first; t < end; ++t) {
             if (old_maps[t].size) olds.push_back({old_maps[t].data, old_maps[t].size, ob[t]});
@@ -746,7 +751,7 @@ static bool decode_poi_files(const LogicalFamily&, const std::string& dir, const
     logical_decode::ScratchFile ro(to + "/poi_records.bin"), vo(to + "/poi_vertices.bin");
     poi_files::decode(reinterpret_cast<const uint8_t*>(r.data), r.size, reinterpret_cast<const uint8_t*>(v.data), v.size,
                       [&](const uint8_t* rec) { ro.write(rec, poi_files::LOGICAL_STRIDE); },
-                      [&](const uint8_t* p, size_t n) { vo.write(p, n); });
+                      [&](const uint8_t* p, size_t n) { vo.write(p, n); }, true);
     unmap_file(r);
     unmap_file(v);
     if (!ro.flush() || !vo.flush()) throw std::runtime_error("Cannot write the decoded POI files of " + dir);
@@ -1596,7 +1601,7 @@ static int run(int argc, char* argv[]) {
         const bool follows = detached && detached->records == f.id;
         const uint64_t old_size = merged_size(follows ? parent_old : old_dir, name),
                        new_size = merged_size(follows ? parent_new : new_dir, name);
-        require_merge_records(name, old_size, new_size, f.stride, file_records_max);
+        require_merge_records(name, old_size, new_size, f.id == PatchFileId::POI_VERTICES ? poi_files::patch_vertex_unit(old_size,new_size) : f.stride, file_records_max);
     }
     if (old_tiers_failed) std::rethrow_exception(old_tiers_failed);
     if (new_tiers_failed) std::rethrow_exception(new_tiers_failed);
@@ -1607,9 +1612,11 @@ static int run(int argc, char* argv[]) {
         TierMaps old_records{}, new_records{};
         std::swap_ranges(old_tier_maps.begin(), old_tier_maps.begin() + STR_TIER_TAGS_CORE, old_records.begin());
         std::swap_ranges(new_tier_maps.begin(), new_tier_maps.begin() + STR_TIER_TAGS_CORE, new_records.begin());
+        std::swap(old_records[STR_TIER_POI_EVERYTHING], old_tier_maps[STR_TIER_POI_EVERYTHING]);
+        std::swap(new_records[STR_TIER_POI_EVERYTHING], new_tier_maps[STR_TIER_POI_EVERYTHING]);
         parent_strings = tier_remap(old_records, tier_bases(old_parent->dir, old_records),
                                     new_records, tier_bases(detached->dir, new_records));
-        for (size_t t = 0; t < STR_TIER_TAGS_CORE; ++t) {
+        for (size_t t = 0; t < STRING_TIER_COUNT; ++t) {
             unmap_file(old_records[t]);
             unmap_file(new_records[t]);
         }
@@ -2055,7 +2062,7 @@ static int run(int argc, char* argv[]) {
         const auto& new_records = follows ? parent_new : new_dir;
         FileMergeResult& records = follows ? detached_merge : res_poi_r;
         auto old_data = mmap_file_rw(merge_path(old_records, "poi_records.bin"));
-        auto new_data = mmap_file(merge_path(new_records, "poi_records.bin"));
+        auto new_data = mmap_file_rw(merge_path(new_records, "poi_records.bin"));
         // Handle missing POI files gracefully (new feature, old builds may not have them)
         if (new_data.size == 0 && old_data.size == 0) {
             if (follows) detached_merge = res_poi_r;
@@ -2064,6 +2071,20 @@ static int run(int argc, char* argv[]) {
             log_time("  group:poi (empty)", gs);
             return;
         }
+        auto old_v = mmap_file(merge_path(old_records, "poi_vertices.bin"));
+        auto new_v = mmap_file(merge_path(new_records, "poi_vertices.bin"));
+        const auto unit = poi_files::patch_vertex_unit(old_v.size, new_v.size);
+        // Crossing four GiB between days puts both sides in the larger address space.
+        auto align_offsets = [&](auto& records_map, size_t bytes) {
+            if (poi_files::patch_vertex_unit(0, bytes) == unit) return;
+            for (size_t at = poi_files::OFF_VERTEX_OFFSET; at < records_map.size; at += poi_stride) {
+                auto* field = reinterpret_cast<uint8_t*>(records_map.data + at);
+                const auto off = poi_files::rd32(field);
+                if (off != poi_files::NO) poi_files::wr32(field, poi_files::patch_vertex_offset(off, unit));
+            }
+        };
+        align_offsets(old_data, old_v.size);
+        align_offsets(new_data, new_v.size);
         // String remap on the three string-offset fields:
         //   byte 16 = name_id
         //   byte 24 = parent_street_id  (string offset of nearest street name)
@@ -2076,8 +2097,6 @@ static int run(int argc, char* argv[]) {
             remap_string_fields(old_data.data, old_data.size, PatchFileId::POI_RECORDS, poi_stride,
                                 follows ? parent_strings : str_remap);
 
-        auto old_v = mmap_file(merge_path(old_records, "poi_vertices.bin"));
-        auto new_v = mmap_file(merge_path(new_records, "poi_vertices.bin"));
         if (old_v.data) madvise(const_cast<char*>(old_v.data), old_v.size, MADV_SEQUENTIAL);
         if (new_v.data) madvise(const_cast<char*>(new_v.data), new_v.size, MADV_SEQUENTIAL);
         size_t n = old_data.size / poi_stride;
@@ -2087,7 +2106,7 @@ static int run(int argc, char* argv[]) {
         if (old_data.size > 0 && new_data.size > 0 && !unchanged) {
             fixup_v15_offsets(old_data.data, old_data.size, old_v.data, old_v.size,
                               new_data.data, new_data.size, new_v.data, new_v.size,
-                              poi_stride, /*off_field_pos=*/8, /*unit=*/1,
+                              poi_stride, /*off_field_pos=*/8, unit,
                               [](const char* rec) -> uint64_t {
                                   uint32_t name_id; memcpy(&name_id, rec + 16, 4);
                                   uint8_t cat = static_cast<uint8_t>(rec[20]);
@@ -2127,8 +2146,8 @@ static int run(int argc, char* argv[]) {
             old_data.data, old_data.size, new_data.data, new_data.size,
             old_v.data ? old_v.data : "", old_v.size,
             new_v.data ? new_v.data : "", new_v.size,
-            poi_stride, /*off_field_pos=*/8, /*unit=*/1);
-        res_poi_v = {PatchFileId::POI_VERTICES, "poi_vertices.bin", 1,
+            poi_stride, /*off_field_pos=*/8, unit);
+        res_poi_v = {PatchFileId::POI_VERTICES, "poi_vertices.bin", unit,
                      old_v.size, new_v.size, std::move(pv_seq), {}, {}, {}};
         log_merge(res_poi_v);
         if (old_data.data) unmap_file(old_data);

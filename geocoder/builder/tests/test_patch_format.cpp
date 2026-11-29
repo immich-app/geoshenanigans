@@ -426,7 +426,7 @@ TEST(patch_format_magic_and_version) {
     // logical stream; v22: the address points' addr:city side file; v20: the
     // postcode grid's logical stream; v19: the postcode centroids'). The
     // patcher accepts this version only.
-    CHECK_EQ(GCPATCH_VERSION, uint32_t(30));
+    CHECK_EQ(GCPATCH_VERSION, uint32_t(31));
     const char expect[8] = {'G','C','P','A','T','C','H','\0'};
     for (int i = 0; i < 8; i++) CHECK_EQ(GCPATCH_MAGIC[i], expect[i]);
 }
@@ -2933,7 +2933,7 @@ TEST(patch_format_string_remap_maps_shipped_and_sent_tiers_and_tier_moves) {
 TEST(patch_format_referenced_string_tiers_reads_the_listed_fields) {
     // Tiers: core [0, 10), street [10, 30), addr empty, postcode [30, 40),
     // poi [40, 50). Records of stride 12 with string fields at 4 and 8.
-    const uint32_t ends[STRING_TIER_COUNT] = {10, 30, 30, 40, 50, 50, 50};
+    const uint32_t ends[STRING_TIER_COUNT] = {10, 30, 30, 40, 50, 50, 50, 60};
     auto records = [](std::vector<std::array<uint32_t, 3>> recs) {
         std::vector<char> out(recs.size() * 12);
         if (!out.empty()) memcpy(out.data(), recs.data(), out.size());
@@ -2947,9 +2947,10 @@ TEST(patch_format_referenced_string_tiers_reads_the_listed_fields) {
     CHECK_EQ(mask_of(records({{45, 0, 0xFFFFFFFFu}})), 1u);
     CHECK_EQ(mask_of(records({{0, 9, 10}, {0, 0xFFFFFFFFu, 39}})), 0b1011u);
     CHECK_EQ(mask_of(records({{0, 30, 49}})), 0b11000u);  // 30 opens postcode: addr is empty
+    CHECK_EQ(mask_of(records({{0, 50, 59}})), 1u << (STRING_TIER_COUNT - 1));
     CHECK_EQ(mask_of(records({})), 0u);
-    CHECK_EQ(refusal_of([&] { mask_of(records({{0, 1, 50}})); }),
-             std::string("test.bin references string offset 50 past the old pool (50 bytes)"));
+    CHECK_EQ(refusal_of([&] { mask_of(records({{0, 1, 60}})); }),
+             std::string("test.bin references string offset 60 past the old pool (60 bytes)"));
 }
 
 namespace {
@@ -3833,7 +3834,7 @@ TEST(patch_format_side_files_follow_every_record_family_with_parallel_columns) {
     for (const PatchFileId fid : {PatchFileId::POI_RECORDS, PatchFileId::PLACE_NODES})
         CHECK(has_side_files(fid));
     CHECK(!has_side_files(PatchFileId::STREET_NODES));
-    CHECK(names_no_file(uint32_t(string_tier_file_id(7))));
+    CHECK(!names_no_file(uint32_t(string_tier_file_id(7))));
 }
 
 // --- geo entry list deltas ---
