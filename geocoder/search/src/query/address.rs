@@ -393,6 +393,52 @@ fn node_near_box(nodes: &[PlaceNode], b: BBox, rank: u8) -> bool {
 }
 
 impl Vectors<'_, '_, '_> {
+    fn next_street_group(&self, data: &SearchData, mut id: u32) -> Option<u32> {
+        let next = |field, term: TermId, id| {
+            let names = (field != Field::Address)
+                .then(|| {
+                    let mut cursors = self.cursors.borrow_mut();
+                    self.by_term[term.0 as usize].iter().filter_map(|&i| cursors[i].advance_to(id)).min()
+                })
+                .flatten();
+            if field == Field::Name || names == Some(id) {
+                return names;
+            }
+            let mut members = self.address.borrow_mut();
+            let m = members.entry(term).or_insert_with(|| self.members(term));
+            if !m.nodes.is_empty() {
+                return Some(id);
+            }
+            let range = m.ranges.get(m.ranges.partition_point(|r| r.end <= id));
+            names
+                .into_iter()
+                .chain(range.map(|r| r.start.max(id)))
+                .chain(m.direct.iter_mut().chain(m.parent_word.iter_mut()).filter_map(|p| p.advance_to(id)))
+                .min()
+        };
+        'seek: loop {
+            for l in &data.lookups {
+                let mut hits = l.terms.iter().map(|&t| {
+                    if let Some(variants) = self.plan.partial_matches.get(&t) {
+                        variants.iter().filter_map(|m| next(l.field, m.term, id)).min()
+                    } else {
+                        next(l.field, t, id)
+                    }
+                });
+                let hit = if l.kind == LookupKind::Any {
+                    hits.flatten().min()?
+                } else {
+                    hits.try_fold(id, |max, n| Some(max.max(n?)))?
+                };
+                if hit > id {
+                    id = hit;
+                    continue 'seek;
+                }
+            }
+            return Some(id);
+        }
+    }
+
     fn group_matches(&self, id: u32, data: &SearchData, way: Option<(&StreetWay, &[u32])>) -> bool {
         let possible = |field, term| {
             if field != Field::Address && self.name_has(id, term) {
@@ -471,12 +517,140 @@ impl WaySpellings {
     }
 }
 
+struct ParentMatcher<'a, 'r> {
+    reading: Reading<'r>,
+    codes: postcode::Codes<'a>,
+    spellings: RefCell<WaySpellings>,
+    address_filter: bool,
+}
+
+struct StreetGroup {
+    id: u32,
+    entity: EntityRef,
+    chain: Vec<u32>,
+    country: Option<[u8; 2]>,
+    siblings: bool,
+}
+
+impl<'a, 'r> ParentMatcher<'a, 'r> {
+    fn new(addr: &Vectors<'a, '_, '_>, reading: Reading<'r>) -> Self {
+        Self {
+            reading,
+            codes: postcode::Codes::new(addr, reading.data),
+            spellings: RefCell::default(),
+            address_filter: reading.data.lookups.iter().any(|l| l.field != Field::Name),
+        }
+    }
+
+    fn way(&self, v: &Vectors<'a, '_, '_>, group: &StreetGroup, way: &StreetWay) -> Option<(f64, SearchResult<'a>)> {
+        if self.address_filter && !v.group_matches(group.id, self.reading.data, Some((way, &group.chain))) {
+            return None;
+        }
+        let (_, records) = v.engine.full.as_ref().unwrap();
+        let row = records.way_with_country(way.way, group.country)?;
+        self.resolve(
+            v,
+            group.id,
+            row,
+            Target::Way { street: group.entity, way: way.way },
+            group.entity,
+            Some((way, &group.chain, group.siblings)),
+        )
+    }
+
+    fn resolve(
+        &self,
+        v: &Vectors<'a, '_, '_>,
+        id: u32,
+        row: EntityRecord<'a>,
+        target: Target,
+        entity: EntityRef,
+        way: Option<(&StreetWay, &[u32], bool)>,
+    ) -> Option<(f64, SearchResult<'a>)> {
+        let Reading { req, data, penalty, .. } = self.reading;
+        if !self.reading.allows_rank_and_country(&row) {
+            return None;
+        }
+        let spatial = v.spatial_cost(req, &row)?;
+        let keys = OnceCell::new();
+        let matches = |k, t: &str| {
+            way.is_none_or(|(_, _, siblings)| !siblings)
+                || keys
+                    .get_or_init(|| self.spellings.borrow_mut().keys(&row))
+                    .iter()
+                    .any(|key| key[0] == k as u8 && crate::build::streets::token(key) == t)
+        };
+        let cost = v.cost_by(
+            data,
+            &|field, t| v.full_has(id, field, t, &row, way.map(|(w, c, _)| (w, c)), &matches),
+            &|_, _, _, _| None,
+        )?;
+        let pc = self.codes.cost(&v.engine.records, &row, target, self.reading)?;
+        let base = row.importance;
+        let mut r = v.resolved(req, row, target, kind(entity), penalty + cost + spatial + pc);
+        v.housenumber(&mut r);
+        let house = !data.housenumbers.0.is_empty();
+        if !house
+            && r.housenumber.is_some()
+            && data
+                .lookups
+                .iter()
+                .filter(|l| l.field == Field::Name)
+                .flat_map(|l| &l.terms)
+                .any(|t| v.plan.terms[t.0 as usize].kind == TermKind::HouseNumber && v.name_has(id, *t))
+        {
+            r.kind = ResultKind::House;
+        }
+        if !house && !allowed(&v.engine.records, req, data, &r, r.housenumber.is_some()) {
+            return None;
+        }
+        let order = if req.mode == MatchMode::Photon && req.bias.is_some() { r.importance } else { base };
+        Some((order, r))
+    }
+}
+
+impl StreetGroup {
+    fn new(addr: &Vectors, id: u32, entity: EntityRef, way_count: usize) -> Self {
+        let (full, _) = addr.engine.full.as_ref().unwrap();
+        let chain = full.addr.chains.of_entity(id).unwrap_or_default();
+        let country = addr.engine.records.chain_country(chain.first().copied());
+        Self { id, entity, chain, country, siblings: way_count > 1 }
+    }
+}
+
+pub(super) fn street_bases<'a>(addr: &Vectors<'a, '_, '_>, reading: Reading) -> Vec<SearchResult<'a>> {
+    if reading.req.layers.as_ref().is_some_and(|l| !l.contains(&Layer::Address)) || reading.data.lookups.is_empty() {
+        return Vec::new();
+    }
+    let (full, _) = addr.engine.full.as_ref().unwrap();
+    let matcher = ParentMatcher::new(addr, reading);
+    let mut found = Vec::new();
+    for rank in [STREET_RANK, MINOR_STREET_RANK] {
+        let mut next = 0;
+        while let Some(id) = addr.next_street_group(reading.data, next).filter(|&id| id < full.addr.entities.len()) {
+            next = id + 1;
+            let Some(group) = full.addr.entities.get(id).filter(|e| e.kind() == EntityKind::Street) else { continue };
+            let ways = full.addr.ways(group);
+            let group = StreetGroup::new(addr, id, group, ways.len());
+            for way in ways.iter().filter(|w| w.rank_search == rank) {
+                if let Some((_, hit)) = matcher.way(addr, &group, way) {
+                    found.push(hit);
+                    if found.len() == ADDRESS_CANDIDATES {
+                        return found;
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
 fn parents<'a>(
     core: &Vectors<'a, '_, '_>,
     addr: &Vectors<'a, '_, '_>,
     reading: Reading,
 ) -> Vec<(u32, SearchResult<'a>)> {
-    let Reading { req, data, penalty, context, .. } = reading;
+    let Reading { req, data, context, .. } = reading;
     let (full, records) = addr.engine.full.as_ref().unwrap();
     let house = !data.housenumbers.0.is_empty();
     let cap = if house {
@@ -486,12 +660,10 @@ fn parents<'a>(
     } else {
         QUALIFIED_CANDIDATES
     };
-    let codes = postcode::Codes::new(addr, data);
-    let address_filter = data.lookups.iter().any(|l| l.field != Field::Name);
+    let matcher = ParentMatcher::new(addr, reading);
     let mut candidates: Vec<(f64, u32, SearchResult)> = Vec::new();
     let cutoff = std::cell::Cell::new(f64::NEG_INFINITY);
     let fixed_importance = req.bias.is_none() && core.plan.near.is_none();
-    let spellings = RefCell::new(WaySpellings::default());
     for v in [core, addr] {
         for id in v.candidate_ids(data) {
             let e = if v.sub == Sub::Core { full.core.entities.get(id) } else { full.addr.entities.get(id) };
@@ -522,74 +694,32 @@ fn parents<'a>(
             {
                 continue;
             }
-            let mut admit = |row: EntityRecord<'a>, target: Target, way: Option<(&StreetWay, &[u32], bool)>| {
-                if !reading.allows_rank_and_country(&row) {
-                    return;
-                }
-                let Some(spatial) = v.spatial_cost(req, &row) else { return };
-                let keys = OnceCell::new();
-                let matches = |k, t: &str| {
-                    way.is_none_or(|(_, _, siblings)| !siblings)
-                        || keys
-                            .get_or_init(|| spellings.borrow_mut().keys(&row))
-                            .iter()
-                            .any(|key| key[0] == k as u8 && crate::build::streets::token(key) == t)
-                };
-                let Some(cost) = v.cost_by(
-                    data,
-                    &|field, t| v.full_has(id, field, t, &row, way.map(|(w, c, _)| (w, c)), &matches),
-                    &|_, _, _, _| None,
-                ) else {
-                    return;
-                };
-                let Some(pc) = codes.cost(&v.engine.records, &row, target, reading) else {
-                    return;
-                };
-                let base = row.importance;
-                let mut r = v.resolved(req, row, target, kind(e), penalty + cost + spatial + pc);
-                v.housenumber(&mut r);
-                if !house
-                    && r.housenumber.is_some()
-                    && data
-                        .lookups
-                        .iter()
-                        .filter(|l| l.field == Field::Name)
-                        .flat_map(|l| &l.terms)
-                        .any(|t| v.plan.terms[t.0 as usize].kind == TermKind::HouseNumber && v.name_has(id, *t))
-                {
-                    r.kind = ResultKind::House;
-                }
-                if house || allowed(&v.engine.records, req, data, &r, r.housenumber.is_some()) {
-                    let order = if req.mode == MatchMode::Photon && req.bias.is_some() { r.importance } else { base };
-                    if order > cutoff.get() {
-                        candidates.push((order, id, r));
-                        if candidates.len() == 2 * cap {
-                            candidates.sort_by(|a, b| b.0.total_cmp(&a.0));
-                            candidates.truncate(cap);
-                            cutoff.set(candidates[cap - 1].0);
-                        }
+            let mut admit = |candidate| {
+                if let Some((order, r)) = candidate {
+                    if order <= cutoff.get() {
+                        return;
+                    }
+                    candidates.push((order, id, r));
+                    if candidates.len() == 2 * cap {
+                        candidates.sort_by(|a, b| b.0.total_cmp(&a.0));
+                        candidates.truncate(cap);
+                        cutoff.set(candidates[cap - 1].0);
                     }
                 }
             };
             if e.kind() == EntityKind::Street {
                 let ways = full.addr.ways(e);
-                let chain = full.addr.chains.of_entity(id).unwrap_or_default();
-                let country = core.engine.records.chain_country(chain.first().copied());
+                let group = StreetGroup::new(addr, id, e, ways.len());
                 for w in &ways {
                     if fixed_importance && records.way_importance(w.way, w.rank_search) <= cutoff.get() {
                         continue;
                     }
-                    if address_filter && !v.group_matches(id, data, Some((w, &chain))) {
-                        continue;
-                    }
-                    if let Some(row) = records.way_with_country(w.way, country) {
-                        admit(row, Target::Way { street: e, way: w.way }, Some((w, &chain, ways.len() > 1)));
-                    }
+                    admit(matcher.way(v, &group, w));
                 }
             } else if let Some(row) =
                 if v.sub == Sub::Core { full.core.record(id, &v.engine.records) } else { records.read(e) }
             {
-                admit(row, Target::Entity(e), None);
+                admit(matcher.resolve(v, id, row, Target::Entity(e), e, None));
             }
         }
     }
