@@ -1045,6 +1045,7 @@ fn full_search_returns_numbered_objects_and_sibling_ranges_before_streets() {
     f.address("12-14", 0.05, 0.02, Some("Liberty Park Drive"), None);
     f.interpolation("Liberty Park Dr", (1040, 1048, 0), &[(0.15, 0.02), (0.15, 0.04)]);
     f.postcode_centroid("78746", *b"US", 0.05, 0.03);
+    f.place("Birchtown", 3, 0.05, 0.03);
     fs::create_dir_all(tmp.0.join("data")).unwrap();
     blob(&tmp.0.join("data/interp_tags.host"), &[&[]]);
     osm(&tmp.0.join("data/interp_ways.osm_ids"), &[(5, 1)]);
@@ -1088,6 +1089,7 @@ fn full_search_returns_numbered_objects_and_sibling_ranges_before_streets() {
         let partial = ask("12 Liberty Park Drive");
         assert_eq!(partial[0].result.kind, ResultKind::House);
         assert!(partial[0].result.accuracy >= 0.6);
+        assert!(ask("78746 Birchtown").iter().all(|hit| hit.result.kind != ResultKind::Postcode));
         for q in ["78746", "78746 Austin"] {
             assert_eq!(ask(q)[0].result.kind, ResultKind::Postcode, "{q}");
         }

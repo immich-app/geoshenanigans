@@ -210,7 +210,7 @@ impl<'a> CoreSearch<'a> {
                     )
                 }
                 Search::Postcode { data, penalty } if addresses[i].is_some() => {
-                    addresses[i].as_ref().unwrap().postcodes(req, data, *penalty)
+                    addresses[i].as_ref().unwrap().postcodes(vectors, req, data, *penalty)
                 }
                 Search::Place { data, .. } => vectors.places(req, search.penalty(), data, country_found),
                 Search::Country { countries, penalty } => {

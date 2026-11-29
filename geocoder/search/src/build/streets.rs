@@ -458,7 +458,26 @@ pub(super) fn build(
             return Ok(());
         };
         let tuple = points.get(p.0, p.1);
-        emit.cover(ranked(geo, &tuple, rank));
+        let areas = ranked(geo, &tuple, rank);
+        let parent = areas
+            .iter()
+            .filter_map(|&slot| {
+                let id = core_ids[K::Area as usize][slot as usize];
+                let poly = geo.admin_polygon(slot)?;
+                let centre = names.labels.label(slot)?;
+                if id == NO_DATA
+                    || poly.rank_address <= COUNTRY_ADDRESS_RANK
+                    || !centre.country.is_some_and(|code| code.eq_ignore_ascii_case(&cc))
+                {
+                    return None;
+                }
+                Some((poly.rank_address, (p.0 - centre.point.0).hypot(p.1 - centre.point.1), id))
+            })
+            .min_by(|a, b| b.0.cmp(&a.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
+        if let Some((_, _, id)) = parent {
+            emit.parents.push(&[], [e.packed(), id, NO_DATA])?;
+        }
+        emit.cover(areas);
         emit.add(e, &tuple)?;
         let key = terms::key(T::Postcode, &code, &code, &code, Some(&country));
         emit.term(e, key.clone(), default_importance_units(rank), false)?;
@@ -703,17 +722,21 @@ fn write_parents(sort: ExternalSort<[u32; 3]>, out: &Path, tmp: &Path) -> io::Re
         }
         buf.clear();
         varint::put(&mut buf, (packed - previous).into());
-        let parent = match E::unpack(parent) {
-            Some(e) => {
-                u64::from(e.record()) * FILING_PARENT_TYPES
-                    + match e.kind() {
-                        K::Area => 1,
-                        K::Place => 2,
-                        K::Street => 3,
-                        _ => return Err(invalid("unknown parent kind")),
-                    }
+        let parent = if E::unpack(packed).is_some_and(|e| matches!(e.kind(), K::Postcode | K::PostalArea)) {
+            u64::from(parent)
+        } else {
+            match E::unpack(parent) {
+                Some(e) => {
+                    u64::from(e.record()) * FILING_PARENT_TYPES
+                        + match e.kind() {
+                            K::Area => 1,
+                            K::Place => 2,
+                            K::Street => 3,
+                            _ => return Err(invalid("unknown parent kind")),
+                        }
+                }
+                None => 0,
             }
-            None => 0,
         };
         varint::put(&mut buf, parent);
         if E::unpack(packed).is_some_and(|e| e.kind() == K::Poi) {

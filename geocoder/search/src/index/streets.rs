@@ -312,10 +312,31 @@ pub struct Filing {
     pub address: Option<u32>,
 }
 impl AddrIndex {
+    pub(crate) fn postcode_parent(&self, e: EntityRef) -> Option<u32> {
+        if !matches!(e.kind(), EntityKind::Postcode | EntityKind::PostalArea) {
+            return None;
+        }
+        self.parent_row(e)?.0.try_into().ok()
+    }
+
     pub fn filing(&self, e: EntityRef) -> Option<Filing> {
         if !matches!(e.kind(), EntityKind::Address | EntityKind::Poi) {
             return None;
         }
+        let (code, address) = self.parent_row(e)?;
+        let types = crate::constants::FILING_PARENT_TYPES;
+        let slot = u32::try_from(code / types).ok()?;
+        let parent = match code % types {
+            0 if code == 0 => None,
+            1 => Some(FiledParent::Place(EntityRef::new(EntityKind::Area, slot)?)),
+            2 => Some(FiledParent::Place(EntityRef::new(EntityKind::Place, slot)?)),
+            3 => Some(FiledParent::Way(slot)),
+            _ => return None,
+        };
+        Some(Filing { parent, address })
+    }
+
+    fn parent_row(&self, e: EntityRef) -> Option<(u64, Option<u32>)> {
         let mut lo = 0;
         let mut hi = self.parents.rows;
         while lo < hi {
@@ -343,16 +364,7 @@ impl AddrIndex {
                 Some(entity.record())
             };
             if id == e.packed() {
-                let types = crate::constants::FILING_PARENT_TYPES;
-                let slot = u32::try_from(code / types).ok()?;
-                let parent = match code % types {
-                    0 if code == 0 => None,
-                    1 => Some(FiledParent::Place(EntityRef::new(EntityKind::Area, slot)?)),
-                    2 => Some(FiledParent::Place(EntityRef::new(EntityKind::Place, slot)?)),
-                    3 => Some(FiledParent::Way(slot)),
-                    _ => return None,
-                };
-                return Some(Filing { parent, address });
+                return Some((code, address));
             }
         }
         None

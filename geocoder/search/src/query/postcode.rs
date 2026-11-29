@@ -180,12 +180,18 @@ impl<'a> Codes<'a> {
 }
 
 impl<'a> Vectors<'a, '_, '_> {
-    pub(super) fn postcodes(&self, req: &SearchRequest, data: &SearchData, penalty: f64) -> Vec<SearchResult<'a>> {
+    pub(super) fn postcodes(
+        &self,
+        core: &Vectors,
+        req: &SearchRequest,
+        data: &SearchData,
+        penalty: f64,
+    ) -> Vec<SearchResult<'a>> {
         if !req.categories.is_empty() {
             return Vec::new();
         }
         let mut results = Vec::new();
-        for (id, e, mut row, extra) in Codes::new(self, data).0 {
+        for (_, e, mut row, extra) in Codes::new(self, data).0 {
             if !data.countries.0.is_empty()
                 && row.country_code.is_none_or(|cc| data.countries.penalty_of(&cc).is_none())
             {
@@ -193,18 +199,22 @@ impl<'a> Vectors<'a, '_, '_> {
             }
             let Some(spatial) = view_cost(self, req, e, &row) else { continue };
 
-            if data.lookups.iter().any(|l| {
-                !l.terms.iter().all(|t| {
-                    self.field_cost(
-                        &|f, t| self.full_has(id, f, t, &row, None, &|_, _| true),
-                        &|_, _, _, _| None,
-                        l.field,
-                        *t,
-                    )
-                    .is_some()
-                })
-            }) {
-                continue;
+            if !data.lookups.is_empty() {
+                let Some(id) = self.engine.full.as_ref().and_then(|(full, _)| full.addr.postcode_parent(e)) else {
+                    continue;
+                };
+                let projection = std::cell::OnceCell::new();
+                let parent =
+                    || projection.get_or_init(|| core.engine.core.candidate(id, &core.engine.records)).as_ref();
+                let has = |field, t| core.has(id, &parent, field, t);
+                if !data
+                    .lookups
+                    .iter()
+                    .flat_map(|l| &l.terms)
+                    .all(|&t| core.field_cost(&has, &|_, _, _, _| None, Field::NameAndAddress, t).is_some())
+                {
+                    continue;
+                }
             }
             row.rank_address = POSTCODE_ADDRESS_RANK;
             let hit = self.resolved(req, row, Target::Entity(e), ResultKind::Postcode, penalty + extra + spatial);
