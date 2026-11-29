@@ -7,6 +7,7 @@
 #include <vector>
 #include <string>
 
+constexpr size_t US_ZIP_DIGITS = 5;
 constexpr uint32_t WIKIMEDIA_IMPORTANCE_SCALE = 655350000;
 constexpr uint32_t DEFAULT_SEARCH_IMPORTANCE_UNITS = 262146554;  // round(0.40001 * scale)
 constexpr uint32_t SEARCH_IMPORTANCE_RANK_STEP = WIKIMEDIA_IMPORTANCE_SCALE / 75;

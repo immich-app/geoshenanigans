@@ -58,6 +58,7 @@
 #include "cell_index.h"
 #include "search_files.h"
 #include "everything.h"
+#include "everything_tags.h"
 #include "parent_linking.h"
 #include "polygon_rings.h"
 #include "admin_rank_config.h"
@@ -2792,6 +2793,7 @@ static int run(int argc, char* argv[]) {
             std::cerr << "  Pass 2: processing nodes with " << num_threads << " threads..." << std::endl;
             {
                 struct NodeThreadLocal {
+                    std::vector<std::string> numeric_refs;
                     std::vector<std::pair<int64_t, InterpolationMember>> interpolation_members;
                     tag_bundles::Collections tags;
                     std::vector<int64_t> road_members;
@@ -2941,6 +2943,21 @@ static int run(int argc, char* argv[]) {
                         }
                         const auto each = tag_bundles::indexed_tags(tag_keys, tag_vals, ntags, st);
                         const auto key = pack_osm_id(gc::id_alloc::ObjectType::OSM_NODE, id);
+                        if (host_data && n_ref && !n_name && !n_name_en) {
+                            std::string_view ref(n_ref);
+                            size_t digits = 0;
+                            bool numeric = false;
+                            for (char c : ref) {
+                                digits = c >= '0' && c <= '9' ? digits + 1 : 0;
+                                if (digits == US_ZIP_DIGITS) { numeric = true; break; }
+                            }
+                            if (numeric) {
+                                everything::Tags tags;
+                                each([&](const auto& k, const auto& v) { tags.emplace_back(k, v); });
+                                if (!everything::classify(tags, everything::Geometry::Point).empty())
+                                    tl_node_data->numeric_refs.emplace_back(ref);
+                            }
+                        }
                         if (n_place) {
                             tl_node_data->tags.add(Use::Core, key, each);
                             tl_node_data->tags.add(Use::Wiki, key, each);
@@ -3080,7 +3097,13 @@ static int run(int argc, char* argv[]) {
                         for (const auto id : local.road_members) roads->mark(id);
                 }
                 interpolation_refs = {};
-                for (auto& local : ntld) data.search_tags->absorb(local.tags);
+                for (auto& local : ntld) {
+                    data.search_tags->absorb(local.tags);
+                    auto& refs = data.search_tags->numeric_refs;
+                    refs.insert(refs.end(), std::make_move_iterator(local.numeric_refs.begin()),
+                                std::make_move_iterator(local.numeric_refs.end()));
+                }
+                std::sort(data.search_tags->numeric_refs.begin(), data.search_tags->numeric_refs.end());
                 tl_node_data = nullptr;
                 uint64_t total_nodes = 0;
                 for (const auto& local : ntld) total_nodes += local.nodes;

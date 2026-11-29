@@ -520,6 +520,7 @@ struct Collections {
 };
 
 struct SearchTags {
+    std::vector<std::string> numeric_refs;
     bool host = false;
     std::array<Store, size_t(Use::Count)> stores;
     void absorb(Collections& part) {
