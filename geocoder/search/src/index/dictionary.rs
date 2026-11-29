@@ -94,7 +94,7 @@ impl Dictionary {
         let start = format!("{}{prefix}", TermKind::Partial as u8 as char);
         let mut lists = Vec::new();
         let mut rows = 0;
-        let complete = self.visit(fst::automaton::Str::new(&start).starts_with(), |_, offset| {
+        let complete = self.visit(Prefix(start.as_bytes()), |_, offset| {
             if lists.len() >= max_keys {
                 return false;
             }
@@ -122,7 +122,10 @@ impl Dictionary {
         Some(ids)
     }
 
-    fn common(&self, aut: impl Automaton, max: usize, scan_limit: usize) -> Vec<Term> {
+    fn common<A: Automaton>(&self, aut: A, max: usize, scan_limit: usize) -> Vec<Term>
+    where
+        A::State: Clone,
+    {
         use std::{cmp::Reverse, collections::BinaryHeap};
         if max == 0 {
             return Vec::new();
@@ -151,13 +154,16 @@ impl Dictionary {
             .collect()
     }
 
-    fn visit(&self, aut: impl Automaton, mut visit: impl FnMut(&[u8], u64) -> bool) -> bool {
+    fn visit<A: Automaton>(&self, aut: A, mut visit: impl FnMut(&[u8], u64) -> bool) -> bool
+    where
+        A::State: Clone,
+    {
         let mut complete = true;
-        let mut stream = self.fst.search(Routes(&aut));
+        let mut stream = self.fst.search_with_state(Routes(&aut));
         let mut key = Vec::new();
-        while let Some((route, value)) = stream.next() {
+        while let Some((route, value, state)) = stream.next() {
             if value & TERM_BLOCK == 0 {
-                if accepts(&aut, route) && !visit(route, value >> 1) {
+                if aut.is_match(&state) && !visit(route, value >> 1) {
                     return false;
                 }
                 continue;
@@ -173,12 +179,13 @@ impl Dictionary {
             };
             key.clear();
             key.extend_from_slice(route);
+            let all = aut.will_always_match(&state);
             for _ in 0..n {
                 let Some(posting) = self.block_entry(route.len(), &mut key, offset, &mut at) else {
                     complete = false;
                     break;
                 };
-                if accepts(&aut, &key) && !visit(&key, posting) {
+                if (all || accepts(&aut, state.clone(), &key[route.len()..])) && !visit(&key, posting) {
                     return false;
                 }
             }
@@ -204,6 +211,31 @@ impl Dictionary {
     }
 }
 
+struct Prefix<'a>(&'a [u8]);
+
+impl Automaton for Prefix<'_> {
+    type State = Option<usize>;
+    fn start(&self) -> Self::State {
+        Some(0)
+    }
+    fn is_match(&self, state: &Self::State) -> bool {
+        *state == Some(self.0.len())
+    }
+    fn can_match(&self, state: &Self::State) -> bool {
+        state.is_some()
+    }
+    fn will_always_match(&self, state: &Self::State) -> bool {
+        self.is_match(state)
+    }
+    fn accept(&self, state: &Self::State, byte: u8) -> Self::State {
+        let pos = (*state)?;
+        match self.0.get(pos) {
+            Some(&expected) => (expected == byte).then_some(pos + 1),
+            None => Some(pos),
+        }
+    }
+}
+
 // A route may end before the automaton has consumed the query. Its block
 // supplies the rest of each key, including its source-word identity.
 struct Routes<'a, A>(&'a A);
@@ -223,8 +255,7 @@ impl<A: Automaton> Automaton for Routes<'_, A> {
     }
 }
 
-fn accepts(aut: &impl Automaton, key: &[u8]) -> bool {
-    let mut state = aut.start();
+fn accepts<A: Automaton>(aut: &A, mut state: A::State, key: &[u8]) -> bool {
     for &byte in key {
         state = aut.accept(&state, byte);
         if !aut.can_match(&state) {
@@ -255,6 +286,9 @@ impl Automaton for Fuzzy<'_> {
     }
     fn can_match(&self, s: &State) -> bool {
         !matches!(s, State::Dead)
+    }
+    fn will_always_match(&self, s: &State) -> bool {
+        matches!(s, State::Suffix)
     }
     fn accept(&self, s: &State, b: u8) -> State {
         match *s {
@@ -300,7 +334,7 @@ impl TermSource for Dictionary {
         }
         let key = format!("{}{token}\0", kind as u8 as char);
         let mut terms = Vec::new();
-        self.visit(fst::automaton::Str::new(&key).starts_with(), |key, value| {
+        self.visit(Prefix(key.as_bytes()), |key, value| {
             terms.extend(self.decode(key, value));
             true
         });
@@ -311,7 +345,7 @@ impl TermSource for Dictionary {
             return Vec::new();
         }
         let key = format!("{}{prefix}", kind as u8 as char);
-        self.common(fst::automaton::Str::new(&key).starts_with(), max, crate::constants::PREFIX_SCAN_KEYS)
+        self.common(Prefix(key.as_bytes()), max, crate::constants::PREFIX_SCAN_KEYS)
     }
     fn fuzzy(&self, kind: TermKind, word: &str, fuzz: Fuzz, max: usize) -> Vec<Term> {
         if max == 0 {
@@ -329,6 +363,42 @@ impl TermSource for Dictionary {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_term_block_continues_its_automaton_from_the_shared_route() {
+        use std::cell::Cell;
+        struct Count(Cell<usize>);
+        impl Automaton for Count {
+            type State = bool;
+            fn start(&self) -> bool {
+                false
+            }
+            fn is_match(&self, state: &bool) -> bool {
+                *state
+            }
+            fn accept(&self, state: &bool, byte: u8) -> bool {
+                if byte == b'@' {
+                    self.0.set(self.0.get() + 1);
+                }
+                *state || byte == b'@'
+            }
+        }
+        let dir = crate::fixture::TempDir::new("dictionary-shared-route");
+        let route = b"@name";
+        let mut fst = fst::MapBuilder::memory();
+        fst.insert(route, TERM_BLOCK).unwrap();
+        std::fs::write(dir.0.join("core.fst"), fst.into_inner().unwrap()).unwrap();
+        std::fs::write(dir.0.join("core.post"), [2, 0, 2, b'x', 0, 1, 0, 2, b'y', 0, 1]).unwrap();
+        let dictionary = Dictionary::open(&dir.0, 1).unwrap();
+        let count = Count(Cell::new(0));
+        let mut keys = Vec::new();
+        assert!(dictionary.visit(&count, |key, _| {
+            keys.push(key.to_vec());
+            true
+        }));
+        assert_eq!(keys, [b"@namex\0", b"@namey\0"]);
+        assert_eq!(count.0.get(), 1, "the route was replayed for block entries");
+    }
+
     #[test]
     fn invalid_block_entries_do_not_hide_the_next_route() {
         let dir = crate::fixture::TempDir::new("dictionary-damage");
