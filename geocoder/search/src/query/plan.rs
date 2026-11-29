@@ -557,6 +557,15 @@ impl Builder<'_> {
         let fulls: Vec<(TermId, u64)> =
             self.g.tokens(name, TokenType::Word).iter().map(|t| (t.term, u64::from(self.g.term(t.term).count))).collect();
         let mut out = Vec::new();
+        // A matched whole spelling is its own witness. Its individual words can
+        // miss the capped partial expansions or carry costs the full span already paid.
+        if name.end > name.start + 1 {
+            let spellings: Vec<_> = fulls.iter().filter(|(t, _)| matches!(self.g.term(*t).info, TermInfo::Fuzzy | TermInfo::WholePrefix)).collect();
+            if !spellings.is_empty() {
+                let ids  = spellings.iter().map(|(t, _)| *t).collect();
+                out.push((0., spellings.iter().map(|(_, n)| *n).sum(), by_any_name(ids, addresses.terms())));
+            }
+        }
         if addresses.is_empty() {
             if let Some(split) = names.lookup_terms(LOOKUP_NAME_LIMIT, LOOKUP_NAME_FACTOR) {
                 out.push((0.0, names.expected(EXPECTED_NAME_FACTOR), names.split(split, Field::Name)));

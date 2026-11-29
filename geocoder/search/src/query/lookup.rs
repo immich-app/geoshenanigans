@@ -361,6 +361,14 @@ impl QueryGraph {
                     table_spellings(&terms, TermKind::Partial, last_word, &self.nodes[last].node.word, numeric);
                 for (word, spans) in words {
                     for &span in spans.iter().filter(|s| s.end == slots) {
+                        if span.len() > 1 {
+                            for mut term in source.prefix(TermKind::Word, word, PREFIX_TERMS_MAX) {
+                                if term.token != *word && completes(&term.token, word, numeric) {
+                                    term.info = TermInfo::WholePrefix;
+                                    self.add_term(&[span], term);
+                                }
+                            }
+                        }
                         let norm = self.span_text(span);
                         for kind in [TermKind::Word, TermKind::Country, TermKind::HouseNumber] {
                             for term in table_spellings(&terms, kind, word, &norm, numeric) {
@@ -412,11 +420,11 @@ impl QueryGraph {
             let edits = if token.chars().any(|c| decimal_digit(c).is_some()) { 0 }
                 else if chars >= TYPO_TWO_EDITS_MIN_CHARS { 2 }
                 else if chars >= TYPO_ONE_EDIT_MIN_CHARS { 1 } else { 0 };
+            let anchor = if chars <= TYPO_ANCHOR_SHORT_MAX_CHARS { TYPO_ANCHOR_SHORT } else { TYPO_ANCHOR_LONG };
             if slots > 1 {
-                compiled.push(FuzzyWord::new(token, Fuzz { edits, anchor: FUZZY_PHRASE_ANCHOR }).expect("supported edit distance"));
+                compiled.push(FuzzyWord::new(token, Fuzz { edits, anchor }).expect("supported edit distance"));
             }
             if edits == 0 { continue; }
-            let anchor = if chars <= TYPO_ANCHOR_SHORT_MAX_CHARS { TYPO_ANCHOR_SHORT } else { TYPO_ANCHOR_LONG };
             let fuzz = Fuzz { edits, anchor };
             for mut term in source.fuzzy(TermKind::Word, token, fuzz, FUZZY_TERMS_MAX) {
                 if term.token != *token && !self.tokens(Span::new(i, i + 1), TokenType::Word).iter().any(|t| {

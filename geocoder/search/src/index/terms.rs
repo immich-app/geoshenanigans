@@ -62,6 +62,8 @@ pub enum TermInfo {
     Prefix,
     /// A last-word prefix that another required name term can drive.
     CandidatePrefix,
+    /// A full-name completion driven by its dictionary posting.
+    WholePrefix,
     /// A query-only spelling found by the Photon edit automaton.
     Fuzzy,
     /// A country term's country, lower-case ISO 3166-1 alpha-2.

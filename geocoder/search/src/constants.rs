@@ -298,16 +298,14 @@ pub const FUZZY_TERMS_MAX: usize = 64;
 /// TYPO_MIN_QUERY_CHARS; per word, one edit from TYPO_ONE_EDIT_MIN_CHARS characters and two from
 /// TYPO_TWO_EDITS_MIN_CHARS; the first TYPO_ANCHOR_SHORT characters kept as typed in a word of at
 /// most TYPO_ANCHOR_SHORT_MAX_CHARS, TYPO_ANCHOR_LONG in a longer one.
-/// Bound full-name FST intersections when a query contains many possible spans.
-pub const FUZZY_PHRASE_LOOKUPS_MAX: usize = 32;
-/// Photon SearchQueryBuilder.java:71-72 keeps two literal characters in each word of a fuzzy phrase.
-pub const FUZZY_PHRASE_ANCHOR: usize = 2;
 pub const TYPO_MIN_QUERY_CHARS: usize = 4;
 pub const TYPO_ONE_EDIT_MIN_CHARS: usize = 3;
 pub const TYPO_TWO_EDITS_MIN_CHARS: usize = 6;
 pub const TYPO_ANCHOR_SHORT_MAX_CHARS: usize = 6;
 pub const TYPO_ANCHOR_SHORT: usize = 1;
 pub const TYPO_ANCHOR_LONG: usize = 2;
+/// Bound full-name FST intersections when a typo reading contains many possible spans.
+pub const FUZZY_PHRASE_LOOKUPS_MAX: usize = 32;
 /// The direction a query is read in is told for at most this many token slots, from two slots'
 /// difference over DIRECTION_TWO_SLOT_DIVISOR or a regression over more (query.py:24-25, 383-396).
 pub const DIRECTION_MAX_SLOTS: usize = 50;
