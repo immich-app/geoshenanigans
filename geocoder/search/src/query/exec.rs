@@ -3,15 +3,12 @@ use crate::constants::*;
 use super::lookup::PhraseLookups;
 
 mod prefix;
+mod category;
 #[path = "address.rs"]
 mod address;
 #[path = "postcode.rs"]
 mod postcode;
-use crate::index::{
-    FullIndex, Sub,
-    streets::AddrRecords,
-    terms::{TermKind, TermSource},
-};
+use crate::index::terms::{TermKind, TermSource};
 #[cfg(test)]
 pub(super) use prefix::{KEY_BUILDS, KEY_CACHE_LIMIT};
 
@@ -57,10 +54,11 @@ use crate::{
     build::sources::Candidate,
     index::{
         entities::{BBox, EntityKind, EntityRecord},
+        streets::AddrRecords,
         terms::{PostingRef, TermInfo},
-        CoreIndex, CoreRecords, PostingCursor, PostingList,
+        CoreIndex, CoreRecords, FullIndex, PostingCursor, PostingList, Sub,
     },
-    profile::{Layer, MatchMode, Profile, SearchRequest, Viewbox},
+    profile::{Layer, MatchMode, OsmTagFilter, Profile, SearchRequest, Viewbox},
     result::{ResultKind, SearchResult, Target},
 };
 use query_server::{AdminScan, Index, PlaceFeature, PlaceNode};
@@ -99,9 +97,9 @@ impl<'a> CoreSearch<'a> {
     }
 
     pub fn full(full: &'a FullIndex, geo: &'a Index, set: &Path) -> io::Result<Self> {
-        let mut engine = Self::new(&full.core, geo, set)?;
-        engine.full = Some((full, AddrRecords::open(geo, set, &full.addr)?));
-        Ok(engine)
+        let mut search = Self::new(&full.core, geo, set)?;
+        search.full = Some((full, AddrRecords::open(geo, set, &full.addr)?));
+        Ok(search)
     }
 
     fn terms(&self) -> &dyn TermSource {
@@ -220,10 +218,9 @@ impl<'a> CoreSearch<'a> {
                     country_found |= !found.is_empty();
                     found
                 }
-                // These searches use the street, postcode or category postings of the address sub-index.
-                Search::Address { .. } | Search::Postcode { .. } | Search::Near { .. } | Search::Poi { .. } => {
-                    Vec::new()
-                }
+                Search::Poi { qualifiers, countries, penalty } => vectors.poi(req, qualifiers, countries, *penalty),
+                Search::Near { categories, base, penalty } => vectors.near(req, categories, base, *penalty),
+                Search::Address { .. } | Search::Postcode { .. } => Vec::new(),
             };
             for r in found {
                 rounds.found(r.accuracy);
@@ -394,13 +391,10 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                     .iter()
                     .filter_map(|p| {
                         *indices.entry(*p).or_insert_with(|| {
-                            if (sub == Sub::Addr) != (p.sub == Sub::Addr) {
-                                return None;
-                            }
-                            let list = if let Some((full, _)) = &engine.full {
-                                full.posting(*p)?
-                            } else {
-                                core.terms.posting(*p)?
+                            let list = match (sub, p.sub) {
+                                (Sub::Core, Sub::Core) => core.terms.posting(*p)?,
+                                (Sub::Core, Sub::AddrX) | (Sub::Addr, Sub::Addr) => engine.full.as_ref()?.0.posting(*p)?,
+                                _ => return None,
                             };
                             lists.push(list);
                             Some(lists.len() - 1)
@@ -711,6 +705,8 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         let bias = req.bias.filter(|b| req.mode == MatchMode::Photon && b.zoom >= BIAS_MIN_ZOOM);
         let request_filters = req.layers.is_some()
             || !req.categories.is_empty()
+            || !req.photon_layers.is_empty()
+            || !req.osm_tags.is_empty()
             || !req.countries.is_empty()
             || req.viewbox.is_some()
             || self.plan.near.is_some();
@@ -890,21 +886,20 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
     }
 
     fn filter(&self, req: &SearchRequest, row: &Candidate) -> Option<f64> {
-        if req.layers.as_ref().is_some_and(|layers| !self.in_layers(row, layers))
-            || (!req.categories.is_empty() && !req.categories.iter().any(|c| *c == row.category(&self.engine.records)))
-            || (!req.countries.is_empty()
-                && !row.country(&self.engine.records).is_some_and(|cc| req.countries.contains(&cc)))
-        {
+        self.filter_attributes(req, row)?;
+        self.filter_location(req, || row.point(&self.engine.records))
+    }
+
+    fn filter_location(&self, req: &SearchRequest, point: impl FnOnce() -> Option<(f64, f64)>) -> Option<f64> {
+        let near = self.plan.near.filter(|_| !self.plan.reverse);
+        if near.is_none() && req.viewbox.is_none() {
+            return Some(0.);
+        }
+        let point = point()?;
+        if near.is_some_and(|n| (point.0 - n.lat).hypot(point.1 - n.lon) >= n.radius) {
             return None;
         }
-        if let Some(n) = self.plan.near.filter(|_| !self.plan.reverse) {
-            let (lat, lon) = row.point(&self.engine.records)?;
-            if (lat - n.lat).hypot(lon - n.lon) >= n.radius {
-                return None;
-            }
-        }
         let Some(viewbox) = req.viewbox else { return Some(0.) };
-        let point = row.point(&self.engine.records)?;
         match viewbox {
             Viewbox::Bounded(b) => inside(b, point, 0.).then_some(0.),
             Viewbox::Preferred(b) if !inside(b, point, 0.) => Some(if inside(b, point, VIEWBOX_EXTENSION) {
@@ -914,6 +909,26 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             }),
             _ => Some(0.),
         }
+    }
+
+    fn filter_attributes(&self, req: &SearchRequest, row: &Candidate) -> Option<()> {
+        if req.layers.as_ref().is_some_and(|layers| !self.in_layers(row, layers))
+            || (!req.categories.is_empty() && !req.categories.iter().any(|c| *c == row.category(&self.engine.records)))
+            || (!req.countries.is_empty()
+                && !row.country(&self.engine.records).is_some_and(|cc| req.countries.contains(&cc)))
+        {
+            return None;
+        }
+        if !req.photon_layers.is_empty() || !req.osm_tags.is_empty() {
+            let records = &self.engine.records;
+            let label = (row.entity.kind() == EntityKind::Area).then(|| records.label(row.entity.record())).flatten();
+            if (!req.photon_layers.is_empty() && !req.photon_layers.contains(&output::photon_layer(row.rank_address, label)))
+                || (!req.osm_tags.is_empty() && !OsmTagFilter::allows(&req.osm_tags, &output::photon_category(row.category(records), label)))
+            {
+                return None;
+            }
+        }
+        Some(())
     }
 
     fn in_layers(&self, row: &Candidate, layers: &std::collections::BTreeSet<Layer>) -> bool {

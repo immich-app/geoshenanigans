@@ -92,6 +92,8 @@ pub const BOUNDARY_FILE: &str = "places.bnd";
 /// Hashes of the dataset files beside an index, with the stat each was taken at (not shipped).
 pub const FULL_HASH_CACHE_FILE: &str = "dataset_hashes_full.json";
 pub const HASH_CACHE_FILE: &str = "dataset_hashes.json";
+/// The directory under a staged host index that holds its dataset files and local sidecars.
+pub const HOST_SEARCH_DATA_DIR: &str = "data";
 /// Read buffer for hashing a dataset file.
 pub const HASH_READ_BUFFER: usize = 256 * 1024;
 
@@ -156,6 +158,19 @@ pub const SEARCH_QUERY_MAX: usize = 256;
 /// Nominatim's (v1/server_glue.py:352) for the full profile.
 pub const IMMICH_DEFAULT_LIMIT: usize = 20;
 pub const FULL_DEFAULT_LIMIT: usize = 10;
+/// Photon RequestBase.java's default before a limit is supplied.
+pub const PHOTON_DEFAULT_LIMIT: usize = 15;
+/// Languages of the reference Photon import.
+pub const PHOTON_LANGUAGES: [&str; 6] = ["cs", "de", "en", "it", "fr", "nl"];
+/// Photon AddressType.java maps a result's address rank to its external layer.
+pub const PHOTON_LAYERS: [(crate::profile::PhotonLayer, u8, u8); 9] = {
+    use crate::profile::PhotonLayer::*;
+    [
+        (House, 29, 30), (Street, 26, 28), (Locality, 22, 25),
+        (District, 17, 21), (City, 13, 16), (County, 10, 12),
+        (State, 5, 9), (Country, 4, 4), (Other, 0, 0),
+    ]
+};
 /// The most results a request asks for (v1/server_glue.py:352).
 pub const SEARCH_LIMIT_MAX: usize = 50;
 /// A search that deduplicates as Nominatim does fetches limit + min(this, limit) results for its
@@ -165,6 +180,8 @@ pub const DEDUPE_EXTRA_MAX: usize = 10;
 pub const BIAS_ZOOM_DEFAULT: u8 = 12;
 pub const BIAS_SCALE_DEFAULT: f64 = 0.4;
 pub const BIAS_ZOOM_MAX: u8 = 18;
+pub const LATITUDE_MAX: f64 = 90.0;
+pub const LONGITUDE_MAX: f64 = 180.0;
 pub const BIAS_SCALE_MAX: f64 = 1.0;
 pub const LANG_WEIGHT_DEFAULT: f64 = 1.0;
 
@@ -253,6 +270,18 @@ pub const BREAK_PENALTY_TOKEN: f64 = 0.4;
 /// Coordinates in a nominatim-mode query make a point results lie within this many degrees of
 /// (v1/server_glue.py:313).
 pub const NEAR_RADIUS_DEG: f64 = 0.1;
+// Nominatim search/db_searches/near_search.py.
+pub const CATEGORY_BASE_LIMIT: usize = 5;
+pub const CATEGORY_STREET_WAY_LIMIT: usize = 10_000;
+pub const CATEGORY_BASE_ACCURACY_WINDOW: f64 = 0.5;
+pub const CATEGORY_BASE_BBOX_AREA_MAX: f64 = 20.;
+pub const CATEGORY_BASE_RANK_WINDOW: u8 = 4;
+pub const CATEGORY_POLYGON_MIN_RANK: u8 = 10;
+pub const CATEGORY_BOX_HALF_SIDE: f64 = 0.05;
+pub const CATEGORY_BAND_SCALE: f32 = 16.;
+pub const CATEGORY_DIRECTORY: &str = "addr.xy.fst";
+pub const CATEGORY_POINTS: &str = "addr.xy";
+pub const CATEGORY_POINT_BYTES: usize = 3 * size_of::<u32>();
 /// N-grams a query's words are looked up as: at most this many nodes and characters
 /// (query.py:474-480).
 pub const NGRAM_MAX_NODES: usize = 20;
@@ -479,6 +508,7 @@ pub const MAX_CORE_POI_TIER: u8 = 3;
 pub const PLACE_NODE_FUZZY_RADII: [(u8, u32); 5] =
     [(16, 15_000), (18, 4_000), (19, 2_000), (20, 1_000), (u8::MAX, 500)];
 pub const CORE_RECORD_BYTES: usize = 3 * size_of::<u32>();
+pub const CHAIN_UNNAMED_ROW: u32 = 1 << u8::BITS;
 pub const OSM_ID_FILES: [&str; 3] = ["place_nodes.osm_ids", "admin_polygons.osm_ids", "poi_rows.osm_ids"];
 pub const OSM_SLOT_MAGIC: u32 = 0xd0510ead;
 pub const OSM_SLOT_VERSION: u32 = 1;
@@ -634,6 +664,8 @@ pub const NUMBER_BLOCK_ROWS: usize = 64;
 pub const POSTCODE_RANK_EXTENTS: [(f64, u8); 3] = [(100., 25), (3000., 23), (f64::INFINITY, 21)];
 pub const NUMBER_OF_ADDR_SORTS: usize = 6;
 pub const ADDR_FILES: &[&str] = &[
+    CATEGORY_DIRECTORY,
+    CATEGORY_POINTS,
     "addr.ent",
     "addr.chn",
     "addr.area",
@@ -666,6 +698,9 @@ pub const ADDR_INPUTS: &[&str] = &[
     "addr_points.osm_ids",
     "addr_tags.host",
     "poi_addr.host",
+    "poi_classes.host",
+    "poi_class_names.host",
+    "poi_meta.json",
     "poi_rows.osm_ids",
     "place_nodes.osm_ids",
     "admin_polygons.osm_ids",

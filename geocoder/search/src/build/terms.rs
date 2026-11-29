@@ -291,6 +291,7 @@ fn table_bytes<T>(table: &std::sync::OnceLock<Vec<T>>) -> usize {
 fn emit(
     records: &CoreRecords,
     areas: &AreaRanges,
+    named: &super::counts::NamedRows,
     rows: &[u8],
     buffers: (usize, usize),
     tmp: &Path,
@@ -305,6 +306,9 @@ fn emit(
         let e = EntityRef::unpack(number(b, 0).unwrap()).unwrap();
         let id = number(b, 4).unwrap();
         let Some(row) = records.row(e) else { continue };
+        if row.is_unnamed_poi() {
+            continue;
+        }
         let cc = row.country().or_else(|| query_server::country_code_bytes(number(b, 8).unwrap() as u16));
         let upper = cc.unwrap_or(*b"  ").map(|v| v.to_ascii_uppercase());
         let country = std::str::from_utf8(&upper).unwrap_or("").trim();
@@ -329,7 +333,10 @@ fn emit(
                     sort.push(k, occurrence(id, NAME_OCCURRENCE, imp))?;
                     if e.kind() == EntityKind::Area && k[0] != TermKind::Country as u8 {
                         for r in areas.ranges(e.record()) {
-                            sort.push(k, occurrence(r.start, AREA_MEMBERS, r.end))?;
+                            let (start, end) = (named.ordinal(r.start), named.ordinal(r.end));
+                            if start < end {
+                                sort.push(k, occurrence(start, AREA_MEMBERS, end))?;
+                            }
                         }
                     }
                 }
@@ -589,7 +596,7 @@ pub(super) fn build(
     out: &Path,
     tmp: &Path,
     opts: &BuildOpts,
-    n: u32,
+    (n, named): (u32, super::counts::NamedRows),
     profile: crate::profile::Profile,
 ) -> io::Result<TermStats> {
     let start = Instant::now();
@@ -604,10 +611,11 @@ pub(super) fn build(
     std::thread::scope(|scope| -> io::Result<()> {
         let areas = &areas;
         let records = &records;
+        let named = &named;
         let mut workers = Vec::new();
         let chunk = (n as usize).div_ceil(opts.threads).max(1) * CORE_RECORD_BYTES;
         for (worker, rows) in rows.chunks(chunk).enumerate() {
-            workers.push(scope.spawn(move || emit(records, areas, rows, buffers, tmp, worker)));
+            workers.push(scope.spawn(move || emit(records, areas, named, rows, buffers, tmp, worker)));
         }
         for w in workers {
             names.append(w.join().map_err(|_| invalid("name worker failed"))??);

@@ -31,6 +31,7 @@ impl Sub {
 mod core_tests;
 
 pub mod areas;
+pub(crate) mod category_points;
 pub mod chains;
 mod dictionary;
 mod posting;
@@ -204,7 +205,7 @@ impl BlobTable {
 }
 
 #[cfg(test)]
-mod street_tests;
+pub(crate) mod street_tests;
 
 pub struct FullIndex {
     pub core: CoreIndex,
@@ -217,8 +218,8 @@ impl FullIndex {
     }
     pub(crate) fn open_held(dir: &Path, held: &crate::build::HeldIndexDir) -> io::Result<Self> {
         let meta: serde_json::Value = serde_json::from_reader(File::open(dir.join(crate::constants::META_FILE))?)?;
-        if !meta["addr"].is_object() {
-            return Err(invalid("missing address generation"));
+        if !meta["addr"]["category_postings"].is_u64() {
+            return Err(invalid("missing address generation with category postings"));
         }
         let core = CoreIndex::open_held(dir, held)?;
         if core.areas.profile != crate::profile::Profile::Full {

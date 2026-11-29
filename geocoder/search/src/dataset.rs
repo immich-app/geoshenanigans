@@ -408,6 +408,15 @@ pub fn open<'g>(geo: &'g Index, loaded: &Stamps, dir: &Path, index: &Path, on_de
 /// and dataset whose entity ids the postings address.
 pub fn read_core(dir: &Path, index: &Path, profile: Profile) -> Result<crate::index::CoreIndex, String> {
     let held = HeldIndexDir::take(index, Contended::Wait)?;
+    read_core_held(dir, index, profile, &held)
+}
+
+fn read_core_held(
+    dir: &Path,
+    index: &Path,
+    profile: Profile,
+    held: &HeldIndexDir,
+) -> Result<crate::index::CoreIndex, String> {
     let loaded = core_stamps(dir).map_err(|e| e.to_string())?;
     let cache = index.join(HASH_CACHE_FILE);
     let mut hashes = HashCache::load(&cache);
@@ -415,9 +424,33 @@ pub fn read_core(dir: &Path, index: &Path, profile: Profile) -> Result<crate::in
     if !meta_of(index).is_some_and(|m| m["profile"] == profile.as_str() && m["core"][META_DATASET_KEY] == json!(have)) {
         return Err(format!("{} does not match the requested dataset and profile", index.display()));
     }
-    let core = crate::index::CoreIndex::open_held(index, &held).map_err(|e| e.to_string())?;
+    let core = crate::index::CoreIndex::open_held(index, held).map_err(|e| e.to_string())?;
     let _ = hashes.save(&cache);
     Ok(core)
+}
+
+/// The generation to open for queries. A standalone core has no address postings.
+pub enum QueryIndex {
+    Core(Box<crate::index::CoreIndex>),
+    Full(Box<crate::index::FullIndex>),
+}
+
+impl QueryIndex {
+    pub fn open(dir: &Path, index: &Path, profile: Profile) -> Result<Self, String> {
+        let held = HeldIndexDir::take(index, Contended::Wait)?;
+        if profile == Profile::Full && meta_of(index).is_some_and(|m| m["addr"].is_object()) {
+            return read_full_held(dir, index, &held).map(|full| Self::Full(Box::new(full)));
+        }
+        read_core_held(dir, index, profile, &held).map(|core| Self::Core(Box::new(core)))
+    }
+
+    pub fn searcher<'a>(&'a self, geo: &'a Index, dir: &Path) -> std::io::Result<crate::query::exec::CoreSearch<'a>> {
+        use crate::query::exec::CoreSearch;
+        match self {
+            Self::Core(core) => CoreSearch::new(core, geo, dir),
+            Self::Full(full) => CoreSearch::full(full, geo, dir),
+        }
+    }
 }
 
 /// Opens or builds the requested core, keeping the dataset fingerprint, generation and
@@ -453,25 +486,27 @@ pub fn open_core(
     Ok((core, Origin::Built))
 }
 
-fn matches_full(index: &Path, fp: Fingerprint) -> bool {
+fn matches_full(m: &Value, fp: Fingerprint) -> bool {
     let addr = addr_inputs(&fp);
-    meta_of(index).is_some_and(|m| {
-        m["profile"] == Profile::Full.as_str()
-            && m["poi_max_tier"] == MAX_CORE_POI_TIER
-            && m["core"][META_DATASET_KEY] == json!(core_inputs(fp))
-            && m["addr"][META_DATASET_KEY] == json!(addr)
-    })
+    m["profile"] == Profile::Full.as_str()
+        && m["core"][META_DATASET_KEY] == json!(core_inputs(fp))
+        && m["addr"][META_DATASET_KEY] == json!(addr)
 }
 /// Check a published full index against both sets of inputs without rebuilding it.
 pub fn read_full(dir: &Path, index: &Path) -> Result<crate::index::FullIndex, String> {
     let held = HeldIndexDir::take(index, Contended::Wait)?;
+    read_full_held(dir, index, &held)
+}
+
+fn read_full_held(dir: &Path, index: &Path, held: &HeldIndexDir) -> Result<crate::index::FullIndex, String> {
     let loaded = full_stamps(dir).map_err(|e| e.to_string())?;
     let path = index.join(FULL_HASH_CACHE_FILE);
     let mut hashes = HashCache::load(&path);
-    if !matches_full(index, full_fingerprint(dir, &loaded, &mut hashes)?) {
+    let fp = full_fingerprint(dir, &loaded, &mut hashes)?;
+    if !meta_of(index).is_some_and(|m| matches_full(&m, fp)) {
         return Err(format!("{} does not match the requested full dataset", index.display()));
     }
-    let full = crate::index::FullIndex::open_held(index, &held).map_err(|e| e.to_string())?;
+    let full = crate::index::FullIndex::open_held(index, held).map_err(|e| e.to_string())?;
     let _ = hashes.save(&path);
     Ok(full)
 }
@@ -487,18 +522,57 @@ pub fn open_full(
     let path = index.join(FULL_HASH_CACHE_FILE);
     let mut hashes = HashCache::load(&path);
     let fp = full_fingerprint(dir, loaded, &mut hashes)?;
-    let current = matches_full(index, fp);
+    let current = meta_of(index)
+        .is_some_and(|m| m["poi_max_tier"] == query_server::POI_EVERYTHING_TIER && matches_full(&m, fp));
     if current {
         if let Ok(full) = crate::index::FullIndex::open_held(index, &held) {
             let _ = hashes.save(&path);
             return Ok((full, Origin::Current));
         }
     }
-    let opts = BuildOpts { threads: opts.threads, mem_mb: opts.mem_mb, ..BuildOpts::new(index.join("tmp")) };
+    let opts = BuildOpts { threads: opts.threads, mem_mb: opts.mem_mb, ..BuildOpts::new_full(index.join("tmp")) };
     build::build_profile_held(geo, loaded, dir, &held, build::Contents::Full, &opts, &mut hashes)?;
     let full = crate::index::FullIndex::open_held(index, &held).map_err(|e| e.to_string())?;
     let _ = hashes.save(&path);
     Ok((full, Origin::Built))
+}
+
+/// An opened host search index, held alongside the geocoder data it addresses.
+pub struct FullPlaceSearch {
+    searcher: crate::query::exec::CoreSearch<'static>,
+    _index: Arc<QueryIndex>,
+    _geo: Arc<Index>,
+}
+
+impl FullPlaceSearch {
+    pub(crate) fn open(geo: Arc<Index>, loaded: &Stamps, dir: &Path, index: &Path) -> Result<(Self, Origin), String> {
+        let host_data = index.join(HOST_SEARCH_DATA_DIR);
+        let has_host_data = host_data.try_exists().map_err(|e| e.to_string())?;
+        let dir = if has_host_data { host_data.as_path() } else { dir };
+        let current = || full_stamps(dir).map_err(|e| e.to_string());
+        let changed = || format!("The dataset in {} does not match the loaded dataset", dir.display());
+        let snapshot = current()?;
+        let mut base = snapshot.clone();
+        base.0.retain(|name, _| DATASET_FILES.contains(&name.as_str()));
+        // The host sidecars can be local, but postings must address the loaded publication's rows.
+        if base != *loaded {
+            return Err(changed());
+        }
+
+        let index = Arc::new(QueryIndex::open(dir, index, Profile::Full)?);
+        // SAFETY: the shared allocations are held by this struct until its searcher drops.
+        let geo_ref = unsafe { &*Arc::as_ptr(&geo) };
+        let index_ref = unsafe { &*Arc::as_ptr(&index) };
+        let searcher = index_ref.searcher(geo_ref, dir).map_err(|e| e.to_string())?;
+        if current()? != snapshot {
+            return Err(changed());
+        }
+        Ok((Self { searcher, _index: index, _geo: geo }, Origin::Current))
+    }
+
+    pub(crate) fn search(&self, req: &SearchRequest) -> Result<crate::query::exec::Answer<'_>, String> {
+        self.searcher.search(req)
+    }
 }
 
 /// A place search `open` opened, held with the geocoder index its postings point into, so that it
@@ -557,6 +631,8 @@ pub(crate) fn require_supported(req: &SearchRequest) -> Result<(), RequestError>
         ("viewbox", req.viewbox.is_some()),
         ("countries", !req.countries.is_empty()),
         ("layers", req.layers.is_some()),
+        ("photon layers", !req.photon_layers.is_empty()),
+        ("osm tags", !req.osm_tags.is_empty()),
         ("categories", !req.categories.is_empty()),
         ("dedupe", !req.dedupe),
     ];

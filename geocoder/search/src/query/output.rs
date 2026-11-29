@@ -3,11 +3,11 @@ use crate::{
     constants::*,
     entities::boundary_type,
     index::{
-        entities::{BBox, Entities, EntityKind, EntityRecord, EntityRef, OsmKind},
+        entities::{BBox, Category, Entities, EntityKind, EntityRecord, EntityRef, OsmKind},
         CoreRecords,
     },
-    model::{place_node_kind, Kind},
-    profile::{Dedupe, DefaultName, Profile, SearchRequest},
+    model::{place_node_kind, Kind, PLACE_NODE_TYPES},
+    profile::{Dedupe, DefaultName, PhotonLayer, Profile, SearchRequest},
     result::{SearchResult, Target},
 };
 use query_server::{format_address, polygon_field, AddressDetails, AdminScan, PlaceFeature};
@@ -45,6 +45,7 @@ pub struct PlaceMatch<'a> {
     pub full: NominatimJsonV2,
     pub kind: Kind,
     country_names: Vec<String>,
+    linked_place: Option<query_server::PlaceNode>,
 }
 
 pub(super) fn name<'a>(req: &SearchRequest, row: &EntityRecord<'a>) -> Cow<'a, str> {
@@ -74,7 +75,7 @@ fn grow(bbox: &mut Option<BBox>, (lat, lon): (f64, f64)) {
     b.max_lon = b.max_lon.max(lon);
 }
 
-fn outline(nodes: &[query_server::NodeCoord]) -> Option<BBox> {
+pub(super) fn outline(nodes: &[query_server::NodeCoord]) -> Option<BBox> {
     let mut b = None;
     for p in nodes {
         grow(&mut b, (p.lat.into(), p.lng.into()));
@@ -85,7 +86,7 @@ fn outline(nodes: &[query_server::NodeCoord]) -> Option<BBox> {
 #[derive(Default)]
 pub(super) struct AreaBoxes(std::sync::Mutex<std::collections::HashMap<u32, Option<BBox>>>);
 impl AreaBoxes {
-    fn get(&self, geo: &query_server::Index, slot: u32) -> Option<BBox> {
+    pub(super) fn get(&self, geo: &query_server::Index, slot: u32) -> Option<BBox> {
         if let Some(b) = self.0.lock().unwrap().get(&slot) {
             return *b;
         }
@@ -347,11 +348,15 @@ pub(super) fn describe<'a>(
         }
         country_names.push(r.name.to_string());
     }
-    PlaceMatch { result: r, kind, immich, full: NominatimJsonV2 { display_name, address, address_type }, country_names }
+    PlaceMatch { result: r, kind, immich, full: NominatimJsonV2 { display_name, address, address_type }, country_names, linked_place: label }
 }
 
-fn area(b: Option<BBox>) -> f64 {
+pub(super) fn area(b: Option<BBox>) -> f64 {
     b.map_or(0., |b| (b.max_lat - b.min_lat) * (b.max_lon - b.min_lon))
+}
+
+pub(crate) fn compare_matches(a: &PlaceMatch<'_>, b: &PlaceMatch<'_>) -> std::cmp::Ordering {
+    a.result.ranking.total_cmp(&b.result.ranking).then_with(|| area(b.result.bbox).total_cmp(&area(a.result.bbox)))
 }
 
 pub(super) fn finish(req: &SearchRequest, results: &mut Vec<PlaceMatch>) {
@@ -377,9 +382,7 @@ pub(super) fn finish(req: &SearchRequest, results: &mut Vec<PlaceMatch>) {
         );
         r.ranking = r.accuracy - r.importance;
     }
-    results.sort_by(|a, b| {
-        a.result.ranking.total_cmp(&b.result.ranking).then_with(|| area(b.result.bbox).total_cmp(&area(a.result.bbox)))
-    });
+    results.sort_by(compare_matches);
     let mut min_rank = results[0].result.rank_search;
     let ceiling = results[0].result.ranking + RESULT_WINDOW;
     results.retain(|item| {
@@ -391,6 +394,10 @@ pub(super) fn finish(req: &SearchRequest, results: &mut Vec<PlaceMatch>) {
         keep
     });
     results.truncate(req.fetch_limit());
+    dedupe_and_limit(req, results);
+}
+
+pub(crate) fn dedupe_and_limit(req: &SearchRequest, results: &mut Vec<PlaceMatch<'_>>) {
     if req.dedupe {
         let mut same = super::SameName::default();
         let (mut objects, mut labels) = (HashSet::new(), HashSet::new());
@@ -420,7 +427,24 @@ pub(super) fn finish(req: &SearchRequest, results: &mut Vec<PlaceMatch>) {
     results.truncate(req.limit);
 }
 
+pub(super) fn photon_layer(rank: u8, label: Option<query_server::PlaceNode>) -> PhotonLayer {
+    let rank = label.map_or(rank, |node| query_server::PLACE_NODE_RANK[node.place_type as usize]);
+    PhotonLayer::from_rank(rank)
+}
+
+pub(super) fn photon_category<'a>(category: Category<'a>, label: Option<query_server::PlaceNode>) -> Category<'a> {
+    label.map_or(category, |node| Category { class: "place".into(), typ: PLACE_NODE_TYPES[node.place_type as usize].into() })
+}
+
 impl PlaceMatch<'_> {
+    pub fn photon_layer(&self) -> PhotonLayer {
+        photon_layer(self.result.rank_address, self.linked_place)
+    }
+
+    pub fn photon_category(&self) -> Category<'_> {
+        photon_category(self.result.category.clone(), self.linked_place)
+    }
+
     pub fn to_json(&self, profile: Profile) -> Value {
         if profile == Profile::Immich {
             return self.immich.to_json();
@@ -518,6 +542,7 @@ mod tests {
             },
             full: NominatimJsonV2 { display_name: "label".into(), address: json!({}), address_type: "amenity".into() },
             country_names: Vec::new(),
+            linked_place: None,
         }
     }
     #[test]

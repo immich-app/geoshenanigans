@@ -11,6 +11,11 @@ use crate::{
 use std::{fs, path::Path};
 
 fn blob(path: &Path, rows: &[&[(&str, &str)]]) {
+    let data: Vec<_> = rows.iter().map(|row| tags::encode(row.iter().copied()).unwrap_or_default()).collect();
+    string_blob(path, &data);
+}
+
+fn string_blob(path: &Path, rows: &[impl AsRef<str>]) {
     let mut bytes = Vec::new();
     let mut starts = Vec::new();
     for block in rows.chunks(crate::constants::TAG_BLOB_BLOCK_ROWS) {
@@ -18,7 +23,7 @@ fn blob(path: &Path, rows: &[&[(&str, &str)]]) {
         let mut offsets = vec![0u32];
         let mut data = Vec::<u8>::new();
         for row in block {
-            data.extend(tags::encode(row.iter().copied()).unwrap_or_default().as_bytes());
+            data.extend(row.as_ref().as_bytes());
             offsets.push(data.len() as u32);
         }
         bytes.extend(offsets.into_iter().flat_map(u32::to_le_bytes));
@@ -43,6 +48,282 @@ fn osm(path: &Path, rows: &[(u8, u64)]) {
 
 fn street_map(path: &Path, n: u64) {
     osm(&path.join("street_ways.osm_ids"), &(1..=n).map(|i| (2, i)).collect::<Vec<_>>())
+}
+
+pub(crate) mod category_tests {
+    use super::*;
+    use crate::{
+        index::entities::BBox,
+        profile::{Layer, MatchMode, Profile, SearchRequest, Viewbox},
+    };
+
+    pub(crate) fn check_dataset(
+        everything: bool,
+        outside: usize,
+        check: impl FnOnce(&Path, &super::super::FullIndex, &dataset::FullPlaceSearch),
+    ) {
+        check_dataset_with_bases(everything, outside, false, check);
+    }
+
+    fn check_dataset_with_bases(
+        everything: bool,
+        outside: usize,
+        additional_bases: bool,
+        check: impl FnOnce(&Path, &super::super::FullIndex, &dataset::FullPlaceSearch),
+    ) {
+        let tmp = TempDir::new("category-search");
+        let set = tmp.0.join("data");
+        let mut f = Geo::default();
+        let country = f.boundary("United States", 2, [0., 0., 4., 4.]);
+        f.country(country, *b"US");
+        f.boundary("Texas", 4, [0., 0., 2., 2.]);
+        let city = f.shaped_boundary(
+            "Austin",
+            8,
+            &[(0.2, 0.2), (0.2, 0.8), (0.8, 0.8), (0.8, 0.2)],
+            &[&[(0.32, 0.32), (0.32, 0.36), (0.36, 0.36), (0.36, 0.32)]],
+        );
+        f.area_rank(city, 16);
+        let annexes: Vec<_> = (0..6)
+            .map(|i| {
+                let lon = 0.21 + 0.08 * i as f32;
+                let slot = f.boundary("Austin", 8, [0.82, lon, 0.84, lon + 0.02]);
+                f.area_rank(slot, 16);
+                slot
+            })
+            .collect();
+        f.place("Houston", 0, 3., 3.);
+        f.street("Liberty Park Drive", &[(0.4, 0.3), (0.4, 0.5)]);
+        let mut classes = vec![];
+        let mut poi = |name, lat, lon, class| {
+            classes.push(class);
+            f.poi(name, lat, lon, 0)
+        };
+        poi("Austin", 0.6, 0.6, 0);
+        poi("Cafe", 0.4, 0.3, 2);
+        poi("City Coffee", 0.4, 0.4, 0);
+        poi("Hole Coffee", 0.34, 0.34, 0);
+        poi("Annex Coffee", 0.83, 0.22, 0);
+        poi("State Coffee", 1.03, 1.04, 0);
+        poi("Farther State Coffee", 1.06, 1.04, 0);
+        poi("Street Lot", 0.45, 0.37, 1);
+        poi("Too Far Lot", 0.48, 0.4, 1);
+        for i in 0..outside {
+            let (lat, lon) = if i % 2 == 0 { (0.34, 0.34) } else { (0.4, 2.) };
+            poi("Distant Roast", lat, lon, 0);
+        }
+        if additional_bases {
+            poi("National Coffee", 2.01, 2.02, 0);
+            poi("Triangle Lot", 3.31, 3.31, 1);
+            poi("Outside Triangle", 3.6, 3.55, 1);
+            let base = poi("Campus Polygon", 3.39, 3.39, 2);
+            f.poi_polygon(base, &[(3.3, 3.3), (3.7, 3.3), (3.3, 3.7), (3.3, 3.3)]);
+        }
+        if everything {
+            classes.push(1);
+            let unnamed = f.unnamed_poi(0.41, 0.4);
+            f.poi_tags(unnamed, &[("brand", "Parking Brand")]);
+        }
+        f.write(&set);
+        let mut areas = vec![(3, 1 << 16), (3, 2 << 16), (3, 3 << 16)];
+        areas.extend(annexes.iter().enumerate().map(|(i, _)| (3, (3 << 16) + i as u64 + 1)));
+        osm(&set.join("admin_polygons.osm_ids"), &areas);
+        osm(&set.join("poi_rows.osm_ids"), &(1..=classes.len() as u64).map(|i| (1, i)).collect::<Vec<_>>());
+        string_blob(&set.join("poi_class_names.host"), &["amenity=cafe", "amenity=parking", "shop=coffee"]);
+        fs::write(set.join("poi_classes.host"), query_server::side_blocks::encode(&classes)).unwrap();
+        string_blob(&set.join("poi_addr.host"), &vec![""; classes.len()]);
+        street_map(&set, 1);
+        blob(&set.join("street_tags.host"), &[&[("highway", "residential")]]);
+        let geo = std::sync::Arc::new(f.load(&set));
+        let importance: Vec<_> =
+            (0..geo.admin_polygon_count()).map(|i| if annexes.contains(&i) { 400_000_000 } else { 0 }).collect();
+        fs::write(set.join("admin_imp.bin"), query_server::side_blocks::encode(&importance)).unwrap();
+        let (_, stamps) = dataset::load_full(&set, || Ok(())).unwrap();
+        let index = tmp.0.join("index");
+        let (full, _) = dataset::open_full(&geo, &stamps, &set, &index, &dataset::BuildOnDevice::default()).unwrap();
+        let (search, _) =
+            dataset::FullPlaceSearch::open(geo, &dataset::Stamps::of(&set).unwrap(), &set, &index).unwrap();
+        check(&set, &full, &search);
+    }
+
+    fn req(q: &str) -> SearchRequest {
+        SearchRequest { mode: MatchMode::Nominatim, dedupe: false, ..SearchRequest::new(q, Profile::Full) }
+    }
+
+    #[test]
+    fn category_postings_include_core_places_and_exact_host_poi_classes() {
+        check_dataset(false, 0, |set, full, _| {
+            for (key, n) in [("amenity=cafe", 6), ("amenity=parking", 2), ("place=city", 1), ("shop=coffee", 1)] {
+                let terms = full.addr.cross.exact(TermKind::Category, key);
+                assert_eq!(terms.len(), 1, "{key}");
+                assert_eq!(full.posting(terms[0].postings[0]).unwrap().ids().count(), n, "{key}");
+            }
+            string_blob(&set.join("poi_class_names.host"), &["amenity=cafe", "amenity=parking", "shop=tea"]);
+            assert!(dataset::read_full(set, &set.with_file_name("index")).is_err());
+        });
+    }
+
+    #[test]
+    fn category_phrases_search_names_polygons_and_centroid_boxes() {
+        check_dataset(false, 0, |_, _, search| {
+            for (q, names) in [
+                ("cafe Austin", &["Cafe", "Austin"][..]),
+                ("cafes in Austin", &["City Coffee", "Austin", "Annex Coffee"]),
+                ("cafes in Texas", &["State Coffee"]),
+                ("parking near Liberty Park Drive", &["Street Lot"]),
+                ("restaurant", &[]),
+                ("[amenity=cafe] Austin", &["City Coffee", "Austin", "Annex Coffee"]),
+                ("[amenity=parking] cafes in Austin", &["Street Lot"]),
+            ] {
+                let result = search.search(&req(q)).unwrap();
+                let found: Vec<_> = result.results.iter().map(|r| r.result.name.as_ref()).collect();
+                assert_eq!(found, names, "{q}\nsearches: {:#?}", result.plan.searches);
+            }
+            let limited = SearchRequest { limit: 1, ..req("cafes in Austin") };
+            let answer = search.search(&limited).unwrap();
+            assert_eq!(answer.results[0].result.name, "City Coffee");
+        });
+    }
+
+    #[test]
+    fn standalone_categories_need_geography_and_filter_before_the_limit() {
+        check_dataset(false, 0, |_, _, search| {
+            let near = req("cafes 0.4 0.38");
+            let answer = search.search(&near).unwrap();
+            assert_eq!(answer.results[0].result.name, "City Coffee");
+            assert!((answer.results[0].result.importance + 0.02).abs() < 1e-6);
+            let explicit = search.search(&req("[amenity=cafe]")).unwrap();
+            assert_eq!(explicit.results.len(), 6);
+            let box_ = BBox { min_lat: 0.6 - 0.01, min_lon: 0.6 - 0.01, max_lat: 0.7, max_lon: 0.7 };
+            let bounded = SearchRequest { limit: 1, viewbox: Some(Viewbox::Bounded(box_)), ..req("cafes") };
+            assert_eq!(search.search(&bounded).unwrap().results[0].result.name, "Austin");
+            let layers = SearchRequest { layers: Some([Layer::Address].into()), ..bounded.clone() };
+            assert_eq!(search.search(&layers).unwrap().results[0].result.name, "Austin");
+            for empty in [
+                SearchRequest { viewbox: Some(Viewbox::Preferred(box_)), ..req("cafes") },
+                SearchRequest { countries: [*b"nl"].into(), ..bounded.clone() },
+                SearchRequest { layers: Some([Layer::Address].into()), mode: MatchMode::Photon, ..bounded },
+            ] {
+                assert!(search.search(&empty).unwrap().results.is_empty());
+            }
+        });
+    }
+
+    #[test]
+    fn category_regions_reject_outside_points_before_decoding_records() {
+        use crate::index::{FULL_READS, SOURCE_ROWS};
+        let measure = |outside| {
+            let mut counts = Vec::new();
+            check_dataset(false, outside, |_, _, search| {
+                let bounded = BBox { min_lat: 0.39, max_lat: 0.42, min_lon: 0.38, max_lon: 0.42 };
+                for request in [
+                    req("cafes in Austin"),
+                    req("cafes 0.43 0.41"),
+                    SearchRequest { viewbox: Some(Viewbox::Bounded(bounded)), ..req("cafes") },
+                ] {
+                    SOURCE_ROWS.with(|count| count.set(0));
+                    FULL_READS.with(|count| count.set(0));
+                    let answer = search.search(&request).unwrap();
+                    assert!(!answer.results.is_empty(), "{}", request.q);
+                    counts.push((SOURCE_ROWS.with(std::cell::Cell::get), FULL_READS.with(std::cell::Cell::get)));
+                }
+            });
+            counts
+        };
+        assert_eq!(measure(512), measure(0));
+    }
+
+    #[test]
+    fn categories_expand_country_and_poi_bases_and_cover_the_outline_of_a_poi() {
+        check_dataset_with_bases(false, 0, true, |_, _, search| {
+            for (q, expected) in [
+                ("[amenity=cafe] US", &["National Coffee"][..]),
+                ("[amenity=parking] cafes 0.4 0.38", &["Street Lot"]),
+                ("[amenity=parking] Campus Polygon", &["Triangle Lot"]),
+            ] {
+                let result = search.search(&req(q)).unwrap();
+                let found: Vec<_> = result.results.iter().map(|r| r.result.name.as_ref()).collect();
+                assert_eq!(found, expected, "{q}\n{:#?}", result.plan.searches);
+            }
+        });
+    }
+
+    #[test]
+    fn unnamed_parking_preserves_name_and_address_statistics() {
+        let snapshot = |everything| {
+            let mut observed = None;
+            check_dataset(everything, 0, |_, full, _| {
+                let counts: Vec<_> = [TermKind::Word, TermKind::Partial]
+                    .into_iter()
+                    .flat_map(|kind| full.exact(kind, "austin"))
+                    .map(|term| (term.count, term.addr_count))
+                    .collect();
+                let filed_terms: Vec<_> = full
+                    .addr
+                    .cross
+                    .prefix(TermKind::AddressWord, "", usize::MAX)
+                    .into_iter()
+                    .map(|term| {
+                        let ids: Vec<_> = term
+                            .postings
+                            .iter()
+                            .flat_map(|r| full.posting(*r).unwrap().ids().collect::<Vec<_>>())
+                            .map(|id| full.core.entities.get(id).unwrap().packed())
+                            .collect();
+                        (term.token, term.addr_count, ids)
+                    })
+                    .collect();
+                let parking = &full.addr.cross.exact(TermKind::Category, "amenity=parking")[0];
+                assert_eq!(parking.count, if everything { 3 } else { 2 });
+                if everything {
+                    let unnamed = EntityRef::new(EntityKind::Poi, 9).unwrap();
+                    assert!(full.addr.filing(unnamed).unwrap().parent.is_some());
+                }
+                observed = Some((counts, filed_terms));
+            });
+            observed.unwrap()
+        };
+        assert_eq!(snapshot(true), snapshot(false));
+    }
+
+    #[test]
+    fn unnamed_parking_is_searchable_only_from_everything() {
+        for everything in [false, true] {
+            check_dataset(everything, 0, |set, full, search| {
+                let answer = search.search(&req("parking near Liberty Park Drive")).unwrap();
+                let names: Vec<_> = answer.results.iter().map(|r| r.result.name.as_ref()).collect();
+                assert_eq!(names, if everything { &["", "Street Lot"][..] } else { &["Street Lot"][..] });
+                if everything {
+                    let unnamed = &answer.results[0];
+                    assert_eq!(unnamed.result.osm.unwrap().id, 10);
+                    assert!(!unnamed.full.display_name.starts_with(','));
+                    assert!(full.exact(TermKind::Word, "parking brand").is_empty());
+
+                    let geo = query_server::Index::load(
+                        set.to_str().unwrap(),
+                        query_server::DEFAULT_STREET_CELL_LEVEL,
+                        query_server::DEFAULT_ADMIN_CELL_LEVEL,
+                        query_server::DEFAULT_SEARCH_DISTANCE,
+                    )
+                    .unwrap();
+                    let index = set.with_file_name("device-index");
+                    let opts = crate::build::BuildOpts::new_full(index.join("tmp"));
+                    crate::build::build_core(
+                        &geo,
+                        &dataset::core_stamps(set).unwrap(),
+                        set,
+                        &index,
+                        Profile::Immich,
+                        &opts,
+                    )
+                    .unwrap();
+                    let device = super::super::CoreIndex::open(&index).unwrap();
+                    let parked = EntityRef::new(EntityKind::Poi, 9).unwrap();
+                    assert!((0..device.entities.len()).all(|id| device.entities.get(id) != Some(parked)));
+                }
+            });
+        }
+    }
 }
 
 #[test]

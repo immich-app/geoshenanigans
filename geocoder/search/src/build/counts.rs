@@ -21,6 +21,40 @@ impl Coverage {
         self.end = self.end.max(end);
     }
 }
+
+#[derive(Default)]
+pub(super) struct NamedRows {
+    unnamed: Vec<u64>,
+    before: Vec<u32>,
+}
+
+impl NamedRows {
+    pub fn exclude(&mut self, id: u32) {
+        let word = (id / u64::BITS) as usize;
+        if word >= self.unnamed.len() {
+            self.unnamed.resize(word + 1, 0);
+        }
+        self.unnamed[word] |= 1 << (id % u64::BITS);
+    }
+
+    pub fn finish(&mut self) {
+        self.before.push(0);
+        for word in &self.unnamed {
+            self.before.push(self.before.last().unwrap() + word.count_ones());
+        }
+    }
+
+    // Express the interval endpoints in the same dense space as one another,
+    // so overlapping ranges can still be counted as a union.
+    pub fn ordinal(&self, id: u32) -> u32 {
+        let word = (id / u64::BITS) as usize;
+        let before = self.before[word.min(self.unnamed.len())];
+        let in_word = self.unnamed.get(word).map_or(0, |bits| {
+            (bits & ((1u64 << (id % u64::BITS)) - 1)).count_ones()
+        });
+        id - before - in_word
+    }
+}
 pub(super) fn write(
     sort: ExternalSort<[u32; 3]>,
     out: &Path,

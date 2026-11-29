@@ -261,6 +261,25 @@ best first. With `debug=1` it returns the same format as the
 result scores. It names the dataset and build as the lookups do and the
 index it searched in `X-Geocoder-Search-Index`.
 
+The portal also serves `/nominatim/search` (JSONv2 by default, or
+`format=json`) and `/photon/api` (GeoJSON). They search the same host index
+as `/search?profile=full` and take the portal's `key` and `dataset`
+parameters. Nominatim uses exact matching and accepts `countrycodes`,
+`layer`, `dedupe`, `accept-language`, `viewbox`, `bounded`, and
+`addressdetails`. Photon uses prefix and typo matching and accepts
+`lang`, `lat` and `lon`, `zoom`, `location_bias_scale`, `bbox`, and
+repeated `layer`, `osm_tag`, and `countrycode`. Both accept `q` and
+`limit`. The portal's `debug=1` exposes search statistics in JSON.
+
+Stage a host index with `place-search build <set> <build>/search/<group>/full
+--profile full --sub core`, using the same files as the portal's dataset.
+For a dataset split across continents, build each index under
+`search/<group>/full/<continent>`. The portal opens the host index on
+first use and returns HTTP 400 if the host index is absent. If the host
+index uses local sidecars, hard-link the dataset's files into a `data/`
+directory under that index, add the sidecars there, and use `data/` as
+`<set>` when building the index.
+
 The planet's 28 datasets use 20 groups. Each `full` dataset has its own
 group. `admin` and `no-addresses` of the same precision and POI tier share
 a group when their search input hashes match. Each `admin-minimal` dataset

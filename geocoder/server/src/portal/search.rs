@@ -23,12 +23,15 @@ use std::time::{Instant, SystemTime};
 
 use place_search::build::sub_index_files;
 use place_search::constants::{BOUNDARY_FILE, PLACES_SUB_INDEXES};
-use place_search::dataset::{Origin, PlaceSearch, Stamps};
+use place_search::dataset::{FullPlaceSearch, Origin, PlaceSearch, Stamps};
 use place_search::multi::MultiSearch;
 use query_server::{Index, MultiIndex};
 
 use super::catalog::{self, Plan, Shipped};
 use super::sync::{iso, sha256_of};
+
+const FULL_INDEX_DIR: &str = "full";
+type FullSearch = Arc<MultiSearch<FullPlaceSearch>>;
 
 /// How a dataset's place search opens over the index in a dir: its
 /// geocoder index, the stamps of the files that was loaded from, its dir
@@ -116,6 +119,7 @@ pub struct Searches {
     root: PathBuf,
     groups: Vec<Group>,
     datasets: Vec<Loaded>,
+    full: Vec<Mutex<Option<FullSearch>>>,
     /// Of each dataset: its group, and its place among the group's datasets.
     of: Vec<(usize, usize)>,
     /// Held by the step that opens the groups: one at a time.
@@ -151,7 +155,8 @@ impl Searches {
         let groups = plan.groups.iter()
             .map(|group| Group { group: group.clone(), state: Mutex::new(State::Queued { since: since.clone() }) })
             .collect();
-        Searches { root, groups, datasets, of, step: Mutex::new(()) }
+        let full = (0..datasets.len()).map(|_| Mutex::default()).collect();
+        Searches { root, groups, datasets, full, of, step: Mutex::new(()) }
     }
 
     fn state(&self, g: usize) -> std::sync::MutexGuard<'_, State> {
@@ -180,6 +185,26 @@ impl Searches {
             State::Queued { since } | State::Building { since } => Err(Unready::Building { since: since.clone() }),
             State::Failed { since, reason } => Err(Unready::Failed { since: since.clone(), reason: reason.clone() }),
         }
+    }
+
+    fn full_dir(&self, at: usize) -> PathBuf {
+        self.root.join(self.index_of(at)).join(FULL_INDEX_DIR)
+    }
+
+    pub fn has_full_search(&self, at: usize) -> std::io::Result<bool> {
+        self.full_dir(at).try_exists()
+    }
+
+    pub fn full_search(&self, at: usize) -> Result<FullSearch, String> {
+        let mut ready = self.full[at].lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(search) = &*ready {
+            return Ok(search.clone());
+        }
+
+        // Host-built indexes are staged separately from the index the portal builds for Immich.
+        let search = Arc::new(MultiSearch::open_full(&self.datasets[at].index, &self.full_dir(at))?);
+        *ready = Some(search.clone());
+        Ok(search)
     }
 
     /// Opens every group's index not open, with `open`, `jobs` at once, the
