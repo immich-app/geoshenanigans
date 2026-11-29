@@ -142,7 +142,7 @@ inline int priority(Text k, Text v) {
     return 0;
 }
 
-inline std::vector<Feature> classify(const Tags &tags, Geometry geometry, bool relation = false) {
+inline std::vector<Feature> classify(const Tags &tags, Geometry geometry, bool relation = false, Tags* categories = nullptr) {
     std::vector<Feature> out;
     Text name = get(tags, "name:en");
     if (name.empty()) name = get(tags, "name");
@@ -215,6 +215,7 @@ inline std::vector<Feature> classify(const Tags &tags, Geometry geometry, bool r
                 out.push_back({k, v, get(tags, "lock_name"), POI_DEFAULT_SEARCH_RANK, POI_PART_LOCK});
             continue;
         }
+        if (categories) categories->emplace_back(k, v);
         if (best.key.empty() || priority(k, v) > priority(best.key, best.value) ||
             (priority(k, v) == priority(best.key, best.value) && k < best.key))
             best = {k, v, name};

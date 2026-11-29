@@ -78,6 +78,7 @@ add_executable(build-index
     src/build_index.cpp
     src/everything.cpp
     src/everything_geometry.cpp
+    src/poi_categories.cpp
     src/search_importance.cpp
     src/search_chains.cpp
     src/pbf_reader.cpp
@@ -212,6 +213,7 @@ add_executable(geocoder-tests
     src/pbf_reader.cpp
     src/rank_address.cpp
     src/place_links.cpp
+    src/poi_categories.cpp
     src/search_importance.cpp
 )
 target_include_directories(geocoder-tests PRIVATE src tools tests)
@@ -251,6 +253,7 @@ add_executable(geocoder-s2-tests
     src/admin_cover.cpp
     src/admin_links.cpp
     src/cell_index.cpp
+    src/poi_categories.cpp
     src/search_importance.cpp
     src/s2_helpers.cpp
     src/ring_assembly.cpp

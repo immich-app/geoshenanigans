@@ -393,6 +393,25 @@ LinkStats find_linked_places(ParsedData& data, const RankLookups& lookups, unsig
     }
     stats.covers = covers_tests.load();
 
+    // Regional labels are useful as boundary centres even though these nodes
+    // do not participate in the settlement address walk.
+    for (size_t i = 0; i < nodes.size(); ++i) {
+        const auto& c = nodes[i];
+        const auto type = static_cast<PlaceValue>(c.value);
+        if (claimant[i] == NO_DATA || (type != PlaceValue::STATE && type != PlaceValue::PROVINCE)) continue;
+        const auto name = text.at(c.name_en == LinkText::kNone ? c.name_tag : c.name_en);
+        const auto& boundary = objects[claimant[i]];
+        PlaceNode node{};
+        node.place_type = uint8_t(type == PlaceValue::STATE ? PlaceType::STATE : PlaceType::PROVINCE);
+        node.name_id = name.empty() ? data.admin_polygons[all.members[boundary.first]].name_id
+                                    : data.string_pool.intern(std::string(name));
+        node.lat = c.at.lat();
+        node.lng = c.at.lon();
+        data.place_nodes.push_back(node);
+        data.place_osm_ids.push_back(pack_osm_id(gc::id_alloc::ObjectType::OSM_NODE, c.node));
+        data.place_points.push_back(c.at);
+    }
+
     // The labels, the names, the links, the claims and the place nodes' linking boundaries.
     std::vector<std::pair<uint64_t, uint32_t>> place_at;  // (node osm id, place node)
     place_at.reserve(data.place_osm_ids.size());

@@ -127,7 +127,8 @@ void add(Worker &w, const Tags &tags, const Feature &f, Geometry geom, uint64_t 
     row.all = intern(all);
     row.en = intern(tag_bundles::without_stored_english(tag_bundles::select(Use::PoiEn, each), f.name));
     row.address = host ? intern(tag_bundles::select(Use::PoiAddress, each)) : NO_DATA;
-    row.cls = host ? intern(std::string(f.key) + "=" + std::string(f.value)) : NO_DATA;
+    row.cls = host ? intern(tag_bundles::poi_categories(tags, f.key, geom == Geometry::Area,
+                                      (object >> 56) == uint64_t(ObjectType::OSM_RELATION), f.part != 0)) : NO_DATA;
     if (r.flags & (POI_FLAG_WIKIDATA | POI_FLAG_WIKIPEDIA) || get(tags, "capital") == "yes" ||
         std::any_of(tags.begin(), tags.end(), [](auto kv) { return kv.first.substr(0, 10) == "wikipedia:"; }))
         w.wiki.add(tag_bundles::key_of(object), tag_bundles::select(Use::Wiki, each));

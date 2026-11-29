@@ -782,8 +782,9 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                         }
                     }
                     if !data.qualifiers.0.is_empty() {
-                        let category = candidate()?.category(&self.engine.records);
-                        if !data.qualifiers.0.iter().any(|(c, _)| *c == category) {
+                        let row = candidate()?;
+                        if !row.categories(&self.engine.records)
+                            .any(|c| data.qualifiers.0.iter().any(|(wanted, _)| *wanted == c)) {
                             return None;
                         }
                     }
@@ -915,7 +916,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
 
     fn filter_attributes(&self, req: &SearchRequest, row: &Candidate) -> Option<()> {
         if req.layers.as_ref().is_some_and(|layers| !self.in_layers(row, layers))
-            || (!req.categories.is_empty() && !req.categories.iter().any(|c| *c == row.category(&self.engine.records)))
+            || (!req.categories.is_empty() && !row.categories(&self.engine.records).any(|c| req.categories.contains(&c)))
             || (!req.countries.is_empty()
                 && !row.country(&self.engine.records).is_some_and(|cc| req.countries.contains(&cc)))
         {

@@ -129,7 +129,7 @@ pub(crate) mod category_tests {
         areas.extend(annexes.iter().enumerate().map(|(i, _)| (3, (3 << 16) + i as u64 + 1)));
         osm(&set.join("admin_polygons.osm_ids"), &areas);
         osm(&set.join("poi_rows.osm_ids"), &(1..=classes.len() as u64).map(|i| (1, i)).collect::<Vec<_>>());
-        string_blob(&set.join("poi_class_names.host"), &["amenity=cafe", "amenity=parking", "shop=coffee"]);
+        string_blob(&set.join("poi_class_names.host"), &["amenity=cafe", "amenity=parking", "shop=coffee\x1famenity=bar\x1eshop=coffee"]);
         fs::write(set.join("poi_classes.host"), query_server::side_blocks::encode(&classes)).unwrap();
         string_blob(&set.join("poi_addr.host"), &vec![""; classes.len()]);
         street_map(&set, 1);
@@ -153,7 +153,7 @@ pub(crate) mod category_tests {
     #[test]
     fn category_postings_include_core_places_and_exact_host_poi_classes() {
         check_dataset(false, 0, |set, full, _| {
-            for (key, n) in [("amenity=cafe", 6), ("amenity=parking", 2), ("place=city", 1), ("shop=coffee", 1)] {
+            for (key, n) in [("amenity=cafe", 6), ("amenity=parking", 2), ("place=city", 1), ("shop=coffee", 1), ("amenity=bar", 1)] {
                 let terms = full.addr.cross.exact(TermKind::Category, key);
                 assert_eq!(terms.len(), 1, "{key}");
                 assert_eq!(full.posting(terms[0].postings[0]).unwrap().ids().count(), n, "{key}");
@@ -172,6 +172,7 @@ pub(crate) mod category_tests {
                 ("cafes in Texas", &["State Coffee"]),
                 ("parking near Liberty Park Drive", &["Street Lot"]),
                 ("restaurant", &[]),
+                ("[amenity=bar] Austin", &["Cafe"]),
                 ("[amenity=cafe] Austin", &["City Coffee", "Austin", "Annex Coffee"]),
                 ("[amenity=parking] cafes in Austin", &["Street Lot"]),
             ] {

@@ -182,6 +182,10 @@ impl Candidate {
         cc.map(|v| v.map(|b| b.to_ascii_lowercase()))
     }
 
+    pub(crate) fn categories<'a>(&self, records: &'a CoreRecords<'_>) -> impl Iterator<Item = Category<'a>> {
+        records.categories(self.entity, self.row)
+    }
+
     pub(crate) fn category<'a>(&self, records: &'a CoreRecords<'_>) -> Category<'a> {
         records.category(self.entity, self.row)
     }
@@ -488,6 +492,21 @@ impl<'a> CoreRecords<'a> {
         self.geo.find_admin(point.0, point.1).country_code
     }
 
+    fn class_names(&self, e: EntityRef) -> Option<&str> {
+        let (ids, names) = self.classes.as_ref()?;
+        names.get(ids.get(e.record())?)
+    }
+
+    pub(super) fn categories(&self, e: EntityRef, row: SourceRow) -> impl Iterator<Item = Category<'_>> {
+        let stored = (e.kind() == EntityKind::Poi).then(|| self.class_names(e)).flatten();
+        let list = stored.map(|s| s.split_once(TAG_KEY_SEP).map_or(s, |(_, categories)| categories));
+        let categories = list.into_iter().flat_map(|s| s.split(TAG_PAIR_SEP)).filter_map(|s| {
+            let (class, typ) = s.split_once('=')?;
+            Some(Category { class: class.into(), typ: typ.into() })
+        });
+        categories.chain(list.is_none().then(|| self.category(e, row)))
+    }
+
     pub(super) fn category(&self, e: EntityRef, row: SourceRow) -> Category<'_> {
         let (class, typ) = match row {
             SourceRow::Place(p) => ("place", PLACE_NODE_TYPES[p.place_type as usize]),
@@ -496,9 +515,8 @@ impl<'a> CoreRecords<'a> {
             }
             SourceRow::Area(_) => ("boundary", "administrative"),
             SourceRow::Poi(p) => self
-                .classes
-                .as_ref()
-                .and_then(|(ids, names)| names.get(ids.get(e.record())?)?.split_once('='))
+                .class_names(e)
+                .and_then(|s| s.split(TAG_KEY_SEP).next()?.split_once('='))
                 .unwrap_or_else(|| {
                     (
                         query_server::poi_category_to_osm_class(p.category).unwrap_or("place"),

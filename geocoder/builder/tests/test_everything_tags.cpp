@@ -96,3 +96,10 @@ TEST(polygon_simplification_uses_address_rank_independently_of_search_rank) {
     CHECK(!zero_address_rank({"landuse", "residential", "Estate"}, {}));
     CHECK(!zero_address_rank({"highway", "residential", "Street"}, {}));
 }
+
+TEST(poi_categories_follow_each_eligible_main_tag) {
+    using namespace everything;
+    const Tags clinic{{"amenity", "doctors"}, {"healthcare", "doctor"}, {"name", "Clinic"}, {"building", "yes"}};
+    CHECK(tag_bundles::poi_class([&](auto visit) { for (auto [k, v] : clinic) visit(k, v); }, "amenity") ==
+          "amenity=doctors\x1f" "amenity=doctors\x1e" "healthcare=doctor");
+}

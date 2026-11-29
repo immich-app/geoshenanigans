@@ -634,20 +634,10 @@ fn write_categories(
     for b in rows.chunks_exact(CORE_RECORD_BYTES) {
         let entity = E::unpack(number(b, 0).unwrap()).unwrap();
         let Some(row) = records.row(entity) else { continue };
-        let category = records.category(entity, row);
-        if category.class.is_empty() || category.typ.is_empty() {
-            continue;
-        }
-        let (token, key, n) = keys.entry(category).or_insert_with_key(|category| {
-            let token = category.key();
-            let key = terms::key(T::Category, &token, &token, &token, None);
-            (token, key, 0)
-        });
         let id = number(b, 4).unwrap();
         let cc = row.country().or_else(|| query_server::country_code_bytes(number(b, 8).unwrap() as u16));
         let cc = cc.unwrap_or_default().map(|v| v.to_ascii_uppercase());
         let imp = records.importance(entity, row, std::str::from_utf8(&cc).unwrap_or(""));
-        cross.push(key, terms::occurrence(id, NAME_OCCURRENCE, imp))?;
         let point = if entity.kind() == K::Area {
             areas.label(entity.record()).map(|label| label.point).or_else(|| row.point(geo))
         } else {
@@ -655,12 +645,23 @@ fn write_categories(
         };
         let (lat, lon) = point.ok_or_else(|| invalid("missing indexed category point"))?;
         let (lat, lon) = (lat as f32, lon as f32);
-        points.push(
-            token.as_bytes(),
-            [(band(lat) as u32) ^ (1 << (u32::BITS - 1)), ordered_float(lon), ordered_float(lat), id],
-        )?;
-        *n += 1;
-        count += 1;
+        for category in records.categories(entity, row) {
+            if category.class.is_empty() || category.typ.is_empty() {
+                continue;
+            }
+            let (token, key, n) = keys.entry(category).or_insert_with_key(|category| {
+                let token = category.key();
+                let key = terms::key(T::Category, &token, &token, &token, None);
+                (token, key, 0)
+            });
+            cross.push(key, terms::occurrence(id, NAME_OCCURRENCE, imp))?;
+            points.push(
+                token.as_bytes(),
+                [(band(lat) as u32) ^ (1 << (u32::BITS - 1)), ordered_float(lon), ordered_float(lat), id],
+            )?;
+            *n += 1;
+            count += 1;
+        }
     }
     for (_, key, n) in keys.into_values() {
         cross.push(&key, terms::statistic(NAME_COUNT_EVENT, n))?;
