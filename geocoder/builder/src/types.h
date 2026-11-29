@@ -273,6 +273,9 @@ static const uint64_t FNV1A_OFFSET_BASIS = 14695981039346656037ULL;
 static const uint64_t FNV1A_PRIME        = 1099511628211ULL;
 
 // Processing limits
+inline constexpr double TIGER_LENGTH_CHECK_STEPS = 500;
+inline constexpr double TIGER_MIN_DEGREES_PER_STEP = 0.000001;
+
 static constexpr int    MAX_NODE_COUNT          = 65535; // uint16_t node_count (OSM caps ways at 2000)
 static constexpr int    MAX_S2_CELLS_PER_POLY   = 200;   // S2RegionCoverer max_cells
 static constexpr int    BACKTRACK_CALL_BUDGET   = 100000; // per-ring backtracking limit
