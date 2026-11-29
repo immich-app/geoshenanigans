@@ -554,6 +554,11 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         let cap = if data.qualifiers.0.is_empty() { PLACE_CANDIDATES } else { QUALIFIED_CANDIDATES };
         let ranges = self.ranges(data);
         let bias = req.bias.filter(|b| req.mode == MatchMode::Photon && b.zoom >= BIAS_MIN_ZOOM);
+        let request_filters = req.layers.is_some()
+            || !req.categories.is_empty()
+            || !req.countries.is_empty()
+            || req.viewbox.is_some()
+            || self.plan.near.is_some();
         let walk = bias.map(|b| {
             let mut ranked = self.engine.records.geo.find_admin(b.lat, b.lon).ranked;
             ranked.sort_by_key(|p| std::cmp::Reverse(p.rank_address));
@@ -607,34 +612,44 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                             None
                         }
                     })?;
-                    let row = candidate()?;
-                    if country_found
-                        && (row.rank_address.min(row.rank_search) > MAX_ADDRESS_RANK
-                            || row.rank_address.max(row.rank_search) <= COUNTRY_ADDRESS_RANK)
-                    {
-                        return None;
+                    if country_found {
+                        let row = candidate()?;
+                        if row.rank_address.min(row.rank_search) > MAX_ADDRESS_RANK
+                            || row.rank_address.max(row.rank_search) <= COUNTRY_ADDRESS_RANK
+                        {
+                            return None;
+                        }
                     }
-                    if !data.countries.0.is_empty()
-                        && (row.rank_address == COUNTRY_ADDRESS_RANK
-                            || !data.countries.0.iter().any(|(cc, _)| Some(*cc) == row.country(&self.engine.records)))
-                    {
-                        return None;
+                    if !data.countries.0.is_empty() {
+                        let row = candidate()?;
+                        if row.rank_address == COUNTRY_ADDRESS_RANK
+                            || !data.countries.0.iter().any(|(cc, _)| Some(*cc) == row.country(&self.engine.records))
+                        {
+                            return None;
+                        }
                     }
-                    if !data.qualifiers.0.is_empty()
-                        && !data.qualifiers.0.iter().any(|(c, _)| *c == row.category(&self.engine.records))
-                    {
-                        return None;
+                    if !data.qualifiers.0.is_empty() {
+                        let category = candidate()?.category(&self.engine.records);
+                        if !data.qualifiers.0.iter().any(|(c, _)| *c == category) {
+                            return None;
+                        }
                     }
-                    let base = penalty + self.filter(req, row)?;
+                    let base = if request_filters { penalty + self.filter(req, candidate()?)? } else { penalty };
                     let accuracy = base + cost;
-                    let raw = f64::from(row.importance) * IMP_UNIT;
+                    let units =
+                        if projection.get().is_none() && self.engine.core.entities.kind(id) == Some(EntityKind::Poi) {
+                            self.engine.records.poi_posting_importance(self.engine.core.entities.get(id)?)?
+                        } else {
+                            candidate()?.importance
+                        };
+                    let raw = f64::from(units) * IMP_UNIT;
                     let importance = match bias {
-                        Some(b) => rank::biased_importance(raw, row.point(&self.engine.records)?, Some(b)),
+                        Some(b) => rank::biased_importance(raw, candidate()?.point(&self.engine.records)?, Some(b)),
                         None => raw,
                     };
                     let result_imp = match self.plan.near {
                         Some(n) => {
-                            let (lat, lon) = row.point(&self.engine.records)?;
+                            let (lat, lon) = candidate()?.point(&self.engine.records)?;
                             -(lat - n.lat).hypot(lon - n.lon)
                         }
                         None => importance,
@@ -716,10 +731,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                 confirmed.retain(|(r, _)| r.ranking() < end);
             }
         }
-        confirmed
-            .into_iter()
-            .map(|(r, record)| self.result(req, r.id, record, r.accuracy))
-            .collect()
+        confirmed.into_iter().map(|(r, record)| self.result(req, r.id, record, r.accuracy)).collect()
     }
 
     fn filter(&self, req: &SearchRequest, row: &Candidate) -> Option<f64> {

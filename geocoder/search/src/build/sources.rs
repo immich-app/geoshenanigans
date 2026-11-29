@@ -226,13 +226,7 @@ impl<'a> CoreRecords<'a> {
 
     /// A resolver for the same generation as the index's entities and outline bounds.
     pub fn for_index(geo: &'a Index, set: &Path, core: &'a crate::index::CoreIndex) -> io::Result<Self> {
-        let mut records = Self::with_areas(
-            geo,
-            set,
-            Some(&core.areas),
-            core.areas.profile,
-            false,
-        )?;
+        let mut records = Self::with_areas(geo, set, Some(&core.areas), core.areas.profile, false)?;
         records.indexed_centres = true;
         Ok(records)
     }
@@ -331,6 +325,11 @@ impl<'a> CoreRecords<'a> {
         }
         TagBundle::parse(self.poi_addresses.as_ref()?.get(e.record())?)
     }
+    pub(crate) fn poi_posting_importance(&self, entity: EntityRef) -> Option<u32> {
+        (entity.kind() == EntityKind::Poi && entity.record() < self.sizes[EntityKind::Poi as usize])
+            .then(|| self.resolve_importance(entity, || POI_SEARCH_RANK))
+    }
+
     fn resolve_importance(&self, e: EntityRef, rank: impl FnOnce() -> u8) -> u32 {
         let column = match e.kind() {
             EntityKind::Place => 0,
@@ -417,7 +416,11 @@ impl<'a> CoreRecords<'a> {
         };
         let area_country = match row {
             SourceRow::Area(_) => label.map_or_else(
-                || row.country().or_else(|| self.chain_country(outer)).or_else(|| self.areas?.fallback_country(e.record())),
+                || {
+                    row.country()
+                        .or_else(|| self.chain_country(outer))
+                        .or_else(|| self.areas?.fallback_country(e.record()))
+                },
                 |l| l.country,
             ),
             _ => None,

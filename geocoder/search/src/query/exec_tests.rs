@@ -798,8 +798,13 @@ fn deferred_completions_fill_the_limit_independently_of_cached_spellings() {
     for limit in [SearchRequest::new("", profile).limit, 1] {
         let req = SearchRequest { limit, ..SearchRequest::new("Church St", profile) };
         let ask = |engine: &CoreSearch<'_>| {
-            engine.search(&req).unwrap().results.iter()
-                .map(|hit| (hit.immich.name.to_string(), hit.result.accuracy.to_bits())).collect::<Vec<_>>()
+            engine
+                .search(&req)
+                .unwrap()
+                .results
+                .iter()
+                .map(|hit| (hit.immich.name.to_string(), hit.result.accuracy.to_bits()))
+                .collect::<Vec<_>>()
         };
         let engine = CoreSearch::new(&core, &geo, &set).unwrap();
         let cold = ask(&engine);
@@ -826,7 +831,8 @@ fn a_poi_name_without_spatial_filters_reads_rows_only_for_results() {
     let core = CoreIndex::open(&tmp.0).unwrap();
     let engine = CoreSearch::new(&core, &geo, &set).unwrap();
     SOURCE_ROWS.with(|n| n.set(0));
-    let req = SearchRequest { limit: 2, dedupe: false, mode: MatchMode::Nominatim, ..SearchRequest::new("Marker", profile) };
+    let req =
+        SearchRequest { limit: 2, dedupe: false, mode: MatchMode::Nominatim, ..SearchRequest::new("Marker", profile) };
     let answer = engine.search(&req).unwrap();
     assert_eq!(answer.results.len(), 2);
     let reads = SOURCE_ROWS.with(|n| n.get());

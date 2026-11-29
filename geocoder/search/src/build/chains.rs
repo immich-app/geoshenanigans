@@ -250,8 +250,8 @@ pub(super) fn build(
         if profile == Profile::Immich && !chain_has_country && e.kind() == EntityKind::Area {
             let row = records.row(e).ok_or_else(|| invalid("missing area"))?;
             if row.country().is_none() {
-                if let Some(country) = row.point(records.geo)
-                    .and_then(|(lat, lon)| records.geo.find_admin(lat, lon).country_code)
+                if let Some(country) =
+                    row.point(records.geo).and_then(|(lat, lon)| records.geo.find_admin(lat, lon).country_code)
                 {
                     ranges.push(&[], [e.record(), u32::MAX, u32::from(u16::from_be_bytes(country))])?;
                 }
