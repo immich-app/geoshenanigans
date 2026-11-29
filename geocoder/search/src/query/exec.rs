@@ -390,7 +390,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         }
         let Some(row) = candidate() else { return false };
         let geo = self.engine.records.geo;
-        let (lat, lon) = row.point;
+        let Some((lat, lon)) = row.point(&self.engine.records) else { return false };
         let feature = PlaceFeature::Point(lat, lon);
         let mut boundaries = None;
         let reach = query_server::MAX_PLACE_FUZZY_HALF_SIDE_M / query_server::METRES_PER_DEGREE;
@@ -627,9 +627,18 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                     }
                     let base = penalty + self.filter(req, row)?;
                     let accuracy = base + cost;
-                    let importance = rank::biased_importance(f64::from(row.importance) * IMP_UNIT, row.point, bias);
-                    let result_imp =
-                        self.plan.near.map_or(importance, |n| -(row.point.0 - n.lat).hypot(row.point.1 - n.lon));
+                    let raw = f64::from(row.importance) * IMP_UNIT;
+                    let importance = match bias {
+                        Some(b) => rank::biased_importance(raw, row.point(&self.engine.records)?, Some(b)),
+                        None => raw,
+                    };
+                    let result_imp = match self.plan.near {
+                        Some(n) => {
+                            let (lat, lon) = row.point(&self.engine.records)?;
+                            -(lat - n.lat).hypot(lon - n.lon)
+                        }
+                        None => importance,
+                    };
                     Some((
                         importance.to_bits(),
                         (
@@ -670,10 +679,10 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         selected.sort_by(order);
         let limit = req.fetch_limit();
         let mut checks_left = limit.saturating_add(PREFIX_CHECK_MARGIN);
-        let mut confirmed = Vec::<PlaceScore>::new();
+        let mut confirmed = Vec::<(PlaceScore, EntityRecord<'a>)>::new();
         for mut r in selected {
-            if confirmed.first().is_some_and(|best| window && r.ranking() >= best.ranking() + RESULT_WINDOW)
-                || (confirmed.len() == limit && !order(&r, confirmed.last().unwrap()).is_lt())
+            if confirmed.first().is_some_and(|(best, _)| window && r.ranking() >= best.ranking() + RESULT_WINDOW)
+                || (confirmed.len() == limit && !order(&r, &confirmed.last().unwrap().0).is_lt())
             {
                 break;
             }
@@ -694,23 +703,22 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                 };
                 r.accuracy = base + cost;
             }
-            let pos = confirmed.partition_point(|v| !order(v, &r).is_gt());
+            let pos = confirmed.partition_point(|(v, _)| !order(v, &r).is_gt());
             if pos < limit {
-                confirmed.insert(pos, r);
+                let Some(record) = self.engine.core.record(r.id, &self.engine.records) else { continue };
+                confirmed.insert(pos, (r, record));
                 confirmed.truncate(limit);
             }
         }
         if window {
-            if let Some(best) = confirmed.first() {
+            if let Some((best, _)) = confirmed.first() {
                 let end = best.ranking() + RESULT_WINDOW;
-                confirmed.retain(|r| r.ranking() < end);
+                confirmed.retain(|(r, _)| r.ranking() < end);
             }
         }
         confirmed
             .into_iter()
-            .filter_map(|r| {
-                Some(self.result(req, r.id, self.engine.core.record(r.id, &self.engine.records)?, r.accuracy))
-            })
+            .map(|(r, record)| self.result(req, r.id, record, r.accuracy))
             .collect()
     }
 
@@ -722,20 +730,21 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         {
             return None;
         }
-        if !self.plan.reverse
-            && self.plan.near.is_some_and(|n| (row.point.0 - n.lat).hypot(row.point.1 - n.lon) >= n.radius)
-        {
-            return None;
-        }
-        match req.viewbox {
-            Some(Viewbox::Bounded(b)) => inside(b, row.point, 0.).then_some(0.),
-            Some(Viewbox::Preferred(b)) if !inside(b, row.point, 0.) => {
-                Some(if inside(b, row.point, VIEWBOX_EXTENSION) {
-                    VIEWBOX_EXTENDED_PENALTY
-                } else {
-                    VIEWBOX_OUTSIDE_PENALTY
-                })
+        if let Some(n) = self.plan.near.filter(|_| !self.plan.reverse) {
+            let (lat, lon) = row.point(&self.engine.records)?;
+            if (lat - n.lat).hypot(lon - n.lon) >= n.radius {
+                return None;
             }
+        }
+        let Some(viewbox) = req.viewbox else { return Some(0.) };
+        let point = row.point(&self.engine.records)?;
+        match viewbox {
+            Viewbox::Bounded(b) => inside(b, point, 0.).then_some(0.),
+            Viewbox::Preferred(b) if !inside(b, point, 0.) => Some(if inside(b, point, VIEWBOX_EXTENSION) {
+                VIEWBOX_EXTENDED_PENALTY
+            } else {
+                VIEWBOX_OUTSIDE_PENALTY
+            }),
             _ => Some(0.),
         }
     }
@@ -827,7 +836,8 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                         _ => continue,
                     }
                     let Some(row) = self.engine.core.candidate(id, &self.engine.records) else { continue };
-                    let d = (row.point.0 - near.lat).hypot(row.point.1 - near.lon);
+                    let Some((lat, lon)) = row.point(&self.engine.records) else { continue };
+                    let d = (lat - near.lat).hypot(lon - near.lon);
                     if rank.is_none_or(|r| r == row.rank_address) && d < distance && self.filter(req, &row).is_some() {
                         let Some(row) = self.engine.core.record(id, &self.engine.records) else { continue };
                         distance = d;

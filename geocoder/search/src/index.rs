@@ -103,7 +103,7 @@ impl CoreIndex {
     /// The score for an ID that passed posting and range filters. Validate the row,
     /// point and name as a full read would, without fetching display tags or OSM IDs.
     pub fn candidate_importance(&self, id: u32, records: &CoreRecords<'_>) -> Option<u32> {
-        self.candidate(id, records).map(|candidate| candidate.importance)
+        records.candidate_importance(self.entities.get(id)?, self.chains.outer_slot(id))
     }
 
     pub(crate) fn candidate(&self, id: u32, records: &CoreRecords<'_>) -> Option<crate::build::sources::Candidate> {

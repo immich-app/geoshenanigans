@@ -151,7 +151,7 @@ thread_local! {
 pub(crate) struct Candidate {
     pub entity: EntityRef,
     row: SourceRow,
-    pub point: (f64, f64),
+    centre: std::cell::OnceCell<Option<AreaLabel>>,
     pub rank_search: u8,
     pub rank_address: u8,
     pub importance: u32,
@@ -160,14 +160,21 @@ pub(crate) struct Candidate {
 }
 
 impl Candidate {
+    fn centre(&self, records: &CoreRecords<'_>) -> Option<AreaLabel> {
+        *self.centre.get_or_init(|| records.centre(self.entity, self.row, self.outer))
+    }
+
+    pub(crate) fn point(&self, records: &CoreRecords<'_>) -> Option<(f64, f64)> {
+        Some(self.centre(records)?.point)
+    }
+
     pub(crate) fn country(&self, records: &CoreRecords<'_>) -> Option<[u8; 2]> {
-        if self.entity.kind() == EntityKind::Area {
-            return self.area_country;
-        }
-        records
-            .chain_country(self.outer)
-            .or_else(|| records.country_at(self.point))
-            .map(|cc| cc.map(|b| b.to_ascii_lowercase()))
+        let cc = if self.entity.kind() == EntityKind::Area {
+            self.area_country.or_else(|| self.centre(records)?.country)
+        } else {
+            records.chain_country(self.outer).or_else(|| records.country_at(self.point(records)?))
+        };
+        cc.map(|v| v.map(|b| b.to_ascii_lowercase()))
     }
 
     pub(crate) fn category<'a>(&self, records: &'a CoreRecords<'_>) -> Category<'a> {
@@ -396,25 +403,38 @@ impl<'a> CoreRecords<'a> {
     }
 
     pub(crate) fn candidate(&self, e: EntityRef, outer: Option<u32>) -> Option<Candidate> {
-        let candidate = self.project(e, outer)?;
-        (!self.name(candidate.row).is_empty()).then_some(candidate)
-    }
-    fn project(&self, e: EntityRef, outer: Option<u32>) -> Option<Candidate> {
         let row = self.row(e)?;
-        let centre = self.centre(e, row, outer)?;
-        let cc = centre.country.unwrap_or_default().map(|b| b.to_ascii_uppercase());
+        if row.name_id() == NO_DATA {
+            return None;
+        }
+        let label = match row {
+            SourceRow::Area(_) if self.indexed_centres => self.area_label(e),
+            _ => Some(self.centre(e, row, outer)?),
+        };
+        let area_country = match row {
+            SourceRow::Area(_) => label.map_or_else(|| row.country().or_else(|| self.chain_country(outer)), |l| l.country),
+            _ => None,
+        };
+        let centre = label.map_or_else(std::cell::OnceCell::new, |l| std::cell::OnceCell::from(Some(l)));
+        let cc = area_country.unwrap_or_default().map(|b| b.to_ascii_uppercase());
         let cc = std::str::from_utf8(&cc).unwrap_or("");
         let (rank_search, rank_address) = row.ranks(cc);
         Some(Candidate {
             entity: e,
             row,
-            point: centre.point,
+            centre,
             outer,
-            area_country: centre.country.map(|v| v.map(|b| b.to_ascii_lowercase())),
+            area_country,
             rank_search,
             rank_address,
             importance: self.importance(e, row, cc),
         })
+    }
+
+    pub(crate) fn candidate_importance(&self, e: EntityRef, outer: Option<u32>) -> Option<u32> {
+        let candidate = self.candidate(e, outer)?;
+        candidate.point(self)?;
+        (!self.name(candidate.row).is_empty()).then_some(candidate.importance)
     }
 
     fn name(&self, row: SourceRow) -> std::borrow::Cow<'_, str> {
@@ -464,7 +484,7 @@ impl Entities for CoreRecords<'_> {
     fn read_in_chain(&self, e: EntityRef, outer_slot: Option<u32>) -> Option<EntityRecord<'_>> {
         #[cfg(test)]
         FULL_READS.with(|n| n.set(n.get() + 1));
-        let candidate = self.project(e, outer_slot)?;
+        let candidate = self.candidate(e, outer_slot)?;
         let row = candidate.row;
         let name = self.name(row);
         if name.is_empty() {
@@ -476,7 +496,7 @@ impl Entities for CoreRecords<'_> {
         };
         let osm = self.osm[e.kind() as usize].as_ref().and_then(|map| map.get(e.record()));
         Some(EntityRecord {
-            point: candidate.point,
+            point: candidate.point(self)?,
             bbox,
             category: candidate.category(self),
             rank_search: candidate.rank_search,
