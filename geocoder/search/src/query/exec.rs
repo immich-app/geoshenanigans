@@ -198,64 +198,53 @@ impl<'a> CoreSearch<'a> {
         if !(LENIENT_MIN_WORDS..=QUERY_MAX_SLOTS).contains(&total) || req.q.chars().count() >= PHRASE_MAX_CHARS {
             return Ok(Vec::new());
         }
-        let geographic = |word: &str| {
-            let term = transliterated(&normalized(word));
-            !self.core.terms.exact(TermKind::Country, &term).is_empty()
-                || self.core.terms.exact(TermKind::Partial, &term).iter().any(|t| {
-                    t.addr_count > 0
-                        || t.postings.iter().filter_map(|p| self.core.terms.posting(*p)).any(|p| {
-                            p.ids().any(|id| {
-                                self.core
-                                    .entities
-                                    .get(id)
-                                    .is_some_and(|e| matches!(e.kind(), EntityKind::Area | EntityKind::Place))
-                            })
-                        })
-                })
+        let geographic = |term: &str| {
+            !self.core.terms.exact(TermKind::Country, term).is_empty()
+                || self.core.terms.exact(TermKind::Word, term).into_iter().flat_map(|t| t.postings)
+                    .filter_map(|p| self.core.terms.posting(p)).any(|p| self.core.geographic_entities(p).any(|e| {
+                        e.kind() == EntityKind::Area || self.records.geo.place_node_record(e.record()).is_some_and(|p| p.is_visible())
+                    }))
         };
+        let mut cache = HashMap::new();
         let mut optional = Vec::new();
         for (i, phrase) in phrases.iter().enumerate() {
-            // An explicit context phrase always keeps at least one geographic word.
-            if i > 0 && !phrase.iter().any(|w| geographic(w)) {
-                continue;
-            }
-            for (j, w) in phrase.iter().enumerate() {
-                if !w.chars().any(char::is_numeric) && !geographic(w) {
-                    optional.push((i, j));
+            let mut protected: Vec<_> = phrase.iter().map(|w| w.chars().any(char::is_numeric)).collect();
+            for start in 0..phrase.len() {
+                for end in start + 1..=phrase.len().min(start + NGRAM_MAX_NODES) {
+                    let span = &mut protected[start..end];
+                    if span.iter().all(|&p| p) { continue }
+                    let term = transliterated(&normalized(&phrase[start..end].join(" ")));
+                    if term.chars().count() > NGRAM_MAX_CHARS { break }
+                    if *cache.entry(term.clone()).or_insert_with(|| geographic(&term)) { span.fill(true); }
                 }
             }
+            optional.extend(protected.iter().enumerate().filter(|(_, p)| !**p).map(|(j, _)| (i, j)));
         }
+        // Try one omission first, starting at the end where appended context words occur.
+        optional.reverse();
+        let singles = optional.iter().copied().map(|a| (a, None));
+        let pairs = optional.iter().enumerate().flat_map(|(i, &a)| optional[..i].iter().map(move |&b| (a, Some(b))));
         let mut plans = Vec::new();
-        let mut try_without = |a, b| -> Result<(), String> {
+        let mut searches = 0;
+        let mut reads = 0;
+        for (a, b) in singles.chain(pairs.take_while(|_| total >= LENIENT_TWO_WORDS)) {
+            if reads == LENIENT_SUBSETS_MAX || searches >= SEARCHES_MAX { break }
             let mut kept = Vec::new();
             for (i, phrase) in phrases.iter().enumerate() {
-                let words = phrase
-                    .iter()
-                    .enumerate()
-                    .filter(|(j, _)| (i, *j) != a && Some((i, *j)) != b)
-                    .map(|(_, w)| *w)
-                    .collect::<Vec<_>>();
-                if words.is_empty() {
-                    return Ok(());
-                }
+                let words: Vec<_> = phrase.iter().enumerate()
+                    .filter(|(j, _)| (i, *j) != a && Some((i, *j)) != b).map(|(_, w)| *w).collect();
+                if words.is_empty() { break }
                 kept.push(words.join(" "));
             }
-            let q = kept.join(", ");
+            if kept.len() != phrases.len() { continue }
+            reads += 1;
             #[cfg(test)]
             SUBSETS_READ.with(|n| n.set(n.get() + 1));
-            let p = plan::read(&SearchRequest { q, ..req.clone() }, self, Pass::Typo).map_err(|e| e.to_string())?;
-            if !p.searches.is_empty() {
-                plans.push(p);
-            }
-            Ok(())
-        };
-        for (n, &a) in optional.iter().enumerate() {
-            try_without(a, None)?;
-            if total >= LENIENT_TWO_WORDS {
-                for &b in &optional[..n] {
-                    try_without(a, Some(b))?;
-                }
-            }
+            let mut p = plan::read(&SearchRequest { q: kept.join(", "), ..req.clone() }, self, Pass::Typo)
+                .map_err(|e| e.to_string())?;
+            p.searches.truncate(SEARCHES_MAX - searches);
+            searches += p.searches.len();
+            if !p.searches.is_empty() { plans.push(p); }
         }
         Ok(plans)
     }

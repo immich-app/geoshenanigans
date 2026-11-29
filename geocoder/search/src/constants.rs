@@ -508,6 +508,8 @@ pub const BIAS_DECAY_ZOOM_OFFSET: u8 = 3;
 pub const BIAS_RADIUS_LOSS: f64 = 0.1;
 pub const LENIENT_MIN_WORDS: usize = 3;
 pub const LENIENT_TWO_WORDS: usize = 7;
+/// Bound the cost of reading alternate queries, including ones with no executable searches.
+pub const LENIENT_SUBSETS_MAX: usize = SEARCHES_MAX;
 pub const LENIENT_PENALTY: f64 = 1.;
 pub const AREA_BOX_CACHE_SIZE: usize = 512;
 pub const POINT_EXTENT: f64 = 0.00005;
