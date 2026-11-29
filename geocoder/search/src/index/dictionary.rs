@@ -4,7 +4,7 @@ use crate::{
     keys::Keys,
 };
 use fst::{Automaton, Streamer};
-use levenshtein_automata::{Distance, LevenshteinAutomatonBuilder, DFA, SINK_STATE};
+use levenshtein_automata::{Distance, LevenshteinAutomatonBuilder, SINK_STATE};
 use memmap2::Mmap;
 use std::{io, path::Path};
 
@@ -236,13 +236,12 @@ fn accepts(aut: &impl Automaton, key: &[u8]) -> bool {
 // The matcher consumes only the token. A successful token then accepts its identity suffix.
 struct Fuzzy<'a> {
     kind: u8,
-    dfa: &'a DFA,
-    anchor: &'a [u8],
+    words: &'a [FuzzyWord<'a>],
 }
 #[derive(Clone, Copy)]
 enum State {
     Kind,
-    Token(u32, usize),
+    Token(usize, u32, usize),
     Suffix,
     Dead,
 }
@@ -259,18 +258,24 @@ impl Automaton for Fuzzy<'_> {
     }
     fn accept(&self, s: &State, b: u8) -> State {
         match *s {
-            State::Kind if b == self.kind => State::Token(self.dfa.initial_state(), 0),
-            State::Token(q, pos)
-                if b == 0 && pos >= self.anchor.len() && matches!(self.dfa.distance(q), Distance::Exact(_)) =>
-            {
-                State::Suffix
-            }
-            State::Token(q, pos) if b != 0 && self.anchor.get(pos).is_none_or(|&a| a == b) => {
-                let next = self.dfa.transition(q, b);
-                if next == SINK_STATE {
+            State::Kind if b == self.kind && !self.words.is_empty() => State::Token(0, self.words[0].dfa.initial_state(), 0),
+            State::Token(i, q, pos) => {
+                let word = &self.words[i];
+                if b == 0 || (b == b' ' && self.words.len() > 1) {
+                    if pos < word.anchor.len() || !matches!(word.dfa.distance(q), Distance::Exact(_)) {
+                        return State::Dead;
+                    }
+                    return match (b, self.words.get(i + 1)) {
+                        (0, None) => State::Suffix,
+                        (b' ', Some(next)) => State::Token(i + 1, next.dfa.initial_state(), 0),
+                        _ => State::Dead,
+                    };
+                }
+                let next = word.dfa.transition(q, b);
+                if next == SINK_STATE || word.anchor.get(pos).is_some_and(|&a| a != b) {
                     State::Dead
                 } else {
-                    State::Token(next, pos + 1)
+                    State::Token(i, next, pos + 1)
                 }
             }
             State::Suffix => State::Suffix,
@@ -278,7 +283,7 @@ impl Automaton for Fuzzy<'_> {
         }
     }
 }
-fn edit_builder(edits: u8) -> Option<&'static LevenshteinAutomatonBuilder> {
+pub(super) fn edit_builder(edits: u8) -> Option<&'static LevenshteinAutomatonBuilder> {
     use crate::constants::PHOTON_MAX_EDITS;
     use std::sync::OnceLock;
     static BUILDERS: [OnceLock<LevenshteinAutomatonBuilder>; PHOTON_MAX_EDITS as usize + 1] =
@@ -310,10 +315,12 @@ impl TermSource for Dictionary {
         if max == 0 {
             return Vec::new();
         }
-        let Some(builder) = edit_builder(fuzz.edits) else { return Vec::new() };
-        let dfa = builder.build_dfa(word);
-        let anchor = word.char_indices().nth(fuzz.anchor).map_or(word.len(), |(i, _)| i);
-        self.common(Fuzzy { kind: kind as u8, dfa: &dfa, anchor: &word.as_bytes()[..anchor] }, max, usize::MAX)
+        let Some(word) = FuzzyWord::new(word, fuzz) else { return Vec::new() };
+        self.common(Fuzzy { kind: kind as u8, words: std::slice::from_ref(&word) }, max, usize::MAX)
+    }
+
+    fn fuzzy_phrase(&self, words: &[FuzzyWord<'_>], max: usize) -> Vec<Term> {
+        self.common(Fuzzy { kind: TermKind::Word as u8, words }, max, usize::MAX)
     }
 }
 

@@ -96,6 +96,9 @@ impl TermSource for CoreSearch<'_> {
     fn prefix(&self, kind: TermKind, prefix: &str, max: usize) -> Vec<Term> {
         self.core.terms.prefix(kind, prefix, max)
     }
+    fn fuzzy_phrase(&self, words: &[crate::index::terms::FuzzyWord<'_>], max: usize) -> Vec<Term> {
+        self.core.terms.fuzzy_phrase(words, max)
+    }
     fn fuzzy(&self, kind: TermKind, word: &str, fuzz: Fuzz, max: usize) -> Vec<Term> {
         self.core.terms.fuzzy(kind, word, fuzz, max)
     }

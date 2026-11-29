@@ -7,7 +7,7 @@ use super::phrases::{Operator, Phrase, Phrases};
 use super::plan::TermId;
 use super::tokenize::{Node, Nodes};
 use crate::constants::*;
-use crate::index::terms::{Fuzz, PostingRef, Term, TermInfo, TermKind, TermSource};
+use crate::index::terms::{Fuzz, FuzzyWord, PostingRef, Term, TermInfo, TermKind, TermSource};
 use crate::text::difflib::{opcodes, Tag};
 use crate::text::normalize::decimal_digit;
 use crate::text::postcode::{Node as PostcodeNode, PostcodeParser};
@@ -404,21 +404,22 @@ impl QueryGraph {
             return;
         }
 
+        let spellings: Vec<_> = self.nodes[..slots].iter().map(|n| n.node.token.clone()).collect();
+        let mut compiled = Vec::with_capacity(slots);
         for i in 0..slots {
-            let token = self.nodes[i].node.token.clone();
+            let token = &spellings[i];
             let chars = token.chars().count();
-            let edits = match chars {
-                n if n >= TYPO_TWO_EDITS_MIN_CHARS => 2,
-                n if n >= TYPO_ONE_EDIT_MIN_CHARS => 1,
-                _ => continue,
-            };
-            if token.chars().any(|c| decimal_digit(c).is_some()) {
-                continue;
+            let edits = if token.chars().any(|c| decimal_digit(c).is_some()) { 0 }
+                else if chars >= TYPO_TWO_EDITS_MIN_CHARS { 2 }
+                else if chars >= TYPO_ONE_EDIT_MIN_CHARS { 1 } else { 0 };
+            if slots > 1 {
+                compiled.push(FuzzyWord::new(token, Fuzz { edits, anchor: FUZZY_PHRASE_ANCHOR }).expect("supported edit distance"));
             }
+            if edits == 0 { continue; }
             let anchor = if chars <= TYPO_ANCHOR_SHORT_MAX_CHARS { TYPO_ANCHOR_SHORT } else { TYPO_ANCHOR_LONG };
             let fuzz = Fuzz { edits, anchor };
-            for mut term in source.fuzzy(TermKind::Word, &token, fuzz, FUZZY_TERMS_MAX) {
-                if term.token != token && !self.tokens(Span::new(i, i + 1), TokenType::Word).iter().any(|t| {
+            for mut term in source.fuzzy(TermKind::Word, token, fuzz, FUZZY_TERMS_MAX) {
+                if term.token != *token && !self.tokens(Span::new(i, i + 1), TokenType::Word).iter().any(|t| {
                     let existing = self.term(t.term);
                     existing.word == term.word && existing.token == term.token
                 }) {
@@ -427,10 +428,32 @@ impl QueryGraph {
                 }
             }
             let partials = members.entry(i).or_default();
-            for mut term in source.fuzzy(TermKind::Partial, &token, fuzz, FUZZY_TERMS_MAX) {
-                if term.token != token && !partials.iter().any(|t| t.token == term.token && t.word == term.word) {
+            for mut term in source.fuzzy(TermKind::Partial, token, fuzz, FUZZY_TERMS_MAX) {
+                if term.token != *token && !partials.iter().any(|t| t.token == term.token && t.word == term.word) {
                     term.info = TermInfo::Fuzzy;
                     partials.push(term);
+                }
+            }
+        }
+        let mut remaining = FUZZY_PHRASE_LOOKUPS_MAX;
+        // Prefer the longest complete name, then its contiguous subspans.
+        for len in (2..=slots.min(NGRAM_MAX_NODES)).rev() {
+            for start in 0..=slots - len {
+                let end = start + len;
+                if self.nodes[start + 1..end].iter().any(|n| n.node.btype == Break::Phrase) { continue; }
+                let text = spellings[start..end].join(" ");
+                if text.chars().count() > NGRAM_MAX_CHARS { continue; }
+                if remaining == 0 { return; }
+                remaining -= 1;
+                let span = Span::new(start, end);
+                for mut term in source.fuzzy_phrase(&compiled[start..end], FUZZY_TERMS_MAX) {
+                    if term.token != text && !self.tokens(span, TokenType::Word).iter().any(|t| {
+                        let existing = self.term(t.term);
+                        existing.word == term.word && existing.token == term.token
+                    }) {
+                        term.info = TermInfo::Fuzzy;
+                        self.add_term(&[span], term);
+                    }
                 }
             }
         }

@@ -110,6 +110,20 @@ pub struct Fuzz {
     pub anchor: usize,
 }
 
+/// Compiled once per typed word, shared by overlapping phrase lookups.
+pub struct FuzzyWord<'a> {
+    pub(crate) dfa: levenshtein_automata::DFA,
+    pub(crate) anchor: &'a [u8],
+}
+
+impl<'a> FuzzyWord<'a> {
+    pub(crate) fn new(word: &'a str, fuzz: Fuzz) -> Option<Self> {
+        let dfa = super::dictionary::edit_builder(fuzz.edits)?.build_dfa(word);
+        let end = word.char_indices().nth(fuzz.anchor).map_or(word.len(), |(i, _)| i);
+        Some(Self { dfa, anchor: &word.as_bytes()[..end] })
+    }
+}
+
 /// What a search looks terms up in: an index's term dictionaries, or an in-memory table. Each
 /// lookup answers in (token, word, info) order. Capped expansions keep the
 /// most frequent terms, breaking count ties in dictionary order.
@@ -123,6 +137,8 @@ pub trait TermSource {
     }
     /// The terms of `kind` whose token starts with `prefix`.
     fn prefix(&self, kind: TermKind, prefix: &str, max: usize) -> Vec<Term>;
+    /// Complete names with one independently anchored edit budget per word.
+    fn fuzzy_phrase(&self, words: &[FuzzyWord<'_>], max: usize) -> Vec<Term>;
     /// The terms of `kind` whose token is within `fuzz` of `word`.
     fn fuzzy(&self, kind: TermKind, word: &str, fuzz: Fuzz, max: usize) -> Vec<Term>;
 }
@@ -173,6 +189,14 @@ impl TermSource for MemTerms {
 
     fn prefix(&self, kind: TermKind, prefix: &str, max: usize) -> Vec<Term> {
         self.matching(kind, max, |t| t.starts_with(prefix))
+    }
+
+    fn fuzzy_phrase(&self, words: &[FuzzyWord<'_>], max: usize) -> Vec<Term> {
+        self.matching(TermKind::Word, max, |token| {
+            let mut parts = token.split(' ');
+            words.iter().all(|w| parts.next().is_some_and(|p| p.as_bytes().starts_with(w.anchor)
+                && matches!(w.dfa.eval(p), levenshtein_automata::Distance::Exact(_)))) && parts.next().is_none()
+        })
     }
 
     fn fuzzy(&self, kind: TermKind, word: &str, fuzz: Fuzz, max: usize) -> Vec<Term> {

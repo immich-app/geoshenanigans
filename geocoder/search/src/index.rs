@@ -259,6 +259,9 @@ impl terms::TermSource for FullIndex {
     fn prefix(&self, k: terms::TermKind, s: &str, max: usize) -> Vec<terms::Term> {
         self.terms_from(|d| d.prefix(k, s, max), max)
     }
+    fn fuzzy_phrase(&self, words: &[crate::index::terms::FuzzyWord<'_>], max: usize) -> Vec<terms::Term> {
+        self.terms_from(|d| d.fuzzy_phrase(words, max), max)
+    }
     fn fuzzy(&self, k: terms::TermKind, s: &str, f: terms::Fuzz, max: usize) -> Vec<terms::Term> {
         self.terms_from(|d| d.fuzzy(k, s, f, max), max)
     }
