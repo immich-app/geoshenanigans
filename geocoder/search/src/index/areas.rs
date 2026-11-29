@@ -1,4 +1,4 @@
-use super::{entities::BBox, small, BlobTable};
+use super::{entities::{BBox, EntityRef, EntityKind}, small, BlobTable, PostingList};
 use crate::{
     constants::{AREA_DETAIL_BYTES, BBOX_BYTES},
     profile::Profile,
@@ -65,6 +65,43 @@ pub struct AddressWords<'a> {
 }
 
 impl super::CoreIndex {
+    pub(crate) fn geographic_entities<'a>(&'a self, list: PostingList<'a>) -> impl Iterator<Item = EntityRef> + 'a {
+        let mut cursor = list.cursor();
+        let mut target = 0;
+        std::iter::from_fn(move || loop {
+            let id = cursor.advance_to(target)?;
+            target = id + 1;
+            match self.entities.kind(id) {
+                Some(EntityKind::Place | EntityKind::Area) => {
+                    if let Some(e) = self.entities.get(id) { return Some(e); }
+                }
+                // POIs follow the geographic rows within each chain.
+                Some(EntityKind::Poi) if list.df >= crate::constants::SKIP_EVERY => {
+                    target = self.chains.end_of_chain(id).unwrap_or(target).max(target);
+                }
+                _ => {}
+            }
+        })
+    }
+
+    pub(crate) fn address_ranges<'a>(&'a self, lists: impl Iterator<Item = PostingList<'a>>, mut place: impl FnMut(u32)) -> Vec<Range<u32>> {
+        let mut ranges = Vec::new();
+        for entity in lists.flat_map(|list| self.geographic_entities(list)) {
+            match entity.kind() {
+                EntityKind::Area => ranges.extend(self.areas.ranges(entity.record())),
+                EntityKind::Place => place(entity.record()),
+                _ => unreachable!(),
+            }
+        }
+        ranges.sort_unstable_by_key(|r| r.start);
+        ranges.dedup_by(|next, prev| {
+            if next.start > prev.end { return false }
+            prev.end = prev.end.max(next.end);
+            true
+        });
+        ranges
+    }
+
     pub fn address_words(&self) -> AddressWords<'_> {
         AddressWords { core: self, words: Default::default() }
     }
@@ -72,31 +109,11 @@ impl super::CoreIndex {
 
 impl AddressWords<'_> {
     pub fn ranges(&mut self, word: &str) -> &[Range<u32>] {
-        use super::{
-            entities::EntityKind,
-            terms::{TermKind, TermSource},
-        };
+        use super::terms::{TermKind, TermSource};
         self.words.entry(word.to_owned()).or_insert_with(|| {
-            let mut ranges = Vec::new();
-            for term in self.core.terms.exact(TermKind::Partial, word) {
-                for posting in term.postings {
-                    let Some(list) = self.core.terms.posting(posting) else { continue };
-                    for id in list.ids().filter(|&id| self.core.entities.kind(id) == Some(EntityKind::Area)) {
-                        if let Some(entity) = self.core.entities.get(id) {
-                            ranges.extend(self.core.areas.ranges(entity.record()));
-                        }
-                    }
-                }
-            }
-            ranges.sort_unstable_by_key(|r| r.start);
-            ranges.dedup_by(|next, prev| {
-                if next.start > prev.end {
-                    return false;
-                }
-                prev.end = prev.end.max(next.end);
-                true
-            });
-            ranges
+            let lists = self.core.terms.exact(TermKind::Partial, word).into_iter()
+                .flat_map(|term| term.postings).filter_map(|posting| self.core.terms.posting(posting));
+            self.core.address_ranges(lists, |_| {})
         })
     }
 }

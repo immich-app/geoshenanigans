@@ -312,40 +312,13 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             .partial_matches
             .get(&t)
             .map_or_else(|| vec![t], |members| members.iter().map(|m| m.term).collect());
-        for list in terms.into_iter().flat_map(|t| self.postings(t)) {
-            let mut cursor = list.cursor();
-            let mut target = 0;
-            while let Some(id) = cursor.advance_to(target) {
-                target = id + 1;
-                let Some(e) = self.engine.core.entities.get(id) else { continue };
-                // Within a chain the core orders rows by (kind, record). Once a
-                // frequent word reaches POIs, the rest of that chain has no areas or nodes.
-                if e.kind() == EntityKind::Poi && list.df >= SKIP_EVERY {
-                    target = self.engine.core.chains.end_of_chain(id).unwrap_or(target).max(target);
-                    continue;
-                }
-                match e.kind() {
-                    EntityKind::Area => m.ranges.extend(self.engine.core.areas.ranges(e.record())),
-                    EntityKind::Place => {
-                        if let Some(n) = self.engine.records.geo.place_node_record(e.record()).filter(|n| n.is_visible()) {
-                            m.nodes.push(n);
-                        }
-                    }
-                    _ => {}
-                }
+        let lists = terms.into_iter().flat_map(|t| self.postings(t));
+        m.ranges = self.engine.core.address_ranges(lists, |slot| {
+            if let Some(n) = self.engine.records.geo.place_node_record(slot).filter(|n| n.is_visible()) {
+                m.nodes.push(n);
             }
-        }
-        m.ranges.sort_unstable_by_key(|r| r.start);
-        let mut union = Vec::<Range<u32>>::new();
-        for r in m.ranges {
-            if let Some(prev) = union.last_mut().filter(|p| p.end >= r.start) {
-                prev.end = prev.end.max(r.end);
-            } else {
-                union.push(r);
-            }
-        }
+        });
         m.nodes.sort_unstable_by(|a, b| a.lat.total_cmp(&b.lat));
-        m.ranges = union;
         m
     }
 
