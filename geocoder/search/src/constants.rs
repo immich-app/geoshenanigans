@@ -485,36 +485,48 @@ pub const SNAPPY_CRC_ROTATION: u32 = 15;
 
 pub const CORE_RASTERS: [&str; 3] = ["place_raster.host", "admin_raster.host", "poi_raster.host"];
 
+/// Nominatim search/geocoder.py:126-157 sets the initial ceiling and tightens it after a hit.
 pub const SEARCH_INITIAL_MARGIN: f64 = 1.5;
 pub const SEARCH_LAST_RISING_ROUND: usize = 15;
 pub const SEARCH_FOUND_MARGIN: f64 = 0.4;
 pub const RESULT_FOUND_MARGIN: f64 = 0.1;
+/// Nominatim search/geocoder.py:164-194 applies the ranking window and the search-rank cut.
 pub const RESULT_WINDOW: f64 = 0.5;
 pub const RESULT_RANK_STEP: f64 = 0.03;
+/// Nominatim search/geocoder.py:216-262 scores display-word similarity and localized country names.
 pub const DISPLAY_DISTANCE_WEIGHT: f64 = 0.3;
 pub const DISPLAY_SIMILARITY_MIN: f64 = 0.4;
 pub const COUNTRY_LANGUAGE_WEIGHT: f64 = 0.5;
+/// Nominatim search/db_searches/place_search.py:64-68 excludes country rows from country-restricted place searches.
 pub const COUNTRY_ADDRESS_RANK: u8 = 4;
+/// Nominatim search/db_searches/place_search.py:112-131 limits the importance-ordered candidate set.
 pub const PLACE_CANDIDATES: usize = 1000;
 pub const QUALIFIED_CANDIDATES: usize = 5000;
+/// Nominatim place_search.py:82-91 and types.py:724-729 score the preferred box and its extension.
 pub const VIEWBOX_OUTSIDE_PENALTY: f64 = 1.0;
 pub const VIEWBOX_EXTENSION: f64 = 0.5;
 pub const VIEWBOX_EXTENDED_PENALTY: f64 = 0.5;
+/// Photon SearchRequestBase.java:11-62 and OpenSearchResult.java:66-86 define the bias radius and distance decay.
 pub const BIAS_MIN_ZOOM: u8 = 5;
 pub const BIAS_ZOOM_BASE: f64 = 2.2;
 pub const BIAS_RADIUS_KM: f64 = 0.1;
 pub const BIAS_DECAY_MIN_KM: f64 = 8.;
 pub const BIAS_DECAY_ZOOM_OFFSET: u8 = 3;
 pub const BIAS_RADIUS_LOSS: f64 = 0.1;
+/// Photon SearchQueryBuilder.java:99-101 permits one omission above two words and two above six.
 pub const LENIENT_MIN_WORDS: usize = 3;
 pub const LENIENT_TWO_WORDS: usize = 7;
 /// Bound the cost of reading alternate queries, including ones with no executable searches.
 pub const LENIENT_SUBSETS_MAX: usize = SEARCHES_MAX;
+/// Local accuracy surcharge for results found only by the optional-word retry.
 pub const LENIENT_PENALTY: f64 = 1.;
 /// Direct-mapped slots bound the query reader's label-point and country cache.
 pub const AREA_CENTRE_CACHE_SIZE: usize = 4096;
+/// Bound the number of resolved polygon boxes retained for output.
 pub const AREA_BOX_CACHE_SIZE: usize = 512;
+/// Nominatim v1/classtypes.py:46-60 supplies the default point extent for jsonv2.
 pub const POINT_EXTENT: f64 = 0.00005;
+/// Nominatim v1/classtypes.py:180-207 gives the category-specific NODE_EXTENT values.
 pub const POINT_EXTENTS: &[(&str, &str, f64)] = &[
     ("place", "continent", 25.),
     ("place", "country", 7.),
