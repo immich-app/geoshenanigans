@@ -7,7 +7,7 @@ use crate::{
         entities::{BBox, Category, EntityKind, OsmRef},
         streets::StreetIndex,
         terms::{TermKind, TermSource},
-        PostingCursor, Sub,
+        PostingCursor,
     },
     profile::{Layer, MatchMode, OsmTagFilter, SearchRequest, Viewbox},
     query::plan::{Field, LookupKind, Search, SearchData, TermId, Weighted},
@@ -458,7 +458,6 @@ impl<'a> Vectors<'a, '_, '_> {
             return Vec::new();
         }
         let addr = &full.addr;
-        let mut words = full.address_words(Sub::Addr);
         let variants = |id: TermId| {
             self.plan
                 .partial_matches
@@ -481,7 +480,15 @@ impl<'a> Vectors<'a, '_, '_> {
                         m.names.extend(term.postings.iter().filter_map(|&p| addr.terms.posting(p)).map(|p| p.cursor()));
                     }
                     if field != Field::Name {
-                        m.addresses.extend_from_slice(words.ranges(&term.token));
+                        // Explicit A postings in addr refer to address records, never street groups.
+                        let lists = full
+                            .core
+                            .terms
+                            .exact(TermKind::Partial, &term.token)
+                            .into_iter()
+                            .flat_map(|t| t.postings)
+                            .filter_map(|p| full.core.terms.posting(p));
+                        m.addresses.extend(full.core.address_ranges(&addr.areas, lists, Vec::new(), |_| {}));
                     }
                 }
                 m.addresses.sort_unstable_by_key(|r| r.start);
@@ -521,6 +528,7 @@ impl<'a> Vectors<'a, '_, '_> {
                 let ways = addr.ways(group);
                 for way in ways.iter().filter(|w| w.rank_search == rank) {
                     if (!data.qualifiers.0.is_empty() && data.qualifiers.penalty_of(&way.category).is_none())
+                        || (!req.categories.is_empty() && !req.categories.contains(&way.category))
                         || !OsmTagFilter::allows(&req.osm_tags, &way.category)
                         || (!req.photon_layers.is_empty()
                             && !req.photon_layers.contains(&output::photon_layer(rank, None)))
@@ -529,8 +537,9 @@ impl<'a> Vectors<'a, '_, '_> {
                     }
                     let Some(row) = records.way(way.way) else { continue };
                     let Some(location_cost) = self.filter_location(req, || Some(row.point)) else { continue };
-                    if !data.countries.0.is_empty()
-                        && row.country_code.is_none_or(|cc| data.countries.penalty_of(&cc).is_none())
+                    if (!data.countries.0.is_empty()
+                        && row.country_code.is_none_or(|cc| data.countries.penalty_of(&cc).is_none()))
+                        || (!req.countries.is_empty() && row.country_code.is_none_or(|cc| !req.countries.contains(&cc)))
                     {
                         continue;
                     }
@@ -627,6 +636,14 @@ mod tests {
             assert_eq!(ask(&req, data), 1);
             for (name, request) in [
                 ("layer", SearchRequest { layers: Some([Layer::Poi].into()), ..req.clone() }),
+                ("request country", SearchRequest { countries: [*b"nl"].into(), ..req.clone() }),
+                (
+                    "request category",
+                    SearchRequest {
+                        categories: [Category { class: "amenity".into(), typ: "cafe".into() }].into(),
+                        ..req.clone()
+                    },
+                ),
                 (
                     "osm_tag",
                     SearchRequest {
