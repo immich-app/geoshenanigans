@@ -1,7 +1,7 @@
 use crate::{
     constants::*,
     index::{areas::AreaLabel, entities::*, invalid},
-    model::PLACE_NODE_TYPES,
+    model::{default_importance_units, PLACE_NODE_TYPES},
     tags::TagBundle,
 };
 use query_server::{AdminPolygon, Index, SideBlocks, NO_DATA, POI_FLAG_SECONDARY_RING};
@@ -186,7 +186,7 @@ pub struct CoreRecords<'a> {
     raster: [Option<SideBlocks>; 3],
     classes: Option<(SideBlocks, crate::tags::TagBlob)>,
     poi_addresses: Option<crate::tags::TagBlob>,
-    labels: Vec<(u32, u32)>,
+    display_labels: std::sync::OnceLock<Box<[(u32, u32)]>>,
 }
 impl<'a> CoreRecords<'a> {
     pub fn open(geo: &'a Index, set: &Path) -> io::Result<Self> {
@@ -196,13 +196,22 @@ impl<'a> CoreRecords<'a> {
         Self::with_areas(geo, set, None, profile, true)
     }
 
-    pub(super) fn label_bytes(&self) -> usize {
-        self.labels.capacity() * size_of::<(u32, u32)>()
-    }
-
+    /// Display keeps the hidden node's stored name and type for a linked boundary.
     pub(crate) fn label(&self, slot: u32) -> Option<query_server::PlaceNode> {
-        let i = self.labels.binary_search_by_key(&slot, |&(s, _)| s).ok()?;
-        self.geo.place_node_record(self.labels[i].1)
+        let labels = self.display_labels.get_or_init(|| {
+            let mut labels = Vec::new();
+            if let Some(places) = &self.geo.places {
+                places.for_nodes(places.visible(), places.count(), |id, node| {
+                    if node._pad1 & query_server::PLACE_FLAG_LABEL_OF != 0 {
+                        labels.push((node.parent_poly_id, id));
+                    }
+                });
+            }
+            labels.sort_unstable();
+            labels.into_boxed_slice()
+        });
+        let i = labels.binary_search_by_key(&slot, |&(s, _)| s).ok()?;
+        self.geo.place_node_record(labels[i].1)
     }
 
     /// A resolver for the same generation as the index's entities and outline bounds.
@@ -230,19 +239,9 @@ impl<'a> CoreRecords<'a> {
         let mut osm = [None, None, None];
         let mut raster = [None, None, None];
         if profile.policy().raster_importance {
-            for ((column, file), n) in raster.iter_mut().zip(CORE_RASTERS).zip(sizes) {
+            for ((column, file), n) in raster.iter_mut().zip(RASTER_FILES).zip(sizes) {
                 *column = side(&set.join(file), n)?;
             }
-        }
-        let mut labels = Vec::new();
-        if let Some(places) = &geo.places {
-            places.for_nodes(places.visible(), places.count(), |id, pn| {
-                if pn._pad1 & query_server::PLACE_FLAG_LABEL_OF != 0 {
-                    labels.push((pn.parent_poly_id, id));
-                }
-            });
-            labels.sort_unstable();
-            labels.shrink_to_fit();
         }
         if areas.is_some() && profile == crate::profile::Profile::Full {
             for ((map, file), n) in osm.iter_mut().zip(OSM_ID_FILES).zip(sizes) {
@@ -284,7 +283,7 @@ impl<'a> CoreRecords<'a> {
             areas,
             osm,
             raster,
-            labels,
+            display_labels: Default::default(),
             classes,
             poi_addresses,
         })
@@ -320,26 +319,37 @@ impl<'a> CoreRecords<'a> {
         }
         TagBundle::parse(self.poi_addresses.as_ref()?.get(e.record())?)
     }
-    pub(super) fn importance(&self, e: EntityRef, row: SourceRow, cc: &str) -> u32 {
-        let raster = self.raster[e.kind() as usize].as_ref().and_then(|s| s.get(e.record())).unwrap_or(0);
-        let score = |kind, record, rank| {
-            self.files.wiki_importance(kind, record).unwrap_or_else(|| {
-                let base = DEFAULT_IMPORTANCE_BASE - f64::from(rank) / IMPORTANCE_RANK_DIVISOR;
-                ((base / IMP_UNIT).round() as u32).saturating_add(raster)
-            })
+    fn resolve_importance(&self, e: EntityRef, rank: impl FnOnce() -> u8) -> u32 {
+        let column = match e.kind() {
+            EntityKind::Place => 0,
+            EntityKind::Area => 1,
+            EntityKind::Poi => 2,
+            _ => unreachable!(),
         };
-        let own = score(Self::kind(e), e.record(), row.ranks(cc).0);
-        if e.kind() == EntityKind::Area {
-            if let Ok(i) = self.labels.binary_search_by_key(&e.record(), |&(slot, _)| slot) {
-                let id = self.labels[i].1;
-                if let Some(node) = self.geo.place_node_record(id) {
-                    if let Some(&rank) = query_server::PLACE_NODE_SEARCH_RANK.get(usize::from(node.place_type)) {
-                        return own.max(score(crate::model::Kind::Place, id, rank));
-                    }
-                }
-            }
+        let raster = self.raster[column].as_ref().and_then(|side| side.get(e.record())).unwrap_or(0);
+        let raw = self.files.importance_value(Self::kind(e), e.record()).unwrap_or(0);
+        if e.kind() == EntityKind::Area && raster != 0 {
+            // The two candidates may have different centres. The builder keeps
+            // the better of the candidates that fell back to rank and raster.
+            let base = (raster >> IMPORTANCE_RASTER_BITS).saturating_sub(1) as u8;
+            let fallback = default_importance_units(base) + u32::from(raster as u16);
+            return fallback.max(match raw {
+                IMPORTANCE_WIKI_ZERO => 0,
+                v if v & IMPORTANCE_RANK_FLAG != 0 => 0,
+                v => v,
+            });
         }
-        own
+        let fallback_rank = match raw {
+            0 => rank(),
+            IMPORTANCE_WIKI_ZERO => return 0,
+            v if v == (IMPORTANCE_RANK_FLAG | IMPORTANCE_CAPITAL_FLAG) => rank().saturating_sub(1),
+            v if v & IMPORTANCE_RANK_FLAG != 0 => v as u8,
+            wiki => return wiki,
+        };
+        default_importance_units(fallback_rank) + raster
+    }
+    pub(super) fn importance(&self, e: EntityRef, row: SourceRow, cc: &str) -> u32 {
+        self.resolve_importance(e, || row.ranks(cc).0)
     }
     fn chain_country(&self, outer: Option<u32>) -> Option<[u8; 2]> {
         let slot = outer?;
@@ -476,7 +486,7 @@ mod tests {
     use crate::fixture::{Geo, TempDir};
 
     #[test]
-    fn building_keeps_only_the_occupied_label_slots() {
+    fn display_opens_the_label_directory_on_first_use() {
         let tmp = TempDir::new("linked-storage");
         let mut f = Geo::default();
         let area = f.boundary("West", 8, [0., 0., 1., 1.]);
@@ -484,7 +494,8 @@ mod tests {
         f.claim(area, label);
         let geo = f.load(&tmp.0);
         let records = CoreRecords::open(&geo, &tmp.0).unwrap();
-        assert_eq!(records.labels.len(), 1);
-        assert_eq!(records.labels.capacity(), records.labels.len());
+        assert!(records.display_labels.get().is_none());
+        assert_eq!(records.label(area).unwrap().parent_poly_id, area);
+        assert_eq!(records.display_labels.get().unwrap().len(), 1);
     }
 }

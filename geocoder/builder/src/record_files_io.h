@@ -86,7 +86,8 @@ void write_side_blocks(std::string_view file, const Values& values, Put put, uns
 // `parent`, which holds `records`. Values that are not one a record are
 // refused before the file exists: the server reads a record's value by the
 // record's id and loads no side file of another count.
-inline void write_side_file(const std::string& dir, const std::string& name, const std::vector<uint32_t>& values,
+template <class Values = std::vector<uint32_t>>
+void write_side_file(const std::string& dir, const std::string& name, const Values& values,
                             std::string_view parent, uint64_t records, unsigned threads = 0) {
     const std::string path = dir + "/" + name;
     if (values.size() != records)

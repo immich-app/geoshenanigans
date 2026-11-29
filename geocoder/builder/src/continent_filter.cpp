@@ -85,6 +85,7 @@ ParsedData filter_by_bbox_masked(ParsedData& full, const ContinentBBox& bbox,
 
     ParsedData out;
     out.search_tags = full.search_tags;
+    out.search_importance = full.search_importance;
     auto _ft = std::chrono::steady_clock::now();
     auto _fc = CpuTicks::now();
     const bool consume = records == PlanetRecords::Consume;

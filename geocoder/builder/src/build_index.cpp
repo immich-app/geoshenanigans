@@ -57,6 +57,7 @@
 #include "continent_filter.h"
 #include "cell_index.h"
 #include "search_files.h"
+#include "everything.h"
 #include "parent_linking.h"
 #include "polygon_rings.h"
 #include "admin_rank_config.h"
@@ -363,6 +364,7 @@ struct BuildConfig {
     // and the descriptor of the file made there (create_rank_dump), else -1.
     std::string rank_dump;
     int rank_dump_fd = -1;
+    EverythingLayer* everything = nullptr;
 };
 
 // Shared nearest-named-street sweep used by the addr backfill and the POI
@@ -907,7 +909,9 @@ static void compute_poi_parent_streets(ParsedData& data, const BuildConfig& cfg,
                 auto& pr = data.poi_records[i];
                 pr.parent_street_id = 0xFFFFFFFFu;
                 // One that never takes the primary slot links none.
-                if (pr.flags & POI_FLAG_PLACES_ONLY) return;
+                if (pr.tier == POI_EVERYTHING_TIER) {
+                    if ((pr.flags & (POI_FLAG_LINE | POI_FLAG_BELOW_RANK30)) || pr.category == uint8_t(PoiCategory::BUILDING)) return;
+                } else if (pr.flags & POI_FLAG_PLACES_ONLY) return;
 
                 double best_d2 = 1e18;
                 uint32_t best_name = 0xFFFFFFFFu;
@@ -1169,14 +1173,15 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
         const auto poi_en = search_files::poi<tag_bundles::Use::PoiEn>(d);
         auto layout = d.strings_tier_bases;
         layout[STR_TIER_TAGS_POI] = search_files::tier_end(layout[STR_TIER_TAGS_CORE], core_tags.bytes.size());
-        layout.back() = search_files::tier_end(layout[STR_TIER_TAGS_POI], poi_tags.bytes.size());
+        layout[STR_TIER_POI_EVERYTHING] = layout.back() = search_files::tier_end(layout[STR_TIER_TAGS_POI], poi_tags.bytes.size());
+        if (run == RegionRun::Planet && cfg.everything)
+            cfg.everything->write_records(base_dir + "/poi/everything", layout, d.admin_osm_ids);
         auto mode_files = [&](const std::string& dir, IndexMode selected) {
             write_index(d, dir, selected, &layout);
             const auto all = multi_output ? search_files::names_dir(dir, ALL_NAMES_DIR) : dir;
             search_files::write_core(all, core_tags, place_order.size());
             search_files::write_core(search_files::names_dir(dir, EN_NAMES_DIR), core_en, place_order.size());
-            search_files::write_importance(dir, "place", place_order.size());
-            search_files::write_importance(dir, "admin", d.admin_polygons.size());
+            search_files::write_core_importance(d, dir, place_order.size(), place, d.admin_polygons.size(), admin);
             if (d.search_tags->host) {
                 std::vector<uint64_t> ids;
                 for (uint32_t i : place_order) ids.push_back(search_files::object(d.place_osm_ids, i));
@@ -1355,7 +1360,7 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
                     }
                     search_files::write_poi(search_files::names_dir(poi_dir, ALL_NAMES_DIR), poi_tags, tier_var.max_tier, selected);
                     search_files::write_poi(search_files::names_dir(poi_dir, EN_NAMES_DIR), poi_en, tier_var.max_tier, selected);
-                    search_files::write_importance(poi_dir, "poi", selected.size());
+                    search_files::write_poi_importance(d, poi_dir, selected);
                     if (d.search_tags->host) search_files::write_host_poi(d, poi_dir, selected);
                     write_strings_layout(poi_dir, layout);
                     // Wikidata's credit, where its sitelinks ranked a live POI
@@ -1450,6 +1455,17 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
     // They come before the strategy-2 remap, which only reorders the addr
     // points and admin polygons they read: their sums are integers, merged
     // in any order, and a point's country rests on area and code, not slot.
+    if (auto* layer = cfg.everything) {
+        layer->load_records();
+        data.poi_records.swap(layer->records);
+        auto order = items_by_cell(data.poi_records.size(), cfg.num_threads, [&](size_t i) {
+            return street_cell_of(data.poi_records[i].lat, data.poi_records[i].lng);
+        });
+        compute_poi_parent_streets(data, cfg, order, street_boxes_of(data,cfg.num_threads), _pt, _cpu);
+        compute_poi_parent_polygons(data, cfg.num_threads, std::move(order), _pt, _cpu);
+        data.poi_records.swap(layer->records);
+        layer->admin_ids = data.admin_osm_ids;
+    }
     timed_phase("    planet: postcode centroids", [&] { collect_postcode_centroids(data); });
     // The postcode grid's cells, final before the split as the centroids
     // are, of each point's country as they find it; nothing in them follows
@@ -2001,11 +2017,14 @@ static int run(int argc, char* argv[]) {
         std::cerr << "  --multi-output         Write full, no-addresses, admin-only indexes (needs --multi-quality)" << std::endl;
         std::cerr << "  --continents           Also generate per-continent indexes" << std::endl;
         std::cerr << "  --mode <mode>          Index mode: full, no-addresses, admin-only (default: full)" << std::endl;
+        std::cerr << "  --poi-everything       Build the planet POI tier with full feature geometry" << std::endl;
         std::cerr << "  --host-data            Write search host sidecars and row maps" << std::endl;
         std::cerr << "  --multi-quality        Write the boundary tiers: quality/simplified and quality/exact" << std::endl;
         std::cerr << "  --tiger-data <path>          Load TIGER address data (tar.gz or directory of CSVs)" << std::endl;
         std::cerr << "  --external-postcodes <path>  Load GeoNames postcode centroids (CSV or .csv.gz)" << std::endl;
         std::cerr << "  --wikidata-sitelinks <path>  Load QID→sitelinks binary for POI importance" << std::endl;
+        std::cerr << "  --wikimedia-importance <path>   Load Wikimedia importance (Nominatim TSV or TSV.gz)" << std::endl;
+        std::cerr << "  --secondary-importance <path>   Load secondary importance (Nominatim SQL or SQL.gz, with --host-data)" << std::endl;
         std::cerr << "  --rank-dump <path>           Write how each boundary and place area came to its rank (TSV)" << std::endl;
         std::cerr << "  --postal-places <path>       GeoNames' US postal place names for postal_cities.bin (TSV or .gz)" << std::endl;
         std::cerr << "  --prev-postal-cities <path>  Yesterday's postal_cities.bin, whose names keep a margin" << std::endl;
@@ -2018,6 +2037,7 @@ static int run(int argc, char* argv[]) {
     std::string output_dir = argv[1];
     std::vector<std::string> input_files;
     std::string wikidata_sitelinks_path;
+    std::string wikimedia_importance_path, secondary_importance_path;
     std::string tiger_data_path;
     std::string external_postcodes_path;
     std::string postal_places_path, prev_postal_cities_path, postal_votes_dump_path;
@@ -2029,6 +2049,7 @@ static int run(int argc, char* argv[]) {
     std::string prev_output_dir;
     std::string rank_dump;
     bool host_data = false;
+    std::unique_ptr<EverythingLayer> everything;
     bool multi_output = false;
     bool generate_continents = false;
     IndexMode mode = IndexMode::Full;
@@ -2046,6 +2067,8 @@ static int run(int argc, char* argv[]) {
             multi_output = true;
         } else if (arg == "--continents") {
             generate_continents = true;
+        } else if (arg == "--poi-everything") {
+            everything = std::make_unique<EverythingLayer>();
         } else if (arg == "--host-data") {
             host_data = true;
         } else if (arg == "--multi-quality") {
@@ -2069,6 +2092,10 @@ static int run(int argc, char* argv[]) {
             }
         } else if (arg == "--wikidata-sitelinks" && i + 1 < argc) {
             wikidata_sitelinks_path = argv[++i];
+        } else if (arg == "--wikimedia-importance" && i + 1 < argc) {
+            wikimedia_importance_path = argv[++i];
+        } else if (arg == "--secondary-importance" && i + 1 < argc) {
+            secondary_importance_path = argv[++i];
         } else if (arg == "--tiger-data" && i + 1 < argc) {
             tiger_data_path = argv[++i];
         } else if (arg == "--external-postcodes" && i + 1 < argc) {
@@ -2104,6 +2131,8 @@ static int run(int argc, char* argv[]) {
     ParsedData data;
     std::vector<SectionPostcodeNodes> section_postcode_nodes;
     data.search_tags->host = host_data;
+    if (host_data && !secondary_importance_path.empty())
+        data.search_importance->raster.load(secondary_importance_path);
     using tag_bundles::Use;
     // The postal cities' inputs, small and read before the parse, so a bad
     // one fails the build at once.
@@ -2157,13 +2186,18 @@ static int run(int argc, char* argv[]) {
 
     unsigned int num_threads = std::max(1u, std::thread::hardware_concurrency() - 1);
     const int rank_dump_fd = rank_dump.empty() ? -1 : create_rank_dump(rank_dump);
-    BuildConfig cfg{num_threads, mode, multi_output, multi_quality, output_dir, prev_output_dir, rank_dump, rank_dump_fd};
+    BuildConfig cfg{num_threads, mode, multi_output, multi_quality, output_dir, prev_output_dir, rank_dump, rank_dump_fd, everything.get()};
     {
         // Parse PBF files (always collect everything)
         if (input_files.empty()) {
             std::cerr << "Error: no input files specified" << std::endl;
             return 1;
         }
+
+        if (everything) timed_phase("planet: extract everything POIs", [&] {
+            everything->extract(input_files, output_dir + "/planet/poi/everything", prev_output_dir,
+                                host_data, wikimedia_importance_path, data.search_importance->raster, num_threads);
+        });
 
         // The TIGER tarball extracts (a core and the disk) during the PBF passes.
         std::future<TigerCsvFiles> tiger_csvs;
@@ -2252,12 +2286,12 @@ static int run(int argc, char* argv[]) {
                             for (auto [k, v] : rel.tags.indices)
                                 if (k < st.size() && v < st.size()) f(st[k], st[v]);
                         };
-                        mine.tags.add(use, id, each);
-                        mine.tags.add(Use::Wiki, id, each);
-                        if (host_data && use == Use::Poi) {
-                            mine.tags.add(Use::PoiAddress, id, each);
-                            if (has_address) mine.tags.add(Use::Address, id, each);
-                            mine.tags.values[size_t(Use::PoiClass)].add(id, tag_bundles::poi_class(each, class_key));
+                        if (use == Use::Poi) {
+                            mine.tags.add_poi(id, each, class_key, true, host_data);
+                            if (host_data && has_address) mine.tags.add(Use::Address, id, each);
+                        } else {
+                            mine.tags.add(use, id, each);
+                            mine.tags.add(Use::Wiki, id, each);
                         }
                     };
                     for (auto& rel : block.relations) {
@@ -2956,14 +2990,9 @@ static int run(int argc, char* argv[]) {
                                 n_highway, n_shop, n_landuse, n_emergency, /*footway=*/nullptr, /*area=*/false);
                             const char* name = poi_name(n_name_en, n_name);
                             if (cls && name) {
-                                tl_node_data->tags.add(Use::Poi, key, each);
-                                tl_node_data->tags.add(Use::Wiki, key, each);
-                                if (host_data) {
-                                    const bool member = roads->contains(id);
-                                    tl_node_data->tags.add(Use::PoiAddress, key, each, member);
-                                    if (member && !housenumber) tl_node_data->road_members.push_back(id);
-                                    tl_node_data->tags.values[size_t(Use::PoiClass)].add(key, tag_bundles::poi_class(each, cls->class_key));
-                                }
+                                const bool member = host_data && roads->contains(id);
+                                tl_node_data->tags.add_poi(key, each, cls->class_key, false, host_data, member);
+                                if (member && !housenumber) tl_node_data->road_members.push_back(id);
                                 PoiRecord pr{};
                                 pr.lat = static_cast<float>(lat);
                                 pr.lng = static_cast<float>(lng);
@@ -3520,12 +3549,7 @@ static int run(int argc, char* argv[]) {
                             t.wikipedia, t.wikidata,
                             t.highway, t.shop, t.landuse, t.emergency, t.footway, /*area=*/true);
                         if (cls) {
-                            local.tags.add(Use::Poi, key, each);
-                            local.tags.add(Use::Wiki, key, each);
-                            if (host_data) {
-                                local.tags.add(Use::PoiAddress, key, each);
-                                local.tags.values[size_t(Use::PoiClass)].add(key, tag_bundles::poi_class(each, cls->class_key));
-                            }
+                            local.tags.add_poi(key, each, cls->class_key, true, host_data);
                             // Compute centroid
                             double sum_lat = 0, sum_lng = 0;
                             for (const auto& loc : resolved_locs) {
@@ -4605,6 +4629,10 @@ static int run(int argc, char* argv[]) {
 
         data.search_tags->sort(num_threads);
         log_phase("    Release + shrink parsed data", _pt, _cpu);
+        auto& wiki_tags = data.search_tags->stores[size_t(Use::Wiki)];
+        data.search_importance->load_wiki(wikimedia_importance_path, wiki_tags, num_threads);
+        wiki_tags = {};
+        if (!wikimedia_importance_path.empty()) log_phase("    Wikimedia importance", _pt, _cpu);
 
         // The arcs, which every admin dir's geometry is, and the admin cell
         // index over their tiers, which the links read too: the full set's
@@ -4775,7 +4803,7 @@ static int run(int argc, char* argv[]) {
     auto chains = [&](const std::string& region) {
         timed_phase(region + ": search chains", [&] {
             write_search_chains(std::filesystem::path(output_dir) / region, multi_output, num_threads,
-                                kStreetCellLevel, kAdminCellLevel);
+                                kStreetCellLevel, kAdminCellLevel, region == "planet" && cfg.everything);
         });
     };
     chains("planet");

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "search_importance.h"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -239,17 +241,17 @@ constexpr uint8_t STR_TIER_BIT_WAY_ORIG_NAME = 1 << 5;
 // addr:street value the parent street replaced: it isn't written.
 constexpr uint8_t STR_TIER_NONE = 0xFF;
 
-constexpr size_t STR_TIER_COUNT = 7;
+constexpr size_t STR_TIER_COUNT = STR_TIER_POI_EVERYTHING + 1;
 constexpr const char* STR_TIER_FILENAMES[STR_TIER_COUNT] = {
     "strings_core.bin",
     "strings_street.bin",
     "strings_addr.bin",
     "strings_postcode.bin",
     "strings_poi.bin",
-    "strings_tags_core.bin", "strings_tags_poi.bin",
+    "strings_tags_core.bin", "strings_tags_poi.bin", "strings_poi_everything.bin",
 };
 constexpr const char* STR_TIER_NAMES[STR_TIER_COUNT] = {
-    "core", "street", "addr", "postcode", "poi", "tags_core", "tags_poi"
+    "core", "street", "addr", "postcode", "poi", "tags_core", "tags_poi", "poi_everything"
 };
 // The POI names' tier, the one tier not in alphabetical order (see
 // order_poi_strings_by_record).
@@ -377,6 +379,7 @@ struct AdminExactRings {
 
 struct ParsedData {
     std::shared_ptr<tag_bundles::SearchTags> search_tags = std::make_shared<tag_bundles::SearchTags>();
+    std::shared_ptr<search_importance::Data> search_importance = std::make_shared<search_importance::Data>();
     StringPool string_pool;
     std::vector<WayHeader> ways;
     // Stable identity per way, parallel to `ways`. The IdAllocator

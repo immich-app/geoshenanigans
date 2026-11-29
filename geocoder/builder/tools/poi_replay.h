@@ -50,6 +50,7 @@ public:
         records_hash_.reset(new LaneHasher(records_size));
         hash_.reset(new LaneHasher(V_->size()));
     }
+    uint32_t unit = 1;
     uint64_t rows() const { return rows_.footer().rows; }
     uint64_t logical_vertex_bytes() const { return rows_.footer().logical_vertex_bytes; }
     uint64_t at() const { return i_; }
@@ -78,8 +79,7 @@ public:
                                             poi_files::rd32(rec_), poi_files::rd32(rec_ + 4));
         if (blk_.bytes() > left) poi_files::malformed("row " + std::to_string(i_ - 1) + ": a block past the end of poi_vertices.bin");
         if (blk_.logical_bytes() > logical_vertex_bytes() - logical_) poi_files::past_vertex_stream(i_ - 1, rows_.footer());
-        if (logical_ >= poi_files::NO) poi_files::malformed("a logical vertex stream of 4 GiB or more");
-        poi_files::wr32(rec_ + poi_files::OFF_VERTEX_OFFSET, uint32_t(logical_));
+        poi_files::wr32(rec_ + poi_files::OFF_VERTEX_OFFSET, poi_files::patch_vertex_offset(logical_, unit));
         poi_files::wr32(rec_ + poi_files::OFF_VERTEX_COUNT, uint32_t(blk_.vertex_count()));
         block_logical_ = logical_;
         logical_ += blk_.logical_bytes();
@@ -243,6 +243,7 @@ Result replay(const char* P, size_t patch_size, size_t pos, size_t seq_end, cons
                                  std::to_string(old_size) + ")");
     ChildOps& child = r.child;
     child.parse(P, patch_size, seq_end, file_records_max);
+    old.unit = child.stride;
     if (child.old_size != old.logical_vertex_bytes())
         throw std::runtime_error("Old poi_vertices.bin is not the one the patch was made from (" +
                                  std::to_string(old.logical_vertex_bytes()) + " bytes, the patch expects " +
@@ -280,6 +281,7 @@ Result replay(const char* P, size_t patch_size, size_t pos, size_t seq_end, cons
         return g;
     };
     gcs::poi::Enc enc(out_dir);
+    enc.patch_unit = child.stride;
     enc.state[0] = enc.state[1] = 1;
     std::vector<char> buf(64 << 10);
 

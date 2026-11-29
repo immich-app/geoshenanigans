@@ -140,7 +140,7 @@ static std::unique_ptr<S2Loop> ring_loop(const std::pair<double,double>* ring, s
     return loop;
 }
 
-std::vector<std::pair<S2CellId, bool>> cover_polygon(const std::vector<std::pair<double,double>>& vertices) {
+std::vector<std::pair<S2CellId, bool>> cover_polygon(const std::vector<std::pair<double,double>>& vertices, int level) {
     auto outer = ring_loop(vertices.data(), vertices.size());
     if (!outer) return {};
 
@@ -153,7 +153,7 @@ std::vector<std::pair<S2CellId, bool>> cover_polygon(const std::vector<std::pair
     if (polygon.FindValidationError(&error)) return {};
 
     S2RegionCoverer::Options options;
-    options.set_max_level(kAdminCellLevel);
+    options.set_max_level(level);
     options.set_max_cells(MAX_S2_CELLS_PER_POLY);
 
     S2RegionCoverer coverer(options);
@@ -162,29 +162,29 @@ std::vector<std::pair<S2CellId, bool>> cover_polygon(const std::vector<std::pair
 
     std::unordered_set<uint64_t> interior_set;
     for (const auto& cell : interior.cell_ids()) {
-        if (cell.level() <= kAdminCellLevel) {
-            auto begin = cell.range_min().parent(kAdminCellLevel);
-            auto end = cell.range_max().parent(kAdminCellLevel);
+        if (cell.level() <= level) {
+            auto begin = cell.range_min().parent(level);
+            auto end = cell.range_max().parent(level);
             for (auto c = begin; c != end; c = c.next()) {
                 interior_set.insert(c.id());
             }
             interior_set.insert(end.id());
         } else {
-            interior_set.insert(cell.parent(kAdminCellLevel).id());
+            interior_set.insert(cell.parent(level).id());
         }
     }
 
     std::vector<std::pair<S2CellId, bool>> result;
     for (const auto& cell : covering.cell_ids()) {
-        if (cell.level() <= kAdminCellLevel) {
-            auto begin = cell.range_min().parent(kAdminCellLevel);
-            auto end = cell.range_max().parent(kAdminCellLevel);
+        if (cell.level() <= level) {
+            auto begin = cell.range_min().parent(level);
+            auto end = cell.range_max().parent(level);
             for (auto c = begin; c != end; c = c.next()) {
                 result.emplace_back(c, interior_set.count(c.id()) > 0);
             }
             result.emplace_back(end, interior_set.count(end.id()) > 0);
         } else {
-            auto parent = cell.parent(kAdminCellLevel);
+            auto parent = cell.parent(level);
             result.emplace_back(parent, interior_set.count(parent.id()) > 0);
         }
     }

@@ -53,15 +53,15 @@
 // global string-offset space so the server can route a global offset to
 // the right tier file. Same content in every dir of the shared strings,
 // whichever of the tier files it holds.
-void write_strings_layout(const std::string& dir, const std::array<uint32_t, STR_TIER_COUNT + 1>& bases) {
+void write_strings_layout(const std::string& dir, const std::array<uint32_t, STR_TIER_COUNT + 1>& bases, size_t count) {
     std::ofstream f(dir + "/strings_layout.json");
     f << "{\n  \"tiers\": [\n";
-    for (size_t t = 0; t < STR_TIER_COUNT; t++) {
+    for (size_t t = 0; t < count; t++) {
         f << "    {\"name\": \"" << STR_TIER_NAMES[t]
           << "\", \"file\": \"" << STR_TIER_FILENAMES[t]
           << "\", \"start\": " << bases[t]
           << ", \"end\": " << bases[t + 1] << "}";
-        if (t + 1 < STR_TIER_COUNT) f << ",";
+        if (t + 1 < count) f << ",";
         f << "\n";
     }
     f << "  ]\n}\n";
@@ -1605,12 +1605,11 @@ void write_admin_minimal_dir(const ParsedData& data, const std::string& dir, con
     auto bases = strings.bases;
     if (strings.subset) {
         bases[STR_TIER_TAGS_POI] = search_files::tier_end(bases[STR_TIER_TAGS_CORE], tags.bytes.size());
-        bases.back() = bases[STR_TIER_TAGS_POI];
+        bases[STR_TIER_POI_EVERYTHING] = bases.back() = bases[STR_TIER_TAGS_POI];
     }
     search_files::write_core(search_files::names_dir(dir, ALL_NAMES_DIR), tags, places.size());
     search_files::write_core(search_files::names_dir(dir, EN_NAMES_DIR), en, places.size());
-    search_files::write_importance(dir, "place", places.size());
-    search_files::write_importance(dir, "admin", slots.count);
+    search_files::write_core_importance(data, dir, places.size(), place, slots.count, admin);
     if (data.search_tags->host) {
         std::vector<uint64_t> ids;
         for (size_t i = 0; i < order.size(); ++i) ids.push_back(search_files::object(data.place_osm_ids, place(i)));

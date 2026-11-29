@@ -116,15 +116,15 @@ side_weight_kib() {
   if [[ ${dir%/*/*} == */chains ]]; then records_kib=$((mapped_kib * chain_weight)); fi
   case "$dir" in
     */names-en|*/names-all)
-      if [[ -f "$dir/place_tags.bin" || ( -f "$dir/poi_tags.bin" && "${dir%/*}" != */poi/all ) ]]; then
+      if [[ -f "$dir/place_tags.bin" || ( -f "$dir/poi_tags.bin" && "${dir%/*}" != */poi/all && "${dir%/*}" != */poi/everything ) ]]; then
         parent=${dir%/*}
       fi ;;
   esac
-  for tier in core street addr postcode poi tags_core tags_poi; do
+  for tier in core street addr postcode poi tags_core tags_poi poi_everything; do
     source=$parent
     [[ "$tier" == tags_* ]] && source=$dir
     for f in "$source" "$source/../full" "$source/../../full"; do
-      if [[ "$f" != "$source" && ( "$source" == */admin-minimal || "$source" == */names-en || "$source" == */names-all || "$tier" == tags_* ) ]]; then break; fi
+      if [[ "$f" != "$source" && ( "$source" == */admin-minimal || "$source" == */names-en || "$source" == */names-all || "$tier" == tags_* || "$tier" == poi_everything ) ]]; then break; fi
       if [ -s "$f/strings_$tier.bin" ]; then strings=$((strings + $(size_kib "$f/strings_$tier.bin"))); break; fi
     done
   done

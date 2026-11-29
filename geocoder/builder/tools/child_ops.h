@@ -10,6 +10,7 @@
 #include <string>
 
 #include "merge_sequence.h"
+#include "poi_files.h"
 #include "patch_format.h"
 
 // The child's file and the bytes a run of its merge section counts by (a node's 8, the address
@@ -43,6 +44,7 @@ struct ChildOps {
         const uint32_t section_stride = in.u32();
         old_size = in.u64();
         new_size = in.u64();
+        if (fid == uint32_t(PatchFileId::POI_VERTICES)) stride = poi_files::patch_vertex_unit(old_size, new_size);
         if (section_stride == COPY_OLD_STRIDE || section_stride == 0) {
             in.u32();
             const uint64_t ds = in.u64();

@@ -363,7 +363,7 @@ TEST(admin_minimal_poi_places_name_the_shared_slots_and_strings) {
     for (size_t k = 0; k < places.size(); k++) CHECK_EQ(places[k].name_id, r.data.place_nodes[kept_places[k]].name_id);
     CHECK(pool_bytes(r.poi_dir + "/strings_core.bin") == r.data.strings_tiers[0]);
     std::vector<std::pair<uint32_t, uint32_t>> bases;
-    for (size_t t = 0; t < STR_TIER_COUNT; t++)
+    for (size_t t = 0; t < STR_TIER_POI_EVERYTHING; t++)
         bases.push_back({r.data.strings_tier_bases[t], r.data.strings_tier_bases[t + 1]});
     CHECK(layout_of(r.poi_dir) == bases);
     CHECK(r.data.strings_tier_bases[STR_TIER_POI] < r.data.strings_tier_bases[STR_TIER_POI + 1]);

@@ -944,8 +944,8 @@ Per-file section: file_id (u32) + stride (u32) + old_size (u64) + new_size (u64)
     it carries n_runs (u32) followed by that many (op u8, count u32) runs
     from the parent's merge. MATCH also covers parent REPLACE runs since
     both reuse the old side value. No parent rows are needed to apply it.
-    The slot-ordered admin_tags and poi/all name columns use positional
-    sparse deltas.
+    The slot-ordered admin_tags, poi/all and poi/everything name columns
+    use positional sparse deltas.
   stride=0x100 (v29): a search chain dictionary or one of its row columns,
     as the chain section below describes.
   stride=0xFB: none since v19 (to v18 a cell list delta of the postcode
@@ -1178,7 +1178,7 @@ own names beside the admin polygons.
 | 9-11 | the geo index's street, address and interpolation lists (no files of their own since GXT2: a file section naming one is refused) | geo entry deltas (0xFFFFFFF0) |
 | 12, 13 | `admin_cells.bin`, `admin_entries.bin` | admin cell changes (0xFFFFFFFA) and a cell index delta (0xFFFFFFF7), over the old index's ids as they are (v14) |
 | 14 | `poi_records.bin` | merge of the logical records (R2 decoded) at stride 36, string fields `name_id`, `parent_street_id` and `parent_postcode_id`; the client list gives the R2 file's size |
-| 15 | `poi_vertices.bin` | child stream of poi_records, of the logical vertex stream (V2 decoded), at stride 1 |
+| 15 | `poi_vertices.bin` | child stream of poi_records, V2 decoded. In v31 both days use stride 2 when either logical stream reaches 4 GiB, otherwise stride 1 |
 | 16, 17 | `poi_cells.bin`, `poi_entries.bin` | POI cell changes (0xFFFFFFF5) and a cell index delta |
 | 18 | `place_nodes.bin` | merge of the place files' logical rows (`builder/src/place_files.h`, decoded) at stride 24 (v16; was 20), string field `name_id`, byte 14 the node's rank_address (v25, PNL4 and v30, PNL5); the patcher encodes `place_cells.bin`, `place_nodes.bin` and `place_hidden.bin` from them, whose sizes the client list gives |
 | 19 | `addr_postcodes.bin` | parallel delta along addr_points, remap kind 2 |
@@ -1199,10 +1199,10 @@ own names beside the admin polygons.
 | 39 | `water_cut_arcs.bin` | a water dir's cut arcs: sparse delta of its u32 words, remap kind 0 (v24) |
 | 40 | `admin_own_names.bin` | merge at stride 8 (v25), string field `name_id` at byte 4 (the slot at 0 a polygon keeps), after the admin geometry |
 | 41, 42 | `strings_tags_core.bin`, `strings_tags_poi.bin` | FCC2 bundle tiers, edited in record order |
-| 43 | reserved for `strings_poi_everything.bin` | |
-| 44, 46 | `place_tags.bin`, `poi_tags.bin` | STG1 offsets into the names dir's own tier; a parallel delta that carries the parent's merge runs inline (stride 0xFE, v28), except `poi/all`'s `poi_tags.bin`, a sparse delta by row; string remap |
+| 43 | `strings_poi_everything.bin` | the planet everything tier’s FCC2 name pool, edited in slot order (v31) |
+| 44, 46 | `place_tags.bin`, `poi_tags.bin` | STG1 offsets remapped into the names dir's own tier. Place rows and compact POI tiers carry the parent's merge runs inline (stride 0xFE, v28). The all and everything POI tiers use sparse deltas by slot. |
 | 45 | `admin_tags.bin` | STG1 offsets into the names dir's own tier, sparse delta by polygon slot, string remap |
-| 47–49 | `place_imp.bin`, `admin_imp.bin`, `poi_imp.bin` | SDB1 importance values, zero for absent, no remap |
+| 47–49 | `place_imp.bin`, `admin_imp.bin`, `poi_imp.bin` | SDB1 importance values and fallback overrides, no remap |
 | 50 | `search_chains.bin` | tuple source runs, inserted tuples and polygon slot edits |
 | 51–53 | `place_chains.bin`, `admin_chains.bin`, `poi_chains.bin` | SDB1 chain ids, remapped row merges |
 
@@ -1213,6 +1213,8 @@ slots. With POIs it uses the minimal boundaries in shared slots. Each chain
 directory patches independently. POI tiers on the same geometry share identical
 dictionary, place and admin bytes. A standalone build keeps one dictionary
 in the base directory and each POI tier's column beside its records.
+With `--poi-everything`, the planet also has an `everything` directory
+for each geometry quality with its own dictionary and columns.
 
 Dictionary rows follow lexicographic level-tuple order. Each is an unsigned
 varint count followed by that many absolute varint polygon slots. Columns
@@ -1272,7 +1274,8 @@ U+001F separates each key from its value. A row holding only its existing
 name has offset NO_DATA. Places and admin slots share tier 5. POIs use
 tier 6 and each POI directory ships a prefix ordered by the first tier
 that needs each bundle. The seven entries in `strings_layout.json` give
-the global offsets even for selections that omit tiers. Admin-minimal
+the global offsets even for selections that omit tiers. The planet's
+`poi/everything` layout alone lists an eighth, its own name tier. Admin-minimal
 compacts its rows, slots and bundles. Its POI-compatible variant retains
 the shared tier bases.
 
@@ -1287,6 +1290,26 @@ POI row maps are `place_nodes.osm_ids` and `poi_rows.osm_ids`. The
 simplified admin tier gets its polygon slot map beside its geometry.
 These host files are excluded from client selections, patches and
 compression.
+
+`build-index --wikimedia-importance FILE` accepts Nominatim's
+`wikimedia-importance.csv.gz` or its decompressed TSV. The builder uses the
+file's first Wikidata row for each item and matches Wikipedia titles in
+Nominatim's language order. It writes the importance columns beside their
+records in every selection. A wiki score uses units of 1/655,350,000.
+Zero means the record uses the default rank formula. Bit 30 alone
+represents an actual zero wiki score. Bit 31 marks a fallback rank
+override in the low byte, or a one-rank capital promotion when bit 29
+is also set.
+
+`--host-data --secondary-importance FILE` accepts the published
+`wikimedia-secondary-importance.sql.gz` or its decompressed SQL dump.
+It writes SDB1 `place_raster.host`, `admin_raster.host`,
+`poi_raster.host`, `street_raster.host` and `addr_raster.host`.
+Values are unsigned raster pixels. The admin column also stores the
+fallback rank plus one above the low 16 bits. For a linked area this
+describes the higher-scoring default from the area and its linked node.
+Full-profile search compares it with the shipped wiki score when both
+are available.
 
 ## Performance
 

@@ -2594,6 +2594,18 @@ TEST(patch_lowmem_rebuilds_a_string_tier_in_any_order) {
     CHECK(apply_modes(c, ALL_MODES).bad.empty());
 }
 
+TEST(everything_name_columns_patch_by_slot_without_parent_files) {
+    ScratchDir dir("stable-poi-names");
+    BuildDir old_tags, new_tags;
+    old_tags["strings_tags_poi.bin"] = {'n', TAG_KEY_SEP, 'A', 0};
+    new_tags["strings_tags_poi.bin"] = {'n', TAG_KEY_SEP, 'B', 0, 'n', TAG_KEY_SEP, 'A', 0};
+    for (uint32_t off : {0u, NO_DATA}) append(old_tags["poi_tags.bin"], off);
+    for (uint32_t off : {4u, NO_DATA, 0u}) append(new_tags["poi_tags.bin"], off);
+    const LowMemCase c{dir.path(), "days", "/planet/poi/everything/names-all"};
+    REQUIRE(prepare(c, old_tags, new_tags).empty());
+    CHECK(apply_modes(c, ALL_MODES).bad.empty());
+}
+
 TEST(chain_columns_align_to_the_places_and_pois_of_the_selected_geometry) {
     ScratchDir dir("chain-parents");
     std::filesystem::path root(dir.path());
@@ -8707,6 +8719,17 @@ TEST(patch_holds_the_old_poi_files_to_their_hashes_when_only_the_blocks_change) 
     merged.insert(merged.end(), raw.begin() + static_cast<std::ptrdiff_t>(at + copies.size()), raw.end());
     REQUIRE(write_patch(c, c.patch(), merged));
     CHECK(apply_modes(c, ALL_MODES).bad.empty());
+
+    // Cross the stride boundary in the declaration alone. The records and
+    // merge runs still produce the small file, so its size check must fail.
+    auto large = merged;
+    const size_t child_at = at + copied_records.size();
+    put_at(large, child_at + 4, uint32_t{2});
+    put_at(large, child_at + 16, uint64_t{1} << 32);
+    put_at(large, child_at + section.size() - 4, uint32_t(vertices.size() / 2));
+    const auto large_patch = c.dir("large.gcpatch");
+    REQUIRE(write_patch(c, large_patch, large));
+    CHECK(not_refused(c, ALL_MODES, large_patch, "large-child", "Rebuilt poi_vertices.bin does not match the new build").empty());
 
     // A combo of the records' dictionary changed (the file still decodes), then
     // a byte of the blocks: each file is refused by its hash, in every mode.

@@ -42,6 +42,10 @@ pub fn place_node_kind(pt: u8) -> Kind {
     }
 }
 
+pub(crate) fn default_importance_units(rank: u8) -> u32 {
+    DEFAULT_IMPORTANCE_BASE_UNITS.saturating_sub(u32::from(rank) * IMPORTANCE_RANK_STEP)
+}
+
 /// Base of the type part of importance (prototype values).
 pub fn type_base(kind: Kind, typ: &str, level: u8) -> f32 {
     if kind == Kind::Area {

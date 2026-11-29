@@ -228,6 +228,11 @@ pub const POSTCODE_DEFAULT_PATTERN: &str = "[A-Z0-9- ]{3,12}";
 pub const TAG_BLOB_BLOCK_ROWS: usize = 4096;
 pub const TAG_TIERS: [&str; 2] = ["strings_tags_core.bin", "strings_tags_poi.bin"];
 pub const IMPORTANCE_FILES: [&str; 3] = ["place_imp.bin", "admin_imp.bin", "poi_imp.bin"];
+pub const RASTER_FILES: [&str; 3] = ["place_raster.host", "admin_raster.host", "poi_raster.host"];
+pub const IMPORTANCE_RANK_FLAG: u32 = 1 << 31;
+pub const IMPORTANCE_WIKI_ZERO: u32 = 1 << 30;
+pub const IMPORTANCE_CAPITAL_FLAG: u32 = 1 << 29;
+pub const IMPORTANCE_RASTER_BITS: u32 = u16::BITS;
 
 // ---- reading a query (query/): Nominatim's penalties, thresholds and limits, each named after
 // the line of Nominatim's search/ that sets it
@@ -413,8 +418,8 @@ pub const SKIP_EVERY: u32 = 128;
 pub const TOPK_MIN_DF: u32 = 1024;
 pub const TOPK_PER_TERM: usize = 256;
 pub const IMP_UNIT: f64 = 1.0 / 655_350_000.0;
-pub const DEFAULT_IMPORTANCE_BASE: f64 = 0.40001;
-pub const IMPORTANCE_RANK_DIVISOR: f64 = 75.0;
+pub const DEFAULT_IMPORTANCE_BASE_UNITS: u32 = 262_146_554;
+pub const IMPORTANCE_RANK_STEP: u32 = 8_738_000;
 pub const MAX_ADDRESS_RANK: u8 = 25;
 /// Nominatim addresses a ranked polygon from its centroid. An unranked one whose rank
 /// is above this takes the areas its outline meets (placex_triggers.sql:1183-1197).
@@ -496,7 +501,6 @@ pub const FST_HASH_PRIME: u64 = 1099511628211;
 pub const FST_SIZE_SHIFT: usize = 4;
 pub const SNAPPY_CRC_ROTATION: u32 = 15;
 
-pub const CORE_RASTERS: [&str; 3] = ["place_raster.host", "admin_raster.host", "poi_raster.host"];
 
 /// Nominatim search/geocoder.py:126-157 sets the initial ceiling and tightens it after a hit.
 pub const SEARCH_INITIAL_MARGIN: f64 = 1.5;

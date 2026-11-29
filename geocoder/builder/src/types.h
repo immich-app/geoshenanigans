@@ -7,6 +7,52 @@
 #include <vector>
 #include <string>
 
+constexpr uint32_t WIKIMEDIA_IMPORTANCE_SCALE = 655350000;
+constexpr uint32_t DEFAULT_SEARCH_IMPORTANCE_UNITS = 262146554;  // round(0.40001 * scale)
+constexpr uint32_t SEARCH_IMPORTANCE_RANK_STEP = WIKIMEDIA_IMPORTANCE_SCALE / 75;
+constexpr uint32_t IMPORTANCE_RANK_FLAG = uint32_t(1) << 31;
+constexpr uint32_t IMPORTANCE_WIKI_ZERO = uint32_t(1) << 30;
+constexpr uint32_t IMPORTANCE_CAPITAL_FLAG = uint32_t(1) << 29;
+constexpr unsigned IMPORTANCE_RASTER_BITS = 16;
+constexpr size_t IMPORTANCE_READ_BUFFER = 64 * 1024;
+constexpr size_t RASTER_WKB_HEADER = 61;
+constexpr uint8_t RASTER_U16_BAND = 6;
+constexpr uint8_t RASTER_HAS_NODATA = 0x40, RASTER_IS_NODATA = 0x20;
+constexpr uint32_t RASTER_WGS84 = 4326;
+constexpr const char* IMPORTANCE_WIKI_LANGUAGES[] = {
+    "ar", "bg", "ca", "cs", "da", "de", "en", "es", "eo", "eu", "fa", "fr", "ko", "hi", "hr", "id", "it", "he",
+    "lt", "hu", "ms", "nl", "ja", "no", "pl", "pt", "kk", "ro", "ru", "sk", "sl", "sr", "fi", "sv", "tr", "uk",
+    "vi", "vo", "war", "zh",
+};
+constexpr uint8_t POI_DEFAULT_SEARCH_RANK = 30;
+struct ImportanceRankRule {
+    const char* key;
+    const char* value;
+    uint8_t rank;
+};
+// Only classes whose default search rank differs from 30 need a rule.
+constexpr ImportanceRankRule POI_IMPORTANCE_RANKS[] = {
+    {"boundary", "", 25},
+    {"historic", "neighbourhood", 22},
+    {"landuse", "", 24},
+    {"leisure", "park", 24}, {"leisure", "nature_reserve", 24}, {"leisure", "garden", 25}, {"leisure", "common", 25},
+    {"mountain_pass", "", 20},
+    {"natural", "peak", 18}, {"natural", "volcano", 18}, {"natural", "mountain_range", 18}, {"natural", "sea", 4},
+    {"natural", "tree", 30}, {"natural", "spring", 30}, {"natural", "cave_entrance", 30}, {"natural", "geyser", 30},
+    {"natural", "hot_spring", 30}, {"natural", "rock", 30}, {"natural", "stone", 30}, {"natural", "", 22},
+    {"place", "island", 17}, {"place", "islet", 20},
+    {"water", "lake", 20}, {"water", "reservoir", 20}, {"water", "wastewater", 24}, {"water", "pond", 24},
+    {"water", "fountain", 24}, {"water", "", 22},
+    {"waterway", "river", 19}, {"waterway", "stream", 22}, {"waterway", "ditch", 22}, {"waterway", "drain", 22},
+    {"waterway", "boatyard", 30}, {"waterway", "lock_gate", 30}, {"waterway", "access_point", 30}, {"waterway", "", 20},
+    {"highway", "service", 27}, {"highway", "cycleway", 27}, {"highway", "path", 27}, {"highway", "footway", 27},
+    {"highway", "steps", 27}, {"highway", "bridleway", 27}, {"highway", "motorway_link", 27}, {"highway", "primary_link", 27},
+    {"highway", "trunk_link", 27}, {"highway", "secondary_link", 27}, {"highway", "tertiary_link", 27},
+    {"highway", "residential", 26}, {"highway", "track", 26}, {"highway", "unclassified", 26}, {"highway", "tertiary", 26},
+    {"highway", "secondary", 26}, {"highway", "primary", 26}, {"highway", "living_street", 26}, {"highway", "trunk", 26},
+    {"highway", "motorway", 26}, {"highway", "pedestrian", 26}, {"highway", "road", 26}, {"highway", "construction", 26},
+};
+
 // --- Binary format structs (must match server's index reader) ---
 
 struct WayHeader {
@@ -644,6 +690,7 @@ enum class PoiCategory : uint8_t {
     // every POI dir, so only a wikipedia or wikidata tag makes one a POI
     // (classify_poi).
     GENERIC_RANK30 = 170,
+    BUILDING = 163,
 
     UNKNOWN = 255
 };
@@ -651,6 +698,22 @@ enum class PoiCategory : uint8_t {
 // Highest POI tier a poi/<tier> dir ships (poi/all). classify_poi gives no
 // POI a higher one; a tombstone can remember one from an older build.
 constexpr uint8_t POI_MAX_SHIPPED_TIER = 3;
+constexpr uint8_t POI_EVERYTHING_TIER = 4;
+// Record flags of poi/everything's files alone. A shipped tier's records hold
+// these bits only while the build runs (POI_FLAG_BUILD_MASK), and everything
+// rows never pass through poi_record_in_tier, so no file gives a bit two meanings.
+constexpr uint8_t POI_FLAG_LINE = 0x20;
+constexpr uint8_t POI_FLAG_UNNAMED = 0x40;
+constexpr uint8_t POI_FLAG_HOLES = 0x80;
+constexpr int POI_EVERYTHING_CELL_LEVEL = 11;
+constexpr uint8_t POI_ARCHIPELAGO_SEARCH_RANK = 16;
+constexpr size_t STR_TIER_POI_EVERYTHING = 7;
+constexpr uint8_t POI_PART_BRIDGE = 1, POI_PART_TUNNEL = 2, POI_PART_LOCK = 3;
+constexpr unsigned POI_PART_SHIFT = 52, POI_RING_BITS = 16;
+constexpr int POI_PRIO_ADMIN = 9, POI_PRIO_PLACE = 8, POI_PRIO_JUNCTION = 1, POI_PRIO_FALLBACK = -1,
+              POI_PRIO_HISTORIC = -6, POI_PRIO_ATTRACTION = -7, POI_PRIO_BUILDING = -8, POI_PRIO_HOUSE = -9;
+constexpr unsigned ADMIN_WAY_MIN_LEVEL = 8, ADMIN_NO_LEVEL = 15;
+constexpr double POI_MAX_LINE_DEGREES = 30.0;
 
 // POI tier: 1=major, 2=notable, 3=everything. Returns 0 for unknown categories.
 inline uint8_t poi_get_default_tier(PoiCategory cat) {
@@ -767,7 +830,8 @@ inline uint8_t poi_get_default_tier(PoiCategory cat) {
         // Generic rank-30 feature: below every POI dir until a wikipedia or
         // wikidata tag lifts it into poi/all.
         case PoiCategory::GENERIC_RANK30:
-            return 4;
+        case PoiCategory::BUILDING:
+            return POI_EVERYTHING_TIER;
         default: return 0;
     }
 }
@@ -820,8 +884,12 @@ static constexpr uint8_t POI_FLAG_PLACES_ONLY = 0x40;
 // A POI whose importance took the sitelink count of its Wikidata item
 // (reorder_pois), which the tier dirs holding one credit.
 static constexpr uint8_t POI_FLAG_SITELINKS = 0x80;
-// The flags no file holds.
+// The flags no shipped tier's file holds.
 static constexpr uint8_t POI_FLAG_BUILD_MASK = POI_FLAG_WATER_MASK | POI_FLAG_PLACES_ONLY | POI_FLAG_SITELINKS;
+static_assert(((POI_FLAG_LINE | POI_FLAG_UNNAMED | POI_FLAG_HOLES) &
+               (POI_FLAG_WIKIPEDIA | POI_FLAG_WIKIDATA | POI_FLAG_HIGHWAY | POI_FLAG_SECONDARY_RING |
+                POI_FLAG_BELOW_RANK30)) == 0,
+              "the everything tier's record flags must not share a bit with a shipped file's flags");
 
 // The tier of a POI of `cat`: its category's, one more important (lower)
 // with a wiki tag, but for tier 1.
@@ -1044,6 +1112,7 @@ inline const char* poi_category_label(PoiCategory cat) {
         // bubbles up to the client (e.g. a named office=ngo or
         // amenity=studio).
         case PoiCategory::GENERIC_RANK30: return "feature";
+        case PoiCategory::BUILDING: return "building";
         default: return "unknown";
     }
 }

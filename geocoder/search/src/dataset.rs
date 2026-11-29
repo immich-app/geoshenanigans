@@ -28,7 +28,7 @@ pub use query_server::{Stamps, DATASET_FILES};
 pub(crate) fn core_stamps(dir: &Path) -> std::io::Result<Stamps> {
     let mut stamps = Stamps::of(dir)?;
     stamps.0.extend(stamps_of(dir, &CHAIN_INPUTS)?);
-    stamps.0.extend(stamps_of(dir, &CORE_RASTERS)?);
+    stamps.0.extend(stamps_of(dir, &RASTER_FILES)?);
     Ok(stamps)
 }
 
@@ -52,7 +52,7 @@ pub(crate) fn addr_inputs(fp: &Fingerprint) -> Fingerprint {
     fp.iter().filter(|(k, _)| ADDR_INPUTS.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect()
 }
 pub(crate) fn core_inputs(mut fp: Fingerprint) -> Fingerprint {
-    fp.retain(|k, _| DATASET_FILES.contains(&k.as_str()) || CHAIN_INPUTS.contains(&k.as_str()) || CORE_RASTERS.contains(&k.as_str()));
+    fp.retain(|k, _| DATASET_FILES.contains(&k.as_str()) || CHAIN_INPUTS.contains(&k.as_str()) || RASTER_FILES.contains(&k.as_str()));
     fp
 }
 /// Search-only files. Opening reverse data never reads a bundle or importance column.
@@ -118,7 +118,7 @@ impl SearchFiles {
         self.tags[Self::column(kind)].as_ref()?.get(row).filter(|&v| v != query_server::NO_DATA)
     }
 
-    pub fn wiki_importance(&self, kind: crate::model::Kind, row: u32) -> Option<u32> {
+    pub fn importance_value(&self, kind: crate::model::Kind, row: u32) -> Option<u32> {
         self.wiki[Self::column(kind)].as_ref()?.get(row).filter(|&v| v != 0)
     }
 
@@ -248,7 +248,7 @@ pub(crate) fn core_fingerprint(
 ) -> Result<Fingerprint, String> {
     let inputs = |mut stamps: Stamps| {
         if !profile.policy().raster_importance {
-            stamps.0.retain(|name, _| !CORE_RASTERS.contains(&name.as_str()));
+            stamps.0.retain(|name, _| !RASTER_FILES.contains(&name.as_str()));
         }
         stamps
     };

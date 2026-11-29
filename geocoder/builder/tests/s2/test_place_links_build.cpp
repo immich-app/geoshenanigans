@@ -32,6 +32,7 @@
 
 #include "pbf_fixture.h"
 #include "place_files.h"
+#include "poi_files.h"
 #include "side_blocks.h"
 #include "string_files.h"
 #include "test_framework.h"
@@ -44,7 +45,141 @@ std::vector<char> file_bytes(const std::string& path) {
     return std::vector<char>(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
 }
 
+std::vector<uint32_t> importance_values(const std::string& path) {
+    const auto bytes = file_bytes(path);
+    REQUIRE(!bytes.empty());
+    std::vector<uint32_t> rows;
+    side_blocks::decode(path, reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(),
+                        [&](const uint32_t* p, size_t n) { rows.insert(rows.end(), p, p + n); });
+    return rows;
+}
+
 }  // namespace
+
+TEST(capital_importance_survives_a_build_without_a_raster) {
+    Fixture f;
+    f.country(10, 10, 12, 12, "Country", "US");
+    f.node(10.2, 10.2, {{"name", "Capital"}, {"place", "city"}, {"capital", "yes"}});
+    const auto label = f.node(11.2, 11.2, {{"name", "Seat"}, {"place", "city"}, {"capital", "yes"}});
+    f.boundary(11, 11, 11.5, 11.5, 9, "District", {}, {{OsmType::Node, label, "label"}});
+    f.boundary(10.4, 10.4, 10.8, 10.8, 6, "County", {{"capital", "yes"}});
+    f.area(10.4, 11, 10.8, 11.5, {{"type", "multipolygon"}, {"name", "Town"},
+                                   {"place", "town"}, {"capital", "yes"}});
+    f.node(11.6, 11.6, {{"name", "Summit"}, {"natural", "peak"}, {"capital", "yes"}});
+
+    ScratchDir scratch("capital-importance");
+    const auto pbf = scratch.path() + "/fixture.pbf";
+    const auto out = scratch.path() + "/out";
+    write_test_pbf(pbf, f.objects(), 1000);
+    REQUIRE(gctest::run({GEOCODER_BUILD_INDEX_BIN, out, pbf, "--multi-output", "--multi-quality"}, out + ".log"));
+    const auto full = out + "/planet/full/";
+    const auto capital_node = IMPORTANCE_RANK_FLAG | IMPORTANCE_CAPITAL_FLAG;
+    CHECK((importance_values(full + "place_imp.bin") == std::vector<uint32_t>{capital_node, capital_node}));
+    auto admins = importance_values(full + "admin_imp.bin");
+    std::sort(admins.begin(), admins.end());
+    CHECK((admins == std::vector<uint32_t>{0, IMPORTANCE_RANK_FLAG | 11, IMPORTANCE_RANK_FLAG | 15,
+                                         IMPORTANCE_RANK_FLAG | 17}));
+    CHECK(importance_values(out + "/planet/poi/all/poi_imp.bin") == std::vector<uint32_t>{IMPORTANCE_RANK_FLAG | 17});
+    CHECK(!std::filesystem::exists(full + "admin_raster.host"));
+}
+
+TEST(wikimedia_importance_uses_tag_precedence_and_the_linked_place_maximum) {
+    Fixture f;
+    f.country(-2, -2, 2, 2, "Test Country", "US");
+    const auto label = f.node(0.2, 0.2, {{"place", "city"}, {"name", "Seat"}, {"wikidata", "Q7"}});
+    f.boundary(0.05, 0.05, 0.4, 0.4, 8, "District", {{"wikipedia", "en:Smaller"}}, {{OsmType::Node, label, "label"}});
+    f.node(-1, -1, {{"place", "town"}, {"name", "Primary"}, {"wikipedia", "EN:  Main Article  "},
+                    {"wikipedia:de", "German"}, {"wikidata", "Q7"}});
+    f.node(-1, 1, {{"place", "village"}, {"name", "Languages"}, {"wikipedia", "en:Main%20Article"},
+                   {"wikipedia:cs", " Czech "}, {"wikipedia:de", "German"}, {"wikipedia:en", "Main Article"},
+                   {"wikidata", "Q7"}});
+    f.node(1, 1, {{"place", "town"}, {"name", "Missing"}, {"wikipedia", "Main Article"}, {"wikidata", "Q700"}});
+    f.node(1, -1, {{"tourism", "museum"}, {"name", "Gallery"}, {"wikipedia", "en:A|B"}});
+    f.node(1.5, -1, {{"natural", "peak"}, {"name", "Summit"}});
+
+    ScratchDir scratch("wikimedia-importance");
+    const auto pbf = scratch.path() + "/fixture.pbf";
+    const auto wiki = scratch.path() + "/wikimedia.tsv";
+    const auto out = scratch.path() + "/out";
+    write_test_pbf(pbf, f.objects(), 1000);
+    std::ofstream(wiki) << "language\ttype\ttitle\timportance\twikidata_id\n"
+                        << "en\ta\tSmaller\t0.3\tQ2\n"
+                        << "en\ta\tMain_Article\t0.4\tQ3\n"
+                        << "de\ta\tGerman\t0.5\tQ4\n"
+                        << "cs\ta\tCzech\t0.6\tQ5\n"
+                        << "cs\ta\tFirst\t0.7\tQ7\n"
+                        << "en\ta\tSecond\t0.8\tQ7\n"
+                        << "en\ta\t|A||B|\t0.9\tQ8\n";
+    REQUIRE(gctest::run({GEOCODER_BUILD_INDEX_BIN, out, pbf, "--multi-output", "--multi-quality",
+                         "--wikimedia-importance", wiki}, out + ".log"));
+    auto values = [&](const std::string& name) {
+        return importance_values(out + "/planet/" + name);
+    };
+    constexpr uint32_t tenth = 65535000;
+    for (const char* mode : {"full", "no-addresses", "admin", "admin-minimal"}) {
+        auto places = values(std::string(mode) + "/place_imp.bin");
+        std::sort(places.begin(), places.end());
+        CHECK((places == std::vector<uint32_t>{0, 4 * tenth, 5 * tenth, 7 * tenth}));
+        auto admins = values(std::string(mode) + "/admin_imp.bin");
+        std::sort(admins.begin(), admins.end());
+        CHECK((admins == std::vector<uint32_t>{0, 7 * tenth}));
+    }
+    auto pois = values("poi/all/poi_imp.bin");
+    std::sort(pois.begin(), pois.end());
+    CHECK((pois == std::vector<uint32_t>{9 * tenth, IMPORTANCE_RANK_FLAG | 18}));
+}
+
+TEST(secondary_importance_samples_geometry_and_keeps_client_files_identical) {
+    Fixture f;
+    f.country(-1, -1, 1, 1, "Country", "US");
+    const auto label = f.node(-0.2, -0.2, {{"place", "city"}, {"name", "Seat"}});
+    f.boundary(-0.4, -0.4, 0.9, 0.9, 8, "District", {}, {{OsmType::Node, label, "label"}});
+    f.node(0.5, -0.5, {{"place", "town"}, {"name", "Northern Town"}});
+    f.node(0.7, 0.7, {{"tourism", "museum"}, {"name", "Gallery"}});
+    f.node(-0.8, 0.7, {{"addr:housenumber", "1"}, {"addr:street", "Curve"}});
+    f.line({{-0.6, -0.9}, {-0.6, 0.8}, {-0.7, -0.8}}, {{"highway", "residential"}, {"name", "Curve"}});
+
+    ScratchDir scratch("secondary-importance");
+    const auto pbf = scratch.path() + "/fixture.pbf";
+    const auto sql = scratch.path() + "/secondary.sql";
+    write_test_pbf(pbf, f.objects(), 1000);
+    auto dump = std::ofstream(sql);
+    auto tile = [&](const char* west) {
+        dump << "COPY \"public\".\"secondary_importance\" (\"rast\") FROM stdin;\n"
+             << "0100000100" << "000000000000F03F" << "000000000000F0BF"
+             << west << "000000000000F03F" << "0000000000000000" << "0000000000000000"
+             << "E6100000" << "02000200" << "466300" << "6300C800C201F401\n\\.\n";
+    };
+    tile("00000000000008C0");
+    tile("000000000000F0BF");
+    dump.close();
+    const auto client = scratch.path() + "/client";
+    const auto host = scratch.path() + "/host";
+    auto run = [&](const std::string& dir, bool host_data) {
+        std::vector<std::string> args{GEOCODER_BUILD_INDEX_BIN, dir, pbf, "--multi-output", "--multi-quality",
+                                      "--secondary-importance", sql};
+        if (host_data) args.push_back("--host-data");
+        REQUIRE(gctest::run(args, dir + ".log"));
+    };
+    run(client, false);
+    run(host, true);
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(client)) {
+        if (!entry.is_regular_file()) continue;
+        const auto rel = entry.path().lexically_relative(client);
+        CHECK(file_bytes(entry.path()) == file_bytes(std::filesystem::path(host) / rel));
+    }
+    const auto full = host + "/planet/full/";
+    auto places = importance_values(full + "place_raster.host");
+    std::sort(places.begin(), places.end());
+    CHECK((places == std::vector<uint32_t>{0, 450}));
+    const auto areas = importance_values(full + "admin_raster.host");
+    const uint32_t linked = ((16 + 1) << IMPORTANCE_RASTER_BITS) | 450;
+    CHECK(std::find(areas.begin(), areas.end(), linked) != areas.end());
+    CHECK(importance_values(host + "/planet/poi/all/poi_raster.host") == std::vector<uint32_t>{200});
+    CHECK(importance_values(full + "street_raster.host") == std::vector<uint32_t>{500});
+    CHECK(importance_values(full + "addr_raster.host") == std::vector<uint32_t>{500});
+    CHECK(!std::filesystem::exists(client + "/planet/full/place_raster.host"));
+}
 
 TEST(a_boundary_of_rank_0_in_its_country_links_no_place_node) {
     // Gold Coast City is a local government area, admin_level 6, which ranks 0 in Australia
@@ -1246,4 +1381,61 @@ TEST(the_chain_lookup_uses_the_builders_selected_cell_levels) {
     REQUIRE(built);
     const std::vector<char> country_chain{1, 0};
     CHECK(file_bytes(out + "/planet/search_chains.bin") == country_chain);
+}
+
+TEST(everything_keeps_open_waterways_and_unnamed_parking_in_its_own_planet_tier) {
+    Fixture f;
+    f.country(29, -99, 31, -97, "United States", "US");
+    f.node(30, -98, {{"place", "city"}, {"name", "Austin"}});
+    f.node(30.2, -98, {{"tourism", "museum"}, {"name", "Gallery"}});
+    f.node(30.3, -98, {{"amenity", "parking"}});
+    f.node(30.4, -98, {{"amenity", "parking_space"}});
+    f.square(30, -98, 30.01, -97.99, {{"building", "commercial"}, {"name", "Main Street"}});
+    f.line({{30, -98}, {30.01, -98}}, {{"highway", "residential"}, {"name", "Main Street"}});
+    f.line({{30, -98}, {30.02, -97.99}, {30.03, -98}}, {{"waterway", "stream"}, {"name", "Brook"}});
+    f.area(30.4, -98.4, 30.6, -98.2, {{"type","multipolygon"},{"amenity","parking"},{"name","Courtyard"}},
+           {{OsmType::Way, f.square(30.45, -98.35, 30.55, -98.25), "inner"}});
+    f.node(30.3, -98.2, {{"power", "plant"}, {"name", "Power Station"}});
+    const auto upper = f.line({{30.7,-98},{30.8,-98}});
+    const auto lower = f.line({{30.9,-98},{30.8,-98}});
+    f.relation({{"type","waterway"},{"waterway","river"},{"name","Fork"}}, {},
+               {{OsmType::Way, lower, "tributary"}, {OsmType::Way, upper, "main_stream"}});
+    ScratchDir scratch("everything");
+    const auto pbf = scratch.path() + "/fixture.pbf";
+    write_test_pbf(pbf, f.objects(), 1000);
+    const auto off = scratch.path() + "/off", on = scratch.path() + "/on";
+    for (const auto& out : {off, on}) {
+        std::vector<std::string> args{GEOCODER_BUILD_INDEX_BIN, out, pbf, "--multi-output", "--multi-quality", "--host-data"};
+        if (out == on) args.emplace_back("--poi-everything");
+        REQUIRE(gctest::run(args, out + ".log"));
+    }
+    const auto sub = std::filesystem::path("planet/poi/everything");
+    for (const auto& file : std::filesystem::recursive_directory_iterator(on)) {
+        const auto path = file.path().lexically_relative(on);
+        if (file.is_regular_file() && path.string().find(sub.string() + "/") != 0 &&
+            !(path.string().find("planet/chains/") == 0 && path.parent_path().filename() == "everything"))
+            CHECK(file_bytes(file.path()) == file_bytes(std::filesystem::path(off) / path));
+    }
+    for (const auto& file : std::filesystem::recursive_directory_iterator(off))
+        CHECK(std::filesystem::exists(std::filesystem::path(on) / file.path().lexically_relative(off)));
+    const auto dir = std::filesystem::path(on) / sub;
+    CHECK(std::filesystem::exists(std::filesystem::path(on) / "planet/chains/exact/everything/poi_chains.bin"));
+    REQUIRE(file_bytes(dir / "poi_classes.host").size() > 0);
+    CHECK(importance_values(dir / "poi_classes.host").size() == 7);
+    const auto names = file_bytes(dir / "strings_poi_everything.bin");
+    REQUIRE(!names.empty());
+    std::string pool;
+    string_files::decode(reinterpret_cast<const uint8_t*>(names.data()), names.size(),
+                         [&](const char* p, size_t n) { pool.append(p, n); });
+    CHECK(pool.find("Main Street") != pool.npos);
+    const auto records = file_bytes(dir / "poi_records.bin"), vertices = file_bytes(dir / "poi_vertices.bin");
+    size_t open_lines = 0, holed = 0;
+    poi_files::decode(reinterpret_cast<const uint8_t*>(records.data()), records.size(),
+                      reinterpret_cast<const uint8_t*>(vertices.data()), vertices.size(),
+                      [&](const uint8_t* row) {
+                          if (row[poi_files::OFF_COMBO + 2] & 0x80) ++holed;
+                          if (poi_files::rd32(row + poi_files::OFF_VERTEX_COUNT) == 3) ++open_lines;
+                      }, [](const uint8_t*, size_t) {});
+    CHECK(open_lines == 2);
+    CHECK(holed == 1);
 }

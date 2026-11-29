@@ -809,6 +809,126 @@ fn reading_a_full_area_uses_its_indexed_label_point() {
 }
 
 #[test]
+fn raster_breaks_default_importance_ties_only_in_the_full_profile() {
+    let tmp = TempDir::new("raster-importance");
+    let set = tmp.0.join("dataset");
+    let mut f = Geo::default();
+    f.poi("Cedar Store", 1., 1., 0);
+    f.poi("Maple Store", 1., 1., 0);
+    f.poi("Spruce Store", 1., 1., 0);
+    f.poi("Zero Store", 1., 1., 0);
+    let geo = f.load(&set);
+    let write = |name: &str, values: &[u32]| {
+        fs::write(set.join(name), query_server::side_blocks::encode(values)).unwrap()
+    };
+    write("poi_imp.bin", &[0, 0, 12345, crate::constants::IMPORTANCE_WIKI_ZERO]);
+    write("poi_raster.host", &[123, 456, 65535, 65535]);
+    for profile in [Profile::Full, Profile::Immich] {
+        let out = tmp.0.join(profile.as_str());
+        build_core(&geo, &crate::dataset::core_stamps(&set).unwrap(), &set, &out, profile,
+                   &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+        let core = CoreIndex::open(&out).unwrap();
+        let rows = CoreRecords::for_index(&geo, &set, &core).unwrap();
+        let importance = |name| {
+            let id = (0..core.entities.len()).find(|&id| core.record(id, &rows).unwrap().name == name).unwrap();
+            core.candidate_importance(id, &rows).unwrap()
+        };
+        assert_eq!(importance("Spruce Store"), 12345);
+        assert_eq!(importance("Zero Store"), 0);
+        assert_eq!(importance("Maple Store") - importance("Cedar Store"),
+                   if profile == Profile::Full { 333 } else { 0 });
+        if profile == Profile::Full {
+            write("poi_raster.host", &[321, 654, 65535, 65535]);
+            assert!(crate::dataset::read_core(&set, &out, profile).is_err());
+            write("poi_raster.host", &[0]);
+            assert!(CoreRecords::for_index(&geo, &set, &core).is_err());
+        }
+    }
+    let immich = tmp.0.join(Profile::Immich.as_str());
+    write("poi_raster.host", &[0]);
+    assert!(crate::dataset::read_core(&set, &immich, Profile::Immich).is_ok());
+}
+
+#[test]
+fn capital_place_and_area_importance_use_the_promoted_rank_without_a_raster() {
+    use crate::constants::{
+        DEFAULT_IMPORTANCE_BASE_UNITS, IMPORTANCE_CAPITAL_FLAG, IMPORTANCE_RANK_FLAG, IMPORTANCE_RANK_STEP, IMP_UNIT,
+    };
+
+    let tmp = TempDir::new("capital-importance");
+    let set = tmp.0.join("dataset");
+    let mut f = Geo::default();
+    f.place("Capital City", 0, 1., 1.);
+    f.boundary("Capital County", 6, [2., 2., 3., 3.]);
+    let geo = f.load(&set);
+    let write = |name: &str, value| {
+        fs::write(set.join(name), query_server::side_blocks::encode(&[value])).unwrap();
+    };
+    write("place_imp.bin", IMPORTANCE_RANK_FLAG | IMPORTANCE_CAPITAL_FLAG);
+    write("admin_imp.bin", IMPORTANCE_RANK_FLAG | 11);
+    for profile in [Profile::Full, Profile::Immich] {
+        let out = tmp.0.join(profile.as_str());
+        build_core(
+            &geo,
+            &crate::dataset::core_stamps(&set).unwrap(),
+            &set,
+            &out,
+            profile,
+            &BuildOpts::new(tmp.0.join("runs")),
+        )
+        .unwrap();
+        let core = CoreIndex::open(&out).unwrap();
+        let rows = CoreRecords::for_index(&geo, &set, &core).unwrap();
+        assert_eq!(core.entities.len(), 2);
+        for id in 0..core.entities.len() {
+            let rank = match core.entities.get(id).unwrap().kind() {
+                EntityKind::Place => 15,
+                EntityKind::Area => 11,
+                _ => unreachable!(),
+            };
+            let expected = DEFAULT_IMPORTANCE_BASE_UNITS - rank * IMPORTANCE_RANK_STEP;
+            assert_eq!(core.candidate_importance(id, &rows), Some(expected));
+            assert_eq!(core.record(id, &rows).unwrap().importance, f64::from(expected) * IMP_UNIT);
+        }
+    }
+}
+
+#[test]
+fn linked_fallback_can_overtake_a_wiki_score_with_the_raster_tie_break() {
+    use crate::constants::{
+        DEFAULT_IMPORTANCE_BASE_UNITS, IMPORTANCE_RANK_FLAG, IMPORTANCE_RANK_STEP, IMPORTANCE_RASTER_BITS, IMP_UNIT,
+    };
+    let tmp = TempDir::new("linked-importance");
+    let set = tmp.0.join("dataset");
+    let mut f = Geo::default();
+    f.boundary("Competing Wiki", 8, [-2., -2., 0., 0.]);
+    f.boundary("Higher Wiki", 8, [0., 0., 2., 2.]);
+    f.boundary("Linked Rank", 8, [3., 3., 4., 4.]);
+    let geo = f.load(&set);
+    let rank = 16;
+    let fallback = DEFAULT_IMPORTANCE_BASE_UNITS - rank * IMPORTANCE_RANK_STEP;
+    let write = |name: &str, values: &[u32]| {
+        fs::write(set.join(name), query_server::side_blocks::encode(values)).unwrap()
+    };
+    write("admin_imp.bin", &[fallback + 10, fallback + 30, IMPORTANCE_RANK_FLAG | rank]);
+    write("admin_raster.host", &[((rank + 1) << IMPORTANCE_RASTER_BITS) | 20; 3]);
+    for profile in [Profile::Full, Profile::Immich] {
+        let out = tmp.0.join(profile.as_str());
+        build_core(&geo, &crate::dataset::core_stamps(&set).unwrap(), &set, &out, profile,
+                   &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+        let core = CoreIndex::open(&out).unwrap();
+        let rows = CoreRecords::for_index(&geo, &set, &core).unwrap();
+        let extra = if profile == Profile::Full { [20, 30, 20] } else { [10, 30, 0] };
+        for id in 0..core.entities.len() {
+            let entity = core.entities.get(id).unwrap();
+            let expected = fallback + extra[entity.record() as usize];
+            assert_eq!(core.candidate_importance(id, &rows), Some(expected));
+            assert_eq!(core.record(id, &rows).unwrap().importance, f64::from(expected) * IMP_UNIT);
+        }
+    }
+}
+
+#[test]
 fn ranking_reads_only_eligible_records_and_returns_the_resolved_importance() {
     let tmp = TempDir::new("ranking-fields");
     let set = tmp.0.join("dataset");
@@ -932,7 +1052,7 @@ fn capped_completions_keep_the_common_spelling() {
 
 #[test]
 fn full_importance_uses_the_raster_at_the_boundary_and_the_linked_nodes_rank() {
-    use crate::constants::{DEFAULT_IMPORTANCE_BASE, IMPORTANCE_RANK_DIVISOR, IMP_UNIT};
+    use crate::constants::{IMPORTANCE_RANK_FLAG, IMPORTANCE_RASTER_BITS, IMP_UNIT};
     use crate::index::entities::EntityRef;
     let tmp = TempDir::new("linked-importance");
     let set = tmp.0.join("set");
@@ -943,7 +1063,7 @@ fn full_importance_uses_the_raster_at_the_boundary_and_the_linked_nodes_rank() {
     f.poi("Booked", 0.5, 0.5, 0);
     let geo = f.load(&set);
     for (file, value) in
-        [("admin_raster.host", 1234), ("place_raster.host", 8912), ("poi_imp.bin", 123456), ("poi_raster.host", 100)]
+        [("admin_imp.bin", IMPORTANCE_RANK_FLAG | 16), ("admin_raster.host", (17 << IMPORTANCE_RASTER_BITS) | 1234), ("place_raster.host", 8912), ("poi_imp.bin", 123456), ("poi_raster.host", 100)]
     {
         fs::write(set.join(file), query_server::side_blocks::encode(&[value])).unwrap();
     }
@@ -963,7 +1083,7 @@ fn full_importance_uses_the_raster_at_the_boundary_and_the_linked_nodes_rank() {
         let row = records.read(area).unwrap();
         let rank = row.rank_search.min(query_server::PLACE_NODE_SEARCH_RANK[0]);
         let raster = if profile == Profile::Full { 1234. } else { 0. };
-        let want = DEFAULT_IMPORTANCE_BASE - f64::from(rank) / IMPORTANCE_RANK_DIVISOR + raster * IMP_UNIT;
+        let want = (f64::from(crate::model::default_importance_units(rank)) + raster) * IMP_UNIT;
         assert!((row.importance - want).abs() <= IMP_UNIT, "{row:?} {want}");
         assert_eq!(records.read(EntityRef::new(EntityKind::Poi, 0).unwrap()).unwrap().importance, 123456. * IMP_UNIT);
     }
@@ -1055,7 +1175,7 @@ fn compact_candidate_ranking_uses_the_same_linked_importance_as_the_result() {
     }
     let geo = f.load(&set);
     for (file, values) in
-        [("place_imp.bin", [200, 100, 0]), ("admin_imp.bin", [100, 200, 0]), ("admin_raster.host", [1000, 1000, 1000])]
+        [("place_imp.bin", [200, 100, 0]), ("admin_imp.bin", [200, 200, crate::constants::IMPORTANCE_RANK_FLAG | 16]), ("admin_raster.host", [0, 0, (17 << crate::constants::IMPORTANCE_RASTER_BITS) | 1000])]
     {
         fs::write(set.join(file), query_server::side_blocks::encode(&values)).unwrap();
     }

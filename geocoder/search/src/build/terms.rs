@@ -597,7 +597,6 @@ pub(super) fn build(
     let areas = AreaRanges::open(out, n, profile)?;
     let budget = crate::sort::run_budget(opts.mem_mb, opts.threads).map_err(invalid)?;
     let resident = records.string_directory_bytes()
-        + records.label_bytes()
         + table_bytes(&records.geo.linked_centres)
         + table_bytes(&records.geo.linked_names);
     let buffers = worker_buffers(budget, opts.threads, resident);
