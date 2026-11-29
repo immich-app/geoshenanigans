@@ -641,8 +641,11 @@ fn a_long_lenient_query_reads_a_bounded_number_of_subsets_even_without_matches()
     let core = CoreIndex::open(&tmp.0).unwrap();
     let search = CoreSearch::new(&core, &geo, &set).unwrap();
     let query = "red blue grey pink rose lime teal gold jade green silk dale fern palm twig pine plum sand ash mint";
+    super::lookup::PHRASE_LOOKUPS.with(|n| n.set(0));
     SUBSETS_READ.with(|n| n.set(0));
     assert!(search.search(&SearchRequest::new(query, profile)).unwrap().results.is_empty());
+    let lookups = super::lookup::PHRASE_LOOKUPS.with(|n| n.get());
+    assert!(lookups <= crate::constants::FUZZY_PHRASE_LOOKUPS_MAX, "{lookups} phrase lookups");
     assert!(
         SUBSETS_READ.with(|n| n.get()) <= crate::constants::SEARCHES_MAX,
         "{} subsets",
@@ -750,5 +753,20 @@ fn candidate_checks_keep_recent_table_spellings_resident() {
         assert!(!ask("Ti").results.is_empty());
         assert_eq!(KEY_BUILDS.with(|n| n.get()), 0);
         KEY_CACHE_LIMIT.with(|c| c.set(crate::constants::PREFIX_KEY_CACHE_BYTES));
+    });
+}
+
+#[test]
+fn a_space_transposed_with_a_letter_preserves_the_whole_name() {
+    query_fixture(&["Le Mesnil", "San Isidro", "North El Arenal"], |engine| {
+        for (typed, expected) in [("LeM esnil", "Le Mesnil"), ("Sa nIsidro", "San Isidro"),
+                                  ("North ElA renal", "North El Arenal")] {
+            let req = SearchRequest::new(typed, Profile::Immich);
+            let hits = engine.search(&req).unwrap();
+            assert_eq!(hits.results.first().map(|r| r.immich.name.as_str()), Some(expected), "{typed}");
+            assert!(hits.results[0].result.accuracy < 0.3);
+        }
+        let hits = engine.search(&SearchRequest::new("LeM, esnil", Profile::Immich)).unwrap();
+        assert!(hits.results.is_empty());
     });
 }

@@ -16,6 +16,9 @@ use crate::text::Break;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 
+#[cfg(test)]
+thread_local! { pub(super) static PHRASE_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 /// What a token stands for in a reading of the query (search/query.py:53-69).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TokenType {
@@ -469,6 +472,8 @@ impl QueryGraph {
                     return;
                 }
                 remaining -= 1;
+                #[cfg(test)]
+                PHRASE_LOOKUPS.with(|n| n.set(n.get() + 1));
                 let span = Span::new(start, end);
                 for mut term in source.fuzzy_phrase(&compiled[start..end], FUZZY_TERMS_MAX) {
                     if term.token != text
