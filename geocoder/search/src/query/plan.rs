@@ -281,7 +281,21 @@ impl Details {
     ) -> Result<SearchPlan, ReadError> {
         let g = tokens_with_phrases(split(q)?, source, lookup, phrases);
         let builder = Builder { g: &g, details: self };
-        let mut searches: Vec<Search> = assignments(&g).iter().flat_map(|a| builder.build(a)).collect();
+        let mut readings = assignments(&g);
+        let whole = Span::new(0, g.slots());
+        // A transposed word boundary can leave a slot with no partial at all.
+        // The complete name still supplies both the posting and its ranking.
+        if lookup != Lookup::Exact
+            && whole.end > 1
+            && g.phrases == 1
+            && (0..whole.end).any(|i| g.partial(i).is_none())
+            && g.tokens(whole, TokenType::Word).iter().any(|t| {
+                matches!(g.term(t.term).info, TermInfo::Fuzzy | TermInfo::WholePrefix)
+            })
+        {
+            readings.push(Assignment { name: Some(whole), ..Assignment::default() });
+        }
+        let mut searches: Vec<Search> = readings.iter().flat_map(|a| builder.build(a)).collect();
         searches.sort_by(|a, b| a.penalty().total_cmp(&b.penalty()).then(a.prio().cmp(&b.prio())));
         let rows = token_rows(&g);
         Ok(SearchPlan { terms: g.terms, partial_matches: g.partial_matches, near, reverse: false, searches, tokens: rows })
@@ -586,6 +600,9 @@ impl Builder<'_> {
                 let ids = spellings.iter().map(|(t, _)| *t).collect();
                 out.push((0., spellings.iter().map(|(_, n)| *n).sum(), by_any_name(ids, addresses.terms())));
             }
+        }
+        if (name.start..name.end).any(|i| self.g.partial(i).is_none()) {
+            return out;
         }
         if addresses.is_empty() {
             if let Some(split) = names.lookup_terms(LOOKUP_NAME_LIMIT, LOOKUP_NAME_FACTOR) {
