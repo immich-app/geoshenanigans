@@ -1370,6 +1370,7 @@ struct CollectedPoiRelation {
     PoiCategory category;
     uint8_t tier;
     uint8_t flags;
+    bool postcode_line = false;
     uint32_t qid;
     std::string name;
     // Relation-level addr tags. When set, the polygon-assembly pass

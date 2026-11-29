@@ -749,21 +749,33 @@ static AdminTags way_link_tags(const WayTags& t, int64_t way_id) {
     return tags;
 }
 
+struct PostcodeLineCentre {
+    double length = 0, lat = 0, lng = 0;
+
+    void add(CoordSpan nodes) {
+        for (size_t i = 1; i < nodes.size(); ++i) {
+            const auto a = nodes[i - 1], b = nodes[i];
+            const auto weight = std::hypot(a.lat() - b.lat(), a.lon() - b.lon());
+            lat += weight * (a.lat() + b.lat()) / 2;
+            lng += weight * (a.lon() + b.lon()) / 2;
+            length += weight;
+        }
+    }
+
+    std::optional<PackedLocation> point() const {
+        return length > 0 ? std::optional(point_e7(lat / length, lng / length)) : std::nullopt;
+    }
+};
+
 static PackedLocation postcode_way_centre(const std::vector<PackedLocation>& nodes, bool closed) {
     if (closed && nodes.size() >= 4) {
         const RingSpan ring{0, uint32_t(nodes.size())};
         const auto [lat, lng] = exact_polygon_centroid(nodes.data(), &ring, 1);
         return point_e7(lat, lng);
     }
-    double length = 0, lat = 0, lng = 0;
-    for (size_t i = 1; i < nodes.size(); ++i) {
-        const auto a = nodes[i-1], b = nodes[i];
-        const auto weight = std::hypot(a.lat() - b.lat(), a.lon() - b.lon());
-        lat += weight * (a.lat() + b.lat()) / 2;
-        lng += weight * (a.lon() + b.lon()) / 2;
-        length += weight;
-    }
-    return length ? point_e7(lat / length, lng / length) : nodes.front();
+    PostcodeLineCentre centre;
+    centre.add({nodes.data(), nodes.size()});
+    return centre.point().value_or(nodes.front());
 }
 
 static std::optional<PackedLocation> postcode_relation_centre(std::vector<NestedPolygon<PackedLocation>> polygons) {
@@ -2413,7 +2425,9 @@ static int run(int argc, char* argv[]) {
                     }
                     // --- POI relation scanning (same pass) ---
                     for (auto& rel : block.relations) {
-                        const bool area_type = is_area_relation_type(rel.tag("type"));
+                        const char* type = rel.tag("type");
+                        const bool area_type = is_area_relation_type(type);
+                        const bool waterway_type = type && std::strcmp(type, "waterway") == 0;
                         const char* r_boundary = rel.tag("boundary");
                         const char* r_leisure  = rel.tag("leisure");
                         const char* r_tourism  = rel.tag("tourism");
@@ -2542,25 +2556,22 @@ static int run(int argc, char* argv[]) {
                             if (std::strcmp(r_office, "government") == 0) poi_cat = PoiCategory::GOVERNMENT;
                         }
 
-                        if (poi_cat != PoiCategory::UNKNOWN && !area_type) {
-                            mine.poi_not_area_type++;
-                            continue;
-                        }
+                        if (poi_cat != PoiCategory::UNKNOWN && !area_type) mine.poi_not_area_type++;
                         const char* r_name = rel.tag("name:en");
                         if (!r_name || !*r_name) r_name = rel.tag("name");
-                        const bool named_poi = poi_cat != PoiCategory::UNKNOWN && r_name && *r_name;
+                        const bool named_poi = area_type && poi_cat != PoiCategory::UNKNOWN && r_name && *r_name;
                         const char* number = address_number(rel.tag("addr:housenumber"), rel.tag("addr:streetnumber"),
                                                             rel.tag("addr:conscriptionnumber"));
-                        const char* type = rel.tag("type");
                         const bool has_address = number && !no_address &&
                                                  (named_poi || (type && std::strcmp(type, "multipolygon") == 0));
                         const char* postcode = address_postcode(rel.tag("addr:postcode"), rel.tag("postal_code"), rel.tag("postcode"));
-                        const bool postcode_observation = area_type && !number && postcode &&
+                        const bool postcode_observation = (area_type || waterway_type) && !number && postcode &&
                             !(r_boundary && std::strcmp(r_boundary, "postal_code") == 0);
                         if (named_poi || has_address || postcode_observation) {
                             CollectedPoiRelation cpr{};
                             cpr.id = rel.id;
                             cpr.category = PoiCategory::UNKNOWN;
+                            cpr.postcode_line = waterway_type;
                             if (named_poi) {
                                 uint8_t flags = 0;
                                 if (rel.tag("wikipedia")) flags |= POI_FLAG_WIKIPEDIA;
@@ -4439,10 +4450,18 @@ static int run(int argc, char* argv[]) {
                                     }
 
                                     if (!rel.addr_postcode.empty() && rel.addr_housenumber.empty()) {
-                                        auto area = assemble_area_rings(rel.members, data.way_geometries);
-                                        const auto around = enclosing_rings(area.rings);
-                                        const auto centre = postcode_relation_centre(
-                                            nest_rings(std::move(area.rings), around, ring_depths(around)));
+                                        std::optional<PackedLocation> centre;
+                                        if (rel.postcode_line) {
+                                            PostcodeLineCentre line;
+                                            for (const auto& [way, role] : rel.members)
+                                                line.add(data.way_geometries.coords_of(*data.way_geometries.find(way)));
+                                            centre = line.point();
+                                        } else {
+                                            auto area = assemble_area_rings(rel.members, data.way_geometries);
+                                            const auto around = enclosing_rings(area.rings);
+                                            centre = postcode_relation_centre(
+                                                nest_rings(std::move(area.rings), around, ring_depths(around)));
+                                        }
                                         if (centre) postcodes[t].emplace_back(i, *centre);
                                         if (rel.category == PoiCategory::UNKNOWN) continue;
                                     }

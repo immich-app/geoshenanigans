@@ -28,6 +28,11 @@ TEST(postcode_centroids_merge_osm_observations_before_external_fallback) {
     f.node(49.8, 15, {{"addr:housenumber", "5"}, {"postal_code", "56004"}});
     f.node(50.0, 16, {{"addr:postcode", "56005"}});
     f.node(50.2, 16, {{"addr:housenumber", "7"}, {"postal_code", "56006"}});
+    f.line({{49.8, 14.0}, {49.82, 14.0}}, {{"highway", "residential"}, {"name", "Street"}, {"postcode", "56008"}});
+    const auto upper = f.line({{50.2, 16.2}, {50.22, 16.2}});
+    const auto lower = f.line({{50.24, 16.2}, {50.22, 16.2}});
+    f.relation({{"type", "waterway"}, {"waterway", "river"}, {"name", "River"}, {"addr:postcode", "56009"}}, {},
+               {{OsmType::Way, upper, "main_stream"}, {OsmType::Way, lower, "main_stream"}});
     ScratchDir root("postcode-observations");
     const auto pbf = root.path() + "/fixture.pbf", out = root.path() + "/out", csv = root.path() + "/external.csv";
     write_test_pbf(pbf, f.objects(), 1000);
@@ -48,7 +53,7 @@ TEST(postcode_centroids_merge_osm_observations_before_external_fallback) {
                            [&](const auto& r) { centres.emplace(pool.c_str() + r.postcode_id, std::pair{r.lat, r.lng}); });
     for (const auto& [code, lat, lng] : std::vector<std::tuple<std::string, double, double>>{
              {"560 02", 49.51, 14.52}, {"560 03", 50.43, 15.34}, {"560 04", 49.70, 15.0},
-             {"560 05", 50.0, 16.0}, {"560 06", 50.2, 16.0}, {"560 07", 50.8, 16.8}}) {
+             {"560 05", 50.0, 16.0}, {"560 06", 50.2, 16.0}, {"560 07", 50.8, 16.8}, {"560 08", 49.81, 14.0}, {"560 09", 50.22, 16.2}}) {
         CHECK(centres.count(code) == 1);
         if (auto it = centres.find(code); it != centres.end()) {
             CHECK(std::abs(it->second.first - lat) < 1e-5);
