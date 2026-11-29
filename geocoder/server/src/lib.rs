@@ -3619,6 +3619,34 @@ impl Index {
         (areas, scan.pip.point.degrees(), country.map(|(_, code)| code.to_be_bytes()))
     }
 
+    /// A polygon inherits a computed postcode only when it contains one
+    /// postcode centroid in its own country (get_nearest_postcode).
+    pub fn sole_area_postcode(&self, poly: &AdminPolygon, bounds: [f64; 4], country: [u8; 2]) -> Option<Cow<'_, str>> {
+        let pc = self.postcode_centroids.as_ref()?;
+        let [south, west, north, east] = bounds;
+        let rect = s2::rect::Rect::from_degrees(south, west, north, east);
+        let mut found = None;
+        let cc = u16::from_be_bytes(country.map(|b| b.to_ascii_uppercase()));
+        for cell in cells_under_rects(vec![rect], self.admin_cell_level) {
+            let (start, end) = pc.cell_rows(cell);
+            let mut multiple = false;
+            pc.for_rows(start, end, |_, c| {
+                let (lat, lon) = (f64::from(c.lat), f64::from(c.lng));
+                if c.country_code == cc
+                    && (south..=north).contains(&lat)
+                    && (west..=east).contains(&lon)
+                    && self.admin_geometry.contains_once(poly, AdminPoint::new(lat, lon))
+                {
+                    multiple |= found.replace(c.postcode_id).is_some_and(|prev| prev != c.postcode_id);
+                }
+            });
+            if multiple {
+                return None;
+            }
+        }
+        found.map(|id| self.get_string(id))
+    }
+
     /// The point halfway along street way `id`, Nominatim's centroid of a street (line_middle);
     /// None for a way whose nodes can't be read.
     fn street_middle(&self, id: u32) -> Option<(f64, f64)> {
