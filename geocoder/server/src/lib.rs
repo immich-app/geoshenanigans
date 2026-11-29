@@ -3818,11 +3818,20 @@ impl Index {
     /// The address of (lat, lng); none for a point off the globe, or NaN: S2 would wrap it onto
     /// cells of the globe, whose streets, POIs and boundaries are near another point.
     pub fn query(&self, lat: f64, lng: f64) -> Address<'_> {
+        self.query_with_water(lat, lng, None)
+    }
+
+    /// query, with `water`, a water dir's layer the caller holds apart from the index (the test
+    /// portal's water= picks one), answering the water where the index's own doesn't hold the
+    /// point, its landmark decided as MultiIndex::query_json_with_water decides it.
+    pub fn query_with_water<'a>(&'a self, lat: f64, lng: f64, water: Option<&'a WaterLayer>) -> Address<'a> {
         let mut answer = self.query_address(lat, lng);
+        if answer.water.is_none() {
+            answer.water = water.and_then(|w| w.at(lat, lng));
+        }
         self.add_island(&mut answer, lat, lng);
         let antarctic = self.antarctic_country_code_at(lat, lng).filter(|_| !self.mapped_country_at(lat, lng));
-        let water_landmark = answer.island.is_some() && answer.water_takes_landmark(lat, lng);
-        answer.finish_land(antarctic, water_landmark);
+        answer.finish(lat, lng, antarctic);
         answer
     }
 
@@ -5127,16 +5136,12 @@ impl MultiIndex {
         if answer.water.is_none() {
             answer.water = water.and_then(|w| w.at(lat, lng));
         }
-        let landmark = answer.water_takes_landmark(lat, lng);
-        if let Some(water) = answer.water.as_mut() {
-            water.landmark = landmark;
-        }
         for index in &arcs {
             index.add_island(&mut answer, lat, lng);
         }
         let antarctic = arcs.iter().find_map(|idx| idx.antarctic_country_code_at(lat, lng))
             .filter(|_| !arcs.iter().any(|idx| idx.mapped_country_at(lat, lng)));
-        answer.finish_land(antarctic, landmark);
+        answer.finish(lat, lng, antarctic);
         serde_json::to_string(&answer).unwrap_or_default()
     }
 }
@@ -5433,7 +5438,7 @@ mod query_tests {
         let dry = with(None);
         assert_eq!(serde_json::from_str::<serde_json::Value>(&dry).unwrap()["address"], serde_json::json!({"state": "Testland"}));
         assert_eq!(with(lake((0.5, 0.5, 0.9, 0.9))), dry);
-        let wet = format!("{},\"water\":{{\"name\":\"Testsee\",\"class\":\"water\",\"type\":\"lake\"}}}}", dry.strip_suffix('}').unwrap());
+        let wet = format!("{},\"water\":{{\"name\":\"Testsee\",\"class\":\"water\",\"type\":\"lake\",\"landmark\":true}}}}", dry.strip_suffix('}').unwrap());
         assert_eq!(with(lake((0.9, 0.9, 1.1, 1.1))), wet);
     }
 
@@ -5442,12 +5447,18 @@ mod query_tests {
     #[test]
     fn an_open_sea_point_keeps_its_water() {
         use crate::water::fixture::{WaterFixture, SEA};
-        let mut idx = index(&[SHOALS], &[]);
-        idx.water = Some(WaterFixture::new().area("South China Sea", SEA, (4.0, 111.0, 6.0, 114.0), &[]).layer());
+        let at_sea = || {
+            let mut idx = index(&[SHOALS], &[]);
+            idx.water = Some(WaterFixture::new().area("South China Sea", SEA, (4.0, 111.0, 6.0, 114.0), &[]).layer());
+            idx
+        };
+        let idx = at_sea();
 
-        let sea = serde_json::json!({"licence": OSM_LICENCE, "address": {}, "water": {"name": "South China Sea", "class": "place", "type": "sea"}});
+        let sea = serde_json::json!({"licence": OSM_LICENCE, "address": {}, "water": {"name": "South China Sea", "class": "place", "type": "sea", "landmark": true}});
         assert_eq!(answer(&idx, 5.5, 113.5), sea);
         assert_eq!(answer(&idx, 5.05, 112.65), sea);
+        // The index's answer is the one a dispatcher of it serves, the water's landmark too.
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&multi(vec![("planet", at_sea())]).query_json(5.5, 113.5)).unwrap(), sea);
         assert_eq!(answer(&idx, 7.0, 113.5), serde_json::json!({"licence": OSM_LICENCE, "address": {}}));
         assert_eq!(answer(&idx, 5.5, 473.5), serde_json::json!({"licence": OSM_LICENCE, "address": {}}));
     }
@@ -7417,8 +7428,14 @@ pub struct Address<'a> {
 }
 
 impl Address<'_> {
-    fn water_takes_landmark(&self, lat: f64, lng: f64) -> bool {
-        self.water.as_ref().is_some_and(|w| w.takes_landmark(lat, lng, &self.location_line()))
+    /// The answer as it is served: the water's landmark flag, then the island's and the
+    /// Antarctic country (finish_land).
+    fn finish(&mut self, lat: f64, lng: f64, antarctic_code: Option<[u8; 2]>) {
+        let water_landmark = self.water.as_ref().is_some_and(|w| w.takes_landmark(lat, lng, &self.location_line()));
+        if let Some(water) = self.water.as_mut() {
+            water.landmark = water_landmark;
+        }
+        self.finish_land(antarctic_code, water_landmark);
     }
 
     fn finish_land(&mut self, antarctic_code: Option<[u8; 2]>, water_landmark: bool) {
@@ -9446,7 +9463,7 @@ mod query_path_tests {
         assert!(load().unwrap().water.is_none());
         lake_near(ORIGIN).write(&dir.path().join(WATER_DIR));
         let idx = load().unwrap();
-        assert_eq!(water(&idx, 1_500.0, 1_500.0), serde_json::json!({"name": "Testsee", "class": "water", "type": "lake"}));
+        assert_eq!(water(&idx, 1_500.0, 1_500.0), serde_json::json!({"name": "Testsee", "class": "water", "type": "lake", "landmark": true}));
         assert_eq!((water(&idx, 2_000.0, 2_000.0), water(&idx, 500.0, 500.0)), (serde_json::Value::Null, serde_json::Value::Null));
         assert_eq!(address_at(&idx, 1_500.0, 1_500.0), address_at(&oldtown().load(), 1_500.0, 1_500.0));
         std::fs::remove_file(dir.path().join(WATER_DIR).join("admin_rings.bin")).unwrap();

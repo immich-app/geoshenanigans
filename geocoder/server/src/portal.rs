@@ -590,10 +590,7 @@ pub fn reverse_with_water(index: &MultiIndex, water: Option<&WaterLayer>, lat: f
         // bbox-matches the point.
         let arcs = index.loaded_matches(lat, lon);
         let Some(idx) = arcs.first() else { return handlers::reverse_answer(index, lat, lon, debug) };
-        let mut address = idx.query(lat, lon);
-        if address.water.is_none() {
-            address.water = water.at(lat, lon);
-        }
+        let address = idx.query_with_water(lat, lon, Some(water));
         let combined = serde_json::json!({
             "result": serde_json::to_value(&address).unwrap_or_default(),
             "admin_polygons": idx.debug_admin(lat, lon),
