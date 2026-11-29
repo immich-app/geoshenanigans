@@ -793,6 +793,82 @@ fn reading_a_full_area_uses_its_indexed_label_point() {
 }
 
 #[test]
+fn raster_breaks_default_importance_ties_only_in_the_full_profile() {
+    let tmp = TempDir::new("raster-importance");
+    let set = tmp.0.join("dataset");
+    let mut f = Geo::default();
+    f.poi("Cedar Store", 1., 1., 0);
+    f.poi("Maple Store", 1., 1., 0);
+    f.poi("Spruce Store", 1., 1., 0);
+    f.poi("Zero Store", 1., 1., 0);
+    let geo = f.load(&set);
+    let write = |name: &str, values: &[u32]| {
+        fs::write(set.join(name), query_server::side_blocks::encode(values)).unwrap()
+    };
+    write("poi_imp.bin", &[0, 0, 12345, crate::constants::IMPORTANCE_WIKI_ZERO]);
+    write("poi_raster.host", &[123, 456, 65535, 65535]);
+    for profile in [Profile::Full, Profile::Immich] {
+        let out = tmp.0.join(profile.as_str());
+        build_core(&geo, &crate::dataset::core_stamps(&set).unwrap(), &set, &out, profile,
+                   &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+        let core = CoreIndex::open(&out).unwrap();
+        let rows = CoreRecords::for_index(&geo, &set, &core).unwrap();
+        let importance = |name| {
+            let id = (0..core.entities.len()).find(|&id| core.record(id, &rows).unwrap().name == name).unwrap();
+            core.candidate_importance(id, &rows).unwrap()
+        };
+        assert_eq!(importance("Spruce Store"), 12345);
+        assert_eq!(importance("Zero Store"), 0);
+        assert_eq!(importance("Maple Store") - importance("Cedar Store"),
+                   if profile == Profile::Full { 333 } else { 0 });
+        if profile == Profile::Full {
+            write("poi_raster.host", &[321, 654, 65535, 65535]);
+            assert!(crate::dataset::read_core(&set, &out, profile).is_err());
+            write("poi_raster.host", &[0]);
+            assert!(CoreRecords::for_index(&geo, &set, &core).is_err());
+        }
+    }
+    let immich = tmp.0.join(Profile::Immich.as_str());
+    write("poi_raster.host", &[0]);
+    assert!(crate::dataset::read_core(&set, &immich, Profile::Immich).is_ok());
+}
+
+#[test]
+fn linked_fallback_can_overtake_a_wiki_score_with_the_raster_tie_break() {
+    use crate::constants::{
+        DEFAULT_IMPORTANCE_BASE_UNITS, IMPORTANCE_RANK_FLAG, IMPORTANCE_RANK_STEP, IMPORTANCE_RASTER_BITS, IMP_UNIT,
+    };
+    let tmp = TempDir::new("linked-importance");
+    let set = tmp.0.join("dataset");
+    let mut f = Geo::default();
+    f.boundary("Competing Wiki", 8, [-2., -2., 0., 0.]);
+    f.boundary("Higher Wiki", 8, [0., 0., 2., 2.]);
+    f.boundary("Linked Rank", 8, [3., 3., 4., 4.]);
+    let geo = f.load(&set);
+    let rank = 16;
+    let fallback = DEFAULT_IMPORTANCE_BASE_UNITS - rank * IMPORTANCE_RANK_STEP;
+    let write = |name: &str, values: &[u32]| {
+        fs::write(set.join(name), query_server::side_blocks::encode(values)).unwrap()
+    };
+    write("admin_imp.bin", &[fallback + 10, fallback + 30, IMPORTANCE_RANK_FLAG | rank]);
+    write("admin_raster.host", &[((rank + 1) << IMPORTANCE_RASTER_BITS) | 20; 3]);
+    for profile in [Profile::Full, Profile::Immich] {
+        let out = tmp.0.join(profile.as_str());
+        build_core(&geo, &crate::dataset::core_stamps(&set).unwrap(), &set, &out, profile,
+                   &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+        let core = CoreIndex::open(&out).unwrap();
+        let rows = CoreRecords::for_index(&geo, &set, &core).unwrap();
+        let extra = if profile == Profile::Full { [20, 30, 20] } else { [10, 30, 0] };
+        for id in 0..core.entities.len() {
+            let entity = core.entities.get(id).unwrap();
+            let expected = fallback + extra[entity.record() as usize];
+            assert_eq!(core.candidate_importance(id, &rows), Some(expected));
+            assert_eq!(core.record(id, &rows).unwrap().importance, f64::from(expected) * IMP_UNIT);
+        }
+    }
+}
+
+#[test]
 fn ranking_reads_only_eligible_records_and_returns_the_resolved_importance() {
     let tmp = TempDir::new("ranking-fields");
     let set = tmp.0.join("dataset");

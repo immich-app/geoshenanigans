@@ -1,5 +1,7 @@
 #pragma once
 
+#include "search_importance.h"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -377,6 +379,7 @@ struct AdminExactRings {
 
 struct ParsedData {
     std::shared_ptr<tag_bundles::SearchTags> search_tags = std::make_shared<tag_bundles::SearchTags>();
+    std::shared_ptr<search_importance::Data> search_importance = std::make_shared<search_importance::Data>();
     StringPool string_pool;
     std::vector<WayHeader> ways;
     // Stable identity per way, parallel to `ways`. The IdAllocator

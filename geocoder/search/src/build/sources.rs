@@ -2,6 +2,7 @@ use crate::{
     constants::*,
     index::{areas::AreaLabel, entities::*, invalid},
     model::PLACE_NODE_TYPES,
+    profile::Profile,
     tags::TagBundle,
 };
 use query_server::{AdminPolygon, Index, SideBlocks, NO_DATA, POI_FLAG_SECONDARY_RING};
@@ -146,17 +147,19 @@ pub struct CoreRecords<'a> {
     pub(super) sizes: [u32; 3],
     areas: Option<&'a crate::index::areas::AreaRanges>,
     osm: [Option<OsmRows>; 3],
+    raster: [Option<SideBlocks>; 3],
 }
 impl<'a> CoreRecords<'a> {
     pub fn open(geo: &'a Index, set: &Path) -> io::Result<Self> {
-        Self::with_areas(geo, set, None, false)
+        Self::with_areas(geo, set, None, false, Profile::Immich)
     }
-    pub(super) fn for_build(geo: &'a Index, set: &Path) -> io::Result<Self> {
-        Self::with_areas(geo, set, None, true)
+    pub(super) fn for_build(geo: &'a Index, set: &Path, profile: Profile) -> io::Result<Self> {
+        Self::with_areas(geo, set, None, true, profile)
     }
     /// A resolver for the same generation as the index's entities and outline bounds.
     pub fn for_index(geo: &'a Index, set: &Path, core: &'a crate::index::CoreIndex) -> io::Result<Self> {
-        Self::with_areas(geo, set, (core.areas.profile == crate::profile::Profile::Full).then_some(&core.areas), false)
+        let profile = core.areas.profile;
+        Self::with_areas(geo, set, (profile == Profile::Full).then_some(&core.areas), false, profile)
     }
 
     fn with_areas(
@@ -164,10 +167,17 @@ impl<'a> CoreRecords<'a> {
         set: &Path,
         areas: Option<&'a crate::index::areas::AreaRanges>,
         sequential: bool,
+        profile: Profile,
     ) -> io::Result<Self> {
         let sizes =
             [geo.place_node_count(), geo.admin_polygon_count(), geo.poi_records.as_ref().map_or(0, |p| p.len())];
         let mut osm = [None, None, None];
+        let mut raster = [None, None, None];
+        if profile == Profile::Full {
+            for ((map, file), n) in raster.iter_mut().zip(RASTER_FILES).zip(sizes) {
+                *map = side(&set.join(file), n)?;
+            }
+        }
         if areas.is_some() {
             for ((map, file), n) in osm.iter_mut().zip(OSM_ID_FILES).zip(sizes) {
                 *map = OsmRows::open(&set.join(file), n)?;
@@ -179,6 +189,7 @@ impl<'a> CoreRecords<'a> {
             sizes,
             areas,
             osm,
+            raster,
         })
     }
     pub(super) fn row(&self, e: EntityRef) -> Option<SourceRow> {
@@ -206,12 +217,40 @@ impl<'a> CoreRecords<'a> {
     pub(super) fn tags(&self, e: EntityRef) -> Option<TagBundle<'_>> {
         self.files.bundle(Self::kind(e), e.record())
     }
-    pub(super) fn importance(&self, e: EntityRef, row: SourceRow, cc: &str) -> u32 {
-        self.files.wiki_importance(Self::kind(e), e.record()).unwrap_or_else(|| Self::default_importance(row, cc))
+    fn default_importance(rank: u8) -> u32 {
+        DEFAULT_IMPORTANCE_BASE_UNITS.saturating_sub(u32::from(rank) * IMPORTANCE_RANK_STEP)
     }
-    fn default_importance(row: SourceRow, cc: &str) -> u32 {
-        let rank = row.ranks(cc).0;
-        ((DEFAULT_IMPORTANCE_BASE - f64::from(rank) / IMPORTANCE_RANK_DIVISOR) / IMP_UNIT).round() as u32
+    fn resolve_importance(&self, e: EntityRef, rank: impl FnOnce() -> u8) -> u32 {
+        let column = match e.kind() {
+            EntityKind::Place => 0,
+            EntityKind::Area => 1,
+            EntityKind::Poi => 2,
+            _ => unreachable!(),
+        };
+        let raster = self.raster[column].as_ref().and_then(|side| side.get(e.record())).unwrap_or(0);
+        let raw = self.files.importance_value(Self::kind(e), e.record()).unwrap_or(0);
+        if e.kind() == EntityKind::Area && raster != 0 {
+            // The two candidates may have different centres. The builder keeps
+            // the better of the candidates that fell back to rank and raster.
+            let base = (raster >> IMPORTANCE_RASTER_BITS).saturating_sub(1) as u8;
+            let fallback = Self::default_importance(base) + u32::from(raster as u16);
+            return fallback.max(match raw {
+                IMPORTANCE_WIKI_ZERO => 0,
+                v if v & IMPORTANCE_RANK_FLAG != 0 => 0,
+                v => v,
+            });
+        }
+        let fallback_rank = match raw {
+            0 => rank(),
+            IMPORTANCE_WIKI_ZERO => return 0,
+            v if v == (IMPORTANCE_RANK_FLAG | IMPORTANCE_CAPITAL_FLAG) => rank().saturating_sub(1),
+            v if v & IMPORTANCE_RANK_FLAG != 0 => v as u8,
+            wiki => return wiki,
+        };
+        Self::default_importance(fallback_rank) + raster
+    }
+    pub(super) fn importance(&self, e: EntityRef, row: SourceRow, cc: &str) -> u32 {
+        self.resolve_importance(e, || row.ranks(cc).0)
     }
     pub(crate) fn candidate_importance(&self, e: EntityRef) -> Option<u32> {
         let row = self.row(e)?;
@@ -220,17 +259,16 @@ impl<'a> CoreRecords<'a> {
         if self.geo.get_string(row.name_id()).is_empty() {
             return None;
         }
-        if let Some(wiki) = self.files.wiki_importance(Self::kind(e), e.record()) {
-            return Some(wiki);
-        }
-        let cc = match row {
-            SourceRow::Area(_) => label
-                .map(|label| label.country)
-                .unwrap_or_else(|| row.country().or_else(|| self.geo.find_admin(point.0, point.1).country_code)),
-            _ => None,
-        };
-        let cc = cc.unwrap_or_default().map(|b| b.to_ascii_uppercase());
-        Some(Self::default_importance(row, std::str::from_utf8(&cc).unwrap_or("")))
+        Some(self.resolve_importance(e, || {
+            let cc = match row {
+                SourceRow::Area(_) => label
+                    .map(|label| label.country)
+                    .unwrap_or_else(|| row.country().or_else(|| self.geo.find_admin(point.0, point.1).country_code)),
+                _ => None,
+            };
+            let cc = cc.unwrap_or_default().map(|b| b.to_ascii_uppercase());
+            row.ranks(std::str::from_utf8(&cc).unwrap_or("")).0
+        }))
     }
 
     fn area_label(&self, e: EntityRef) -> Option<AreaLabel> {

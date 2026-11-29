@@ -1202,7 +1202,7 @@ own names beside the admin polygons.
 | 43 | reserved for `strings_poi_everything.bin` | |
 | 44, 46 | `place_tags.bin`, `poi_tags.bin` | STG1 offsets into the names dir's own tier; a parallel delta that carries the parent's merge runs inline (stride 0xFE, v28), except `poi/all`'s `poi_tags.bin`, a sparse delta by row; string remap |
 | 45 | `admin_tags.bin` | STG1 offsets into the names dir's own tier, sparse delta by polygon slot, string remap |
-| 47–49 | `place_imp.bin`, `admin_imp.bin`, `poi_imp.bin` | SDB1 importance values, zero for absent, no remap |
+| 47–49 | `place_imp.bin`, `admin_imp.bin`, `poi_imp.bin` | SDB1 importance values and fallback overrides, no remap |
 | 50 | `search_chains.bin` | tuple source runs, inserted tuples and polygon slot edits |
 | 51–53 | `place_chains.bin`, `admin_chains.bin`, `poi_chains.bin` | SDB1 chain ids, remapped row merges |
 
@@ -1287,6 +1287,26 @@ POI row maps are `place_nodes.osm_ids` and `poi_rows.osm_ids`. The
 simplified admin tier gets its polygon slot map beside its geometry.
 These host files are excluded from client selections, patches and
 compression.
+
+`build-index --wikimedia-importance FILE` accepts Nominatim's
+`wikimedia-importance.csv.gz` or its decompressed TSV. The builder uses the
+file's first Wikidata row for each item and matches Wikipedia titles in
+Nominatim's language order. It writes the importance columns beside their
+records in every selection. A wiki score uses units of 1/655,350,000.
+Zero means the record uses the default rank formula. Bit 30 alone
+represents an actual zero wiki score. Bit 31 marks a fallback rank
+override in the low byte, or a one-rank capital promotion when bit 29
+is also set.
+
+`--host-data --secondary-importance FILE` accepts the published
+`wikimedia-secondary-importance.sql.gz` or its decompressed SQL dump.
+It writes SDB1 `place_raster.host`, `admin_raster.host`,
+`poi_raster.host`, `street_raster.host` and `addr_raster.host`.
+Values are unsigned raster pixels. The admin column also stores the
+fallback rank plus one above the low 16 bits. For a linked area this
+describes the higher-scoring default from the area and its linked node.
+Full-profile search compares it with the shipped wiki score when both
+are available.
 
 ## Performance
 

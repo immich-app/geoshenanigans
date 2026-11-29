@@ -7,6 +7,52 @@
 #include <vector>
 #include <string>
 
+constexpr uint32_t WIKIMEDIA_IMPORTANCE_SCALE = 655350000;
+constexpr uint32_t DEFAULT_SEARCH_IMPORTANCE_UNITS = 262146554;  // round(0.40001 * scale)
+constexpr uint32_t SEARCH_IMPORTANCE_RANK_STEP = WIKIMEDIA_IMPORTANCE_SCALE / 75;
+constexpr uint32_t IMPORTANCE_RANK_FLAG = uint32_t(1) << 31;
+constexpr uint32_t IMPORTANCE_WIKI_ZERO = uint32_t(1) << 30;
+constexpr uint32_t IMPORTANCE_CAPITAL_FLAG = uint32_t(1) << 29;
+constexpr unsigned IMPORTANCE_RASTER_BITS = 16;
+constexpr size_t IMPORTANCE_READ_BUFFER = 64 * 1024;
+constexpr size_t RASTER_WKB_HEADER = 61;
+constexpr uint8_t RASTER_U16_BAND = 6;
+constexpr uint8_t RASTER_HAS_NODATA = 0x40, RASTER_IS_NODATA = 0x20;
+constexpr uint32_t RASTER_WGS84 = 4326;
+constexpr const char* IMPORTANCE_WIKI_LANGUAGES[] = {
+    "ar", "bg", "ca", "cs", "da", "de", "en", "es", "eo", "eu", "fa", "fr", "ko", "hi", "hr", "id", "it", "he",
+    "lt", "hu", "ms", "nl", "ja", "no", "pl", "pt", "kk", "ro", "ru", "sk", "sl", "sr", "fi", "sv", "tr", "uk",
+    "vi", "vo", "war", "zh",
+};
+constexpr uint8_t POI_DEFAULT_SEARCH_RANK = 30;
+struct ImportanceRankRule {
+    const char* key;
+    const char* value;
+    uint8_t rank;
+};
+// Only classes whose default search rank differs from 30 need a rule.
+constexpr ImportanceRankRule POI_IMPORTANCE_RANKS[] = {
+    {"boundary", "", 25},
+    {"historic", "neighbourhood", 22},
+    {"landuse", "", 24},
+    {"leisure", "park", 24}, {"leisure", "nature_reserve", 24}, {"leisure", "garden", 25}, {"leisure", "common", 25},
+    {"mountain_pass", "", 20},
+    {"natural", "peak", 18}, {"natural", "volcano", 18}, {"natural", "mountain_range", 18}, {"natural", "sea", 4},
+    {"natural", "tree", 30}, {"natural", "spring", 30}, {"natural", "cave_entrance", 30}, {"natural", "geyser", 30},
+    {"natural", "hot_spring", 30}, {"natural", "rock", 30}, {"natural", "stone", 30}, {"natural", "", 22},
+    {"place", "island", 17}, {"place", "islet", 20},
+    {"water", "lake", 20}, {"water", "reservoir", 20}, {"water", "wastewater", 24}, {"water", "pond", 24},
+    {"water", "fountain", 24}, {"water", "", 22},
+    {"waterway", "river", 19}, {"waterway", "stream", 22}, {"waterway", "ditch", 22}, {"waterway", "drain", 22},
+    {"waterway", "boatyard", 30}, {"waterway", "lock_gate", 30}, {"waterway", "access_point", 30}, {"waterway", "", 20},
+    {"highway", "service", 27}, {"highway", "cycleway", 27}, {"highway", "path", 27}, {"highway", "footway", 27},
+    {"highway", "steps", 27}, {"highway", "bridleway", 27}, {"highway", "motorway_link", 27}, {"highway", "primary_link", 27},
+    {"highway", "trunk_link", 27}, {"highway", "secondary_link", 27}, {"highway", "tertiary_link", 27},
+    {"highway", "residential", 26}, {"highway", "track", 26}, {"highway", "unclassified", 26}, {"highway", "tertiary", 26},
+    {"highway", "secondary", 26}, {"highway", "primary", 26}, {"highway", "living_street", 26}, {"highway", "trunk", 26},
+    {"highway", "motorway", 26}, {"highway", "pedestrian", 26}, {"highway", "road", 26}, {"highway", "construction", 26},
+};
+
 // --- Binary format structs (must match server's index reader) ---
 
 struct WayHeader {

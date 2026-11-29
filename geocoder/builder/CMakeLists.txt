@@ -76,6 +76,7 @@ file(WRITE "${EMBEDDED_POLY_HEADER}" "${_hdr}")
 
 add_executable(build-index
     src/build_index.cpp
+    src/search_importance.cpp
     src/search_chains.cpp
     src/pbf_reader.cpp
     src/s2_helpers.cpp
@@ -185,6 +186,7 @@ function(geocoder_link_s2 target)
 endfunction()
 geocoder_link_s2(build-index)
 target_link_libraries(build-index PRIVATE
+    ZLIB::ZLIB
     libdeflate::libdeflate
     Threads::Threads
 )
@@ -207,6 +209,7 @@ add_executable(geocoder-tests
     src/pbf_reader.cpp
     src/rank_address.cpp
     src/place_links.cpp
+    src/search_importance.cpp
 )
 target_include_directories(geocoder-tests PRIVATE src tools tests)
 target_compile_definitions(geocoder-tests PRIVATE
@@ -244,6 +247,7 @@ add_executable(geocoder-s2-tests
     src/admin_cover.cpp
     src/admin_links.cpp
     src/cell_index.cpp
+    src/search_importance.cpp
     src/s2_helpers.cpp
     src/ring_assembly.cpp
     src/water_layer.cpp

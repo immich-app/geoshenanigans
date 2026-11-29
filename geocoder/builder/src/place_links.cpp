@@ -131,7 +131,7 @@ class Covers {
 public:
     Covers(const ParsedData& data, const AdminObjects& all, const AdminObject& o) : data_(data), all_(all), o_(o) {}
 
-    bool operator()(PackedLocation p, size_t& tests) {
+    bool operator()(PackedLocation p, size_t& tests, bool include_edge = true) {
         const ExactRingBox& b = o_.box;
         if (p.lat_e7 < b.lat_lo || p.lat_e7 > b.lat_hi || p.lon_e7 < b.lng_lo || p.lon_e7 > b.lng_hi) return false;
         tests++;
@@ -139,8 +139,10 @@ public:
             for (const RingPolygon& part : object_parts(data_, all_, o_))
                 parts_.push_back(std::make_unique<PolygonIndex>(part, false));
         const HalfPoint h = half_point(p);
-        for (const auto& part : parts_)
-            if (part->locate(h) != Where::OUTSIDE) return true;
+        for (const auto& part : parts_) {
+            const auto where = part->locate(h);
+            if (where == Where::INSIDE || (include_edge && where == Where::BOUNDARY)) return true;
+        }
         return false;
     }
 
@@ -400,9 +402,15 @@ LinkStats find_linked_places(ParsedData& data, const RankLookups& lookups, unsig
     data.place_claims.clear();
     data.place_node_links.clear();
     std::vector<std::pair<uint64_t, std::string>> linked_names;
+    auto& importance = *data.search_importance;
     for (size_t k = 0; k < objects.size(); k++) {
         const AdminObject& o = objects[k];
         const PlaceLink& link = links[k];
+        const auto own_wiki = importance.wiki(o.id);
+        const unsigned own_rank = o.initial.search - (o.initial.search > 0 && importance.capital(o.id));
+        const auto own_sample = importance.raster.sample(o.point.lat(), o.point.lon());
+        search_importance::Admin scores{
+            own_wiki, own_wiki || importance.raster.empty() ? 0 : search_importance::packed_raster(own_rank, own_sample)};
         AdminPlaceType label = AdminPlaceType::NONE;
         if (link.step != LinkStep::NONE) {
             const LinkCandidate& c = nodes[link.candidate];
@@ -425,6 +433,12 @@ LinkStats find_linked_places(ParsedData& data, const RankLookups& lookups, unsig
             }
             // Every copy of the node, as two overlapping extracts list it twice.
             const uint64_t node_id = pack_osm_id(gc::id_alloc::ObjectType::OSM_NODE, c.node);
+            const unsigned node_rank = ranks[link.candidate].search - (ranks[link.candidate].search > 0 && importance.capital(node_id));
+            size_t tests = 0;
+            const auto linked_point = !importance.raster.empty() && Covers(data, all, o)(c.at, tests, false) ? c.at : o.point;
+            const auto linked_sample = importance.raster.sample(linked_point.lat(), linked_point.lon());
+            scores = search_importance::linked(own_wiki, own_rank, own_sample, importance.wiki(node_id), node_rank, linked_sample);
+            if (importance.raster.empty()) scores.raster = 0;
             const auto& tags = *data.search_tags;
             linked_names.emplace_back(o.id, tag_bundles::merge_linked(tags.get(tag_bundles::Use::Core, o.id),
                 tags.get(tag_bundles::Use::Core, node_id), country_language(node_country[link.candidate])));
@@ -432,6 +446,7 @@ LinkStats find_linked_places(ParsedData& data, const RankLookups& lookups, unsig
                  p != place_at.end() && p->first == node_id; ++p)
                 data.place_node_links.push_back({p->second, o.id});
         }
+        importance.add_admin(o.id, scores);
         if (label == AdminPlaceType::NONE) label = place_label_of(static_cast<PlaceValue>(o.own));
         for (uint32_t m = o.first; m < o.first + o.count; m++)
             data.admin_polygons[all.members[m]].place_type_override = static_cast<uint8_t>(label);

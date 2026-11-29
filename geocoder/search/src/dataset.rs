@@ -28,6 +28,7 @@ pub use query_server::{Stamps, DATASET_FILES};
 pub(crate) fn core_stamps(dir: &Path) -> std::io::Result<Stamps> {
     let mut stamps = Stamps::of(dir)?;
     stamps.0.extend(stamps_of(dir, &CHAIN_INPUTS)?);
+    stamps.0.extend(stamps_of(dir, &RASTER_FILES)?);
     Ok(stamps)
 }
 
@@ -95,6 +96,11 @@ impl SearchFiles {
     }
 
     pub fn wiki_importance(&self, kind: crate::model::Kind, row: u32) -> Option<u32> {
+        let value = self.importance_value(kind, row)?;
+        (value & IMPORTANCE_RANK_FLAG == 0).then_some(if value == IMPORTANCE_WIKI_ZERO { 0 } else { value })
+    }
+
+    pub(crate) fn importance_value(&self, kind: crate::model::Kind, row: u32) -> Option<u32> {
         self.wiki[Self::column(kind)].as_ref()?.get(row).filter(|&v| v != 0)
     }
 
@@ -216,8 +222,12 @@ fn fingerprint_loaded(dir: &Path, loaded: &Stamps, hashes: &mut HashCache) -> Re
     checked_fingerprint(dir, &base, Stamps::of, || hashes.fingerprint_inputs(dir, &base))
 }
 
-pub(crate) fn core_fingerprint(dir: &Path, loaded: &Stamps, hashes: &mut HashCache) -> Result<Fingerprint, String> {
-    checked_fingerprint(dir, loaded, core_stamps, || hashes.fingerprint_inputs(dir, loaded))
+pub(crate) fn core_fingerprint(dir: &Path, loaded: &Stamps, hashes: &mut HashCache, profile: Profile) -> Result<Fingerprint, String> {
+    let mut inputs = loaded.clone();
+    if profile == Profile::Immich {
+        inputs.0.retain(|name, _| !RASTER_FILES.contains(&name.as_str()));
+    }
+    checked_fingerprint(dir, loaded, core_stamps, || hashes.fingerprint_inputs(dir, &inputs))
 }
 
 fn checked_fingerprint(
@@ -375,7 +385,7 @@ pub fn read_core(dir: &Path, index: &Path, profile: Profile) -> Result<crate::in
     let loaded = core_stamps(dir).map_err(|e| e.to_string())?;
     let cache = index.join(HASH_CACHE_FILE);
     let mut hashes = HashCache::load(&cache);
-    let have = core_fingerprint(dir, &loaded, &mut hashes)?;
+    let have = core_fingerprint(dir, &loaded, &mut hashes, profile)?;
     if !meta_of(index).is_some_and(|m| m["profile"] == profile.as_str() && m["core"][META_DATASET_KEY] == json!(have)) {
         return Err(format!("{} does not match the requested dataset and profile", index.display()));
     }
@@ -398,7 +408,7 @@ pub fn open_core(
     let held = HeldIndexDir::take(index, Contended::Wait)?;
     let cache = index.join(HASH_CACHE_FILE);
     let mut hashes = HashCache::load(&cache);
-    let have = core_fingerprint(dir, loaded, &mut hashes)?;
+    let have = core_fingerprint(dir, loaded, &mut hashes, profile)?;
     let current = meta_of(index).is_some_and(|m| {
         m["profile"] == profile.as_str()
             && m["poi_max_tier"] == MAX_CORE_POI_TIER

@@ -1175,8 +1175,7 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
             const auto all = multi_output ? search_files::names_dir(dir, ALL_NAMES_DIR) : dir;
             search_files::write_core(all, core_tags, place_order.size());
             search_files::write_core(search_files::names_dir(dir, EN_NAMES_DIR), core_en, place_order.size());
-            search_files::write_importance(dir, "place", place_order.size());
-            search_files::write_importance(dir, "admin", d.admin_polygons.size());
+            search_files::write_core_importance(d, dir, place_order.size(), place, d.admin_polygons.size(), admin);
             if (d.search_tags->host) {
                 std::vector<uint64_t> ids;
                 for (uint32_t i : place_order) ids.push_back(search_files::object(d.place_osm_ids, i));
@@ -1355,7 +1354,7 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
                     }
                     search_files::write_poi(search_files::names_dir(poi_dir, ALL_NAMES_DIR), poi_tags, tier_var.max_tier, selected);
                     search_files::write_poi(search_files::names_dir(poi_dir, EN_NAMES_DIR), poi_en, tier_var.max_tier, selected);
-                    search_files::write_importance(poi_dir, "poi", selected.size());
+                    search_files::write_poi_importance(d, poi_dir, selected);
                     if (d.search_tags->host) search_files::write_host_poi(d, poi_dir, selected);
                     write_strings_layout(poi_dir, layout);
                     // Wikidata's credit, where its sitelinks ranked a live POI
@@ -2006,6 +2005,8 @@ static int run(int argc, char* argv[]) {
         std::cerr << "  --tiger-data <path>          Load TIGER address data (tar.gz or directory of CSVs)" << std::endl;
         std::cerr << "  --external-postcodes <path>  Load GeoNames postcode centroids (CSV or .csv.gz)" << std::endl;
         std::cerr << "  --wikidata-sitelinks <path>  Load QID→sitelinks binary for POI importance" << std::endl;
+        std::cerr << "  --wikimedia-importance <path>   Load Wikimedia importance (Nominatim TSV or TSV.gz)" << std::endl;
+        std::cerr << "  --secondary-importance <path>   Load secondary importance (Nominatim SQL or SQL.gz, with --host-data)" << std::endl;
         std::cerr << "  --rank-dump <path>           Write how each boundary and place area came to its rank (TSV)" << std::endl;
         std::cerr << "  --postal-places <path>       GeoNames' US postal place names for postal_cities.bin (TSV or .gz)" << std::endl;
         std::cerr << "  --prev-postal-cities <path>  Yesterday's postal_cities.bin, whose names keep a margin" << std::endl;
@@ -2018,6 +2019,7 @@ static int run(int argc, char* argv[]) {
     std::string output_dir = argv[1];
     std::vector<std::string> input_files;
     std::string wikidata_sitelinks_path;
+    std::string wikimedia_importance_path, secondary_importance_path;
     std::string tiger_data_path;
     std::string external_postcodes_path;
     std::string postal_places_path, prev_postal_cities_path, postal_votes_dump_path;
@@ -2069,6 +2071,10 @@ static int run(int argc, char* argv[]) {
             }
         } else if (arg == "--wikidata-sitelinks" && i + 1 < argc) {
             wikidata_sitelinks_path = argv[++i];
+        } else if (arg == "--wikimedia-importance" && i + 1 < argc) {
+            wikimedia_importance_path = argv[++i];
+        } else if (arg == "--secondary-importance" && i + 1 < argc) {
+            secondary_importance_path = argv[++i];
         } else if (arg == "--tiger-data" && i + 1 < argc) {
             tiger_data_path = argv[++i];
         } else if (arg == "--external-postcodes" && i + 1 < argc) {
@@ -2104,6 +2110,8 @@ static int run(int argc, char* argv[]) {
     ParsedData data;
     std::vector<SectionPostcodeNodes> section_postcode_nodes;
     data.search_tags->host = host_data;
+    if (host_data && !secondary_importance_path.empty())
+        data.search_importance->raster.load(secondary_importance_path);
     using tag_bundles::Use;
     // The postal cities' inputs, small and read before the parse, so a bad
     // one fails the build at once.
@@ -2252,12 +2260,12 @@ static int run(int argc, char* argv[]) {
                             for (auto [k, v] : rel.tags.indices)
                                 if (k < st.size() && v < st.size()) f(st[k], st[v]);
                         };
-                        mine.tags.add(use, id, each);
-                        mine.tags.add(Use::Wiki, id, each);
-                        if (host_data && use == Use::Poi) {
-                            mine.tags.add(Use::PoiAddress, id, each);
-                            if (has_address) mine.tags.add(Use::Address, id, each);
-                            mine.tags.values[size_t(Use::PoiClass)].add(id, tag_bundles::poi_class(each, class_key));
+                        if (use == Use::Poi) {
+                            mine.tags.add_poi(id, each, class_key, true, host_data);
+                            if (host_data && has_address) mine.tags.add(Use::Address, id, each);
+                        } else {
+                            mine.tags.add(use, id, each);
+                            mine.tags.add(Use::Wiki, id, each);
                         }
                     };
                     for (auto& rel : block.relations) {
@@ -2947,12 +2955,8 @@ static int run(int argc, char* argv[]) {
                                 n_highway, n_shop, n_landuse, n_emergency, /*footway=*/nullptr, /*area=*/false);
                             const char* name = poi_name(n_name_en, n_name);
                             if (cls && name) {
-                                tl_node_data->tags.add(Use::Poi, key, each);
-                                tl_node_data->tags.add(Use::Wiki, key, each);
-                                if (host_data) {
-                                    tl_node_data->tags.add(Use::PoiAddress, key, each, roads->contains(id));
-                                    tl_node_data->tags.values[size_t(Use::PoiClass)].add(key, tag_bundles::poi_class(each, cls->class_key));
-                                }
+                                tl_node_data->tags.add_poi(key, each, cls->class_key, false, host_data,
+                                                          host_data && roads->contains(id));
                                 PoiRecord pr{};
                                 pr.lat = static_cast<float>(lat);
                                 pr.lng = static_cast<float>(lng);
@@ -3501,12 +3505,7 @@ static int run(int argc, char* argv[]) {
                             t.wikipedia, t.wikidata,
                             t.highway, t.shop, t.landuse, t.emergency, t.footway, /*area=*/true);
                         if (cls) {
-                            local.tags.add(Use::Poi, key, each);
-                            local.tags.add(Use::Wiki, key, each);
-                            if (host_data) {
-                                local.tags.add(Use::PoiAddress, key, each);
-                                local.tags.values[size_t(Use::PoiClass)].add(key, tag_bundles::poi_class(each, cls->class_key));
-                            }
+                            local.tags.add_poi(key, each, cls->class_key, true, host_data);
                             // Compute centroid
                             double sum_lat = 0, sum_lng = 0;
                             for (const auto& loc : resolved_locs) {
@@ -4585,6 +4584,10 @@ static int run(int argc, char* argv[]) {
 
         data.search_tags->sort(num_threads);
         log_phase("    Release + shrink parsed data", _pt, _cpu);
+        auto& wiki_tags = data.search_tags->stores[size_t(Use::Wiki)];
+        data.search_importance->load_wiki(wikimedia_importance_path, wiki_tags, num_threads);
+        wiki_tags = {};
+        if (!wikimedia_importance_path.empty()) log_phase("    Wikimedia importance", _pt, _cpu);
 
         // The arcs, which every admin dir's geometry is, and the admin cell
         // index over their tiers, which the links read too: the full set's

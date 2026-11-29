@@ -18,6 +18,8 @@
 // continent split.
 #pragma once
 
+#include "search_importance.h"
+
 #include <algorithm>
 #include <array>
 #include <filesystem>
@@ -342,6 +344,7 @@ public:
         for (const auto& a : arenas_) b += a->bytes();
         return b;
     }
+    const std::vector<Entry>& entries() const { return entries_; }
 
 private:
     std::vector<Entry> entries_;
@@ -413,7 +416,7 @@ LaidOutTier lay_out(size_t n, size_t groups, BundleOf&& bundle, HomeOf&& home, u
 
 namespace tag_bundles {
 
-enum class Use { Core, Poi, Wiki, Street, Address, PoiAddress, Interpolation, PoiClass, CoreEn, PoiEn, Count };
+enum class Use { Core, Poi, Wiki, Street, Address, PoiAddress, Interpolation, PoiClass, CoreEn, PoiEn, PoiRank, Count };
 
 inline std::string without_stored_english(std::string_view bundle, std::string_view stored) {
     std::string out;
@@ -438,7 +441,8 @@ std::string select(Use use, Each each, bool road_member = false) {
     std::vector<Pair> pairs;
     each([&](std::string_view k, std::string_view v) {
         if (use == Use::Wiki) {
-            if (k == "wikidata" || k == "wikipedia" || detail::starts_with(k, "wikipedia:")) pairs.emplace_back(k, v);
+            if ((k == "capital" && v == "yes") || k == "wikidata" || k == "wikipedia" ||
+                detail::starts_with(k, "wikipedia:")) pairs.emplace_back(k, v);
             return;
         }
         if (use == Use::CoreEn || use == Use::PoiEn) {
@@ -476,6 +480,22 @@ struct Collections {
             const Use english = use == Use::Core ? Use::CoreEn : Use::PoiEn;
             values[size_t(english)].add(id, select(english, each));
         }
+    }
+
+    template <class Each>
+    void add_poi(uint64_t id, Each each, const char* class_key, bool area, bool host, bool member = false) {
+        add(Use::Poi, id, each);
+        add(Use::Wiki, id, each);
+        if (host) {
+            add(Use::PoiAddress, id, each, member);
+            values[size_t(Use::PoiClass)].add(id, poi_class(each, class_key));
+        }
+        if (!class_key) return;
+        each([&](std::string_view key, std::string_view value) {
+            if (key != class_key) return;
+            const auto rank = search_importance::poi_rank(key, value, area);
+            if (rank != POI_DEFAULT_SEARCH_RANK) values[size_t(Use::PoiRank)].add(id, std::string(1, char(rank)));
+        });
     }
 };
 

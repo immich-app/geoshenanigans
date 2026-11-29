@@ -227,6 +227,13 @@ pub const POSTCODE_DEFAULT_PATTERN: &str = "[A-Z0-9- ]{3,12}";
 pub const TAG_BLOB_BLOCK_ROWS: usize = 4096;
 pub const TAG_TIERS: [&str; 2] = ["strings_tags_core.bin", "strings_tags_poi.bin"];
 pub const IMPORTANCE_FILES: [&str; 3] = ["place_imp.bin", "admin_imp.bin", "poi_imp.bin"];
+pub const RASTER_FILES: [&str; 3] = ["place_raster.host", "admin_raster.host", "poi_raster.host"];
+pub const IMPORTANCE_RANK_FLAG: u32 = 1 << 31;
+pub const IMPORTANCE_WIKI_ZERO: u32 = 1 << 30;
+pub const IMPORTANCE_CAPITAL_FLAG: u32 = 1 << 29;
+pub const IMPORTANCE_RASTER_BITS: u32 = u16::BITS;
+pub const DEFAULT_IMPORTANCE_BASE_UNITS: u32 = 262_146_554;
+pub const IMPORTANCE_RANK_STEP: u32 = 8_738_000;
 
 // ---- reading a query (query/): Nominatim's penalties, thresholds and limits, each named after
 // the line of Nominatim's search/ that sets it
