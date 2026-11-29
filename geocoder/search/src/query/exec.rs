@@ -367,7 +367,7 @@ struct Vectors<'a, 'g, 'p> {
     engine: &'a CoreSearch<'g>,
     sub: Sub,
     plan: &'p SearchPlan,
-    address: RefCell<HashMap<TermId, Members<'a>>>,
+    address: Vec<std::cell::OnceCell<RefCell<Members<'a>>>>,
     lists: Vec<PostingList<'a>>,
     by_term: Vec<Vec<usize>>,
     prefix_members: std::cell::OnceCell<Option<Vec<u32>>>,
@@ -410,7 +410,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             engine,
             sub,
             plan,
-            address: Default::default(),
+            address: (0..plan.terms.len()).map(|_| Default::default()).collect(),
             lists,
             by_term,
             cursors,
@@ -420,6 +420,10 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
 
     fn postings(&self, t: TermId) -> impl Iterator<Item = PostingList<'a>> + '_ {
         self.by_term[t.0 as usize].iter().map(|&i| self.lists[i])
+    }
+
+    fn address_members(&self, term: TermId) -> std::cell::RefMut<'_, Members<'a>> {
+        self.address[term.0 as usize].get_or_init(|| RefCell::new(self.members(term))).borrow_mut()
     }
 
     fn members(&self, t: TermId) -> Members<'a> {
@@ -506,13 +510,12 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         if field == Field::Name {
             return false;
         }
-        let mut cache = self.address.borrow_mut();
-        let m = cache.entry(term).or_insert_with(|| self.members(term));
+        let mut m = self.address_members(term);
         let idx = m.ranges.partition_point(|r| r.end <= id);
         if m.ranges.get(idx).is_some_and(|r| r.contains(&id)) {
             return true;
         }
-        if m.direct.iter_mut().any(|p| p.advance_to(id) == Some(id)) || self.filed_has(id, term, m) {
+        if m.direct.iter_mut().any(|p| p.advance_to(id) == Some(id)) || self.filed_has(id, term, &mut m) {
             return true;
         }
         if m.nodes.is_empty() {
@@ -568,8 +571,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                 continue;
             }
             for &t in &lookup.terms {
-                let mut cache = self.address.borrow_mut();
-                let m = cache.entry(t).or_insert_with(|| self.members(t));
+                let m = self.address_members(t);
                 if m.nodes.is_empty() && m.direct.is_empty() && m.parent_word.is_none() {
                     let n = m.ranges.iter().map(|r| r.end - r.start).sum();
                     if n < size {
