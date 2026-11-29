@@ -36,6 +36,16 @@ TEST(poi_street_filing_in_the_curated_and_everything_records) {
     f.line({{30.39, -96.999}, {30.48, -96.999}}, {{"highway", "primary"}, {"name", "Border Road"}});
     f.line({{30.39, -97.02}, {30.48, -97.02}}, {{"highway", "primary"}, {"name", "Local Road"}});
     f.node(30.47, -97.001, {{"tourism", "museum"}, {"name", "Border Museum"}, {"addr:street", "Border Road"}});
+    f.line({{30.70, -97.5078125}, {30.78, -97.5078125}}, {{"highway", "residential"}, {"name", "First Tie Road"}});
+    f.line({{30.70, -97.4921875}, {30.78, -97.4921875}}, {{"highway", "residential"}, {"name", "Second Tie Road"}});
+    for (int i = 0; i < 20; ++i) {
+        const double offset = i * 0.0005;
+        f.line({{30.71, -97.55 + offset}, {30.74, -97.54 + offset}}, {{"highway", "residential"}, {"name", "Distant Road"}});
+    }
+    f.node(30.75, -97.5, {{"tourism", "museum"}, {"name", "Between Roads"}});
+    f.line({{30.71, -97.89}, {30.85, -97.21}, {30.95, -97.15}},
+           {{"highway", "residential"}, {"name", "Wide Road"}});
+    f.node(30.94, -97.16, {{"tourism", "museum"}, {"name", "Wide Road Museum"}});
     ScratchDir scratch("poi-street-filing");
     const auto pbf = scratch.path() + "/fixture.pbf", out = scratch.path() + "/out";
     write_test_pbf(pbf, f.objects(), 1000);
@@ -57,10 +67,12 @@ TEST(poi_street_filing_in_the_curated_and_everything_records) {
             uint32_t street = poi_files::rd32(row + poi_files::OFF_STREET);
             parents[poi_files::rd32(row + poi_files::OFF_VERTEX_COUNT) ? 4000 : std::lround(lat * 100)] = street < pool.size() ? pool.c_str() + street : "";
         }, [](const uint8_t*, size_t) {});
-        for (int i : {3025, 3026, 3027, 3028, 3029, 3030, 3032, 3033, 3034, 4000, 3047, 3090}) REQUIRE(parents.count(i));
+        for (int i : {3025, 3026, 3027, 3028, 3029, 3030, 3032, 3033, 3034, 3047, 3075, 3090, 3094, 4000}) REQUIRE(parents.count(i));
         for (int i : {3025, 3026, 3027}) CHECK(parents.at(i) == "East Riverside Drive");
         CHECK(parents.at(3028) == "Woodland Trail");
         for (int i : {3029, 3030, 3032, 3034, 4000, 3090}) CHECK(parents.at(i).empty());
+        CHECK(parents.at(3075) == "First Tie Road");
+        CHECK(parents.at(3094) == "Wide Road");
         CHECK(parents.at(3047) == "Local Road");
         CHECK(parents.at(3033) == "Member Way");
     }
