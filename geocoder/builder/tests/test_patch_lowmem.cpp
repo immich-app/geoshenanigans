@@ -8720,6 +8720,17 @@ TEST(patch_holds_the_old_poi_files_to_their_hashes_when_only_the_blocks_change) 
     REQUIRE(write_patch(c, c.patch(), merged));
     CHECK(apply_modes(c, ALL_MODES).bad.empty());
 
+    // Cross the stride boundary in the declaration alone. The records and
+    // merge runs still produce the small file, so its size check must fail.
+    auto large = merged;
+    const size_t child_at = at + copied_records.size();
+    put_at(large, child_at + 4, uint32_t{2});
+    put_at(large, child_at + 16, uint64_t{1} << 32);
+    put_at(large, child_at + section.size() - 4, uint32_t(vertices.size() / 2));
+    const auto large_patch = c.dir("large.gcpatch");
+    REQUIRE(write_patch(c, large_patch, large));
+    CHECK(not_refused(c, ALL_MODES, large_patch, "large-child", "Rebuilt poi_vertices.bin does not match the new build").empty());
+
     // A combo of the records' dictionary changed (the file still decodes), then
     // a byte of the blocks: each file is refused by its hash, in every mode.
     const std::string records_path = c.dir("old") + "/poi_records.bin", blocks_path = c.dir("old") + "/poi_vertices.bin";

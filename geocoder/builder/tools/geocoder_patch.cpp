@@ -142,11 +142,12 @@ static uint32_t joint_child_of(uint32_t fid) {
 
 // The bytes a run of a child stream's merge section counts by: a node's lat and lng, the unit of
 // an address's vertex_offset, or a byte of a vertex stream.
-static uint32_t joint_child_stride(uint32_t child_fid) {
+static uint32_t joint_child_stride(uint32_t child_fid, uint64_t old_bytes = 0, uint64_t new_bytes = 0) {
     switch ((PatchFileId)child_fid) {
     case PatchFileId::STREET_NODES:
     case PatchFileId::INTERP_NODES: return 8;
     case PatchFileId::ADDR_VERTICES: return ADDR_VERTEX_STRIDE;
+    case PatchFileId::POI_VERTICES: return poi_files::patch_vertex_unit(old_bytes, new_bytes);
     default: return 1;
     }
 }
@@ -190,7 +191,7 @@ struct JointChild {
             if (kind == FULL && ds != new_size) throw std::runtime_error("Malformed child full replacement");
             if (kind == COPY_OLD) require_copy_old_sizes(patch_file_names[fid], old_size, new_size);
             stride = 1;
-        } else if (stride != joint_child_stride(want_fid)) {
+        } else if (stride != joint_child_stride(want_fid, old_size, new_size)) {
             throw std::runtime_error("Encoded family: unexpected section kind for a child stream");
         } else {
             require_merge_records(patch_file_names[fid], old_size, new_size, stride, file_records_max);
@@ -1457,6 +1458,27 @@ static int run(int argc, char* argv[]) {
         std::unique_ptr<JointChild> jc;
         if (joint) jc = open_joint_child(file_id, outf, seq_end);
         auto child_bytes = [&](const char* rec) { return child_bytes_of(file_id, rec, *jc); };
+        auto write_literal_run = [&](const char* data, uint32_t count) {
+            if (!jc) {
+                fwrite(data, actual_stride, count, outf);
+                return;
+            }
+            const auto unit = file_id == uint32_t(PatchFileId::POI_RECORDS)
+                              ? poi_files::patch_vertex_unit(jc->old_size, jc->new_size) : 1;
+            for (uint32_t k = 0; k < count; ++k) {
+                const char* rec = data + size_t(k) * actual_stride;
+                uint8_t bytes[poi_files::LOGICAL_STRIDE];
+                if (unit != 1) {
+                    memcpy(bytes, rec, sizeof(bytes));
+                    auto* offset = bytes + poi_files::OFF_VERTEX_OFFSET;
+                    poi_files::wr32(offset, poi_files::byte_offset_of_patch_vertex(poi_files::rd32(offset), unit));
+                    rec = reinterpret_cast<const char*>(bytes);
+                }
+                jc->before_parent_write(outf, actual_stride);
+                fwrite(rec, 1, actual_stride, outf);
+                jc->produce(child_bytes(rec));
+            }
+        };
 
         // Record the old → new record ids of the files whose remap the entry
         // pipeline reads back (geo and POI indexes).
@@ -1590,15 +1612,7 @@ static int run(int argc, char* argv[]) {
                 const auto run = checked_size(0, count, actual_stride, seq_end - pos);
                 if (!run) throw std::runtime_error(std::string("Malformed merge sequence: ") + fname);
                 const size_t bytes = *run;
-                if (jc) {
-                    for (uint32_t k = 0; k < count; k++) {
-                        jc->before_parent_write(outf, actual_stride);
-                        fwrite(P + pos + (size_t)k * actual_stride, 1, actual_stride, outf);
-                        jc->produce(child_bytes(P + pos + (size_t)k * actual_stride));
-                    }
-                } else {
-                    fwrite(P+pos, 1, bytes, outf);
-                }
+                write_literal_run(P + pos, count);
                 written += bytes; pos += bytes; new_rec += count;
             } else if (op == OP_DELETE_RUN) {
                 old_rec += count; old_bytes += uint64_t(count) * actual_stride;
@@ -1611,15 +1625,7 @@ static int run(int argc, char* argv[]) {
                 // The old records are never read: an encoded family's decoder drops them as the
                 // children's MATCH reads below make it produce them.
                 old.skip_to(old_bytes + bytes);
-                if (jc) {
-                    for (uint32_t k = 0; k < count; k++) {
-                        jc->before_parent_write(outf, actual_stride);
-                        fwrite(P + pos + (size_t)k * actual_stride, 1, actual_stride, outf);
-                        jc->produce(child_bytes(P + pos + (size_t)k * actual_stride));
-                    }
-                } else {
-                    fwrite(P+pos, 1, bytes, outf);
-                }
+                write_literal_run(P + pos, count);
                 if (track) remap.add_match(static_cast<uint32_t>(old_rec), static_cast<uint32_t>(new_rec), count);
                 written += bytes; pos += bytes;
                 old_rec += count; new_rec += count; old_bytes += bytes;

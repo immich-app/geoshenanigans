@@ -85,6 +85,11 @@ inline uint32_t patch_vertex_offset(uint64_t bytes, uint32_t unit) {
     return static_cast<uint32_t>(bytes / unit);
 }
 
+// The sequential codec exchanges the low word of a byte offset on its record port.
+inline uint32_t byte_offset_of_patch_vertex(uint32_t offset, uint32_t unit) {
+    return offset == NO ? NO : uint32_t(uint64_t(offset) * unit);
+}
+
 inline uint32_t rd32(const uint8_t* p) { uint32_t v; memcpy(&v, p, 4); return v; }
 inline uint64_t rd64(const uint8_t* p) { uint64_t v; memcpy(&v, p, 8); return v; }
 inline void wr32(uint8_t* p, uint32_t v) { memcpy(p, &v, 4); }

@@ -426,5 +426,9 @@ TEST(poi_patch_addresses_a_large_logical_geometry_in_halfwords) {
     CHECK(poi_files::patch_vertex_unit(four_gib - 2, 0) == 1);
     CHECK(poi_files::patch_vertex_unit(0, four_gib) == 2);
     CHECK(poi_files::patch_vertex_unit(four_gib, 0) == 2);
-    CHECK(poi_files::patch_vertex_offset(four_gib + 10, 2) == (four_gib + 10) / 2);
+    const auto off = poi_files::patch_vertex_offset(four_gib + 10, 2);
+    CHECK(off == (four_gib + 10) / 2);
+    CHECK(poi_files::byte_offset_of_patch_vertex(off, 2) == 10);
+    CHECK(poi_files::byte_offset_of_patch_vertex(18, 1) == 18);
+    CHECK(poi_files::byte_offset_of_patch_vertex(poi_files::NO, 2) == poi_files::NO);
 }
