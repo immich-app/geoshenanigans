@@ -347,7 +347,7 @@ struct Members<'a> {
     direct: Vec<PostingCursor<'a>>,
     ranges: Vec<Range<u32>>,
     nodes: Vec<PlaceNode>,
-    fuzzy_ranges: Option<Vec<Range<u32>>>,
+    fuzzy_areas: std::cell::OnceCell<std::rc::Rc<address::FuzzyAreas>>,
 }
 
 struct PlaceScore {

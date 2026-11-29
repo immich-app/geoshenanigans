@@ -1,23 +1,43 @@
 //! Address readings expand a street posting to its ways before applying the
 //! inner candidate limit. House-number precedence belongs to each parent.
 use super::*;
+use crate::index::streets::spatial::SpatialBlocks;
 use crate::index::{
     entities::{Entities, EntityRef},
     streets::{HouseMatches, NumberTarget, RangeSource, StreetIndex, StreetWay},
 };
-use std::cell::OnceCell;
+use std::{cell::OnceCell, rc::Rc};
 
 struct IdUnion<'a> {
     lists: Vec<PostingCursor<'a>>,
     ranges: Vec<Range<u32>>,
     size: u64,
+    spatial: Option<SpatialSeek<'a>>,
+}
+
+struct SpatialSeek<'a> {
+    blocks: &'a SpatialBlocks,
+    areas: Rc<FuzzyAreas>,
+    accepted: bool,
+    end: u32,
+}
+
+impl SpatialSeek<'_> {
+    // The intersection seeks again before emitting an id. An entire disjoint
+    // block can advance its driver even when the next block also misses.
+    fn seek(&mut self, target: u32) -> Option<u32> {
+        if target >= self.end {
+            (self.accepted, self.end) = self.blocks.range_at(target, |b| self.areas.intersects(b))?;
+        }
+        Some(if self.accepted { target } else { self.end })
+    }
 }
 
 impl<'a> IdUnion<'a> {
     fn new(lists: Vec<PostingCursor<'a>>, ranges: Vec<Range<u32>>) -> Self {
         let size = lists.iter().map(|p| u64::from(p.list().df)).sum::<u64>()
             + ranges.iter().map(|r| u64::from(r.end - r.start)).sum::<u64>();
-        Self { lists, ranges, size }
+        Self { lists, ranges, size, spatial: None }
     }
 
     fn seek(&mut self, target: u32) -> Option<u32> {
@@ -28,6 +48,11 @@ impl<'a> IdUnion<'a> {
             }
             if let Some(id) = c.advance_to(target) {
                 next = Some(next.map_or(id, |n| n.min(id)));
+            }
+        }
+        if next != Some(target) {
+            if let Some(hint) = self.spatial.as_mut().and_then(|s| s.seek(target)) {
+                return Some(next.map_or(hint, |n| n.min(hint)));
             }
         }
         next
@@ -103,22 +128,14 @@ impl<'a> Vectors<'a, '_, '_> {
                 for l in data.lookups.iter().filter(|l| l.field == Field::Address && l.kind != LookupKind::Any) {
                     for &t in &l.terms {
                         let mut m = self.address_members(t);
-                        let mut ranges = m.ranges.clone();
-                        if !m.nodes.is_empty() {
-                            if m.fuzzy_ranges.is_none() {
-                                let areas = FuzzyAreas::new(&m.nodes);
-                                m.fuzzy_ranges = Some(blocks.ranges(|b| areas.intersects(b)));
-                            }
-                            ranges.extend_from_slice(m.fuzzy_ranges.as_ref().unwrap());
-                            ranges.sort_unstable_by_key(|r| r.start);
-                            ranges.dedup_by(|next, prev| {
-                                if next.start > prev.end {
-                                    return false;
-                                }
-                                prev.end = prev.end.max(next.end);
-                                true
-                            });
-                        }
+                        let ranges = m.ranges.clone();
+                        let spatial = if m.nodes.is_empty() {
+                            None
+                        } else {
+                            let members = &mut *m;
+                            let areas = members.fuzzy_areas.get_or_init(|| Rc::new(FuzzyAreas::new(&members.nodes)));
+                            Some(SpatialSeek { blocks, areas: areas.clone(), accepted: false, end: 0 })
+                        };
                         let mut lists: Vec<_> =
                             m.direct.iter().chain(&m.parent_word).map(|p| p.list().cursor()).collect();
                         drop(m);
@@ -131,7 +148,13 @@ impl<'a> Vectors<'a, '_, '_> {
                                 }
                             }
                         }
-                        constraints.push(IdUnion::new(lists, ranges));
+                        let mut union = IdUnion::new(lists, ranges);
+                        if spatial.is_some() {
+                            // Other postings give exact skip targets. Check geographic blocks there.
+                            union.size = u64::MAX;
+                            union.spatial = spatial;
+                        }
+                        constraints.push(union);
                     }
                 }
             }
@@ -454,7 +477,7 @@ fn children<'a>(
 // A way's middle lies in its stored box. If the closest point in that box
 // misses a named node's fuzzy area, reading the way cannot make it match.
 /// Conservative square bounds for testing many index blocks against the same sorted nodes.
-struct FuzzyAreas(Vec<(f64, BBox)>);
+pub(super) struct FuzzyAreas(Vec<(f64, BBox)>);
 
 impl FuzzyAreas {
     fn new(nodes: &[PlaceNode]) -> Self {

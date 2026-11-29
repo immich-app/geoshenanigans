@@ -92,32 +92,26 @@ impl SpatialBlocks {
             f64::from_le_bytes(self.bytes[off..off + size_of::<f64>()].try_into().unwrap())
         })
     }
-    pub(crate) fn ranges(&self, accept: impl Fn(BBox) -> bool) -> Vec<Range<u32>> {
-        let mut ranges = Vec::new();
-        if let Some(top) = self.levels.len().checked_sub(1) {
-            self.visit(top, 0, &accept, &mut ranges);
+    /// Whether this block can match and the first id that needs another test.
+    /// A rejected ancestor proves the same for every leaf below it.
+    pub(crate) fn range_at(&self, id: u32, accept: impl Fn(BBox) -> bool) -> Option<(bool, u32)> {
+        if id >= self.count {
+            return None;
         }
-        ranges
-    }
-    fn visit(&self, level: usize, row: usize, accept: &impl Fn(BBox) -> bool, ranges: &mut Vec<Range<u32>>) {
-        let b = self.bounds(self.levels[level].start + row);
-        if b[0] > b[2] || !accept(from_bounds(b)) {
-            return;
-        }
-        if level > 0 {
-            let first = row * SPATIAL_BLOCK_FANOUT;
-            for child in first..(first + SPATIAL_BLOCK_FANOUT).min(self.levels[level - 1].len()) {
-                self.visit(level - 1, child, accept, ranges);
+        let mut row = (id / SPATIAL_BLOCK_ROWS) as usize;
+        let mut span = u64::from(SPATIAL_BLOCK_ROWS);
+        let mut rejected_end = None;
+        for level in &self.levels {
+            let end = ((row as u64 + 1) * span).min(u64::from(self.count)) as u32;
+            let b = self.bounds(level.start + row);
+            if b[0] <= b[2] && accept(from_bounds(b)) {
+                return Some(rejected_end.map_or((true, end), |end| (false, end)));
             }
-        } else {
-            let start = row as u32 * SPATIAL_BLOCK_ROWS;
-            let end = self.count.min(start.saturating_add(SPATIAL_BLOCK_ROWS));
-            if let Some(last) = ranges.last_mut().filter(|r| r.end == start) {
-                last.end = end;
-            } else {
-                ranges.push(start..end);
-            }
+            rejected_end = Some(end);
+            row /= SPATIAL_BLOCK_FANOUT;
+            span *= SPATIAL_BLOCK_FANOUT as u64;
         }
+        Some((false, self.count))
     }
 }
 #[cfg(test)]
@@ -138,8 +132,44 @@ mod tests {
         blocks.write(&path).unwrap();
         let index = SpatialBlocks::open(&path, count).unwrap();
         assert_eq!(index.upper(count - 1).1, 123);
-        let ranges = index.ranges(|b| b.min_lon <= 1. && b.max_lon >= 1.);
-        assert_eq!(ranges, [0..SPATIAL_BLOCK_ROWS, count - 1..count]);
+        let mut start = 0;
+        let mut accepted = Vec::new();
+        while let Some((matches, end)) = index.range_at(start, |b| b.min_lon <= 1. && b.max_lon >= 1.) {
+            if matches {
+                accepted.push(start..end);
+            }
+            start = end;
+        }
+        assert_eq!(accepted, [0..SPATIAL_BLOCK_ROWS, count - 1..count]);
         assert!(SpatialBlocks::open(&path, count * 2).is_err());
+    }
+
+    #[test]
+    fn a_spatial_seek_tests_only_the_blocks_containing_its_posting() {
+        use crate::fixture::TempDir;
+        use std::cell::Cell;
+        let tmp = TempDir::new("seek-spatial-block");
+        let path = tmp.0.join("blocks");
+        let count = SPATIAL_BLOCK_ROWS * 512 + 1;
+        let mut blocks = BlockBounds::new(count);
+        for id in (0..count).step_by(SPATIAL_BLOCK_ROWS as usize) {
+            let x = f64::from(id);
+            blocks.add(id, [x, x, x, x]);
+        }
+        blocks.write(&path).unwrap();
+        let index = SpatialBlocks::open(&path, count).unwrap();
+        let reads = Cell::new(0);
+        let accept = |b: BBox| {
+            reads.set(reads.get() + 1);
+            b.min_lon <= 24000.
+        };
+        for (id, matches) in [(0, true), (20000, true), (count - 1, false)] {
+            reads.set(0);
+            let (found, end) = index.range_at(id, accept).unwrap();
+            assert_eq!(found, matches);
+            assert!(end > id && end <= count);
+            assert!(reads.get() <= index.levels.len(), "{} block tests", reads.get());
+        }
+        assert_eq!(index.range_at(count, accept), None);
     }
 }
