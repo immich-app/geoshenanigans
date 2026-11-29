@@ -781,8 +781,8 @@ files, old file sizes and strings sections are read by position, everything
 after them by marker):
 
 ```
-Header: "GCPATCH\0" (8) + version=27 (u32) + flags=0 (u32)
-  (the patcher accepts version 27)
+Header: "GCPATCH\0" (8) + version=29 (u32) + flags=0 (u32)
+  (a v29 patcher accepts only v29 patches)
 
 Client Files: marker 0xFFFFFFF2 (u32) + n (u32)
   + n × {name_len:u16, name, size:u64, inline:u8, [bytes] if inline}
@@ -943,6 +943,8 @@ Per-file section: file_id (u32) + stride (u32) + old_size (u64) + new_size (u64)
     both reuse the old side value. No parent rows are needed to apply it.
     The slot-ordered admin_tags and poi/all name columns use positional
     sparse deltas.
+  stride=0x100 (v29): a search chain dictionary or one of its row columns,
+    as the chain section below describes.
   stride=0xFB: none since v19 (to v18 a cell list delta of the postcode
     centroid index): the patcher refuses it as a record stride ("Malformed
     record stride: <file>"), with 0xFF
