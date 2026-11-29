@@ -42,7 +42,7 @@ pub use crate::build::sources::CoreRecords;
 pub(crate) use crate::build::sources::{AREA_CENTRES, COUNTRY_SCANS, FULL_READS, NAME_READS, SOURCE_ROWS};
 pub use dictionary::Dictionary;
 #[cfg(test)]
-pub(crate) use dictionary::HEADER_READS;
+pub(crate) use dictionary::{BLOCK_READS, HEADER_READS};
 use memmap2::Mmap;
 pub(crate) use posting::PostingCursor;
 pub use posting::PostingList;

@@ -982,3 +982,24 @@ fn an_exact_common_name_stops_at_the_proven_head_results() {
         assert!(ROW_LOOKUPS.with(|n| n.get()) < crate::constants::TOPK_PER_TERM);
     });
 }
+
+#[test]
+fn a_typo_does_not_open_blocks_of_impossible_spellings() {
+    use crate::index::{
+        terms::{Fuzz, TermKind, TermSource},
+        BLOCK_READS,
+    };
+    let mut names = Vec::new();
+    for a in 'a'..='z' {
+        for b in 'a'..='z' {
+            names.push(format!("pa{a}{b}llllll"));
+        }
+    }
+    names.push("Padero".into());
+    query_fixture(&names.iter().map(String::as_str).collect::<Vec<_>>(), |engine| {
+        BLOCK_READS.with(|n| n.set(0));
+        let found = engine.fuzzy(TermKind::Word, "paderx", Fuzz { edits: 1, anchor: 2 }, 12);
+        assert_eq!(found.iter().map(|t| t.token.as_str()).collect::<Vec<_>>(), ["padero"]);
+        assert!(BLOCK_READS.with(|n| n.get()) <= 1, "{} spelling blocks", BLOCK_READS.with(|n| n.get()));
+    });
+}

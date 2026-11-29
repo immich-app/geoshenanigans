@@ -13,6 +13,7 @@ pub(super) struct TermBlocks {
     fst: FstWriter<BufWriter<File>>,
     pending: VecDeque<(Vec<u8>, u64)>,
     bytes: usize,
+    min_route: usize,
     previous: Vec<u8>,
     encoded: Vec<u8>,
 }
@@ -22,11 +23,12 @@ fn shared_prefix(a: &[u8], b: &[u8]) -> usize {
 }
 
 impl TermBlocks {
-    pub(super) fn new(out: &Path, stem: &str) -> io::Result<Self> {
+    pub(super) fn new(out: &Path, stem: &str, min_route: usize) -> io::Result<Self> {
         Ok(Self {
             fst: FstWriter::new(writer(&out.join(format!("{stem}.fst")))?)?,
             pending: Default::default(),
             bytes: 0,
+            min_route,
             previous: Vec::new(),
             encoded: Vec::new(),
         })
@@ -44,7 +46,11 @@ impl TermBlocks {
     fn flush_block(&mut self, next: &[u8], out: &mut impl Write, pos: &mut u64) -> io::Result<()> {
         let first = &self.pending.front().unwrap().0;
         // Take the shortest prefix distinguishing this group from its two neighbours.
-        let len = (1 + shared_prefix(first, next).max(shared_prefix(first, &self.previous))).min(first.len());
+        let distinguish = 1 + shared_prefix(first, next).max(shared_prefix(first, &self.previous));
+        // Let the edit automaton reject an impossible spelling in the FST,
+        // before faulting a block of keys with unrelated endings.
+        let spelling = first.iter().take(self.min_route).position(|&b| b == 0).map_or(self.min_route, |i| i + 1);
+        let len = distinguish.max(spelling).min(first.len());
         let route = &first[..len];
         let n = self.pending.iter().take_while(|(key, _)| key.starts_with(route)).count();
         if n == 1 {

@@ -626,7 +626,8 @@ pub(super) fn build(
     drop(areas);
     drop(records);
     let emit_s = start.elapsed().as_secs_f64();
-    let mut stats = merge(names, out, tmp, crate::index::Sub::Core)?;
+    let min_route = if profile == crate::profile::Profile::Immich { DEVICE_TERM_ROUTE_BYTES } else { 0 };
+    let mut stats = merge(names, out, tmp, crate::index::Sub::Core, min_route)?;
     stats.emit_s = emit_s;
     Ok(stats)
 }
@@ -636,6 +637,7 @@ pub(super) fn merge(
     out: &Path,
     tmp: &Path,
     sub: crate::index::Sub,
+    min_route: usize,
 ) -> io::Result<TermStats> {
     let start = Instant::now();
     let mut stats = TermStats {
@@ -652,7 +654,7 @@ pub(super) fn merge(
     let start = Instant::now();
     let mut list = ListWriter::new(tmp)?;
     let mut prefixes = (0..2 * PREFIX_TABLE_MAX_CHARS).map(|i| Prefix::new(tmp, i)).collect::<io::Result<Vec<_>>>()?;
-    let mut dictionary = TermBlocks::new(out, sub.as_str())?;
+    let mut dictionary = TermBlocks::new(out, sub.as_str(), min_route)?;
     let mut post = writer(&out.join(format!("{}.post", sub.as_str())))?;
     let (mut prev, mut top, mut pos, mut terms, mut postings) = (Vec::new(), Vec::new(), 0u64, 0u64, 0u64);
     let mut flush = |k: &[u8], list: &mut ListWriter| -> io::Result<()> {
@@ -754,7 +756,7 @@ mod tests {
         sort.push(&empty, occurrence(2, AREA_MEMBERS, 19)).unwrap();
         let runs = sort.finish().unwrap();
         assert!(runs.spilled_bytes() < u64::from(N) * 11, "repeated keys occupied {} bytes", runs.spilled_bytes());
-        let stats = merge(runs, &dir.0, &dir.0, crate::index::Sub::Core).unwrap();
+        let stats = merge(runs, &dir.0, &dir.0, crate::index::Sub::Core, DEVICE_TERM_ROUTE_BYTES).unwrap();
         assert_eq!((stats.terms, stats.postings), (2, N.into()));
         let terms = Dictionary::open(&dir.0, N).unwrap();
         let term = &terms.exact(TermKind::Partial, "de")[0];

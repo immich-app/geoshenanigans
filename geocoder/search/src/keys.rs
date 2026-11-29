@@ -309,6 +309,11 @@ struct Frame<S> {
 }
 
 impl<A: Automaton> Stream<'_, A> {
+    pub(crate) fn next_ref(&mut self) -> Option<(&[u8], u64, &A::State)> {
+        let (_, value, ()) = self.next_with(|_| ())?;
+        Some((&self.key, value, &self.stack.last()?.state))
+    }
+
     /// The next key, its value and what `map` makes of the automaton's state after it.
     fn next_with<T>(&mut self, mut map: impl FnMut(&A::State) -> T) -> Option<(&[u8], u64, T)> {
         if let Some(out) = self.empty.take() {
