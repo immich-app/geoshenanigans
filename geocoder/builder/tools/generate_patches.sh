@@ -116,7 +116,7 @@ side_weight_kib() {
   if [[ ${dir%/*/*} == */chains ]]; then records_kib=$((mapped_kib * chain_weight)); fi
   case "$dir" in
     */names-en|*/names-all)
-      if [[ -f "$dir/place_tags.bin" || ( -f "$dir/poi_tags.bin" && "${dir%/*}" != */poi/all ) ]]; then
+      if [[ -f "$dir/place_tags.bin" || ( -f "$dir/poi_tags.bin" && "${dir%/*}" != */poi/all && "${dir%/*}" != */poi/everything ) ]]; then
         parent=${dir%/*}
       fi ;;
   esac

@@ -108,14 +108,14 @@ static std::optional<NameParent> name_parent(const std::string& dir) {
     const auto parent = path.parent_path();
     if (std::filesystem::exists(path / "place_tags.bin"))
         return NameParent{parent.string(), PatchFileId::PLACE_NODES};
-    if (std::filesystem::exists(path / "poi_tags.bin") &&
-        !(parent.filename() == "all" && parent.parent_path().filename() == "poi"))
+    const bool stable_pois = parent.parent_path().filename() == "poi" &&
+                             (parent.filename() == "all" || parent.filename() == "everything");
+    if (std::filesystem::exists(path / "poi_tags.bin") && !stable_pois)
         return NameParent{parent.string(), PatchFileId::POI_RECORDS};
     return {};
 }
 
 static std::vector<std::string> tier_paths(const std::string& dir, const std::optional<NameParent>& parent, size_t tier) {
-    if (tier == STR_TIER_POI_EVERYTHING && parent) return {parent->dir + "/" + STRING_TIER_FILES[tier]};
     if (tier >= STR_TIER_TAGS_CORE) return {dir + "/" + STRING_TIER_FILES[tier]};
     const auto& source = parent ? parent->dir : dir;
     std::vector<std::string> paths = {source + "/" + STRING_TIER_FILES[tier]};
@@ -1612,11 +1612,9 @@ static int run(int argc, char* argv[]) {
         TierMaps old_records{}, new_records{};
         std::swap_ranges(old_tier_maps.begin(), old_tier_maps.begin() + STR_TIER_TAGS_CORE, old_records.begin());
         std::swap_ranges(new_tier_maps.begin(), new_tier_maps.begin() + STR_TIER_TAGS_CORE, new_records.begin());
-        std::swap(old_records[STR_TIER_POI_EVERYTHING], old_tier_maps[STR_TIER_POI_EVERYTHING]);
-        std::swap(new_records[STR_TIER_POI_EVERYTHING], new_tier_maps[STR_TIER_POI_EVERYTHING]);
         parent_strings = tier_remap(old_records, tier_bases(old_parent->dir, old_records),
                                     new_records, tier_bases(detached->dir, new_records));
-        for (size_t t = 0; t < STRING_TIER_COUNT; ++t) {
+        for (size_t t = 0; t < STR_TIER_TAGS_CORE; ++t) {
             unmap_file(old_records[t]);
             unmap_file(new_records[t]);
         }

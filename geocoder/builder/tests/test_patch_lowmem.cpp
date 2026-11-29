@@ -2594,6 +2594,18 @@ TEST(patch_lowmem_rebuilds_a_string_tier_in_any_order) {
     CHECK(apply_modes(c, ALL_MODES).bad.empty());
 }
 
+TEST(everything_name_columns_patch_by_slot_without_parent_files) {
+    ScratchDir dir("stable-poi-names");
+    BuildDir old_tags, new_tags;
+    old_tags["strings_tags_poi.bin"] = {'n', TAG_KEY_SEP, 'A', 0};
+    new_tags["strings_tags_poi.bin"] = {'n', TAG_KEY_SEP, 'B', 0, 'n', TAG_KEY_SEP, 'A', 0};
+    for (uint32_t off : {0u, NO_DATA}) append(old_tags["poi_tags.bin"], off);
+    for (uint32_t off : {4u, NO_DATA, 0u}) append(new_tags["poi_tags.bin"], off);
+    const LowMemCase c{dir.path(), "days", "/planet/poi/everything/names-all"};
+    REQUIRE(prepare(c, old_tags, new_tags).empty());
+    CHECK(apply_modes(c, ALL_MODES).bad.empty());
+}
+
 TEST(chain_columns_align_to_the_places_and_pois_of_the_selected_geometry) {
     ScratchDir dir("chain-parents");
     std::filesystem::path root(dir.path());
