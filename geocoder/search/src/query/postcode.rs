@@ -211,7 +211,7 @@ impl<'a> Vectors<'a, '_, '_> {
                     .lookups
                     .iter()
                     .flat_map(|l| &l.terms)
-                    .all(|&t| core.field_cost(&has, &|_, _, _, _| None, Field::NameAndAddress, t).is_some())
+                    .all(|&t| core.field_cost(&has, &|_, _, _, _| None, Field::NameAndAddress, t, false).is_some())
                 {
                     continue;
                 }

@@ -222,14 +222,7 @@ impl<'a> Vectors<'a, '_, '_> {
         for field in rankings.iter_mut().filter(|r| r.field == Field::Address) {
             // Only areas and visible place nodes can supply a street's address.
             // Keep untested alternatives lazy even when their postings are large.
-            field.rankings.retain(|choice| {
-                choice.terms.iter().all(|t| {
-                    self.address[t.0 as usize].get().is_none_or(|members| {
-                        let members = members.borrow();
-                        !members.ranges.is_empty() || !members.nodes.is_empty()
-                    })
-                })
-            });
+            field.rankings.retain(|choice| choice.terms.iter().all(|&t| self.possible_street_address(t)));
         }
     }
 
@@ -901,7 +894,7 @@ fn parents<'a>(
                 let term = &v.plan.terms[t.0 as usize];
                 v.name_has(id, t) && full.addr.way_has_group_word(entity, w, term.kind, &term.token)
             };
-            if let Some(cost) = v.cost_by(data, &data.rankings, &has, &|_, _, _, _| None) {
+            if let Some(cost) = v.cost_by(data, &data.rankings, true, &has, &|_, _, _, _| None) {
                 found.push((
                     raw,
                     sequence,
@@ -990,7 +983,7 @@ fn parents<'a>(
         let matches = |k, t: &str| way.is_none_or(|(w, _)| full.addr.way_has_group_word(entity, w.way, k, t));
         let has = |field, t| v.full_has(id, field, t, &near, way.map(|(w, g)| (w, g.chain.as_slice())), &matches);
         let rankings = way.and(street_rankings.as_deref()).unwrap_or(data.rankings.as_slice());
-        let score = || v.cost_by(data, rankings, &has, &|_, _, _, _| None);
+        let score = || v.cost_by(data, rankings, way.is_some(), &has, &|_, _, _, _| None);
         let cost = match way {
             Some((_, g)) if name_only && !full.addr.mixed_spellings(entity) => *g.name_cost.get_or_init(score),
             _ => score(),
@@ -1135,6 +1128,31 @@ mod tests {
             "{} empty street address probes",
             EMPTY_WAY_RANKINGS.with(|n| n.get())
         );
+
+        let mut plan = plan;
+        let widened = TermId(plan.terms.len() as u32);
+        plan.terms.push(plan.terms[4].clone());
+        plan.partial_matches.insert(
+            widened,
+            (2..=4).map(|i| crate::query::lookup::Token { term: TermId(i), penalty: f64::from(i) / 8. }).collect(),
+        );
+        let mut data = data;
+        data.rankings.clear();
+        data.lookups.push(FieldLookup { field: Field::Address, terms: vec![widened], kind: LookupKind::Restrict });
+        EMPTY_WAY_RANKINGS.with(|n| n.set(0));
+        let found = parents(
+            &Vectors::new(&engine, &plan),
+            &Vectors::for_sub(&engine, &plan, Sub::Addr),
+            Reading { req: &req, data: &data, penalty: 0., expected: 16, context: true, country_found: false },
+            |_, _| false,
+        );
+        assert_eq!(found.len(), 16);
+        assert!(found.iter().all(|p| p.accuracy == 0.5));
+        assert!(
+            EMPTY_WAY_RANKINGS.with(|n| n.get()) <= 2,
+            "{} empty address lookup probes",
+            EMPTY_WAY_RANKINGS.with(|n| n.get())
+        );
     }
 
     #[test]
@@ -1207,6 +1225,7 @@ mod tests {
             v.cost_by(
                 &data,
                 &[],
+                false,
                 &|field, _| {
                     probes.borrow_mut().push(field);
                     field == Field::Name || address_matches

@@ -374,6 +374,7 @@ struct Vectors<'a, 'g, 'p> {
     plan: &'p SearchPlan,
     address: Vec<std::cell::OnceCell<RefCell<Members<'a>>>>,
     empty_street_terms: std::cell::Cell<usize>,
+    street_spellings: Vec<std::cell::OnceCell<Vec<super::lookup::Token>>>,
     lists: Vec<PostingList<'a>>,
     by_term: Vec<Vec<usize>>,
     prefix_members: std::cell::OnceCell<Option<Vec<u32>>>,
@@ -418,6 +419,11 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             plan,
             address: (0..plan.terms.len()).map(|_| Default::default()).collect(),
             empty_street_terms: Default::default(),
+            street_spellings: if sub == Sub::Addr && !plan.partial_matches.is_empty() {
+                (0..plan.terms.len()).map(|_| Default::default()).collect()
+            } else {
+                Vec::new()
+            },
             lists,
             by_term,
             cursors,
@@ -605,22 +611,36 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         best
     }
 
+    fn possible_street_address(&self, term: TermId) -> bool {
+        self.address[term.0 as usize].get().is_none_or(|known| {
+            let m = known.borrow();
+            !m.ranges.is_empty() || !m.nodes.is_empty()
+        })
+    }
+
     fn field_cost(
         &self,
         has: &impl Fn(Field, TermId) -> bool,
         prefix_cost: &impl Fn(&str, &str, bool, bool) -> Option<f64>,
         field: Field,
         t: TermId,
+        street: bool,
     ) -> Option<f64> {
         if let Some(members) = self.plan.partial_matches.get(&t) {
+            let cache = (street && field == Field::Address).then(|| &self.street_spellings[t.0 as usize]);
             let mut stored: Option<f64> = None;
-            for m in members {
+            for m in cache.and_then(|c| c.get()).unwrap_or(members) {
                 if has(field, m.term) {
                     if m.penalty == 0. {
                         return Some(0.);
                     }
                     stored = Some(stored.map_or(m.penalty, |p| p.min(m.penalty)));
                 }
+            }
+            if let Some(cache) = cache {
+                // Only after a full scan are all geographic alternatives known.
+                cache
+                    .get_or_init(|| members.iter().copied().filter(|m| self.possible_street_address(m.term)).collect());
             }
             let term = &self.plan.terms[t.0 as usize];
             if field != Field::Address && term.info == TermInfo::CandidatePrefix && stored != Some(0.) {
@@ -642,18 +662,19 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         data: &SearchData,
         prefix_cost: &impl Fn(&str, &str, bool, bool) -> Option<f64>,
     ) -> Option<f64> {
-        self.cost_by(data, &data.rankings, &|field, t| self.has(id, row, field, t), prefix_cost)
+        self.cost_by(data, &data.rankings, false, &|field, t| self.has(id, row, field, t), prefix_cost)
     }
 
     fn cost_by(
         &self,
         data: &SearchData,
         rankings: &[plan::FieldRanking],
+        street: bool,
         has: &impl Fn(Field, TermId) -> bool,
         prefix_cost: &impl Fn(&str, &str, bool, bool) -> Option<f64>,
     ) -> Option<f64> {
         let lookup_cost = |l: &plan::FieldLookup| {
-            let values = l.terms.iter().map(|&t| self.field_cost(has, prefix_cost, l.field, t));
+            let values = l.terms.iter().map(|&t| self.field_cost(has, prefix_cost, l.field, t, street));
             match l.kind {
                 LookupKind::Any => values.flatten().min_by(f64::total_cmp),
                 LookupKind::All | LookupKind::Restrict => values.sum::<Option<f64>>(),
