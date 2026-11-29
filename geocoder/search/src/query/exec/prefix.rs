@@ -8,7 +8,8 @@ use crate::{
     },
 };
 use std::{
-    collections::{BTreeMap, HashMap, VecDeque},
+    cell::Cell,
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::Arc,
 };
 
@@ -18,17 +19,66 @@ thread_local! { pub(crate) static KEY_BUILDS: std::cell::Cell<usize> = const { s
 #[cfg(test)]
 thread_local! { pub(crate) static KEY_CACHE_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(PREFIX_KEY_CACHE_BYTES) }; }
 
+struct Entry {
+    keys: Arc<[u8]>,
+    age: (bool, u64, u32),
+}
+
+impl Entry {
+    fn bytes(keys: &[u8]) -> usize {
+        keys.len() + size_of::<(u32, Self)>() + size_of::<(bool, u64, u32)>()
+    }
+}
+
 #[derive(Default)]
 pub(super) struct PrefixKeys {
-    order: VecDeque<u32>,
-    entities: HashMap<u32, Arc<[u8]>>,
+    // Non-table keys sort first, then keys least recently used within each class.
+    order: BTreeSet<(bool, u64, u32)>,
+    entities: HashMap<u32, Entry>,
     bytes: usize,
+    clock: u64,
+}
+
+impl PrefixKeys {
+    fn get(&mut self, id: u32, table: bool) -> Option<Arc<[u8]>> {
+        let entry = self.entities.get_mut(&id)?;
+        self.order.remove(&entry.age);
+        self.clock += 1;
+        entry.age = (entry.age.0 || table, self.clock, id);
+        self.order.insert(entry.age);
+        Some(entry.keys.clone())
+    }
+
+    fn insert(&mut self, id: u32, keys: Arc<[u8]>, table: bool) {
+        #[cfg(test)]
+        let capacity = KEY_CACHE_LIMIT.with(Cell::get);
+        #[cfg(not(test))]
+        let capacity = PREFIX_KEY_CACHE_BYTES;
+        let size = Entry::bytes(&keys);
+        if size > capacity || self.get(id, table).is_some() { return; }
+        while self.bytes + size > capacity {
+            let &oldest = self.order.first().expect("occupied cache");
+            if !table && oldest.0 { return; }
+            self.order.remove(&oldest);
+            let entry = self.entities.remove(&oldest.2).expect("occupied entry");
+            self.bytes -= Entry::bytes(&entry.keys);
+        }
+        self.clock += 1;
+        let age = (table, self.clock, id);
+        self.order.insert(age);
+        self.entities.insert(id, Entry { keys, age });
+        self.bytes += size;
+    }
 }
 
 impl CoreSearch<'_> {
-    fn prefix_keys(&self, id: u32) -> Option<Arc<[u8]>> {
-        if let Some(keys) = self.prefix_keys.lock().unwrap().entities.get(&id) {
-            return Some(Arc::clone(keys));
+    pub(super) fn prefix_keys(&self, id: u32, budget: Option<&Cell<usize>>) -> Option<Arc<[u8]>> {
+        let table = budget.is_none();
+        if let Some(keys) = self.prefix_keys.lock().unwrap().get(id, table) {
+            return Some(keys);
+        }
+        if let Some(remaining) = budget {
+            remaining.set(remaining.get().checked_sub(1)?);
         }
         #[cfg(test)]
         KEY_BUILDS.with(|n| n.set(n.get() + 1));
@@ -39,37 +89,18 @@ impl CoreSearch<'_> {
             bytes.extend_from_slice(&key);
         }
         let keys: Arc<[u8]> = bytes.into();
-        let size = keys.len() + size_of::<(u32, Arc<[u8]>)>() + size_of::<u32>();
-        #[cfg(test)]
-        let capacity = KEY_CACHE_LIMIT.with(|c| c.get());
-        #[cfg(not(test))]
-        let capacity = PREFIX_KEY_CACHE_BYTES;
-        if size <= capacity {
-            let mut cache = self.prefix_keys.lock().unwrap();
-            if !cache.entities.contains_key(&id) {
-                while cache.bytes + size > capacity {
-                    let oldest = cache.order.pop_front().expect("occupied prefix cache");
-                    let removed = cache.entities.remove(&oldest).expect("cached entity");
-                    cache.bytes -= removed.len() + size_of::<(u32, Arc<[u8]>)>() + size_of::<u32>();
-                }
-                cache.entities.insert(id, Arc::clone(&keys));
-                cache.bytes += size;
-                cache.order.push_back(id);
-            }
-        }
+        self.prefix_keys.lock().unwrap().insert(id, keys.clone(), table);
         Some(keys)
     }
     pub(super) fn candidate_prefix_cost(
-        &self,
-        id: u32,
+        keys: &[u8],
         token: &str,
         lookup: &str,
         numeric: bool,
         whole: bool,
     ) -> Option<f64> {
         use crate::query::lookup::{completes, match_penalty};
-        let keys = self.prefix_keys(id)?;
-        packed_keys(&keys)
+        packed_keys(keys)
             .filter(|key| key[0] == TermKind::Word as u8 || (!whole && key[0] == TermKind::Partial as u8))
             .filter(|key| key[1..].starts_with(token.as_bytes()))
             .filter_map(|key| Dictionary::term(key, 1, 0, Vec::new()))
@@ -105,7 +136,7 @@ impl TermSource for CoreSearch<'_> {
     fn short_prefix(&self, prefix: &str, ngrams: &[&str]) -> Option<Vec<Term>> {
         let mut matched = BTreeMap::<Vec<u8>, Vec<PostingRef>>::new();
         for id in self.core.prefix.get(prefix) {
-            let Some(keys) = self.prefix_keys(id) else { continue };
+            let Some(keys) = self.prefix_keys(id, None) else { continue };
             for key in packed_keys(&keys) {
                 let word = key[1..].split(|&b| b == 0).next().unwrap_or_default();
                 let matches = if key[0] == TermKind::Partial as u8 {

@@ -283,7 +283,9 @@ pub const MATCH_PENALTY_FACTOR_OTHER: f64 = 2.0;
 pub const PREFIX_TERMS_MAX: usize = 64;
 /// Maximum dictionary keys inspected for a longer completion before ranking by frequency.
 pub const PREFIX_SCAN_KEYS: usize = 256;
-/// Limit a frequent driver's optional membership filter to 256 KiB of entity IDs.
+/// Backstop on uncached entity spellings resolved by one importance-ordered search.
+pub const PREFIX_REBUILDS_MAX: usize = 12;
+/// Maximum total postings decoded for a complete prefix union.
 pub const PREFIX_FILTER_ROWS: usize = 64 * 1024;
 pub const PREFIX_FILTER_KEYS: usize = 4096;
 pub const PREFIX_FILTER_DRIVER_MIN: u32 = 256;

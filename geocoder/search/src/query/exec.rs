@@ -289,6 +289,7 @@ struct Members {
 struct PlaceScore {
     id: u32,
     walk_importance: f64,
+    deferred_base: Option<f64>,
     accuracy: f64,
     importance: f64,
 }
@@ -433,7 +434,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         &self,
         id: u32,
         row: &impl Fn() -> Option<&'c Candidate>,
-        prefix_possible: bool,
+        prefix_cost: &impl Fn(&str, &str, bool, bool) -> Option<f64>,
         field: Field,
         t: TermId,
     ) -> Option<f64> {
@@ -441,15 +442,14 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             let stored =
                 members.iter().filter(|m| self.has(id, row, field, m.term)).map(|m| m.penalty).min_by(f64::total_cmp);
             let term = &self.plan.terms[t.0 as usize];
-            if prefix_possible
-                && field != Field::Address
+            if field != Field::Address
                 && term.info == TermInfo::CandidatePrefix
                 && stored != Some(0.)
             {
                 let numeric = term.token.chars().all(|c| crate::text::normalize::decimal_digit(c).is_some());
                 return stored
                     .into_iter()
-                    .chain(self.engine.candidate_prefix_cost(id, &term.token, &term.lookup_word, numeric, false))
+                    .chain(prefix_cost( &term.token, &term.lookup_word, numeric, false))
                     .min_by(f64::total_cmp);
             }
             return stored;
@@ -462,7 +462,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         id: u32,
         row: &impl Fn() -> Option<&'c Candidate>,
         data: &SearchData,
-        prefix_possible: bool,
+        prefix_cost: &impl Fn(&str, &str, bool, bool) -> Option<f64>,
     ) -> Option<f64> {
         let mut cost = 0.;
         let mut name_cost = 0.;
@@ -472,7 +472,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             .filter(|l| l.field == Field::Name)
             .chain(data.lookups.iter().filter(|l| l.field != Field::Name))
         {
-            let values = l.terms.iter().map(|&t| self.field_cost(id, row, prefix_possible, l.field, t));
+            let values = l.terms.iter().map(|&t| self.field_cost(id, row, prefix_cost, l.field, t));
             let extra = match l.kind {
                 LookupKind::Any => values.flatten().min_by(f64::total_cmp)?,
                 LookupKind::All | LookupKind::Restrict => values.sum::<Option<f64>>()?,
@@ -489,11 +489,10 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             if let Some(prefix) = data.name_prefix.as_ref().filter(|_| ranking.field == Field::Name) {
                 // A complete matching spelling replaces the partial-name fallback and all its spelling costs.
                 let known = matched.map_or(ranking.default + name_cost, |r| r.penalty);
-                cost += if !prefix_possible || known <= prefix.in_word {
+                cost += if known <= prefix.in_word {
                     known
                 } else {
-                    self.engine
-                        .candidate_prefix_cost(id, &prefix.token, &prefix.lookup, prefix.numeric, true)
+                    prefix_cost( &prefix.token, &prefix.lookup, prefix.numeric, true)
                         .map_or(known, |p| known.min(p + prefix.in_word))
                 };
             } else {
@@ -589,7 +588,10 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                     let candidate =
                         || projection.get_or_init(|| self.engine.core.candidate(id, &self.engine.records)).as_ref();
                     let prefix_possible = members.is_none_or(|ids| ids.binary_search(&id).is_ok());
-                    let cost = self.match_cost(id, &candidate, data, prefix_possible)?;
+                    let deferred = std::cell::Cell::new(false);
+                    let cost = self.match_cost(id, &candidate, data, &|_, _, _, _| {
+                        if prefix_possible { deferred.set(true); Some(0.) } else { None }
+                    })?;
                     let row = candidate()?;
                     if country_found
                         && (row.rank_address.min(row.rank_search) > MAX_ADDRESS_RANK
@@ -608,16 +610,18 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                     {
                         return None;
                     }
-                    let accuracy = penalty + cost + self.filter(req, row)?;
+                    let base = penalty + self.filter(req, row)?;
+                    let accuracy = base + cost;
                     let importance = rank::biased_importance(f64::from(row.importance) * IMP_UNIT, row.point, bias);
                     let result_imp =
                         self.plan.near.map_or(importance, |n| -(row.point.0 - n.lat).hypot(row.point.1 - n.lon));
-                    Some((importance.to_bits(), (importance.to_bits(), accuracy.to_bits(), result_imp.to_bits())))
+                    Some((importance.to_bits(), (importance.to_bits(), accuracy.to_bits(), result_imp.to_bits(), deferred.get().then(|| base.to_bits()))))
                 });
-                for (id, (importance, accuracy, result_imp)) in ids {
+                for (id, (importance, accuracy, result_imp, deferred_base)) in ids {
                     selected.entry(id).or_insert(PlaceScore {
                         id,
                         walk_importance: f64::from_bits(importance),
+                        deferred_base: deferred_base.map(f64::from_bits),
                         accuracy: f64::from_bits(accuracy),
                         importance: f64::from_bits(result_imp),
                     });
@@ -627,24 +631,43 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         let mut selected: Vec<_> = selected.into_values().collect();
         selected.sort_by(|a, b| b.walk_importance.total_cmp(&a.walk_importance));
         selected.truncate(cap);
-        if matches!(req.viewbox, None | Some(Viewbox::Preferred(_)))
-            && self.plan.near.is_none()
-            && data.qualifiers.0.is_empty()
-        {
-            let best = selected.iter().map(PlaceScore::ranking).fold(f64::INFINITY, f64::min);
-            selected.retain(|r| r.ranking() < best + RESULT_WINDOW);
+        let window = matches!(req.viewbox, None | Some(Viewbox::Preferred(_)))
+            && self.plan.near.is_none() && data.qualifiers.0.is_empty();
+        let order = |a: &PlaceScore, b: &PlaceScore| {
+            let cmp = if self.plan.near.is_some() { b.importance.total_cmp(&a.importance) }
+                else { a.ranking().total_cmp(&b.ranking()) };
+            cmp.then(a.accuracy.total_cmp(&b.accuracy)).then(b.walk_importance.total_cmp(&a.walk_importance)).then(a.id.cmp(&b.id))
+        };
+        selected.sort_by(order);
+        let limit = req.fetch_limit();
+        let budget = std::cell::Cell::new(PREFIX_REBUILDS_MAX.min(limit));
+        let mut confirmed = Vec::<PlaceScore>::new();
+        for mut r in selected {
+            if confirmed.first().is_some_and(|best| window && r.ranking() >= best.ranking() + RESULT_WINDOW)
+                || (confirmed.len() == limit && !order(&r, confirmed.last().unwrap()).is_lt()) { break; }
+            if let Some(base) = r.deferred_base {
+                let projection = std::cell::OnceCell::new();
+                let candidate = || projection.get_or_init(|| self.engine.core.candidate(r.id, &self.engine.records)).as_ref();
+                let keys = std::cell::OnceCell::new();
+                let Some(cost) = self.match_cost(r.id, &candidate, data, &|token, lookup, numeric, whole| {
+                    let bytes = keys.get_or_init(|| self.engine.prefix_keys(r.id, Some(&budget))).as_deref()?;
+                    CoreSearch::candidate_prefix_cost(bytes, token, lookup, numeric, whole)
+                }) else { continue };
+                r.accuracy = base + cost;
+            }
+            let pos = confirmed.partition_point(|v| !order(v, &r).is_gt());
+            if pos < limit {
+                confirmed.insert(pos, r);
+                confirmed.truncate(limit);
+            }
         }
-        selected.sort_by(|a, b| {
-            let ordering = if self.plan.near.is_some() {
-                b.importance.total_cmp(&a.importance)
-            } else {
-                a.ranking().total_cmp(&b.ranking())
-            };
-            ordering.then(a.accuracy.total_cmp(&b.accuracy))
-        });
-        selected
-            .into_iter()
-            .take(req.fetch_limit())
+        if window {
+            if let Some(best) = confirmed.first() {
+                let end = best.ranking() + RESULT_WINDOW;
+                confirmed.retain(|r| r.ranking() < end);
+            }
+        }
+        confirmed.into_iter()
             .filter_map(|r| {
                 Some(self.result(req, r.id, self.engine.core.record(r.id, &self.engine.records)?, r.accuracy))
             })
