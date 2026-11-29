@@ -76,6 +76,7 @@ file(WRITE "${EMBEDDED_POLY_HEADER}" "${_hdr}")
 
 add_executable(build-index
     src/build_index.cpp
+    src/everything.cpp
     src/search_importance.cpp
     src/search_chains.cpp
     src/pbf_reader.cpp

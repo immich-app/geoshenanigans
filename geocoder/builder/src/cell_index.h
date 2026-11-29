@@ -59,7 +59,8 @@ std::vector<CellItemPair> compute_water_index_cells(const AdminArcs& arcs, const
 // strings_layout.json: each tier's [start, end) in the dir's string-offset
 // space, tier t at [bases[t], bases[t + 1]): the build's
 // (data.strings_tier_bases) in every dir that resolves the shared strings.
-void write_strings_layout(const std::string& dir, const std::array<uint32_t, STR_TIER_COUNT + 1>& bases);
+void write_strings_layout(const std::string& dir, const std::array<uint32_t, STR_TIER_COUNT + 1>& bases,
+                          size_t count = STR_TIER_POI_EVERYTHING);
 
 // The rings of the country polygons for country_code_at_point: those that
 // border cells (cells listing two countries) test, edge-indexed.

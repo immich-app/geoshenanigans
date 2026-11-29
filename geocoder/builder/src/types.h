@@ -690,6 +690,7 @@ enum class PoiCategory : uint8_t {
     // every POI dir, so only a wikipedia or wikidata tag makes one a POI
     // (classify_poi).
     GENERIC_RANK30 = 170,
+    BUILDING = 163,
 
     UNKNOWN = 255
 };
@@ -697,6 +698,18 @@ enum class PoiCategory : uint8_t {
 // Highest POI tier a poi/<tier> dir ships (poi/all). classify_poi gives no
 // POI a higher one; a tombstone can remember one from an older build.
 constexpr uint8_t POI_MAX_SHIPPED_TIER = 3;
+constexpr uint8_t POI_EVERYTHING_TIER = 4;
+constexpr uint8_t POI_FLAG_LINE = 0x20;
+constexpr uint8_t POI_FLAG_UNNAMED = 0x40;
+constexpr uint8_t POI_FLAG_HOLES = 0x80;
+constexpr int POI_EVERYTHING_CELL_LEVEL = 11;
+constexpr size_t STR_TIER_POI_EVERYTHING = 7;
+constexpr uint8_t POI_PART_BRIDGE = 1, POI_PART_TUNNEL = 2, POI_PART_LOCK = 3;
+constexpr unsigned POI_PART_SHIFT = 52, POI_RING_BITS = 16;
+constexpr int POI_PRIO_ADMIN = 9, POI_PRIO_PLACE = 8, POI_PRIO_JUNCTION = 1, POI_PRIO_FALLBACK = -1,
+              POI_PRIO_HISTORIC = -6, POI_PRIO_ATTRACTION = -7, POI_PRIO_BUILDING = -8, POI_PRIO_HOUSE = -9;
+constexpr unsigned ADMIN_WAY_MIN_LEVEL = 8, ADMIN_NO_LEVEL = 15;
+constexpr double POI_MAX_LINE_DEGREES = 30.0;
 
 // POI tier: 1=major, 2=notable, 3=everything. Returns 0 for unknown categories.
 inline uint8_t poi_get_default_tier(PoiCategory cat) {
@@ -813,7 +826,8 @@ inline uint8_t poi_get_default_tier(PoiCategory cat) {
         // Generic rank-30 feature: below every POI dir until a wikipedia or
         // wikidata tag lifts it into poi/all.
         case PoiCategory::GENERIC_RANK30:
-            return 4;
+        case PoiCategory::BUILDING:
+            return POI_EVERYTHING_TIER;
         default: return 0;
     }
 }
@@ -1090,6 +1104,7 @@ inline const char* poi_category_label(PoiCategory cat) {
         // bubbles up to the client (e.g. a named office=ngo or
         // amenity=studio).
         case PoiCategory::GENERIC_RANK30: return "feature";
+        case PoiCategory::BUILDING: return "building";
         default: return "unknown";
     }
 }

@@ -32,6 +32,7 @@
 
 #include "pbf_fixture.h"
 #include "place_files.h"
+#include "poi_files.h"
 #include "side_blocks.h"
 #include "string_files.h"
 #include "test_framework.h"
@@ -1380,4 +1381,57 @@ TEST(the_chain_lookup_uses_the_builders_selected_cell_levels) {
     REQUIRE(built);
     const std::vector<char> country_chain{1, 0};
     CHECK(file_bytes(out + "/planet/search_chains.bin") == country_chain);
+}
+
+TEST(everything_keeps_open_waterways_and_unnamed_parking_in_its_own_planet_tier) {
+    Fixture f;
+    f.country(29, -99, 31, -97, "United States", "US");
+    f.node(30, -98, {{"place", "city"}, {"name", "Austin"}});
+    f.node(30.2, -98, {{"tourism", "museum"}, {"name", "Gallery"}});
+    f.node(30.3, -98, {{"amenity", "parking"}});
+    f.node(30.4, -98, {{"amenity", "parking_space"}});
+    f.square(30, -98, 30.01, -97.99, {{"building", "commercial"}, {"name", "Main Street"}});
+    f.line({{30, -98}, {30.01, -98}}, {{"highway", "residential"}, {"name", "Main Street"}});
+    f.line({{30, -98}, {30.02, -97.99}, {30.03, -98}}, {{"waterway", "stream"}, {"name", "Brook"}});
+    f.area(30.4, -98.4, 30.6, -98.2, {{"type","multipolygon"},{"amenity","parking"},{"name","Courtyard"}},
+           {{OsmType::Way, f.square(30.45, -98.35, 30.55, -98.25), "inner"}});
+    f.node(30.3, -98.2, {{"power", "plant"}, {"name", "Power Station"}});
+    ScratchDir scratch("everything");
+    const auto pbf = scratch.path() + "/fixture.pbf";
+    write_test_pbf(pbf, f.objects(), 1000);
+    const auto off = scratch.path() + "/off", on = scratch.path() + "/on";
+    for (const auto& out : {off, on}) {
+        std::vector<std::string> args{GEOCODER_BUILD_INDEX_BIN, out, pbf, "--multi-output", "--multi-quality", "--host-data"};
+        if (out == on) args.emplace_back("--poi-everything");
+        REQUIRE(gctest::run(args, out + ".log"));
+    }
+    const auto sub = std::filesystem::path("planet/poi/everything");
+    for (const auto& file : std::filesystem::recursive_directory_iterator(on)) {
+        const auto path = file.path().lexically_relative(on);
+        if (file.is_regular_file() && path.string().find(sub.string() + "/") != 0 &&
+            !(path.string().find("planet/chains/") == 0 && path.parent_path().filename() == "everything"))
+            CHECK(file_bytes(file.path()) == file_bytes(std::filesystem::path(off) / path));
+    }
+    for (const auto& file : std::filesystem::recursive_directory_iterator(off))
+        CHECK(std::filesystem::exists(std::filesystem::path(on) / file.path().lexically_relative(off)));
+    const auto dir = std::filesystem::path(on) / sub;
+    CHECK(std::filesystem::exists(std::filesystem::path(on) / "planet/chains/exact/everything/poi_chains.bin"));
+    REQUIRE(file_bytes(dir / "poi_classes.host").size() > 0);
+    CHECK(importance_values(dir / "poi_classes.host").size() == 6);
+    const auto names = file_bytes(dir / "strings_poi_everything.bin");
+    REQUIRE(!names.empty());
+    std::string pool;
+    string_files::decode(reinterpret_cast<const uint8_t*>(names.data()), names.size(),
+                         [&](const char* p, size_t n) { pool.append(p, n); });
+    CHECK(pool.find("Main Street") != pool.npos);
+    const auto records = file_bytes(dir / "poi_records.bin"), vertices = file_bytes(dir / "poi_vertices.bin");
+    size_t open_lines = 0, holed = 0;
+    poi_files::decode(reinterpret_cast<const uint8_t*>(records.data()), records.size(),
+                      reinterpret_cast<const uint8_t*>(vertices.data()), vertices.size(),
+                      [&](const uint8_t* row) {
+                          if (row[poi_files::OFF_COMBO + 2] & 0x80) ++holed;
+                          if (poi_files::rd32(row + poi_files::OFF_VERTEX_COUNT) == 3) ++open_lines;
+                      }, [](const uint8_t*, size_t) {});
+    CHECK(open_lines == 1);
+    CHECK(holed == 1);
 }

@@ -31,7 +31,7 @@ S2CellId point_to_cell(double lat, double lng);
 
 // The kAdminCellLevel cells covering the closed ring `vertices`, each
 // flagged when it lies wholly inside.
-std::vector<std::pair<S2CellId, bool>> cover_polygon(const std::vector<std::pair<double,double>>& vertices);
+std::vector<std::pair<S2CellId, bool>> cover_polygon(const std::vector<std::pair<double,double>>& vertices, int level = kAdminCellLevel);
 
 // --- Helper functions that depend on S2 ---
 
