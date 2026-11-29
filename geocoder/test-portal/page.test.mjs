@@ -461,6 +461,18 @@ test('answers differ by display name, a field, or the places and their distances
   assert.equal(answersDiffer([paris, { ...paris, places: [{ name: 'Louvre', category: 'museum', distance_m: 40 }] }]), true);
 });
 
+test('answers differ by the island or water the location line names', () => {
+  const { answersDiffer } = core();
+  const island = (name, landmark) => ({ name, class: 'place', type: 'island', ...(landmark ? { landmark } : {}) });
+  const at = (extra) => ({ display_name: 'Antarctica', address: { country: 'Antarctica' }, ...extra });
+  assert.equal(answersDiffer([at({ island: island('Ross Island', true) }), at({ island: island('Ross Island', true) })]), false);
+  assert.equal(answersDiffer([at({ island: island('Ross Island', true) }), at({ island: island('Beaufort Island', true) })]), true);
+  assert.equal(answersDiffer([at({ island: island('Ross Island', true) }), at({})]), true);
+  assert.equal(answersDiffer([at({ island: island('Ross Island', false) }), at({})]), false);
+  const sea = { name: 'Ross Sea', class: 'place', type: 'sea', landmark: true };
+  assert.equal(answersDiffer([at({ water: sea }), at({ water: { ...sea, landmark: undefined } })]), true);
+});
+
 test('the detail shows per answer its dataset, build, sizes and time, and flags another build', () => {
   const { detailHtml } = core();
   const c = catalog();

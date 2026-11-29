@@ -1156,11 +1156,16 @@ function immichCountryCode({ country_code, state, region, province }) {
   return countryCode;
 }
 
+// The water or island the answer marks as the location line's landmark.
+function lineLandmark(water, island) {
+  return (water?.landmark && water.name) || (island?.landmark && island.name) || null;
+}
+
 function mapGeocoderAddress(address, countryNames = {}, water = null, island = null) {
   const countryCode = immichCountryCode(address);
   const named = countryCode && Object.hasOwn(countryNames, countryCode) ? countryNames[countryCode] : null;
   const country = named || address.country || null;
-  const landmark = (water?.landmark && water.name) || (island?.landmark && island.name) || null;
+  const landmark = lineLandmark(water, island);
   if (!country) {
     return landmark ? { country: null, state: null, city: null, landmark } : null;
   }
@@ -1214,14 +1219,16 @@ function placeKey(p) {
 }
 
 // Whether the answers `datas` (null for a column without one) disagree on
-// what the page shows: the display name, an address field or the places,
-// each with its distance.
+// what the page shows: the display name, an address field, the places, each
+// with its distance, or the water or island the location line names.
 function answersDiffer(datas) {
   const answered = datas.filter((d) => d);
   if (answered.length < 2) return false;
   const name = (d) => d.display_name || '';
   const places = (d) => (d.places || []).map((p) => `${placeKey(p)}\u0000${p.distance_m}`).join('\u0001');
-  return answered.some((d) => name(d) !== name(answered[0]) || places(d) !== places(answered[0]))
+  const landmark = (d) => lineLandmark(d.water, d.island);
+  return answered.some((d) => name(d) !== name(answered[0]) || places(d) !== places(answered[0])
+      || landmark(d) !== landmark(answered[0]))
     || fieldRows(answered.map((d) => d.address || {})).some((row) => row.differs || row.missing);
 }
 
