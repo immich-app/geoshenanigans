@@ -37,8 +37,7 @@ impl<'a> Vectors<'a, '_, '_> {
                 if size < u64::from(SKIP_EVERY) {
                     break;
                 }
-                let mut cache = self.address.borrow_mut();
-                let m = cache.entry(*t).or_insert_with(|| self.members(*t));
+                let m = self.address_members(*t);
                 if m.nodes.is_empty() {
                     let n = m.ranges.iter().map(|r| u64::from(r.end - r.start)).sum::<u64>()
                         + m.direct.iter().chain(m.parent_word.iter()).map(|p| u64::from(p.list().df)).sum::<u64>();
@@ -51,8 +50,7 @@ impl<'a> Vectors<'a, '_, '_> {
         }
         let mut ids = Vec::new();
         if let Some(t) = driver {
-            let cache = self.address.borrow();
-            let m = &cache[&t];
+            let m = self.address_members(t);
             for range in &m.ranges {
                 ids.extend(range.clone());
             }
@@ -85,8 +83,7 @@ impl<'a> Vectors<'a, '_, '_> {
         if field == Field::Name {
             return false;
         }
-        let mut cache = self.address.borrow_mut();
-        let m = cache.entry(term).or_insert_with(|| self.members(term));
+        let mut m = self.address_members(term);
         let idx = m.ranges.partition_point(|r| r.end <= id);
         if m.ranges.get(idx).is_some_and(|r| r.contains(&id)) {
             if let Some((way, chain)) = way {
@@ -97,7 +94,7 @@ impl<'a> Vectors<'a, '_, '_> {
                 return true;
             }
         }
-        if m.direct.iter_mut().any(|p| p.advance_to(id) == Some(id)) || self.filed_has(id, term, m) {
+        if m.direct.iter_mut().any(|p| p.advance_to(id) == Some(id)) || self.filed_has(id, term, &mut m) {
             return true;
         }
         !m.nodes.is_empty()
@@ -401,8 +398,7 @@ impl Vectors<'_, '_, '_> {
             if field == Field::Name {
                 return false;
             }
-            let mut members = self.address.borrow_mut();
-            let m = members.entry(term).or_insert_with(|| self.members(term));
+            let mut m = self.address_members(term);
             let i = m.ranges.partition_point(|r| r.end <= id);
             let in_area = m.ranges.get(i).is_some_and(|r| r.contains(&id));
             if let Some((way, chain)) = way {
