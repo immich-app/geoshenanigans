@@ -10917,6 +10917,20 @@ mod query_path_tests {
     }
 
     #[test]
+    fn osm_line_parent_passes_over_a_nearer_nameless_street() {
+        let mut dataset = TestIndex::in_country(b"CZ");
+        dataset.street("", &parallel(10.0, 200.0));
+        dataset.streets.last_mut().unwrap().name_id = NO_DATA;
+        dataset.street("Karlova", &parallel(40.0, 200.0))
+            .address("5", 5.0, 0.0)
+            .interpolation("", (17, 17, OSM_INTERPOLATION_FLAG | 1), &parallel(2.0, 100.0));
+        dataset.interps.last_mut().unwrap().name_id = NO_DATA;
+        let answer = address_at(&dataset.load(), 0.0, 0.0);
+        assert_eq!(answer["house_number"], "17");
+        assert_eq!(answer["road"], "Karlova");
+    }
+
+    #[test]
     fn osm_line_section_postcode_precedes_its_parent_streets_postcode() {
         let index = TestIndex::in_country(b"NL")
             .street("Venus", &parallel(0.0, 200.0)).way_postcode("2675 KR")
