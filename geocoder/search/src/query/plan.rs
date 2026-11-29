@@ -195,7 +195,12 @@ pub fn read(req: &SearchRequest, source: &dyn TermSource, pass: Pass) -> Result<
     read_with_phrases(req, source, pass, &mut PhraseLookups::default())
 }
 
-pub(super) fn read_with_phrases(req: &SearchRequest, source: &dyn TermSource, pass: Pass, phrases: &mut PhraseLookups) -> Result<SearchPlan, ReadError> {
+pub(super) fn read_with_phrases(
+    req: &SearchRequest,
+    source: &dyn TermSource,
+    pass: Pass,
+    phrases: &mut PhraseLookups,
+) -> Result<SearchPlan, ReadError> {
     if req.q.is_empty() {
         return Ok(SearchPlan::default());
     }
@@ -266,7 +271,14 @@ impl Details {
 
     /// Every search of every reading of `q`, cheapest first, searches of one penalty in
     /// SEARCH_PRIO order (geocoder.py:90-118).
-    fn plan(&self, q: &str, source: &dyn TermSource, lookup: Lookup, near: Option<NearPoint>, phrases: &mut PhraseLookups) -> Result<SearchPlan, ReadError> {
+    fn plan(
+        &self,
+        q: &str,
+        source: &dyn TermSource,
+        lookup: Lookup,
+        near: Option<NearPoint>,
+        phrases: &mut PhraseLookups,
+    ) -> Result<SearchPlan, ReadError> {
         let g = tokens_with_phrases(split(q)?, source, lookup, phrases);
         let builder = Builder { g: &g, details: self };
         let mut searches: Vec<Search> = assignments(&g).iter().flat_map(|a| builder.build(a)).collect();

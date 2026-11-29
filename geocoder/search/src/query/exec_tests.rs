@@ -759,8 +759,9 @@ fn candidate_checks_keep_recent_table_spellings_resident() {
 #[test]
 fn a_space_transposed_with_a_letter_preserves_the_whole_name() {
     query_fixture(&["Le Mesnil", "San Isidro", "North El Arenal"], |engine| {
-        for (typed, expected) in [("LeM esnil", "Le Mesnil"), ("Sa nIsidro", "San Isidro"),
-                                  ("North ElA renal", "North El Arenal")] {
+        for (typed, expected) in
+            [("LeM esnil", "Le Mesnil"), ("Sa nIsidro", "San Isidro"), ("North ElA renal", "North El Arenal")]
+        {
             let req = SearchRequest::new(typed, Profile::Immich);
             let hits = engine.search(&req).unwrap();
             assert_eq!(hits.results.first().map(|r| r.immich.name.as_str()), Some(expected), "{typed}");

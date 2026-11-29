@@ -133,7 +133,13 @@ impl<'a> CoreSearch<'a> {
         Ok(answer)
     }
 
-    fn pass(&self, req: &SearchRequest, pass: Pass, spent: usize, phrases: &mut PhraseLookups) -> Result<Answer<'_>, String> {
+    fn pass(
+        &self,
+        req: &SearchRequest,
+        pass: Pass,
+        spent: usize,
+        phrases: &mut PhraseLookups,
+    ) -> Result<Answer<'_>, String> {
         let plan = plan::read_with_phrases(req, self, pass, phrases).map_err(|e| e.to_string())?;
         let (results, rounds, searches) = self.execute(req, std::slice::from_ref(&plan), spent);
         Ok(Answer { results, plan, rounds, searches })
@@ -270,8 +276,13 @@ impl<'a> CoreSearch<'a> {
             reads += 1;
             #[cfg(test)]
             SUBSETS_READ.with(|n| n.set(n.get() + 1));
-            let mut p = plan::read_with_phrases(&SearchRequest { q: kept.join(", "), ..req.clone() }, self, Pass::Typo, lookups)
-                .map_err(|e| e.to_string())?;
+            let mut p = plan::read_with_phrases(
+                &SearchRequest { q: kept.join(", "), ..req.clone() },
+                self,
+                Pass::Typo,
+                lookups,
+            )
+            .map_err(|e| e.to_string())?;
             p.searches.truncate(SEARCHES_MAX - searches);
             searches += p.searches.len();
             if !p.searches.is_empty() {

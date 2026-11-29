@@ -306,6 +306,8 @@ pub const TYPO_ANCHOR_SHORT: usize = 1;
 pub const TYPO_ANCHOR_LONG: usize = 2;
 /// Bound full-name FST intersections when a typo reading contains many possible spans.
 pub const FUZZY_PHRASE_LOOKUPS_MAX: usize = 32;
+/// Bound exact whole-name lookups for an adjacent letter and space transposition.
+pub const FUZZY_SPACE_LOOKUPS_MAX: usize = 2 * FUZZY_PHRASE_LOOKUPS_MAX;
 /// The direction a query is read in is told for at most this many token slots, from two slots'
 /// difference over DIRECTION_TWO_SLOT_DIVISOR or a regression over more (query.py:24-25, 383-396).
 pub const DIRECTION_MAX_SLOTS: usize = 50;

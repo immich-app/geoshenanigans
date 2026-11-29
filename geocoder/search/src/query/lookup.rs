@@ -134,6 +134,7 @@ pub struct QueryGraph {
 #[derive(Default)]
 pub(super) struct PhraseLookups {
     fuzzy: HashMap<String, Vec<Term>>,
+    shifted: HashMap<String, Vec<Term>>,
 }
 
 impl PhraseLookups {
@@ -147,6 +148,13 @@ impl PhraseLookups {
             search()
         })
     }
+
+    fn transposed_space(&mut self, text: String, source: &dyn TermSource) -> &[Term] {
+        if self.shifted.len() == FUZZY_SPACE_LOOKUPS_MAX {
+            return self.shifted.get(&text).map_or(&[], Vec::as_slice);
+        }
+        self.shifted.entry(text).or_insert_with_key(|s| source.exact(TermKind::Word, s))
+    }
 }
 
 /// The tokens of `nodes`, their terms looked up in `source` as `lookup` says.
@@ -154,7 +162,12 @@ pub fn tokens(nodes: Nodes, source: &dyn TermSource, lookup: Lookup) -> QueryGra
     tokens_with_phrases(nodes, source, lookup, &mut PhraseLookups::default())
 }
 
-pub(super) fn tokens_with_phrases(nodes: Nodes, source: &dyn TermSource, lookup: Lookup, phrases: &mut PhraseLookups) -> QueryGraph {
+pub(super) fn tokens_with_phrases(
+    nodes: Nodes,
+    source: &dyn TermSource,
+    lookup: Lookup,
+    phrases: &mut PhraseLookups,
+) -> QueryGraph {
     let mut g = QueryGraph {
         phrases: nodes.phrases,
         nodes: nodes.nodes.into_iter().map(|node| QueryNode { node, partial: None, starting: Vec::new() }).collect(),
@@ -431,7 +444,12 @@ impl QueryGraph {
     /// The photon mode's near spellings (Photon's AUTO fuzziness), in a query of
     /// TYPO_MIN_QUERY_CHARS or more: each word without digits gets the names within its edits,
     /// and its partial terms within them go into `members`.
-    fn near_spellings(&mut self, source: &dyn TermSource, members: &mut BTreeMap<usize, Vec<Term>>, phrases: &mut PhraseLookups) {
+    fn near_spellings(
+        &mut self,
+        source: &dyn TermSource,
+        members: &mut BTreeMap<usize, Vec<Term>>,
+        phrases: &mut PhraseLookups,
+    ) {
         let slots = self.slots();
         let query_chars = self.nodes[..slots].iter().map(|n| n.node.token.chars().count()).sum::<usize>() + slots - 1;
         if query_chars < TYPO_MIN_QUERY_CHARS {
@@ -460,16 +478,8 @@ impl QueryGraph {
                 continue;
             }
             let fuzz = Fuzz { edits, anchor };
-            for mut term in source.fuzzy(TermKind::Word, token, fuzz, FUZZY_TERMS_MAX) {
-                if term.token != *token
-                    && !self.tokens(Span::new(i, i + 1), TokenType::Word).iter().any(|t| {
-                        let existing = self.term(t.term);
-                        existing.word == term.word && existing.token == term.token
-                    })
-                {
-                    term.info = TermInfo::Fuzzy;
-                    self.add_term(&[Span::new(i, i + 1)], term);
-                }
+            for term in source.fuzzy(TermKind::Word, token, fuzz, FUZZY_TERMS_MAX) {
+                self.add_near_name(Span::new(i, i + 1), token, term);
             }
             let partials = members.entry(i).or_default();
             for mut term in source.fuzzy(TermKind::Partial, token, fuzz, FUZZY_TERMS_MAX) {
@@ -492,18 +502,42 @@ impl QueryGraph {
                 }
                 let span = Span::new(start, end);
                 for term in phrases.names(&text, || source.fuzzy_phrase(&compiled[start..end], FUZZY_TERMS_MAX)) {
-                    let mut term = term.clone();
-                    if term.token != text
-                        && !self.tokens(span, TokenType::Word).iter().any(|t| {
-                            let existing = self.term(t.term);
-                            existing.word == term.word && existing.token == term.token
-                        })
-                    {
-                        term.info = TermInfo::Fuzzy;
-                        self.add_term(&[span], term);
+                    self.add_near_name(span, &text, term.clone());
+                }
+                // A letter swapped with a space changes both word anchors. Only an
+                // exact full name at the corrected boundary witnesses this edit.
+                let mut chars: Vec<_> = text.chars().collect();
+                let mut boundary = 0;
+                for node in &spellings[start..end - 1] {
+                    boundary += node.chars().count();
+                    for neighbor in [boundary - 1, boundary + 1] {
+                        if neighbor == 0
+                            || neighbor + 1 == chars.len()
+                            || chars[neighbor - 1] == ' ' && chars[neighbor + 1] == ' '
+                        {
+                            continue;
+                        }
+                        chars.swap(boundary, neighbor);
+                        for term in phrases.transposed_space(chars.iter().collect(), source) {
+                            self.add_near_name(span, &text, term.clone());
+                        }
+                        chars.swap(boundary, neighbor);
                     }
+                    boundary += 1;
                 }
             }
+        }
+    }
+
+    fn add_near_name(&mut self, span: Span, typed: &str, mut term: Term) {
+        if term.token != typed
+            && !self.tokens(span, TokenType::Word).iter().any(|t| {
+                let existing = self.term(t.term);
+                existing.word == term.word && existing.token == term.token
+            })
+        {
+            term.info = TermInfo::Fuzzy;
+            self.add_term(&[span], term);
         }
     }
 
