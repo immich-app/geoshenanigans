@@ -103,3 +103,15 @@ TEST(poi_categories_follow_each_eligible_main_tag) {
     CHECK(tag_bundles::poi_class([&](auto visit) { for (auto [k, v] : clinic) visit(k, v); }, "amenity") ==
           "amenity=doctors\x1f" "amenity=doctors\x1e" "healthcare=doctor");
 }
+
+TEST(poi_search_categories_sanitise_types_and_keep_separate_rows_separate) {
+    using namespace everything;
+    const Tags tags{{"name", "Garden"}, {"shop", "second-hand"}, {"amenity", "not a type"},
+                    {"building", "house"}, {"bridge", "yes"}, {"bridge:name", "Bridge"}};
+    const auto categories = tag_bundles::poi_categories(tags, "shop", true, false, false);
+    CHECK(categories == std::string("shop=second-hand") + TAG_KEY_SEP + "amenity=yes" + TAG_PAIR_SEP + "shop=second_hand");
+    CHECK(tag_bundles::poi_categories(tags, "bridge", true, false, true) == "bridge=yes");
+    const Tags house{{"name", "Named House"}, {"building", "house"}};
+    CHECK(tag_bundles::poi_categories(house, "building", true, false, false) ==
+          std::string("building=house") + TAG_KEY_SEP);
+}
