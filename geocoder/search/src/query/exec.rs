@@ -3,6 +3,9 @@ use crate::constants::*;
 
 mod prefix;
 
+#[cfg(test)]
+thread_local! { pub(super) static SUBSETS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 struct Rounds {
     available: usize,
     count: usize,
@@ -238,6 +241,8 @@ impl<'a> CoreSearch<'a> {
                 kept.push(words.join(" "));
             }
             let q = kept.join(", ");
+            #[cfg(test)]
+            SUBSETS_READ.with(|n| n.set(n.get() + 1));
             let p = plan::read(&SearchRequest { q, ..req.clone() }, self, Pass::Typo).map_err(|e| e.to_string())?;
             if !p.searches.is_empty() {
                 plans.push(p);
@@ -738,6 +743,30 @@ fn layer(row: &EntityRecord) -> Layer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_context_posting_decodes_only_geographic_entity_rows() {
+        use crate::{fixture::{Geo, TempDir}, build::{BuildOpts,build_core}, dataset::core_stamps, index::entities::ROW_LOOKUPS, index::terms::TermKind};
+        let tmp = TempDir::new("context-kinds");
+        let set = tmp.0.join("set");
+        let mut f = Geo::default();
+        f.place("Maple", 1, 1., 1.);
+        f.boundary("Maple", 8, [0., 0., 2., 2.]);
+        for _ in 0..70 { f.poi("Maple", 1., 1., 0); }
+        let geo = f.load(&set);
+        let profile = Profile::Immich;
+        build_core(&geo, &core_stamps(&set).unwrap(), &set,&tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+        let core = CoreIndex::open(&tmp.0).unwrap();
+        let s = CoreSearch::new(&core,&geo,&set).unwrap();
+        let p = plan::read(&SearchRequest {mode: MatchMode::Nominatim, ..SearchRequest::new("Maple",profile)}, &s, Pass::First).unwrap();
+        let id = p.terms.iter().position(|t| t.kind == TermKind::Partial && t.token=="maple").unwrap();
+        let v = Vectors::new(&core, &s.records, &p);
+        ROW_LOOKUPS.with(|v| v.set(0));
+        let m = v.members(TermId(id as u32));
+        assert_eq!(m.nodes.len(),1);
+        assert!(!m.ranges.is_empty());
+        assert_eq!(ROW_LOOKUPS.with(|v| v.get()),2);
+    }
+
 
     #[test]
     fn equal_cost_rounds_continue_after_round_fifteen_until_the_hard_cap() {

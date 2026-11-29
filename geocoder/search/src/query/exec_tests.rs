@@ -538,3 +538,96 @@ fn a_short_prefix_drives_table_completions_and_exact_names() {
     assert!(drivers.iter().any(|&id| core.entities.get(id).unwrap().record() == source));
     assert!(drivers.len() <= PREFIX_TABLE_TOP + 1, "walked {} entities", drivers.len());
 }
+
+#[test]
+fn another_name_word_can_drive_a_completion_outside_the_short_table() {
+    use crate::constants::PREFIX_TABLE_TOP;
+    let tmp = TempDir::new("local-prefix");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    for i in 0..PREFIX_TABLE_TOP * 2 {
+        f.poi(&format!("Town Express {i}"), 1., 1., 0);
+    }
+    for name in ["Brandenburger Tor", "Holiday Inn Express", "Suite 2045", "Suite 20A"] {
+        f.poi(name, 1., 1., 0);
+    }
+    let geo = f.load(&set);
+    let profile = Profile::Immich;
+    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    let core = CoreIndex::open(&tmp.0).unwrap();
+    let search = CoreSearch::new(&core, &geo, &set).unwrap();
+    for (prefix, q, target) in [("to", "Brandenburger To", "Brandenburger Tor"), ("ex", "Holiday Inn Ex", "Holiday Inn Express")] {
+        assert_eq!(core.prefix.get(prefix).len(), PREFIX_TABLE_TOP);
+        assert!(core.prefix.get(prefix).iter().all(|&id| (core.entities.get(id).unwrap().record() as usize) < PREFIX_TABLE_TOP * 2));
+        let answer = search.search(&SearchRequest::new(q, profile)).unwrap();
+        assert!(answer.results.iter().any(|h| h.immich.name == target), "{q}");
+    }
+    let hits = search.search(&SearchRequest::new("Suite 20", profile)).unwrap();
+    assert!(hits.results.iter().any(|h| h.immich.name == "Suite 20A"));
+    assert!(!hits.results.iter().any(|h| h.immich.name == "Suite 2045"));
+}
+
+#[test]
+fn projected_area_candidates_leave_full_reads_and_country_scans_bounded() {
+    use crate::index::{COUNTRY_SCANS, FULL_READS};
+    let tmp = TempDir::new("area-projection");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    let cc = f.boundary("Testland", 2, [0., 0., 2., 2.]);
+    f.country(cc, *b"US");
+    for i in 0..280 {
+        let x = i as f32 * 0.005;
+        f.boundary("County", 6, [x, 0.1, x + 0.004, 0.2]);
+    }
+    let geo = f.load(&set);
+    let profile = Profile::Immich;
+    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    let core = CoreIndex::open(&tmp.0).unwrap();
+    let search = CoreSearch::new(&core, &geo, &set).unwrap();
+    FULL_READS.with(|n| n.set(0));
+    COUNTRY_SCANS.with(|n| n.set(0));
+    let req = SearchRequest { limit: 2, dedupe: false, mode: MatchMode::Nominatim, ..SearchRequest::new("County", profile) };
+    let answer = search.search(&req).unwrap();
+    assert_eq!(answer.results.len(), 2);
+    let limit = req.fetch_limit() * answer.rounds;
+    assert!(COUNTRY_SCANS.with(|n| n.get()) <= limit, "country scans {}", COUNTRY_SCANS.with(|n| n.get()));
+    assert!(FULL_READS.with(|n| n.get()) <= limit, "full reads {}", FULL_READS.with(|n| n.get()));
+}
+
+#[test]
+fn a_lenient_retry_protects_complete_geographic_names_and_bounds_subset_reads() {
+    let tmp = TempDir::new("geographic-phrases");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    f.place_area("Austin", 1, [0., 0., 1., 1.]);
+    f.place_area("Holiday Lakes", 1, [3., 3., 4., 4.]);
+    f.poi("Bakery", 0.5, 0.5, 0);
+    f.poi("Futo", 3.5, 3.5, 0);
+    let geo = f.load(&set);
+    let profile = Profile::Immich;
+    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    let core = CoreIndex::open(&tmp.0).unwrap();
+    let search = CoreSearch::new(&core, &geo, &set).unwrap();
+    for (q, name) in [("Bakery, Austin holiday", Some("Bakery")), ("Futo holiday, Austin", None), ("Futo, Holiday Lakes trip", Some("Futo")), ("Bakery, Holiday Lakes", None)] {
+        let answer = search.search(&SearchRequest::new(q, profile)).unwrap();
+        assert_eq!(answer.results.first().map(|h| h.immich.name.as_str()), name, "{q}");
+    }
+}
+
+#[test]
+fn a_long_lenient_query_reads_a_bounded_number_of_subsets_even_without_matches() {
+    use super::exec::SUBSETS_READ;
+    let tmp = TempDir::new("lenient-plan-count");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    f.poi("Sample", 0., 0., 0);
+    let geo = f.load(&set);
+    let profile = Profile::Immich;
+    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    let core = CoreIndex::open(&tmp.0).unwrap();
+    let search = CoreSearch::new(&core, &geo, &set).unwrap();
+    let query = "red blue grey pink rose lime teal gold jade green silk dale fern palm twig pine plum sand ash mint";
+    SUBSETS_READ.with(|n| n.set(0));
+    assert!(search.search(&SearchRequest::new(query, profile)).unwrap().results.is_empty());
+    assert!(SUBSETS_READ.with(|n| n.get()) <= crate::constants::SEARCHES_MAX, "{} subsets", SUBSETS_READ.with(|n| n.get()));
+}

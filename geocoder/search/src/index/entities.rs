@@ -143,6 +143,9 @@ pub trait Entities {
     }
 }
 
+#[cfg(test)]
+thread_local! { pub(crate) static ROW_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 /// Chain-sorted records in restartable delta blocks, with two kind bits per entity.
 pub struct EntityTable {
     bytes: memmap2::Mmap,
@@ -186,6 +189,8 @@ impl EntityTable {
         CORE_KINDS.get(usize::from(bits & ((1 << CORE_KIND_BITS) - 1))).copied()
     }
     pub fn get(&self, id: u32) -> Option<EntityRef> {
+        #[cfg(test)]
+        ROW_LOOKUPS.with(|n| n.set(n.get() + 1));
         let kind = self.kind(id)?;
         let off = self.offsets + (id / ENTITY_BLOCK_ROWS) as usize * size_of::<u32>();
         let start = super::number(&self.bytes, off)? as usize;

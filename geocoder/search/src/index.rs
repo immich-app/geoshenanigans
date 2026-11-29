@@ -36,6 +36,8 @@ mod dictionary;
 mod posting;
 pub mod prefix;
 pub use crate::build::sources::CoreRecords;
+#[cfg(test)]
+pub(crate) use crate::build::sources::{COUNTRY_SCANS, FULL_READS};
 pub use dictionary::Dictionary;
 #[cfg(test)]
 pub(crate) use dictionary::HEADER_READS;

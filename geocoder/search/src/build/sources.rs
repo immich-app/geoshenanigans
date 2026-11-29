@@ -140,6 +140,12 @@ impl OsmRows {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static COUNTRY_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static FULL_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub struct CoreRecords<'a> {
     pub(crate) geo: &'a Index,
     files: crate::dataset::SearchFiles,
@@ -310,11 +316,17 @@ impl<'a> CoreRecords<'a> {
         let cc = match row {
             SourceRow::Area(_) => label
                 .map(|label| label.country)
-                .unwrap_or_else(|| row.country().or_else(|| self.geo.find_admin(point.0, point.1).country_code)),
+                .unwrap_or_else(|| row.country().or_else(|| self.country_at(point))),
             _ => None,
         };
         let cc = cc.unwrap_or_default().map(|b| b.to_ascii_uppercase());
         Some(self.importance(e, row, std::str::from_utf8(&cc).unwrap_or("")))
+    }
+
+    fn country_at(&self, point: (f64, f64)) -> Option<[u8; 2]> {
+        #[cfg(test)]
+        COUNTRY_SCANS.with(|n| n.set(n.get() + 1));
+        self.geo.find_admin(point.0, point.1).country_code
     }
 
     fn area_label(&self, e: EntityRef) -> Option<AreaLabel> {
@@ -330,6 +342,8 @@ impl Entities for CoreRecords<'_> {
         self.read_in_chain(e, None)
     }
     fn read_in_chain(&self, e: EntityRef, outer_slot: Option<u32>) -> Option<EntityRecord<'_>> {
+        #[cfg(test)]
+        FULL_READS.with(|n| n.set(n.get() + 1));
         let row = self.row(e)?;
         let label = self.area_label(e);
         let point = label.map(|label| label.point).or_else(|| row.point(self.geo))?;
@@ -350,7 +364,7 @@ impl Entities for CoreRecords<'_> {
                     }
                     query_server::country_code_bytes(poly.country_code)
                 })
-                .or_else(|| self.geo.find_admin(point.0, point.1).country_code)
+                .or_else(|| self.country_at(point))
         });
         if let Some(cc) = &mut country_code {
             cc.make_ascii_lowercase();
