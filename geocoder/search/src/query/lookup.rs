@@ -130,8 +130,31 @@ pub struct QueryGraph {
     ids: HashMap<(TermKind, String, String, TermInfo), TermId>,
 }
 
+/// Shared by all readings of a request, including optional-word retries.
+#[derive(Default)]
+pub(super) struct PhraseLookups {
+    fuzzy: HashMap<String, Vec<Term>>,
+}
+
+impl PhraseLookups {
+    fn names(&mut self, text: &str, search: impl FnOnce() -> Vec<Term>) -> &[Term] {
+        if self.fuzzy.len() == FUZZY_PHRASE_LOOKUPS_MAX {
+            return self.fuzzy.get(text).map_or(&[], Vec::as_slice);
+        }
+        self.fuzzy.entry(text.to_owned()).or_insert_with(|| {
+            #[cfg(test)]
+            PHRASE_LOOKUPS.with(|n| n.set(n.get() + 1));
+            search()
+        })
+    }
+}
+
 /// The tokens of `nodes`, their terms looked up in `source` as `lookup` says.
 pub fn tokens(nodes: Nodes, source: &dyn TermSource, lookup: Lookup) -> QueryGraph {
+    tokens_with_phrases(nodes, source, lookup, &mut PhraseLookups::default())
+}
+
+pub(super) fn tokens_with_phrases(nodes: Nodes, source: &dyn TermSource, lookup: Lookup, phrases: &mut PhraseLookups) -> QueryGraph {
     let mut g = QueryGraph {
         phrases: nodes.phrases,
         nodes: nodes.nodes.into_iter().map(|node| QueryNode { node, partial: None, starting: Vec::new() }).collect(),
@@ -165,7 +188,7 @@ pub fn tokens(nodes: Nodes, source: &dyn TermSource, lookup: Lookup) -> QueryGra
     if lookup != Lookup::Exact {
         let (mut members, table) = g.completions(&words, source);
         if lookup == Lookup::Typo {
-            g.near_spellings(source, &mut members);
+            g.near_spellings(source, &mut members, phrases);
         }
         for (i, terms) in members {
             g.widen_partial(i, terms, &exact_names, table && i + 1 == g.slots());
@@ -408,7 +431,7 @@ impl QueryGraph {
     /// The photon mode's near spellings (Photon's AUTO fuzziness), in a query of
     /// TYPO_MIN_QUERY_CHARS or more: each word without digits gets the names within its edits,
     /// and its partial terms within them go into `members`.
-    fn near_spellings(&mut self, source: &dyn TermSource, members: &mut BTreeMap<usize, Vec<Term>>) {
+    fn near_spellings(&mut self, source: &dyn TermSource, members: &mut BTreeMap<usize, Vec<Term>>, phrases: &mut PhraseLookups) {
         let slots = self.slots();
         let query_chars = self.nodes[..slots].iter().map(|n| n.node.token.chars().count()).sum::<usize>() + slots - 1;
         if query_chars < TYPO_MIN_QUERY_CHARS {
@@ -456,7 +479,6 @@ impl QueryGraph {
                 }
             }
         }
-        let mut remaining = FUZZY_PHRASE_LOOKUPS_MAX;
         // Prefer the longest complete name, then its contiguous subspans.
         for len in (2..=slots.min(NGRAM_MAX_NODES)).rev() {
             for start in 0..=slots - len {
@@ -468,14 +490,9 @@ impl QueryGraph {
                 if text.chars().count() > NGRAM_MAX_CHARS {
                     continue;
                 }
-                if remaining == 0 {
-                    return;
-                }
-                remaining -= 1;
-                #[cfg(test)]
-                PHRASE_LOOKUPS.with(|n| n.set(n.get() + 1));
                 let span = Span::new(start, end);
-                for mut term in source.fuzzy_phrase(&compiled[start..end], FUZZY_TERMS_MAX) {
+                for term in phrases.names(&text, || source.fuzzy_phrase(&compiled[start..end], FUZZY_TERMS_MAX)) {
+                    let mut term = term.clone();
                     if term.token != text
                         && !self.tokens(span, TokenType::Word).iter().any(|t| {
                             let existing = self.term(t.term);

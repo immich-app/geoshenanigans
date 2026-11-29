@@ -1,5 +1,6 @@
 //! Executes the cheapest readings against the mapped core (Nominatim search/geocoder.py).
 use crate::constants::*;
+use super::lookup::PhraseLookups;
 
 mod prefix;
 #[cfg(test)]
@@ -108,14 +109,15 @@ impl<'a> CoreSearch<'a> {
         if req.profile != self.core.areas.profile {
             return Err(format!("Profile not built: {}", req.profile.as_str()));
         }
-        let mut answer = self.pass(req, Pass::First, 0)?;
+        let mut phrases = PhraseLookups::default();
+        let mut answer = self.pass(req, Pass::First, 0, &mut phrases)?;
         if req.mode == MatchMode::Photon && answer.results.is_empty() && answer.rounds < SEARCHES_MAX {
-            let mut retry = self.pass(req, Pass::Typo, answer.rounds)?;
+            let mut retry = self.pass(req, Pass::Typo, answer.rounds, &mut phrases)?;
             retry.rounds += answer.rounds;
             retry.searches += answer.searches;
             answer = retry;
             if answer.results.is_empty() && req.policy().lenient_retry && answer.rounds < SEARCHES_MAX {
-                let plans = self.lenient(req)?;
+                let plans = self.lenient(req, &mut phrases)?;
                 if !plans.is_empty() {
                     let (results, rounds, searches) = self.execute(req, &plans, answer.rounds);
                     answer.results = results;
@@ -131,8 +133,8 @@ impl<'a> CoreSearch<'a> {
         Ok(answer)
     }
 
-    fn pass(&self, req: &SearchRequest, pass: Pass, spent: usize) -> Result<Answer<'_>, String> {
-        let plan = plan::read(req, self, pass).map_err(|e| e.to_string())?;
+    fn pass(&self, req: &SearchRequest, pass: Pass, spent: usize, phrases: &mut PhraseLookups) -> Result<Answer<'_>, String> {
+        let plan = plan::read_with_phrases(req, self, pass, phrases).map_err(|e| e.to_string())?;
         let (results, rounds, searches) = self.execute(req, std::slice::from_ref(&plan), spent);
         Ok(Answer { results, plan, rounds, searches })
     }
@@ -193,7 +195,7 @@ impl<'a> CoreSearch<'a> {
         (results, rounds.count, count)
     }
 
-    fn lenient(&self, req: &SearchRequest) -> Result<Vec<SearchPlan>, String> {
+    fn lenient(&self, req: &SearchRequest, lookups: &mut PhraseLookups) -> Result<Vec<SearchPlan>, String> {
         use crate::index::terms::{TermKind, TermSource};
         use crate::text::normalize::{normalized, transliterated};
         let phrases: Vec<Vec<_>> = req.q.split(',').map(|p| p.split_whitespace().collect()).collect();
@@ -268,7 +270,7 @@ impl<'a> CoreSearch<'a> {
             reads += 1;
             #[cfg(test)]
             SUBSETS_READ.with(|n| n.set(n.get() + 1));
-            let mut p = plan::read(&SearchRequest { q: kept.join(", "), ..req.clone() }, self, Pass::Typo)
+            let mut p = plan::read_with_phrases(&SearchRequest { q: kept.join(", "), ..req.clone() }, self, Pass::Typo, lookups)
                 .map_err(|e| e.to_string())?;
             p.searches.truncate(SEARCHES_MAX - searches);
             searches += p.searches.len();

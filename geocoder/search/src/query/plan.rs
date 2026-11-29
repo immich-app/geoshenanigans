@@ -3,7 +3,9 @@
 //! and the reading that builds them from a request (search/db_search_builder.py,
 //! search/geocoder.py:90-118, 266-292), reimplemented from what they do.
 use super::assign::{assignments, Assignment};
-use super::lookup::{tokens, Lookup, QueryGraph, Span, Token, TokenType};
+#[cfg(test)]
+use super::lookup::tokens;
+use super::lookup::{tokens_with_phrases, PhraseLookups, Lookup, QueryGraph, Span, Token, TokenType};
 use super::tokenize::{front_door, split, FrontDoor, ReadError};
 use crate::constants::*;
 use crate::index::entities::Category;
@@ -190,6 +192,10 @@ pub enum Pass {
 /// `[class=type]` makes every search one for that category near what it finds (or, with no other
 /// text, around the point or in the bounded viewbox).
 pub fn read(req: &SearchRequest, source: &dyn TermSource, pass: Pass) -> Result<SearchPlan, ReadError> {
+    read_with_phrases(req, source, pass, &mut PhraseLookups::default())
+}
+
+pub(super) fn read_with_phrases(req: &SearchRequest, source: &dyn TermSource, pass: Pass, phrases: &mut PhraseLookups) -> Result<SearchPlan, ReadError> {
     if req.q.is_empty() {
         return Ok(SearchPlan::default());
     }
@@ -210,14 +216,14 @@ pub fn read(req: &SearchRequest, source: &dyn TermSource, pass: Pass) -> Result<
         if details.impossible {
             return Ok(SearchPlan::default());
         }
-        return details.plan(&door.q, source, lookup, door.near);
+        return details.plan(&door.q, source, lookup, door.near, phrases);
     };
     let categories = Weighted(vec![(category, 0.0)]);
     if door.q.is_empty() {
         let poi = Search::Poi { penalty: 0.0, qualifiers: categories, countries: details.countries.clone() };
         return Ok(SearchPlan { near: door.near, searches: vec![poi], ..SearchPlan::default() });
     }
-    let mut plan = details.plan(&door.q, source, lookup, door.near)?;
+    let mut plan = details.plan(&door.q, source, lookup, door.near, phrases)?;
     plan.searches.truncate(SEARCHES_MAX);
     plan.searches = plan
         .searches
@@ -260,8 +266,8 @@ impl Details {
 
     /// Every search of every reading of `q`, cheapest first, searches of one penalty in
     /// SEARCH_PRIO order (geocoder.py:90-118).
-    fn plan(&self, q: &str, source: &dyn TermSource, lookup: Lookup, near: Option<NearPoint>) -> Result<SearchPlan, ReadError> {
-        let g = tokens(split(q)?, source, lookup);
+    fn plan(&self, q: &str, source: &dyn TermSource, lookup: Lookup, near: Option<NearPoint>, phrases: &mut PhraseLookups) -> Result<SearchPlan, ReadError> {
+        let g = tokens_with_phrases(split(q)?, source, lookup, phrases);
         let builder = Builder { g: &g, details: self };
         let mut searches: Vec<Search> = assignments(&g).iter().flat_map(|a| builder.build(a)).collect();
         searches.sort_by(|a, b| a.penalty().total_cmp(&b.penalty()).then(a.prio().cmp(&b.prio())));
