@@ -38,7 +38,8 @@ use crate::{
     },
     varint,
 };
-use filing::{Envelope, Gazetteer, Parent};
+pub(crate) use filing::Envelope;
+use filing::{Gazetteer, Parent};
 use numbers::Numbers;
 use objects::{Carrier, Objects};
 use query_server::{Index, NodeCoord, NO_DATA};

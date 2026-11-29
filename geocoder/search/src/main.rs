@@ -8,7 +8,7 @@
 //! place-search query <set dir> <index dir> --profile immich|full [--mode nominatim|photon]
 //!                    [--limit N] [--lang LANGS] [--countrycodes CODES] [--layer LAYERS]
 //!                    [--bbox WEST,SOUTH,EAST,NORTH] [--lat DEG --lon DEG [--zoom N] [--location-bias-scale N]]
-//!   executes queries against the core and prints results and query-plan token statistics
+//!   executes queries against the selected profile and prints results and query-plan token statistics
 //! place-search bench <set dir> <index dir> [--profile immich|full] [--mode nominatim|photon] [--bench REPEATS]
 //!   times complete queries against the mapped core
 //! place-search pack-extras <extra_names.tsv> <extra_names.bin>
@@ -149,9 +149,14 @@ fn profile(args: &[String]) -> Profile {
     })
 }
 
+fn query_error<T>(err: String) -> T {
+    eprintln!("{err}");
+    std::process::exit(1)
+}
+
 fn cmd_core_query(args: &[String], bench: bool) {
     use place_search::{
-        dataset::{load, read_core},
+        dataset::{load, load_full, read_core, read_full},
         profile::SearchRequest,
         query::{exec::CoreSearch, output},
         request_params::{self, LanguageInput},
@@ -165,11 +170,7 @@ fn cmd_core_query(args: &[String], bench: bool) {
         })
     }
     let set = Path::new(&args[2]);
-    let ((geo, index), _) = load(set, || Ok((load_geo(&args[2]), read_core(set, Path::new(&args[3]), profile)?)))
-        .unwrap_or_else(|e| {
-            eprintln!("{e}");
-            std::process::exit(1)
-        });
+    let dir = Path::new(&args[3]);
     if let Some(v) = opt(args, "--limit") {
         request.limit = v.parse().expect("integer limit");
     }
@@ -190,7 +191,22 @@ fn cmd_core_query(args: &[String], bench: bool) {
     request.bias =
         request_params::bias(number("--lat"), number("--lon"), number("--zoom"), number("--location-bias-scale"))
             .expect("valid location bias");
-    let engine = CoreSearch::new(&index, &geo, set).unwrap_or_else(|e| panic!("{e}"));
+    let (geo, core, full);
+    let engine = match profile {
+        Profile::Full => {
+            (geo, full) = load_full(set, || Ok((load_geo(&args[2]), read_full(set, dir)?)))
+                .map(|(opened, _)| opened)
+                .unwrap_or_else(query_error);
+            CoreSearch::full(&full, &geo, set)
+        }
+        Profile::Immich => {
+            (geo, core) = load(set, || Ok((load_geo(&args[2]), read_core(set, dir, profile)?)))
+                .map(|(opened, _)| opened)
+                .unwrap_or_else(query_error);
+            CoreSearch::new(&core, &geo, set)
+        }
+    }
+    .unwrap_or_else(|e| query_error(e.to_string()));
     if bench {
         let queries: Vec<_> = std::io::stdin().lock().lines().collect::<Result<_, _>>().expect("queries");
         let repeats = opt(args, "--bench").map_or(1, |v| v.parse::<usize>().expect("repeat count"));

@@ -103,20 +103,22 @@ impl AreaBoxes {
 
 pub(super) fn describe<'a>(
     records: &'a CoreRecords,
+    addr_index: Option<&crate::index::streets::AddrIndex>,
     boxes: &AreaBoxes,
     req: &SearchRequest,
     mut r: SearchResult<'a>,
 ) -> PlaceMatch<'a> {
-    let Target::Entity(e) = r.target else { unreachable!("core entity") };
+    let entity = r.target.entity();
+    let area = entity.filter(|e| e.kind() == EntityKind::Area);
     let geo = records.geo;
-    if e.kind() == EntityKind::Area && r.bbox.is_none() {
-        r.bbox = boxes.get(geo, e.record());
+    if r.bbox.is_none() {
+        r.bbox = area.and_then(|e| boxes.get(geo, e.record()));
     }
     let (lat, lon) = r.point;
     let mut scan = AdminScan::new(geo, lat, lon);
     let point = PlaceFeature::Point(lat, lon);
     let mut admin = geo.find_admin_in(&mut scan, point);
-    let label = (e.kind() == EntityKind::Area).then(|| records.label(e.record())).flatten();
+    let label = area.and_then(|e| records.label(e.record()));
     if req.langs.is_empty() && req.policy().default_name == DefaultName::Stored {
         if let Some(node) = label.as_ref().filter(|p| p.name_id != query_server::NO_DATA) {
             let name = geo.get_string(node.name_id);
@@ -125,19 +127,20 @@ pub(super) fn describe<'a>(
             }
         }
     }
-    let (kind, typ) = match e.kind() {
-        EntityKind::Area => (
+    let (kind, typ) = match entity.map(|e| (e.kind(), e.record())) {
+        Some((EntityKind::Area, slot)) => (
             if label.is_some() { Kind::Linked } else { Kind::Area },
-            geo.admin_polygon(e.record()).map(|p| boundary_type(&p, label.as_ref()).into_owned()).unwrap_or_default(),
+            geo.admin_polygon(slot).map(|p| boundary_type(&p, label.as_ref()).into_owned()).unwrap_or_default(),
         ),
-        EntityKind::Place => (
-            geo.place_node_record(e.record()).map_or(Kind::Place, |p| place_node_kind(p.place_type)),
+        Some((EntityKind::Place, slot)) => (
+            geo.place_node_record(slot).map_or(Kind::Place, |p| place_node_kind(p.place_type)),
             r.category.typ.to_string(),
         ),
-        _ => (
+        Some((EntityKind::Poi, slot)) => (
             Kind::Poi,
-            geo.poi_record(e.record()).map(|p| geo.poi_meta.category_name(p.category).to_owned()).unwrap_or_default(),
+            geo.poi_record(slot).map(|p| geo.poi_meta.category_name(p.category).to_owned()).unwrap_or_default(),
         ),
+        _ => (Kind::Poi, r.category.typ.to_string()),
     };
     let polygon_name = |p: &query_server::RankedPoly| {
         let stored = geo.get_string(p.poly.name_id);
@@ -177,14 +180,23 @@ pub(super) fn describe<'a>(
         country_code: String::from_utf8_lossy(&r.country_code.unwrap_or_default()).to_ascii_uppercase(),
         typ,
     };
-    let own_label = match e.kind() {
-        EntityKind::Area if kind == Kind::Linked || !immich.typ.starts_with("admin") => immich.typ.as_str(),
-        EntityKind::Area => query_server::rank_to_field(r.rank_address).unwrap_or("administrative"),
-        EntityKind::Poi => &r.category.class,
-        _ => &r.category.typ,
+    use crate::result::ResultKind;
+    let own_label = match r.kind {
+        ResultKind::Area if kind == Kind::Linked || !immich.typ.starts_with("admin") => immich.typ.as_str(),
+        ResultKind::Area => query_server::rank_to_field(r.rank_address).unwrap_or("administrative"),
+        ResultKind::Street => "road",
+        ResultKind::Postcode => "postcode",
+        ResultKind::Place => &r.category.typ,
+        _ => &r.category.class,
     };
     let address_type = own_label.to_string();
-    let rank = if r.rank_address == 0 { r.rank_search } else { r.rank_address };
+    let rank = if r.kind == ResultKind::Postcode {
+        POI_SEARCH_RANK
+    } else if r.rank_address == 0 {
+        r.rank_search
+    } else {
+        r.rank_address
+    };
     let mut rows = admin.rows;
     rows.retain(|line| line.rank < rank);
     if rank > query_server::CurrentBoundaries::CITY {
@@ -200,29 +212,87 @@ pub(super) fn describe<'a>(
         rows.extend(places.rows.into_iter().filter(|line| line.rank < rank));
     }
     rows.sort_by_key(|line| std::cmp::Reverse(line.rank));
-    let poi = (e.kind() == EntityKind::Poi).then(|| geo.poi_record(e.record())).flatten();
+    let poi = entity.filter(|e| e.kind() == EntityKind::Poi).and_then(|e| geo.poi_record(e.record()));
     if let Some(vertices) = poi.as_ref().and_then(|p| geo.poi_verts(p)) {
         r.bbox = outline(&vertices);
     }
-    let tags = records.poi_address(e);
+    use crate::index::streets::{FiledParent, NumberTarget};
+    let filing = entity.and_then(|e| addr_index?.filing(e));
+    let a = match r.target {
+        Target::House { target: NumberTarget::Address(i), .. } => Some(i),
+        _ => filing.and_then(|f| f.address),
+    }
+    .and_then(|i| Some((i, geo.addrs.as_ref()?.record(i)?)));
+    if r.bbox.is_none() {
+        if let Some((_, record)) = a.as_ref().filter(|(_, r)| r.is_building()) {
+            let mut vertices = Vec::new();
+            if geo.addrs.as_ref().is_some_and(|a| a.footprint(record, &mut vertices)) {
+                r.bbox = outline(&vertices);
+            }
+        }
+    }
+    let street = r
+        .target
+        .way()
+        .or_else(|| match filing?.parent? {
+            FiledParent::Way(i) => Some(i),
+            _ => None,
+        })
+        .and_then(|i| Some((i, geo.streets.as_ref()?.row(i)?)));
+    let tags = entity.filter(|e| e.kind() == EntityKind::Poi).and_then(|e| records.poi_address(e));
     let value = |key| tags.as_ref().and_then(|t| t.get(key)).map(|s| Cow::Owned(s.to_owned()));
-    let road = value("addr:street").or_else(|| {
-        poi.as_ref().filter(|p| p.parent_street_id != query_server::NO_DATA).map(|p| geo.get_string(p.parent_street_id))
-    });
-    let house_number =
-        value("addr:housenumber").or_else(|| value("addr:conscriptionnumber")).or_else(|| value("addr:streetnumber"));
+    let string = |id| {
+        let s = geo.get_string(id);
+        (!s.is_empty()).then_some(s)
+    };
+    let road = street
+        .as_ref()
+        .and_then(|(_, w)| string(w.name))
+        .or_else(|| value("addr:street"))
+        .or_else(|| poi.as_ref().and_then(|p| string(p.parent_street_id)));
+    let house_number = r
+        .housenumber
+        .clone()
+        .or_else(|| a.as_ref().and_then(|(_, a)| string(a.housenumber_id)))
+        .or_else(|| value("addr:housenumber"))
+        .or_else(|| value("addr:conscriptionnumber"))
+        .or_else(|| value("addr:streetnumber"));
+    let section_code = match r.target {
+        Target::Interpolated { interpolation, .. } => {
+            geo.interp_postcodes.as_ref().and_then(|c| c.get(interpolation)).and_then(string)
+        }
+        _ => None,
+    };
+    let postcode = if r.kind == ResultKind::Postcode {
+        Some(r.name.clone())
+    } else {
+        section_code.or_else(|| value("addr:postcode")).or_else(|| {
+            (rank >= MAX_ADDRESS_RANK)
+                .then(|| {
+                    geo.resolve_postcode(
+                        lat,
+                        lon,
+                        street.as_ref().map(|(i, w)| (*i as usize, w)),
+                        a.as_ref().map(|(i, a)| (*i as usize, a)),
+                        poi.as_ref(),
+                        None,
+                        admin.postcode_area,
+                        r.country_code,
+                    )
+                })
+                .flatten()
+        })
+    };
+    let landmark = (!r.name.is_empty()
+        && !matches!(r.kind, ResultKind::Postcode | ResultKind::Street)
+        && house_number.as_deref() != Some(r.name.as_ref()))
+    .then(|| r.name.clone());
     let mut addr = AddressDetails {
         road,
         house_number,
         country_code: (!cc.is_empty()).then_some(cc),
-        postcode: value("addr:postcode").or_else(|| {
-            if rank >= MAX_ADDRESS_RANK {
-                geo.resolve_postcode(lat, lon, None, None, poi.as_ref(), None, admin.postcode_area, r.country_code)
-            } else {
-                None
-            }
-        }),
-        landmark: Some(r.name.clone()),
+        postcode,
+        landmark,
         ..Default::default()
     };
     addr.label(rows);
@@ -230,10 +300,12 @@ pub(super) fn describe<'a>(
     let mut address = json!(&addr);
     let obj = address.as_object_mut().unwrap();
     obj.remove("landmark");
-    obj.insert(address_type.clone(), json!(r.name));
+    if !r.name.is_empty() {
+        obj.insert(address_type.clone(), json!(r.name));
+    }
     let mut country_names = Vec::new();
     if rank == COUNTRY_ADDRESS_RANK {
-        if let Some(tags) = records.tags(e) {
+        if let Some(tags) = entity.and_then(|e| records.tags(e)) {
             for lang in &req.langs {
                 country_names.extend(
                     [format!("name:{lang}"), format!("_place_name:{lang}")]
@@ -296,6 +368,14 @@ pub(super) fn finish(req: &SearchRequest, results: &mut Vec<PlaceMatch>) {
             Dedupe::SameName => same.keep(&item.result.name, (item.immich.latitude, item.immich.longitude)),
             Dedupe::Nominatim => {
                 let r = &item.result;
+                if matches!(
+                    r.kind,
+                    crate::result::ResultKind::Interpolation
+                        | crate::result::ResultKind::Tiger
+                        | crate::result::ResultKind::Postcode
+                ) {
+                    return true;
+                }
                 let new_object = r.osm.is_none_or(|osm| objects.insert(osm));
                 let new_label = labels.insert((
                     r.osm.map(|o| o.kind),
@@ -328,9 +408,7 @@ impl PlaceMatch<'_> {
               "importance":r.importance,"name":r.name,"lat":format!("{lat:.7}"),"lon":format!("{lon:.7}"),
               "display_name":self.full.display_name,"addresstype":self.full.address_type,"address":self.full.address,
               "boundingbox":([bbox.min_lat,bbox.max_lat,bbox.min_lon,bbox.max_lon].map(|v|format!("{v:.7}"))),"kind":r.kind.as_str()});
-        if let Target::Entity(e) = r.target {
-            value["place_id"] = json!(e.packed());
-        }
+        value["place_id"] = json!(r.target.place_id());
         if let Some(o) = r.osm {
             value["osm_type"] = json!(match o.kind {
                 OsmKind::Node => "node",

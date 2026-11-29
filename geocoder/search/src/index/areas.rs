@@ -105,13 +105,12 @@ impl super::CoreIndex {
         members: &AreaRanges,
         lists: impl Iterator<Item = PostingList<'a>>,
         mut ranges: Vec<Range<u32>>,
-        mut place: impl FnMut(u32),
+        mut visit: impl FnMut(EntityRef),
     ) -> Vec<Range<u32>> {
         for entity in lists.flat_map(|list| self.geographic_entities(list)) {
-            match entity.kind() {
-                EntityKind::Area => ranges.extend(members.ranges(entity.record())),
-                EntityKind::Place => place(entity.record()),
-                _ => unreachable!(),
+            visit(entity);
+            if entity.kind() == EntityKind::Area {
+                ranges.extend(members.ranges(entity.record()));
             }
         }
         ranges.sort_unstable_by_key(|r| r.start);

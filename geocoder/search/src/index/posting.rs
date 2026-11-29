@@ -148,7 +148,11 @@ pub(crate) struct PostingCursor<'a> {
     requested: Option<u32>,
     current: Option<u32>,
 }
-impl PostingCursor<'_> {
+impl<'a> PostingCursor<'a> {
+    pub(crate) fn list(&self) -> PostingList<'a> {
+        self.list
+    }
+
     pub(crate) fn advance_to(&mut self, target: u32) -> Option<u32> {
         let back = self.requested.is_some_and(|previous| target < previous);
         if !back && self.requested.is_some() && self.current.is_none_or(|n| n >= target) {

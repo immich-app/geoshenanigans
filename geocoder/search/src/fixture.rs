@@ -115,6 +115,7 @@ pub struct Geo {
     streets: Vec<Way>,
     interps: Vec<Way>,
     addrs: Vec<Addr>,
+    outlines: BTreeMap<u32, Vec<(u16, u16)>>,
     centroids: Vec<postcode_files::Centroid>,
     /// The values each side file holds other than NO_DATA, as (record, value).
     sides: BTreeMap<Side, Vec<(u32, u32)>>,
@@ -227,6 +228,11 @@ impl Geo {
         let street_id = street.map_or(NO_DATA, |s| self.string(s));
         self.addrs.push(Addr { lat, lng, housenumber_id, street_id, parent_way_id: way.unwrap_or(NO_DATA) });
         self.addrs.len() as u32 - 1
+    }
+
+    /// A footprint in encoding zero, with offsets from the address coordinate.
+    pub fn address_outline(&mut self, addr: u32, nodes: &[(u16, u16)]) {
+        self.outlines.insert(addr, nodes.to_vec());
     }
 
     /// The postcode of address point `addr`.
@@ -364,9 +370,35 @@ impl Geo {
                 files.extend(way_pair(way_files::Kind::Interps, &self.interps));
             }
             if !self.addrs.is_empty() {
-                let fields = |a: &Addr| [a.lat.to_bits(), a.lng.to_bits(), a.housenumber_id, a.street_id, a.parent_way_id, NO_DATA, 0];
-                let logical: Vec<u8> = self.addrs.iter().flat_map(fields).flat_map(u32::to_le_bytes).collect();
-                let addrs = addr_files::encode(&logical, &[]);
+                let mut vertices = Vec::new();
+                let mut points = Vec::new();
+                for (i, a) in self.addrs.iter().enumerate() {
+                    let (offset, count) = if let Some(nodes) = self.outlines.get(&(i as u32)) {
+                        let offset = addr_files::vertex_offset_of(vertices.len() as u64).unwrap();
+                        vertices.extend([0, 0]);
+                        vertices.extend(a.lat.to_le_bytes());
+                        vertices.extend(a.lng.to_le_bytes());
+                        for (y, x) in nodes {
+                            vertices.extend(y.to_le_bytes());
+                            vertices.extend(x.to_le_bytes());
+                        }
+                        (offset, nodes.len() as u32)
+                    } else {
+                        (NO_DATA, 0)
+                    };
+                    for f in [
+                        a.lat.to_bits(),
+                        a.lng.to_bits(),
+                        a.housenumber_id,
+                        a.street_id,
+                        a.parent_way_id,
+                        offset,
+                        count,
+                    ] {
+                        points.extend(f.to_le_bytes());
+                    }
+                }
+                let addrs = addr_files::encode(&points, &vertices);
                 files.extend([
                     (addr_files::POINTS_FILE, addrs.points), (addr_files::VERTICES_FILE, addrs.vertices), (addr_files::INDEX_FILE, addrs.index),
                 ]);

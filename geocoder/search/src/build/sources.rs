@@ -362,7 +362,7 @@ impl<'a> CoreRecords<'a> {
     pub(super) fn importance(&self, e: EntityRef, row: SourceRow, cc: &str) -> u32 {
         self.resolve_importance(e, || row.ranks(cc).0)
     }
-    pub(super) fn chain_country(&self, outer: Option<u32>) -> Option<[u8; 2]> {
+    pub(crate) fn chain_country(&self, outer: Option<u32>) -> Option<[u8; 2]> {
         let slot = outer?;
         let poly = self.geo.admin_polygon(slot)?;
         if poly.admin_level != COUNTRY_LEVEL

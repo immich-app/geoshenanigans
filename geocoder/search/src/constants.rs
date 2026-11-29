@@ -714,3 +714,13 @@ pub const HIGHWAY_TYPES: &[&str] = &[
     "tertiary_link",
     "bridleway",
 ];
+
+pub const ADDRESS_CANDIDATES: usize = 10_000;
+pub const ADDRESS_PARENT_MIN_RANK: u8 = 16;
+pub const MISSING_NUMBER_PENALTY: f64 = 1.0;
+pub const POSTCODE_FILTER_THRESHOLD: u64 = 10_000;
+pub const POSTCODE_MIN_PLACE_RANK: u8 = 10;
+pub const POSTCODE_DISTANCE_RANK_OFFSET: u8 = 19;
+pub const UNKNOWN_POSTCODE_PENALTY: f64 = 2.0;
+pub const MISMATCH_POSTCODE_PENALTY: f64 = 1.0;
+pub const POSTCODE_ADDRESS_RANK: u8 = 5;

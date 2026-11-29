@@ -432,6 +432,21 @@ fn a_street_address_with_a_place_tag_stays_in_its_way_number_list() {
     assert_eq!(full.addr.numbers(group, "8")[0].target, NumberTarget::Address(0));
     assert!(full.addr.terms.exact(TermKind::AddressWord, "ghost").is_empty());
     assert!(!full.addr.terms.exact(TermKind::AddressWord, "mill").is_empty());
+    let set = tmp.0.join("data");
+    let geo = query_server::Index::load(
+        set.to_str().unwrap(),
+        query_server::DEFAULT_STREET_CELL_LEVEL,
+        query_server::DEFAULT_ADMIN_CELL_LEVEL,
+        query_server::DEFAULT_SEARCH_DISTANCE,
+    )
+    .unwrap();
+    let engine = crate::query::exec::CoreSearch::full(&full, &geo, &set).unwrap();
+    let hits = engine
+        .search(&crate::profile::SearchRequest::new("9 Mill Village", crate::profile::Profile::Full))
+        .unwrap()
+        .results;
+    assert_eq!(hits[0].result.housenumber.as_deref(), Some("9"));
+    assert_eq!(hits[0].result.kind, crate::result::ResultKind::House);
 }
 
 #[test]
@@ -617,6 +632,15 @@ fn interpolation_sources_keep_their_individual_parent_ways() {
         full.addr.house_matches(group, "101"),
         [(main, HouseMatches::Ranges { number: 101, rows: vec![tiger_main_row] })]
     );
+    let without_points = full.addr.house_matches_where(group, "100", |_| false, true);
+    assert!(full.addr.house_matches_where(group, "100", |_| false, false).is_empty());
+    assert_eq!(
+        without_points,
+        [
+            (main, HouseMatches::Ranges { number: 100, rows: vec![osm_row] }),
+            (sibling, HouseMatches::Ranges { number: 100, rows: vec![tiger_row] })
+        ]
+    );
     assert!(full.addr.house_matches(group, "101a").is_empty());
     assert!(osm_row.position(&geo, 101).is_none());
     let (_, lon) = osm_row.position(&geo, 106).unwrap();
@@ -700,7 +724,11 @@ fn interpolation_fallbacks_respect_rank_and_the_first_parallel_radius() {
 
 #[test]
 fn full_search_returns_numbered_objects_and_sibling_ranges_before_streets() {
-    use crate::{profile::{MatchMode, Profile, SearchRequest}, query::exec::CoreSearch, result::ResultKind};
+    use crate::{
+        profile::{MatchMode, Profile, SearchRequest},
+        query::exec::CoreSearch,
+        result::ResultKind,
+    };
     let tmp = TempDir::new("address-answers");
     let mut f = Geo::default();
     let us = f.boundary("United States", 2, [0., 0., 1., 1.]);
@@ -710,29 +738,45 @@ fn full_search_returns_numbered_objects_and_sibling_ranges_before_streets() {
     for y in [0.05, 0.15] {
         f.street("Liberty Park Drive", &[(y, 0.02), (y, 0.04)]);
     }
-    f.address("1044", 0.05, 0.03, Some("Liberty Park Drive"), None);
+    let building = f.address("1044", 0.05, 0.03, Some("Liberty Park Drive"), None);
+    f.address_outline(building, &[(0, 0), (100, 0), (100, 100), (0, 0)]);
     f.address("12-14", 0.05, 0.02, Some("Liberty Park Drive"), None);
     f.interpolation("Liberty Park Dr", (1040, 1048, 0), &[(0.15, 0.02), (0.15, 0.04)]);
     f.postcode_centroid("78746", *b"US", 0.05, 0.03);
     fs::create_dir_all(tmp.0.join("data")).unwrap();
     blob(&tmp.0.join("data/interp_tags.host"), &[&[]]);
     osm(&tmp.0.join("data/interp_ways.osm_ids"), &[(5, 1)]);
-    let full = filed_fixture(&tmp.0, f, &[&[("highway", "residential")][..]; 2], &[&[("name", "FUTO")], &[]]);
+    let full = filed_fixture(
+        &tmp.0,
+        f,
+        &[&[("highway", "residential")][..]; 2],
+        &[&[("name", "FUTO"), ("building", "commercial")], &[]],
+    );
     let set = tmp.0.join("data");
-    let geo = query_server::Index::load(set.to_str().unwrap(), query_server::DEFAULT_STREET_CELL_LEVEL,
-        query_server::DEFAULT_ADMIN_CELL_LEVEL, query_server::DEFAULT_SEARCH_DISTANCE).unwrap();
-    let engine = CoreSearch::new(&full.core, &geo, &set).unwrap();
+    let geo = query_server::Index::load(
+        set.to_str().unwrap(),
+        query_server::DEFAULT_STREET_CELL_LEVEL,
+        query_server::DEFAULT_ADMIN_CELL_LEVEL,
+        query_server::DEFAULT_SEARCH_DISTANCE,
+    )
+    .unwrap();
+    let engine = CoreSearch::full(&full, &geo, &set).unwrap();
     for mode in [MatchMode::Nominatim, MatchMode::Photon] {
-        let ask = |q: &str| engine.search(&SearchRequest { mode, ..SearchRequest::new(q, Profile::Full) }).unwrap().results;
+        let ask =
+            |q: &str| engine.search(&SearchRequest { mode, ..SearchRequest::new(q, Profile::Full) }).unwrap().results;
         let hits = ask("1044 Liberty Park Drive");
         assert_eq!(hits.iter().map(|h| h.result.kind).collect::<Vec<_>>(), [ResultKind::House, ResultKind::Tiger]);
         assert_eq!(hits[0].result.name, "FUTO");
+        assert_eq!(hits[0].result.category.typ, "commercial");
+        assert!(hits[0].result.bbox.is_some_and(|b| b.min_lat < b.max_lat && b.min_lon < b.max_lon));
+        assert!(ask("commercial Austin").is_empty());
         assert_eq!(hits[1].full.address["house_number"], "1044");
         assert_eq!(hits[1].full.address["road"], "Liberty Park Drive");
         assert!((hits[1].result.point.1 - 0.03).abs() < 1e-6);
         for q in ["FUTO Austin", "FUTO 1044 Austin", "FUTO Liberty Park Drive"] {
             assert_eq!(ask(q)[0].result.name, "FUTO", "{q}");
         }
+        assert!(ask("FUTO Liberty Park Drive")[0].result.accuracy < 1.);
         let way = ask("99 Liberty Park Drive");
         assert!(way.iter().all(|h| h.result.kind == ResultKind::Street));
         assert!(way[0].result.accuracy >= 1.);
@@ -743,4 +787,94 @@ fn full_search_returns_numbered_objects_and_sibling_ranges_before_streets() {
             assert_eq!(ask(q)[0].result.kind, ResultKind::Postcode, "{q}");
         }
     }
+}
+
+#[test]
+fn the_way_cap_counts_individual_eligible_parents_in_importance_order() {
+    use crate::{
+        profile::{MatchMode, Profile, SearchRequest, Viewbox},
+        query::exec::CoreSearch,
+        result::ResultKind,
+    };
+    let tmp = TempDir::new("way-cap");
+    let set = tmp.0.join("data");
+    let mut f = Geo::default();
+    let n = crate::constants::ADDRESS_CANDIDATES + 1;
+    for i in 0..n {
+        let lat = if i + 1 == n { 0.5 } else { 0. };
+        f.street("Main Road", &[(lat, 0.), (lat, 0.01)]);
+    }
+    f.address("99", 0.5, 0.005, Some("Main Road"), None);
+    let full = filed_fixture(&tmp.0, f, &vec![&[("highway", "residential")][..]; n], &[&[]]);
+    let geo = query_server::Index::load(
+        set.to_str().unwrap(),
+        query_server::DEFAULT_STREET_CELL_LEVEL,
+        query_server::DEFAULT_ADMIN_CELL_LEVEL,
+        query_server::DEFAULT_SEARCH_DISTANCE,
+    )
+    .unwrap();
+    let req = SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new("99 Main Road", Profile::Full) };
+    let bounded = SearchRequest {
+        viewbox: Some(Viewbox::Bounded(super::entities::BBox { min_lat: 0.4, max_lat: 0.6, min_lon: 0., max_lon: 1. })),
+        ..req.clone()
+    };
+    let first = CoreSearch::full(&full, &geo, &set).unwrap();
+    assert_eq!(first.search(&req).unwrap().results[0].result.kind, ResultKind::Street);
+    assert_eq!(first.search(&bounded).unwrap().results[0].result.kind, ResultKind::House);
+    let mut raster = vec![0; n];
+    raster[n - 1] = 50000;
+    fs::write(set.join("street_raster.host"), query_server::side_blocks::encode(&raster)).unwrap();
+    let ranked = CoreSearch::full(&full, &geo, &set).unwrap();
+    assert_eq!(ranked.search(&req).unwrap().results[0].result.kind, ResultKind::House);
+    let mut wiki = vec![0; n];
+    wiki[0] = 200_000_000;
+    wiki[n - 1] = crate::constants::IMPORTANCE_WIKI_ZERO;
+    fs::write(set.join("street_imp.host"), query_server::side_blocks::encode(&wiki)).unwrap();
+    fs::write(set.join("addr_imp.host"), query_server::side_blocks::encode(&[123456])).unwrap();
+    let ranked = CoreSearch::full(&full, &geo, &set).unwrap();
+    assert_eq!(ranked.search(&req).unwrap().results[0].result.kind, ResultKind::Street);
+    let rows = crate::index::streets::AddrRecords::open(&geo, &set, &full.addr).unwrap();
+    assert_eq!(rows.way_importance(n as u32 - 1, 26), 0.);
+    assert_eq!(rows.address(0).unwrap().importance, 123456. * crate::constants::IMP_UNIT);
+}
+
+#[test]
+fn a_postal_boundary_supplies_the_geometry_for_its_country_and_code() {
+    use crate::{
+        profile::{MatchMode, Profile, SearchRequest},
+        query::exec::CoreSearch,
+    };
+    let tmp = TempDir::new("postal-boundary");
+    let set = tmp.0.join("data");
+    let mut f = Geo::default();
+    let us = f.boundary("United States", 2, [0., 0., 2., 2.]);
+    f.country(us, *b"US");
+    let p = f.boundary("12345", query_server::POSTCODE_AREA_LEVEL, [1., 1., 1.5, 1.5]);
+    f.country(p, *b"US");
+    f.postcode_centroid("12345", *b"US", 0.3, 0.3);
+    f.postcode_centroid("12345", *b"DE", 51., 13.);
+    let full = filed_fixture(&tmp.0, f, &[], &[]);
+    let geo = query_server::Index::load(
+        set.to_str().unwrap(),
+        query_server::DEFAULT_STREET_CELL_LEVEL,
+        query_server::DEFAULT_ADMIN_CELL_LEVEL,
+        query_server::DEFAULT_SEARCH_DISTANCE,
+    )
+    .unwrap();
+    let engine = CoreSearch::full(&full, &geo, &set).unwrap();
+    let req = SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new("12345", Profile::Full) };
+    let hits = engine.search(&req).unwrap().results;
+    assert_eq!(hits.len(), 2);
+    assert!(hits.iter().any(|h| h.result.country_code == Some(*b"us") && h.result.category.typ == "postal_code"));
+    assert!(hits.iter().any(|h| h.result.country_code == Some(*b"de") && h.result.category.typ == "postcode"));
+    let bounded = SearchRequest {
+        viewbox: Some(crate::profile::Viewbox::Bounded(super::entities::BBox {
+            min_lat: 1.01,
+            max_lat: 1.02,
+            min_lon: 1.01,
+            max_lon: 1.02,
+        })),
+        ..req
+    };
+    assert_eq!(engine.search(&bounded).unwrap().results.len(), 1);
 }

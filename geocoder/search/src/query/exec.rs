@@ -3,6 +3,15 @@ use crate::constants::*;
 use super::lookup::PhraseLookups;
 
 mod prefix;
+#[path = "address.rs"]
+mod address;
+#[path = "postcode.rs"]
+mod postcode;
+use crate::index::{
+    FullIndex, Sub,
+    streets::AddrRecords,
+    terms::{TermKind, TermSource},
+};
 #[cfg(test)]
 pub(super) use prefix::{KEY_BUILDS, KEY_CACHE_LIMIT};
 
@@ -65,6 +74,7 @@ use std::{
 
 pub struct CoreSearch<'a> {
     core: &'a CoreIndex,
+    full: Option<(&'a FullIndex, AddrRecords<'a>)>,
     records: CoreRecords<'a>,
     boxes: output::AreaBoxes,
     prefix_keys: std::sync::Mutex<prefix::PrefixKeys>,
@@ -81,10 +91,21 @@ impl<'a> CoreSearch<'a> {
     pub fn new(core: &'a CoreIndex, geo: &'a Index, set: &Path) -> io::Result<Self> {
         Ok(Self {
             core,
+            full: None,
             records: CoreRecords::for_index(geo, set, core)?,
             boxes: Default::default(),
             prefix_keys: Default::default(),
         })
+    }
+
+    pub fn full(full: &'a FullIndex, geo: &'a Index, set: &Path) -> io::Result<Self> {
+        let mut engine = Self::new(&full.core, geo, set)?;
+        engine.full = Some((full, AddrRecords::open(geo, set, &full.addr)?));
+        Ok(engine)
+    }
+
+    fn terms(&self) -> &dyn TermSource {
+        self.full.as_ref().map_or(self as &dyn TermSource, |(full, _)| *full)
     }
 
     pub fn search(&self, req: &SearchRequest) -> Result<Answer<'_>, String> {
@@ -140,13 +161,15 @@ impl<'a> CoreSearch<'a> {
         spent: usize,
         phrases: &mut PhraseLookups,
     ) -> Result<Answer<'_>, String> {
-        let plan = plan::read_with_phrases(req, self, pass, phrases).map_err(|e| e.to_string())?;
+        let plan = plan::read_with_phrases(req, self.terms(), pass, phrases).map_err(|e| e.to_string())?;
         let (results, rounds, searches) = self.execute(req, std::slice::from_ref(&plan), spent);
         Ok(Answer { results, plan, rounds, searches })
     }
 
     fn execute(&self, req: &SearchRequest, plans: &[SearchPlan], spent: usize) -> (Vec<PlaceMatch<'_>>, usize, usize) {
         let vectors: Vec<_> = plans.iter().map(|plan| Vectors::new(self, plan)).collect();
+        let addresses: Vec<_> =
+            plans.iter().map(|p| self.full.as_ref().map(|_| Vectors::for_sub(self, p, Sub::Addr))).collect();
         let mut searches: Vec<_> =
             plans.iter().enumerate().flat_map(|(i, p)| p.searches.iter().map(move |s| (i, s))).collect();
         if plans.len() > 1 {
@@ -155,8 +178,11 @@ impl<'a> CoreSearch<'a> {
         let mut rounds = Rounds::after(searches.first().map_or(0., |(_, s)| s.penalty()), spent);
         let count = searches.len();
         if let Some(v) = vectors.first().filter(|v| v.plan.reverse) {
-            let results =
-                v.reverse(req).map(|r| output::describe(&self.records, &self.boxes, req, r)).into_iter().collect();
+            let results = v
+                .reverse(req)
+                .map(|r| output::describe(&self.records, self.full.as_ref().map(|(f, _)| &f.addr), &self.boxes, req, r))
+                .into_iter()
+                .collect();
             return (results, 0, 0);
         }
         let mut merged = Vec::<SearchResult>::new();
@@ -168,6 +194,26 @@ impl<'a> CoreSearch<'a> {
                 break;
             }
             let found = match search {
+                Search::Address { data, expected_count, has_address_terms, .. }
+                | Search::Place { data, expected_count, has_address_terms, .. }
+                    if addresses[i].is_some() =>
+                {
+                    address::search(
+                        vectors,
+                        addresses[i].as_ref().unwrap(),
+                        address::Reading {
+                            req,
+                            data,
+                            penalty: search.penalty(),
+                            expected: *expected_count,
+                            context: *has_address_terms,
+                            country_found,
+                        },
+                    )
+                }
+                Search::Postcode { data, penalty } if addresses[i].is_some() => {
+                    addresses[i].as_ref().unwrap().postcodes(req, data, *penalty)
+                }
                 Search::Place { data, .. } => vectors.places(req, search.penalty(), data, country_found),
                 Search::Country { countries, penalty } => {
                     let found = vectors.countries(req, countries, *penalty);
@@ -181,7 +227,7 @@ impl<'a> CoreSearch<'a> {
             };
             for r in found {
                 rounds.found(r.accuracy);
-                let key = (r.target, r.housenumber.clone(), r.country_code);
+                let key = (r.target.place_id(), r.housenumber.clone(), r.country_code);
                 if let Some(&i) = positions.get(&key) {
                     let prev = &mut merged[i];
                     if r.accuracy < prev.accuracy {
@@ -195,8 +241,10 @@ impl<'a> CoreSearch<'a> {
             }
         }
         rank::pre_cut(&mut merged);
-        let mut results: Vec<_> =
-            merged.into_iter().map(|r| output::describe(&self.records, &self.boxes, req, r)).collect();
+        let mut results: Vec<_> = merged
+            .into_iter()
+            .map(|r| output::describe(&self.records, self.full.as_ref().map(|(f, _)| &f.addr), &self.boxes, req, r))
+            .collect();
         output::finish(req, &mut results);
         (results, rounds.count, count)
     }
@@ -278,7 +326,7 @@ impl<'a> CoreSearch<'a> {
             SUBSETS_READ.with(|n| n.set(n.get() + 1));
             let mut p = plan::read_with_phrases(
                 &SearchRequest { q: kept.join(", "), ..req.clone() },
-                self,
+                self.terms(),
                 Pass::Typo,
                 lookups,
             )
@@ -294,7 +342,12 @@ impl<'a> CoreSearch<'a> {
 }
 
 #[derive(Default)]
-struct Members {
+struct Members<'a> {
+    areas: std::collections::HashSet<u32>,
+    parents: std::collections::HashSet<crate::index::entities::EntityRef>,
+    parent_word: Option<PostingCursor<'a>>,
+    way_matches: HashMap<u32, bool>,
+    direct: Vec<PostingCursor<'a>>,
     ranges: Vec<Range<u32>>,
     nodes: Vec<PlaceNode>,
 }
@@ -315,8 +368,9 @@ impl PlaceScore {
 
 struct Vectors<'a, 'g, 'p> {
     engine: &'a CoreSearch<'g>,
+    sub: Sub,
     plan: &'p SearchPlan,
-    address: RefCell<HashMap<TermId, Members>>,
+    address: RefCell<HashMap<TermId, Members<'a>>>,
     lists: Vec<PostingList<'a>>,
     by_term: Vec<Vec<usize>>,
     prefix_members: std::cell::OnceCell<Option<Vec<u32>>>,
@@ -325,6 +379,10 @@ struct Vectors<'a, 'g, 'p> {
 
 impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
     fn new(engine: &'a CoreSearch<'g>, plan: &'p SearchPlan) -> Self {
+        Self::for_sub(engine, plan, Sub::Core)
+    }
+
+    fn for_sub(engine: &'a CoreSearch<'g>, plan: &'p SearchPlan, sub: Sub) -> Self {
         let core = engine.core;
         let mut lists = Vec::new();
         let mut indices = HashMap::<PostingRef, Option<usize>>::new();
@@ -336,7 +394,14 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                     .iter()
                     .filter_map(|p| {
                         *indices.entry(*p).or_insert_with(|| {
-                            let list = core.terms.posting(*p)?;
+                            if (sub == Sub::Addr) != (p.sub == Sub::Addr) {
+                                return None;
+                            }
+                            let list = if let Some((full, _)) = &engine.full {
+                                full.posting(*p)?
+                            } else {
+                                core.terms.posting(*p)?
+                            };
                             lists.push(list);
                             Some(lists.len() - 1)
                         })
@@ -345,28 +410,97 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             })
             .collect();
         let cursors = RefCell::new(lists.iter().map(|p| p.cursor()).collect());
-        Self { engine, plan, address: Default::default(), lists, by_term, cursors, prefix_members: Default::default() }
+        Self {
+            engine,
+            sub,
+            plan,
+            address: Default::default(),
+            lists,
+            by_term,
+            cursors,
+            prefix_members: Default::default(),
+        }
     }
 
     fn postings(&self, t: TermId) -> impl Iterator<Item = PostingList<'a>> + '_ {
         self.by_term[t.0 as usize].iter().map(|&i| self.lists[i])
     }
 
-    fn members(&self, t: TermId) -> Members {
+    fn members(&self, t: TermId) -> Members<'a> {
         let mut m = Members::default();
         let terms: Vec<_> = self
             .plan
             .partial_matches
             .get(&t)
             .map_or_else(|| vec![t], |members| members.iter().map(|m| m.term).collect());
-        let lists = terms.into_iter().flat_map(|t| self.postings(t));
-        m.ranges = self.engine.core.address_ranges(&self.engine.core.areas, lists, Vec::new(), |slot| {
-            if let Some(n) = self.engine.records.geo.place_node_record(slot).filter(|n| n.is_visible()) {
+        let areas = if let Some((full, _)) = &self.engine.full {
+            let dict = if self.sub == Sub::Core { &full.addr.cross } else { &full.addr.terms };
+            for t in &terms {
+                let term = &self.plan.terms[t.0 as usize];
+                if term.kind == TermKind::Partial {
+                    for posting in dict.exact(TermKind::AddressWord, &term.token).into_iter().flat_map(|t| t.postings) {
+                        if let Some(list) = dict.posting(posting) {
+                            m.direct.push(list.cursor());
+                        }
+                    }
+                }
+            }
+            let term = &self.plan.terms[t.0 as usize];
+            if term.kind == TermKind::Word {
+                // The explicit address postings hold partials. A filed parent's complete name
+                // must contain each of its words; the rarest one bounds verification.
+                m.parent_word = term
+                    .token
+                    .split_whitespace()
+                    .flat_map(|word| dict.exact(TermKind::AddressWord, word))
+                    .flat_map(|t| t.postings)
+                    .filter_map(|p| dict.posting(p))
+                    .min_by_key(|p| p.df)
+                    .map(|p| p.cursor());
+            }
+            if self.sub == Sub::Core {
+                &full.core.areas
+            } else {
+                &full.addr.areas
+            }
+        } else {
+            &self.engine.core.areas
+        };
+        let lists = terms
+            .iter()
+            .flat_map(|t| &self.plan.terms[t.0 as usize].postings)
+            .filter_map(|p| self.engine.core.terms.posting(*p));
+        m.ranges = self.engine.core.address_ranges(areas, lists, Vec::new(), |e| {
+            if m.parent_word.is_some() {
+                m.parents.insert(e);
+            }
+            if e.kind() == EntityKind::Area {
+                if self.sub == Sub::Addr {
+                    m.areas.insert(e.record());
+                }
+            } else if let Some(n) = self.engine.records.geo.place_node_record(e.record()).filter(|n| n.is_visible()) {
                 m.nodes.push(n);
             }
         });
         m.nodes.sort_unstable_by(|a, b| a.lat.total_cmp(&b.lat));
         m
+    }
+
+    fn filed_has(&self, id: u32, term: TermId, m: &mut Members) -> bool {
+        if m.parent_word.as_mut().is_none_or(|p| p.advance_to(id) != Some(id)) {
+            return false;
+        }
+        let Some((full, records)) = &self.engine.full else { return false };
+        let entities = if self.sub == Sub::Core { &full.core.entities } else { &full.addr.entities };
+        let parent = entities.get(id).and_then(|e| full.addr.filing(e)?.parent);
+        match parent {
+            Some(crate::index::streets::FiledParent::Way(way)) => *m.way_matches.entry(way).or_insert_with(|| {
+                let t = &self.plan.terms[term.0 as usize];
+                records.way_matches(way, t.kind, &t.token)
+            }),
+            Some(crate::index::streets::FiledParent::Place(e)) => m.parents.contains(&e),
+            None => false,
+        }
     }
 
     fn has<'c>(&self, id: u32, candidate: &impl Fn() -> Option<&'c Candidate>, field: Field, term: TermId) -> bool {
@@ -385,29 +519,41 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         if m.ranges.get(idx).is_some_and(|r| r.contains(&id)) {
             return true;
         }
+        if m.direct.iter_mut().any(|p| p.advance_to(id) == Some(id)) || self.filed_has(id, term, m) {
+            return true;
+        }
         if m.nodes.is_empty() {
             return false;
         }
         let Some(row) = candidate() else { return false };
-        let geo = self.engine.records.geo;
         let Some((lat, lon)) = row.point(&self.engine.records) else { return false };
+        self.near_node(
+            &m.nodes,
+            (lat, lon),
+            if row.rank_address == 0 { row.rank_search } else { row.rank_address },
+            || row.country(&self.engine.records),
+        )
+    }
+
+    fn near_node(
+        &self,
+        nodes: &[PlaceNode],
+        (lat, lon): (f64, f64),
+        rank: u8,
+        country: impl Fn() -> Option<[u8; 2]>,
+    ) -> bool {
+        let geo = self.engine.records.geo;
         let feature = PlaceFeature::Point(lat, lon);
         let mut boundaries = None;
         let reach = query_server::MAX_PLACE_FUZZY_HALF_SIDE_M / query_server::METRES_PER_DEGREE;
-        let south = m.nodes.partition_point(|n| f64::from(n.lat) < lat - reach);
-        let north = m.nodes.partition_point(|n| f64::from(n.lat) <= lat + reach);
-        for node in &m.nodes[south..north] {
-            if node.rank_address >= if row.rank_address == 0 { row.rank_search } else { row.rank_address }
-                || query_server::place_node_covering(node, feature).is_none()
-            {
+        let south = nodes.partition_point(|n| f64::from(n.lat) < lat - reach);
+        let north = nodes.partition_point(|n| f64::from(n.lat) <= lat + reach);
+        for node in &nodes[south..north] {
+            if node.rank_address >= rank || query_server::place_node_covering(node, feature).is_none() {
                 continue;
             }
             let gates = boundaries.get_or_insert_with(|| {
-                geo.find_current_boundaries(
-                    &mut AdminScan::new(geo, lat, lon),
-                    row.country(&self.engine.records),
-                    feature,
-                )
+                geo.find_current_boundaries(&mut AdminScan::new(geo, lat, lon), country(), feature)
             });
             if geo
                 .find_places(feature, gates, gates.accepted_ranks, Some(node.name_id))
@@ -431,7 +577,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             for &t in &lookup.terms {
                 let mut cache = self.address.borrow_mut();
                 let m = cache.entry(t).or_insert_with(|| self.members(t));
-                if m.nodes.is_empty() {
+                if m.nodes.is_empty() && m.direct.is_empty() && m.parent_word.is_none() {
                     let n = m.ranges.iter().map(|r| r.end - r.start).sum();
                     if n < size {
                         best.clone_from(&m.ranges);
@@ -443,17 +589,15 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         best
     }
 
-    fn field_cost<'c>(
+    fn field_cost(
         &self,
-        id: u32,
-        row: &impl Fn() -> Option<&'c Candidate>,
+        has: &impl Fn(Field, TermId) -> bool,
         prefix_cost: &impl Fn(&str, &str, bool, bool) -> Option<f64>,
         field: Field,
         t: TermId,
     ) -> Option<f64> {
         if let Some(members) = self.plan.partial_matches.get(&t) {
-            let stored =
-                members.iter().filter(|m| self.has(id, row, field, m.term)).map(|m| m.penalty).min_by(f64::total_cmp);
+            let stored = members.iter().filter(|m| has(field, m.term)).map(|m| m.penalty).min_by(f64::total_cmp);
             let term = &self.plan.terms[t.0 as usize];
             if field != Field::Address && term.info == TermInfo::CandidatePrefix && stored != Some(0.) {
                 let numeric = term.token.chars().all(|c| crate::text::normalize::decimal_digit(c).is_some());
@@ -464,7 +608,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             }
             return stored;
         }
-        self.has(id, row, field, t).then_some(0.)
+        has(field, t).then_some(0.)
     }
 
     fn match_cost<'c>(
@@ -472,6 +616,15 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         id: u32,
         row: &impl Fn() -> Option<&'c Candidate>,
         data: &SearchData,
+        prefix_cost: &impl Fn(&str, &str, bool, bool) -> Option<f64>,
+    ) -> Option<f64> {
+        self.cost_by(data, &|field, t| self.has(id, row, field, t), prefix_cost)
+    }
+
+    fn cost_by(
+        &self,
+        data: &SearchData,
+        has: &impl Fn(Field, TermId) -> bool,
         prefix_cost: &impl Fn(&str, &str, bool, bool) -> Option<f64>,
     ) -> Option<f64> {
         let mut cost = 0.;
@@ -482,7 +635,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             .filter(|l| l.field == Field::Name)
             .chain(data.lookups.iter().filter(|l| l.field != Field::Name))
         {
-            let values = l.terms.iter().map(|&t| self.field_cost(id, row, prefix_cost, l.field, t));
+            let values = l.terms.iter().map(|&t| self.field_cost(has, prefix_cost, l.field, t));
             let extra = match l.kind {
                 LookupKind::Any => values.flatten().min_by(f64::total_cmp)?,
                 LookupKind::All | LookupKind::Restrict => values.sum::<Option<f64>>()?,
@@ -494,8 +647,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             }
         }
         for ranking in &data.rankings {
-            let matched =
-                ranking.rankings.iter().find(|r| r.terms.iter().all(|&t| self.has(id, row, ranking.field, t)));
+            let matched = ranking.rankings.iter().find(|r| r.terms.iter().all(|&t| has(ranking.field, t)));
             if let Some(prefix) = data.name_prefix.as_ref().filter(|_| ranking.field == Field::Name) {
                 // A complete matching spelling replaces the partial-name fallback and all its spelling costs.
                 let known = matched.map_or(ranking.default + name_cost, |r| r.penalty);
@@ -512,19 +664,8 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         Some(cost)
     }
 
-    fn places(
-        &self,
-        req: &SearchRequest,
-        penalty: f64,
-        data: &SearchData,
-        country_found: bool,
-    ) -> Vec<SearchResult<'a>> {
-        if !data.postcodes.0.is_empty() || (req.profile == Profile::Immich && !data.qualifiers.0.is_empty()) {
-            return vec![];
-        }
-        // Every place reading has a name constraint, also when the address was estimated cheaper.
-        let drivers = data
-            .lookups
+    fn drivers(&self, data: &SearchData) -> Option<Vec<TermId>> {
+        data.lookups
             .iter()
             .filter(|l| l.field == Field::Name)
             .map(|l| {
@@ -547,7 +688,21 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                     terms.iter().any(|t| self.plan.terms[t.0 as usize].info == TermInfo::CandidatePrefix),
                     terms.iter().map(|t| u64::from(self.plan.terms[t.0 as usize].count)).sum::<u64>(),
                 )
-            });
+            })
+    }
+
+    fn places(
+        &self,
+        req: &SearchRequest,
+        penalty: f64,
+        data: &SearchData,
+        country_found: bool,
+    ) -> Vec<SearchResult<'a>> {
+        if !data.postcodes.0.is_empty() || (req.profile == Profile::Immich && !data.qualifiers.0.is_empty()) {
+            return vec![];
+        }
+        // Every place reading has a name constraint, also when the address was estimated cheaper.
+        let drivers = self.drivers(data);
         let Some(drivers) = drivers else {
             return vec![];
         };

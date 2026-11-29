@@ -8,7 +8,7 @@ fn cell(p: Point, width: f64) -> Cell {
     ((p.0 / width).floor() as i32, (p.1 / width).floor() as i32)
 }
 #[derive(Clone, Copy)]
-pub(super) struct Envelope(pub [f64; 4]);
+pub(crate) struct Envelope(pub [f64; 4]);
 impl Envelope {
     pub fn point((lat, lon): Point) -> Self {
         Self([lat, lon, lat, lon])
@@ -27,7 +27,7 @@ impl Envelope {
         let z = cell((n + r, e + r), width);
         (a.0..=z.0).flat_map(move |lat| (a.1..=z.1).map(move |lon| (lat, lon)))
     }
-    pub(super) fn gap(self, other: Self) -> f64 {
+    pub(crate) fn gap(self, other: Self) -> f64 {
         let [s, w, n, e] = self.0;
         let [a, b, c, d] = other.0;
         (s - c).max(a - n).max(0.).hypot((w - d).max(b - e).max(0.))
@@ -39,7 +39,7 @@ impl Envelope {
         let point = |n: NodeCoord| (f64::from(n.lat), f64::from(n.lng));
         self.edge(point(nodes[0]), point(nodes[1]))
     }
-    pub(super) fn edge(self, a: Point, z: Point) -> f64 {
+    pub(crate) fn edge(self, a: Point, z: Point) -> f64 {
         let [s, w, n, e] = self.0;
         let (dy, dx) = (z.0 - a.0, z.1 - a.1);
         let length2 = dy * dy + dx * dx;
