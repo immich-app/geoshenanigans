@@ -1,4 +1,4 @@
-use super::{invalid, map, small};
+use super::{invalid, map_random, small};
 use crate::{constants::PREFIX_TABLE_TOP, keys::Keys};
 use memmap2::Mmap;
 use std::{io, path::Path};
@@ -13,8 +13,8 @@ impl PrefixTable {
     }
     pub(crate) fn for_sub(dir: &Path, entities: u32, sub: super::Sub) -> io::Result<Self> {
         Ok(Self {
-            fst: Keys::new(map(&dir.join(format!("{}.pfx.fst", sub.as_str())))?).map_err(invalid)?,
-            bytes: map(&dir.join(format!("{}.pfx", sub.as_str())))?,
+            fst: Keys::new(map_random(&dir.join(format!("{}.pfx.fst", sub.as_str())))?).map_err(invalid)?,
+            bytes: map_random(&dir.join(format!("{}.pfx", sub.as_str())))?,
             entities,
         })
     }

@@ -52,6 +52,12 @@ pub(crate) fn map(path: &Path) -> io::Result<Mmap> {
     // Published files are replaced by rename. Their backing inodes stay immutable.
     unsafe { Mmap::map(&File::open(path)?) }
 }
+pub(crate) fn map_random(path: &Path) -> io::Result<Mmap> {
+    let bytes = map(path)?;
+    #[cfg(unix)]
+    let _ = bytes.advise(memmap2::Advice::Random);
+    Ok(bytes)
+}
 pub(crate) fn invalid(msg: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, msg.into())
 }

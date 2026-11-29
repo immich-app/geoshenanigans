@@ -1,4 +1,4 @@
-use super::{invalid, map, terms::*, PostingList, Sub};
+use super::{invalid, map_random, terms::*, PostingList, Sub};
 use crate::{
     constants::{INLINE_POSTING, MAX_KEY_BYTES, TERM_BLOCK, TERM_BLOCK_ROWS},
     keys::Keys,
@@ -24,8 +24,8 @@ impl Dictionary {
     pub(crate) fn for_sub(dir: &Path, entities: u32, sub: Sub) -> io::Result<Self> {
         Ok(Self {
             sub,
-            fst: Keys::new(map(&dir.join(format!("{}.fst", sub.as_str())))?).map_err(invalid)?,
-            post: map(&dir.join(format!("{}.post", sub.as_str())))?,
+            fst: Keys::new(map_random(&dir.join(format!("{}.fst", sub.as_str())))?).map_err(invalid)?,
+            post: map_random(&dir.join(format!("{}.post", sub.as_str())))?,
             entities,
         })
     }
@@ -360,5 +360,24 @@ mod tests {
             assert!(std::ptr::eq(builder, edit_builder(edits).unwrap()));
         }
         assert!(edit_builder(crate::constants::PHOTON_MAX_EDITS + 1).is_none());
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn sparse_dictionary_queries_do_not_read_ahead_on_disk() {
+    let dir = crate::fixture::TempDir::new("random-dictionary");
+    let mut fst = fst::MapBuilder::memory();
+    fst.insert("a", 1).unwrap();
+    std::fs::write(dir.0.join("core.fst"), fst.into_inner().unwrap()).unwrap();
+    std::fs::write(dir.0.join("core.post"), [0]).unwrap();
+    let _dictionary = Dictionary::open(&dir.0, 1).unwrap();
+    let maps = std::fs::read_to_string("/proc/self/smaps").unwrap();
+    for name in ["core.fst", "core.post"] {
+        let path = dir.0.join(name);
+        let mut lines = maps.lines().skip_while(|l| !l.ends_with(path.to_str().unwrap()));
+        assert!(lines.next().is_some());
+        let flags = lines.find(|l| l.starts_with("VmFlags:")).unwrap();
+        assert!(flags.split_whitespace().any(|flag| flag == "rr"), "{name}: {flags}");
     }
 }
