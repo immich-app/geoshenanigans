@@ -94,7 +94,7 @@ impl Dictionary {
         let start = format!("{}{prefix}", TermKind::Partial as u8 as char);
         let mut lists = Vec::new();
         let mut rows = 0;
-        let complete = self.visit(Prefix(start.as_bytes()), |_, offset| {
+        let complete = self.visit(Prefix(start.as_bytes()), start.as_bytes(), |_, offset| {
             if lists.len() >= max_keys {
                 return false;
             }
@@ -122,7 +122,7 @@ impl Dictionary {
         Some(ids)
     }
 
-    fn common<A: Automaton>(&self, aut: A, max: usize, scan_limit: usize) -> Vec<Term>
+    fn common<A: Automaton>(&self, aut: A, anchor: &[u8], max: usize, scan_limit: usize) -> Vec<Term>
     where
         A::State: Clone,
     {
@@ -133,7 +133,7 @@ impl Dictionary {
         // The stream is lexical. At equal frequency an earlier key wins the last seat.
         let mut best = BinaryHeap::new();
         let mut scanned = 0;
-        self.visit(aut, |key, value| {
+        self.visit(aut, anchor, |key, value| {
             scanned += 1;
             if let Some(list) = self.posting(PostingRef { sub: self.sub, offset: value }) {
                 if best.len() < max || best.peek().is_some_and(|(Reverse(count), _, _, _)| list.count > *count) {
@@ -154,12 +154,20 @@ impl Dictionary {
             .collect()
     }
 
-    fn visit<A: Automaton>(&self, aut: A, mut visit: impl FnMut(&[u8], u64) -> bool) -> bool
+    fn fuzzy_words(&self, kind: TermKind, words: &[FuzzyWord], max: usize) -> Vec<Term> {
+        let mut anchor = vec![kind as u8];
+        if let Some(first) = words.first() {
+            anchor.extend_from_slice(first.anchor);
+        }
+        self.common(Fuzzy { kind: kind as u8, words }, &anchor, max, usize::MAX)
+    }
+
+    fn visit<A: Automaton>(&self, aut: A, anchor: &[u8], mut visit: impl FnMut(&[u8], u64) -> bool) -> bool
     where
         A::State: Clone,
     {
         let mut complete = true;
-        let mut stream = self.fst.search_with_state(Routes(&aut));
+        let mut stream = self.fst.search_anchored(Routes(&aut), anchor);
         let mut key = Vec::new();
         while let Some((route, value, state)) = stream.next() {
             if value & TERM_BLOCK == 0 {
@@ -334,7 +342,7 @@ impl TermSource for Dictionary {
         }
         let key = format!("{}{token}\0", kind as u8 as char);
         let mut terms = Vec::new();
-        self.visit(Prefix(key.as_bytes()), |key, value| {
+        self.visit(Prefix(key.as_bytes()), key.as_bytes(), |key, value| {
             terms.extend(self.decode(key, value));
             true
         });
@@ -345,18 +353,18 @@ impl TermSource for Dictionary {
             return Vec::new();
         }
         let key = format!("{}{prefix}", kind as u8 as char);
-        self.common(Prefix(key.as_bytes()), max, crate::constants::PREFIX_SCAN_KEYS)
+        self.common(Prefix(key.as_bytes()), key.as_bytes(), max, crate::constants::PREFIX_SCAN_KEYS)
     }
     fn fuzzy(&self, kind: TermKind, word: &str, fuzz: Fuzz, max: usize) -> Vec<Term> {
         if max == 0 {
             return Vec::new();
         }
         let Some(word) = FuzzyWord::new(word, fuzz) else { return Vec::new() };
-        self.common(Fuzzy { kind: kind as u8, words: std::slice::from_ref(&word) }, max, usize::MAX)
+        self.fuzzy_words(kind, std::slice::from_ref(&word), max)
     }
 
     fn fuzzy_phrase(&self, words: &[FuzzyWord<'_>], max: usize) -> Vec<Term> {
-        self.common(Fuzzy { kind: TermKind::Word as u8, words }, max, usize::MAX)
+        self.fuzzy_words(TermKind::Word, words, max)
     }
 }
 
@@ -391,7 +399,7 @@ mod tests {
         let dictionary = Dictionary::open(&dir.0, 1).unwrap();
         let count = Count(Cell::new(0));
         let mut keys = Vec::new();
-        assert!(dictionary.visit(&count, |key, _| {
+        assert!(dictionary.visit(&count, b"@", |key, _| {
             keys.push(key.to_vec());
             true
         }));

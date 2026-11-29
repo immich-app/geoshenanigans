@@ -257,6 +257,12 @@ impl<D: AsRef<[u8]>> Keys<D> {
         self.walk(aut, MAX_KEY_STEPS)
     }
 
+    /// Before the fixed prefix is consumed, a route may end but only its
+    /// literal next byte can reach another match.
+    pub(crate) fn search_anchored<'k, A: Automaton>(&'k self, aut: A, anchor: &'k [u8]) -> Stream<'k, A> {
+        Stream { anchor, ..self.search_with_state(aut) }
+    }
+
     fn walk<A: Automaton>(&self, aut: A, max_steps: usize) -> Stream<'_, A> {
         let b = self.data.as_ref();
         let root = Node::read(b, self.root);
@@ -268,6 +274,7 @@ impl<D: AsRef<[u8]>> Keys<D> {
             aut,
             key: Vec::new(),
             steps_left: max_steps,
+            anchor: &[],
         }
     }
 }
@@ -294,6 +301,7 @@ pub struct Stream<'k, A: Automaton> {
     stack: Vec<Frame<A::State>>,
     /// The transitions the walk may still take.
     steps_left: usize,
+    anchor: &'k [u8],
 }
 
 struct Frame<S> {
@@ -313,7 +321,7 @@ impl<A: Automaton> Stream<'_, A> {
             }
         }
         let b = self.b;
-        while let Some(f) = self.stack.pop() {
+        while let Some(mut f) = self.stack.pop() {
             // A node is done with past its last transition, at the length of the longest key a
             // build writes, or in a state that matches nothing below it. The root's frame adds
             // no byte to the key.
@@ -322,6 +330,18 @@ impl<A: Automaton> Stream<'_, A> {
                     self.key.pop();
                 }
                 continue;
+            }
+            if let Some(&byte) = self.anchor.get(self.key.len()) {
+                // Charge unvisited siblings against the same transition budget.
+                let next = (f.trans == 0).then(|| f.node.find(b, byte)).flatten().unwrap_or(f.node.ntrans);
+                self.steps_left = self.steps_left.saturating_sub(next - f.trans);
+                if next == f.node.ntrans {
+                    if !self.stack.is_empty() {
+                        self.key.pop();
+                    }
+                    continue;
+                }
+                f.trans = next;
             }
             if self.steps_left == 0 {
                 self.stack.clear();
@@ -383,6 +403,38 @@ impl<'a, A: Automaton> Streamer<'a> for Pairs<'_, A> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_literal_anchor_takes_only_its_own_transition_at_a_wide_node() {
+        use std::cell::Cell;
+        struct Literal<'a>(&'a Cell<usize>);
+        impl Automaton for Literal<'_> {
+            type State = Option<usize>;
+            fn start(&self) -> Self::State {
+                Some(0)
+            }
+            fn is_match(&self, s: &Self::State) -> bool {
+                *s == Some(1)
+            }
+            fn can_match(&self, s: &Self::State) -> bool {
+                s.is_some()
+            }
+            fn accept(&self, s: &Self::State, b: u8) -> Self::State {
+                self.0.set(self.0.get() + 1);
+                if *s == Some(0) && b == b'x' {
+                    Some(1)
+                } else {
+                    None
+                }
+            }
+        }
+        let entries = (1..=200u8).map(|b| (vec![b], u64::from(b))).collect::<Vec<_>>();
+        let keys = Keys::new(build(&entries)).unwrap();
+        let count = Cell::new(0);
+        let mut stream = keys.search_anchored(Literal(&count), b"x");
+        assert_eq!(stream.next(), Some((&b"x"[..], u64::from(b'x'), Some(1))));
+        assert!(stream.next().is_none());
+        assert_eq!(count.get(), 1);
+    }
     use fst::automaton::{Str, Subsequence};
     use fst::IntoStreamer;
 
