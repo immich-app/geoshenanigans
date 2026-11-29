@@ -458,8 +458,7 @@ impl QueryGraph {
 
         let spellings: Vec<_> = self.nodes[..slots].iter().map(|n| n.node.token.clone()).collect();
         let mut compiled = Vec::with_capacity(slots);
-        for i in 0..slots {
-            let token = &spellings[i];
+        for (i, token) in spellings.iter().enumerate() {
             let chars = token.chars().count();
             let edits = if token.chars().any(|c| decimal_digit(c).is_some()) {
                 0
