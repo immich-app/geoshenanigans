@@ -1064,15 +1064,19 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             let Some(extra) = countries.penalty_of(&cc) else { continue };
             for list in self.postings(TermId(i as u32)) {
                 for id in list.ids() {
-                    let Some(row) = self.engine.core.candidate(id, &self.engine.records) else { continue };
-                    if row.rank_address == COUNTRY_ADDRESS_RANK && self.filter(req, &row).is_some() {
-                        let Some(row) = self.engine.core.record(id, &self.engine.records) else { continue };
-                        rows.insert(id, self.result(req, id, row, cost + extra));
-                    }
+                    rows.insert(id, cost + extra);
                 }
             }
         }
-        rows.into_values().collect()
+        rows.into_iter()
+            .filter_map(|(id, cost)| {
+                let c = self.engine.core.candidate(id, &self.engine.records)?;
+                if c.rank_address != COUNTRY_ADDRESS_RANK || self.filter(req, &c).is_none() {
+                    return None;
+                }
+                Some(self.result(req, id, self.engine.core.record(id, &self.engine.records)?, cost))
+            })
+            .collect()
     }
 }
 

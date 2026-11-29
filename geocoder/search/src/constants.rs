@@ -555,6 +555,8 @@ pub const VIEWBOX_OUTSIDE_PENALTY: f64 = 1.0;
 pub const VIEWBOX_EXTENSION: f64 = 0.5;
 pub const VIEWBOX_EXTENDED_PENALTY: f64 = 0.5;
 /// Photon SearchRequestBase.java:11-62 and OpenSearchResult.java:66-86 define the bias radius and distance decay.
+pub const AREA_TAG_CACHE_BYTES: usize = 4 << 20;
+pub const AREA_TAG_CACHE_ENTRIES: usize = 2048;
 pub const BIAS_MIN_ZOOM: u8 = 5;
 pub const BIAS_ZOOM_BASE: f64 = 2.2;
 pub const BIAS_RADIUS_KM: f64 = 0.1;

@@ -189,7 +189,13 @@ impl Candidate {
 
 type CachedArea = Option<(u32, AreaLabel)>;
 
+#[derive(Default)]
+struct AreaTags {
+    entries: std::collections::HashMap<u32, TagBundle<'static>>,
+    bytes: usize,
+}
 pub struct CoreRecords<'a> {
+    area_tags: std::sync::Mutex<AreaTags>,
     area_centres: std::sync::Mutex<Vec<CachedArea>>,
     indexed_centres: bool,
     pub(crate) geo: &'a Index,
@@ -288,6 +294,7 @@ impl<'a> CoreRecords<'a> {
             None
         };
         Ok(Self {
+            area_tags: Default::default(),
             area_centres: Default::default(),
             indexed_centres: false,
             geo,
@@ -344,7 +351,27 @@ impl<'a> CoreRecords<'a> {
         self.files.bundle_at(poi, offset)
     }
     pub(crate) fn tags(&self, e: EntityRef) -> Option<TagBundle<'_>> {
-        self.files.bundle(Self::kind(e), e.record())
+        if e.kind() != EntityKind::Area || !self.indexed_centres {
+            return self.files.bundle(Self::kind(e), e.record());
+        }
+        let id = self.bundle_id(e)?;
+        if let Some(tags) = self.area_tags.lock().unwrap().entries.get(&id) {
+            return Some(tags.clone());
+        }
+        let tags = self.files.bundle_at(false, id)?.shared();
+        let bytes = tags.bytes();
+        if bytes <= AREA_TAG_CACHE_BYTES {
+            let mut cache = self.area_tags.lock().unwrap();
+            if cache.bytes + bytes > AREA_TAG_CACHE_BYTES || cache.entries.len() >= AREA_TAG_CACHE_ENTRIES {
+                cache.entries.clear();
+                cache.bytes = 0;
+            }
+            if let std::collections::hash_map::Entry::Vacant(slot) = cache.entries.entry(id) {
+                slot.insert(tags.clone());
+                cache.bytes += bytes;
+            }
+        }
+        Some(tags)
     }
     pub(crate) fn poi_address(&self, e: EntityRef) -> Option<TagBundle<'_>> {
         if e.kind() != EntityKind::Poi {

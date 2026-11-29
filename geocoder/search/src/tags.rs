@@ -8,7 +8,31 @@ use crate::constants::{TAG_KEY_SEP, TAG_PAIR_SEP};
 use std::borrow::Cow;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TagBundle<'a>(Cow<'a, str>);
+pub struct TagBundle<'a>(Storage<'a>);
+#[derive(Clone, Debug)]
+enum Storage<'a> {
+    Raw(Cow<'a, str>),
+    Indexed(std::sync::Arc<IndexedTags>),
+}
+#[derive(Debug)]
+struct IndexedTags {
+    text: Box<str>,
+    pairs: Vec<(usize, usize, usize)>,
+}
+impl PartialEq for Storage<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.text() == other.text()
+    }
+}
+impl Eq for Storage<'_> {}
+impl Storage<'_> {
+    fn text(&self) -> &str {
+        match self {
+            Self::Raw(s) => s,
+            Self::Indexed(tags) => &tags.text,
+        }
+    }
+}
 
 impl<'a> TagBundle<'a> {
     /// The bundle `s` holds; None for one that is not a bundle: empty, a pair without its
@@ -23,16 +47,45 @@ impl<'a> TagBundle<'a> {
             }
             last = Some(key);
         }
-        Some(TagBundle(s))
+        Some(TagBundle(Storage::Raw(s)))
+    }
+
+    pub(crate) fn shared(&self) -> TagBundle<'static> {
+        if let Storage::Indexed(tags) = &self.0 {
+            return TagBundle(Storage::Indexed(tags.clone()));
+        }
+        let mut start = 0;
+        let pairs = self
+            .iter()
+            .map(|(key, value)| {
+                let sep = start + key.len();
+                let end = sep + 1 + value.len();
+                let pair = (start, sep, end);
+                start = end + 1;
+                pair
+            })
+            .collect();
+        TagBundle(Storage::Indexed(std::sync::Arc::new(IndexedTags { text: self.as_str().into(), pairs })))
+    }
+    pub(crate) fn bytes(&self) -> usize {
+        match &self.0 {
+            Storage::Raw(s) => s.len(),
+            Storage::Indexed(tags) => tags.text.len() + tags.pairs.capacity() * size_of::<(usize, usize, usize)>(),
+        }
     }
 
     /// The (key, value) pairs, keys ascending.
     pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.0.split(TAG_PAIR_SEP).filter_map(|pair| pair.split_once(TAG_KEY_SEP))
+        self.as_str().split(TAG_PAIR_SEP).filter_map(|pair| pair.split_once(TAG_KEY_SEP))
     }
 
     /// The value of `key`.
     pub fn get(&self, key: &str) -> Option<&str> {
+        if let Storage::Indexed(tags) = &self.0 {
+            let i = tags.pairs.binary_search_by(|&(start, sep, _)| tags.text[start..sep].cmp(key)).ok()?;
+            let (_, sep, end) = tags.pairs[i];
+            return Some(&tags.text[sep + 1..end]);
+        }
         self.iter().take_while(|(k, _)| *k <= key).find(|(k, _)| *k == key).map(|(_, v)| v)
     }
 
@@ -48,7 +101,7 @@ impl<'a> TagBundle<'a> {
     }
 
     pub fn as_str(&self) -> &str {
-        &self.0
+        self.0.text()
     }
 }
 
@@ -112,6 +165,18 @@ pub fn encode<'t>(tags: impl IntoIterator<Item = (&'t str, &'t str)>) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn indexed_bundles_share_names_and_find_keys_in_byte_order() {
+        let original =
+            TagBundle::parse("alt_name\x1fAlpha\x1ename\x1fCity\x1ename:en\x1fTown\x1ename:日本語\x1f町").unwrap();
+        let first = original.shared();
+        let next = first.clone();
+        assert_eq!(first.as_str().as_ptr(), next.as_str().as_ptr());
+        for key in ["", "_place_name", "alt_name", "name", "name:en", "name:日本語", "zzz"] {
+            assert_eq!(next.get(key), original.get(key));
+        }
+    }
 
     #[test]
     fn display_names_follow_language_order_including_the_linked_place() {
