@@ -363,8 +363,26 @@ fn children<'a>(
     }
 }
 
+// A way's middle lies in its stored box. If the closest point in that box
+// misses a named node's fuzzy area, reading the way cannot make it match.
+fn node_near_box(nodes: &[PlaceNode], b: BBox, rank: u8) -> bool {
+    if !(b.min_lat <= b.max_lat && b.min_lon <= b.max_lon) {
+        return !nodes.is_empty();
+    }
+    let reach = query_server::MAX_PLACE_FUZZY_HALF_SIDE_M / query_server::METRES_PER_DEGREE;
+    let south = nodes.partition_point(|n| f64::from(n.lat) < b.min_lat - reach);
+    let north = nodes.partition_point(|n| f64::from(n.lat) <= b.max_lat + reach);
+    nodes[south..north].iter().any(|n| {
+        let closest = PlaceFeature::Point(
+            f64::from(n.lat).clamp(b.min_lat, b.max_lat),
+            f64::from(n.lng).clamp(b.min_lon, b.max_lon),
+        );
+        n.rank_address < rank && query_server::place_node_covering(n, closest).is_some()
+    })
+}
+
 impl Vectors<'_, '_, '_> {
-    fn group_matches(&self, id: u32, data: &SearchData) -> bool {
+    fn group_matches(&self, id: u32, data: &SearchData, way: Option<(&StreetWay, &[u32])>) -> bool {
         let possible = |field, term| {
             if field != Field::Address && self.name_has(id, term) {
                 return true;
@@ -375,8 +393,14 @@ impl Vectors<'_, '_, '_> {
             let mut members = self.address.borrow_mut();
             let m = members.entry(term).or_insert_with(|| self.members(term));
             let i = m.ranges.partition_point(|r| r.end <= id);
-            !m.nodes.is_empty()
-                || m.ranges.get(i).is_some_and(|r| r.contains(&id))
+            let in_area = m.ranges.get(i).is_some_and(|r| r.contains(&id));
+            if let Some((way, chain)) = way {
+                return in_area && chain.iter().chain(&way.exceptions).any(|s| m.areas.contains(s))
+                    || m.direct.iter_mut().any(|p| p.advance_to(id) == Some(id))
+                    || node_near_box(&m.nodes, way.bbox, way.rank_search);
+            }
+            in_area
+                || !m.nodes.is_empty()
                 || m.direct.iter_mut().chain(m.parent_word.iter_mut()).any(|p| p.advance_to(id) == Some(id))
         };
         data.lookups.iter().all(|l| {
@@ -452,6 +476,7 @@ fn parents<'a>(
         QUALIFIED_CANDIDATES
     };
     let codes = postcode::Codes::new(addr, data);
+    let address_filter = data.lookups.iter().any(|l| l.field != Field::Name);
     let mut candidates: Vec<(f64, u32, SearchResult)> = Vec::new();
     let cutoff = std::cell::Cell::new(f64::NEG_INFINITY);
     let fixed_importance = req.bias.is_none() && core.plan.near.is_none();
@@ -474,7 +499,7 @@ fn parents<'a>(
             {
                 continue;
             }
-            if !v.group_matches(id, data) {
+            if !v.group_matches(id, data, None) {
                 continue;
             }
             if fixed_importance
@@ -543,6 +568,9 @@ fn parents<'a>(
                     if fixed_importance && records.way_importance(w.way, w.rank_search) <= cutoff.get() {
                         continue;
                     }
+                    if address_filter && !v.group_matches(id, data, Some((w, &chain))) {
+                        continue;
+                    }
                     if let Some(row) = records.way_with_country(w.way, country) {
                         admit(row, Target::Way { street: e, way: w.way }, Some((w, &chain, ways.len() > 1)));
                     }
@@ -562,6 +590,25 @@ fn parents<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_node_may_cover_a_way_end_but_cannot_supply_a_distant_or_higher_ranked_way() {
+        let node = PlaceNode {
+            lat: 30.,
+            lng: 20.,
+            name_id: 0,
+            place_type: 1,
+            _pad1: 0,
+            rank_address: 16,
+            parent_poly_id: query_server::NO_DATA,
+        };
+        let way = BBox { min_lat: 29., max_lat: 30., min_lon: 19., max_lon: 20. };
+        assert!(node_near_box(&[node], BBox { max_lat: 10., ..way }, 26));
+        assert!(node_near_box(&[node], way, 26));
+        assert!(!node_near_box(&[node], way, 16));
+        assert!(!node_near_box(&[PlaceNode { lng: 25., ..node }], way, 26));
+        assert!(!node_near_box(&[PlaceNode { lat: 25., ..node }], way, 26));
+    }
+
     #[test]
     fn way_spellings_share_road_members_but_preserve_local_aliases() {
         let row = EntityRecord {
