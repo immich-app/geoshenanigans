@@ -2554,10 +2554,19 @@ static int run(int argc, char* argv[]) {
                             mine.poi_not_area_type++;
                             continue;
                         }
-                        if (poi_cat != PoiCategory::UNKNOWN) {
-                            const char* r_name = rel.tag("name:en");
-                            if (!r_name) r_name = rel.tag("name");
-                            if (r_name) {
+                        const char* r_name = rel.tag("name:en");
+                        if (!r_name || !*r_name) r_name = rel.tag("name");
+                        const bool named_poi = poi_cat != PoiCategory::UNKNOWN && r_name && *r_name;
+                        const char* number = address_number(rel.tag("addr:housenumber"), rel.tag("addr:streetnumber"),
+                                                            rel.tag("addr:conscriptionnumber"));
+                        const char* type = rel.tag("type");
+                        const bool has_address = number && !no_address &&
+                                                 (named_poi || (type && std::strcmp(type, "multipolygon") == 0));
+                        if (named_poi || has_address) {
+                            CollectedPoiRelation cpr{};
+                            cpr.id = rel.id;
+                            cpr.category = PoiCategory::UNKNOWN;
+                            if (named_poi) {
                                 uint8_t flags = 0;
                                 if (rel.tag("wikipedia")) flags |= POI_FLAG_WIKIPEDIA;
                                 if (rel.tag("wikidata"))  flags |= POI_FLAG_WIKIDATA;
@@ -2589,8 +2598,6 @@ static int run(int argc, char* argv[]) {
                                 if (places_only)
                                     flags = static_cast<uint8_t>((flags & ~POI_FLAG_HIGHWAY) | POI_FLAG_PLACES_ONLY);
 
-                                CollectedPoiRelation cpr;
-                                cpr.id = rel.id;
                                 cpr.category = poi_cat;
                                 cpr.tier = tier;
                                 cpr.flags = flags;
@@ -2600,31 +2607,21 @@ static int run(int argc, char* argv[]) {
                                     cpr.qid = static_cast<uint32_t>(std::strtoul(r_wd + 1, nullptr, 10));
                                 }
                                 cpr.name = r_name;
-                                // Relation-level addr tags (see CollectedPoiRelation
-                                // header for rationale — rank-30 rows with
-                                // addr:housenumber become AddrPoints too).
-                                const char* r_hn = address_number(rel.tag("addr:housenumber"), rel.tag("addr:streetnumber"),
-                                                                  rel.tag("addr:conscriptionnumber"));
-                                if (r_hn && !no_address) {
-                                    cpr.addr_housenumber = r_hn;
-                                    const char* r_st = rel.tag("addr:street");
-                                    if (r_st) cpr.addr_street = r_st;
-                                    const char* r_pc = rel.tag("addr:postcode");
-                                    if (r_pc) cpr.addr_postcode = r_pc;
-                                    const char* r_city = rel.tag("addr:city");
-                                    if (r_city) cpr.addr_city = r_city;
-                                }
-
-                                for (size_t mi = 0; mi < rel.members.size(); mi++) {
-                                    if (rel.members[mi].type == 'w') {
-                                        cpr.members.emplace_back(rel.members[mi].ref, rel.member_role(mi));
-                                    }
-                                }
-
-                                if (!cpr.members.empty()) {
-                                    collect(rel, Use::Poi, class_key, !cpr.addr_housenumber.empty());
-                                    mine.poi_relations.push_back(std::move(cpr));
-                                }
+                            }
+                            if (has_address) {
+                                cpr.addr_housenumber = number;
+                                if (const char* street = rel.tag("addr:street")) cpr.addr_street = street;
+                                if (const char* postcode = rel.tag("addr:postcode")) cpr.addr_postcode = postcode;
+                                if (const char* city = rel.tag("addr:city")) cpr.addr_city = city;
+                            }
+                            for (size_t mi = 0; mi < rel.members.size(); mi++) {
+                                if (rel.members[mi].type == 'w')
+                                    cpr.members.emplace_back(rel.members[mi].ref, rel.member_role(mi));
+                            }
+                            if (!cpr.members.empty()) {
+                                if (named_poi) collect(rel, Use::Poi, class_key, has_address);
+                                else if (host_data) collect(rel, Use::Address);
+                                mine.poi_relations.push_back(std::move(cpr));
                             }
                         }
                     }
@@ -4269,6 +4266,12 @@ static int run(int argc, char* argv[]) {
                             uint16_t ring_index;
                         };
 
+                        struct RelationAddress {
+                            size_t relation;
+                            LatLng point;
+                            std::vector<NodeCoord> footprint;
+                        };
+                        std::vector<std::vector<RelationAddress>> addresses(num_threads);
                         std::vector<std::vector<PoiResult>> thread_poi_results(num_threads);
                         const std::vector<uint32_t> poi_relations_largest_first = costliest_first(
                             data.collected_poi_relations.size(),
@@ -4296,6 +4299,34 @@ static int run(int argc, char* argv[]) {
                                         }
                                     }
                                     if (has_missing) {
+                                        poi_assembled_count.fetch_add(1);
+                                        continue;
+                                    }
+
+                                    if (rel.category == PoiCategory::UNKNOWN) {
+                                        auto area = assemble_area_rings(rel.members, data.way_geometries);
+                                        const auto around = enclosing_rings(area.rings);
+                                        auto polygons = nest_rings(std::move(area.rings), around, ring_depths(around));
+                                        RelationAddress address{i, {}, {}};
+                                        double widest = -1;
+                                        for (auto& polygon : polygons) {
+                                            auto& vertices = polygon.outer;
+                                            std::vector<RingSpan> spans{{0, static_cast<uint32_t>(vertices.size())}};
+                                            for (const auto& hole : polygon.holes) {
+                                                spans.push_back({static_cast<uint32_t>(vertices.size()), static_cast<uint32_t>(hole.size())});
+                                                vertices.insert(vertices.end(), hole.begin(), hole.end());
+                                            }
+                                            const auto [point, width] = interior_point_and_width(vertices.data(), spans.data(), spans.size());
+                                            if (width <= widest) continue;
+                                            widest = width;
+                                            address.point = point;
+                                            // A single footprint cannot represent holes or disjoint polygons.
+                                            if (polygons.size() == 1 && spans.size() == 1) {
+                                                for (const auto& vertex : vertices)
+                                                    address.footprint.push_back({static_cast<float>(vertex.lat()), static_cast<float>(vertex.lon())});
+                                            }
+                                        }
+                                        if (widest >= 0) addresses[t].push_back(std::move(address));
                                         poi_assembled_count.fetch_add(1);
                                         continue;
                                     }
@@ -4346,6 +4377,17 @@ static int run(int argc, char* argv[]) {
                         }
                         for (auto& w : poi_workers) w.join();
                         log_phase("    POI: ring assembly", _pt, _cpu);
+
+                        uint64_t address_count = 0;
+                        for (const auto& part : addresses) {
+                            for (const auto& address : part) {
+                                const auto& rel = data.collected_poi_relations[address.relation];
+                                add_addr_point(data, address.point.first, address.point.second, rel.addr_housenumber.c_str(),
+                                               rel.addr_street.c_str(), rel.addr_postcode.c_str(), rel.addr_city.c_str(),
+                                               address_count, relation_boundary_id(rel.id), address.footprint.data(),
+                                               static_cast<uint32_t>(address.footprint.size()));
+                            }
+                        }
 
                         // Merge POI relation results
                         uint64_t total_poi_rings = 0;
