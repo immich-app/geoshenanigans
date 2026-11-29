@@ -810,3 +810,25 @@ fn deferred_completions_fill_the_limit_independently_of_cached_spellings() {
         assert_eq!(cold.len(), limit);
     }
 }
+
+#[test]
+fn a_poi_name_without_spatial_filters_reads_rows_only_for_results() {
+    use crate::index::SOURCE_ROWS;
+    let tmp = TempDir::new("posting-importance");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    for _ in 0..280 {
+        f.poi("Marker", 1., 1., 0);
+    }
+    let geo = f.load(&set);
+    let profile = Profile::Immich;
+    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    let core = CoreIndex::open(&tmp.0).unwrap();
+    let engine = CoreSearch::new(&core, &geo, &set).unwrap();
+    SOURCE_ROWS.with(|n| n.set(0));
+    let req = SearchRequest { limit: 2, dedupe: false, mode: MatchMode::Nominatim, ..SearchRequest::new("Marker", profile) };
+    let answer = engine.search(&req).unwrap();
+    assert_eq!(answer.results.len(), 2);
+    let reads = SOURCE_ROWS.with(|n| n.get());
+    assert!(reads <= req.fetch_limit() * answer.rounds, "{reads} record reads");
+}

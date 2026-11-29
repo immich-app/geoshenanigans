@@ -143,6 +143,7 @@ impl OsmRows {
 #[cfg(test)]
 thread_local! {
     pub(crate) static AREA_CENTRES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static SOURCE_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static NAME_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static COUNTRY_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static FULL_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -298,6 +299,8 @@ impl<'a> CoreRecords<'a> {
         })
     }
     pub(super) fn row(&self, e: EntityRef) -> Option<SourceRow> {
+        #[cfg(test)]
+        SOURCE_ROWS.with(|n| n.set(n.get() + 1));
         SourceRow::read(self.geo, e)
     }
     fn kind(e: EntityRef) -> crate::model::Kind {
