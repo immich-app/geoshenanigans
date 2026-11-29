@@ -199,7 +199,7 @@ fn search_opens_the_tag_tier_and_rejects_a_column_of_another_size() {
     let index = geo();
     let search = SearchFiles::open(dir, &index).unwrap();
     assert_eq!(search.bundle(Kind::Area, 0).unwrap().name_for(&["de"]), "Testlandia");
-    assert_eq!(search.wiki_importance(Kind::Area, 0), Some(7));
+    assert_eq!(search.importance_value(Kind::Area, 0), Some(7));
     assert!(search.bundle(Kind::Place, 0).is_none());
     std::fs::write(dir.join("admin_imp.bin"), query_server::side_blocks::encode(&[])).unwrap();
     assert!(SearchFiles::open(dir, &geo()).err().unwrap().contains("admin_imp.bin has 0 rows"));

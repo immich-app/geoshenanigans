@@ -118,12 +118,7 @@ impl SearchFiles {
         self.tags[Self::column(kind)].as_ref()?.get(row).filter(|&v| v != query_server::NO_DATA)
     }
 
-    pub fn wiki_importance(&self, kind: crate::model::Kind, row: u32) -> Option<u32> {
-        let value = self.importance_value(kind, row)?;
-        (value & IMPORTANCE_RANK_FLAG == 0).then_some(if value == IMPORTANCE_WIKI_ZERO { 0 } else { value })
-    }
-
-    pub(crate) fn importance_value(&self, kind: crate::model::Kind, row: u32) -> Option<u32> {
+    pub fn importance_value(&self, kind: crate::model::Kind, row: u32) -> Option<u32> {
         self.wiki[Self::column(kind)].as_ref()?.get(row).filter(|&v| v != 0)
     }
 
