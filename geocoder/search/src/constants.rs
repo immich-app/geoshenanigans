@@ -430,6 +430,9 @@ pub const INDEX_FORMAT: u64 = 3;
 pub const SUB_INDEXES: &[&str] = &["core", "addr"];
 pub const CORE_FILES: &[&str] =
     &["core.ent", "core.chn", "core.area", "core.fst", "core.post", "core.pfx.fst", "core.pfx"];
+pub const POINT_BOUNDS_FILE: &str = "core.bounds";
+pub const POINT_BLOCK_ROWS: u32 = 16;
+pub const POINT_GRID_SCALE: f64 = 128.;
 pub const BBOX_COORDS: usize = 4;
 pub const BBOX_BYTES: usize = BBOX_COORDS * size_of::<i32>();
 /// The exact label point and its resolved country follow the four outline bounds.

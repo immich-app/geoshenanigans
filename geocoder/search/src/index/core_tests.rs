@@ -27,7 +27,9 @@ fn core_membership_counts_and_names_follow_the_dataset() {
         let out = tmp.0.join(threads.to_string());
         let opts = BuildOpts { threads, ..BuildOpts::new(out.join("tmp")) };
         build_core(&geo, &stamps, &set, &out, Profile::Immich, &opts).unwrap();
-        let bytes: Vec<_> = crate::constants::CORE_FILES.iter().map(|name| fs::read(out.join(name)).unwrap()).collect();
+        let bytes: Vec<_> = crate::constants::CORE_FILES.iter().copied()
+            .chain([crate::constants::POINT_BOUNDS_FILE])
+            .map(|name| fs::read(out.join(name)).unwrap()).collect();
         if files.is_empty() {
             files = bytes
         } else {
@@ -48,6 +50,9 @@ fn core_membership_counts_and_names_follow_the_dataset() {
             let e = core.entities.get(id).unwrap();
             let row = records.read(e).unwrap();
             let (lat, lon) = row.point;
+            let bounds = core.point_bounds.as_ref().unwrap().get(id / crate::constants::POINT_BLOCK_ROWS).unwrap();
+            assert!((bounds.min_lat..=bounds.max_lat).contains(&lat));
+            assert!((bounds.min_lon..=bounds.max_lon).contains(&lon));
             let max_rank = if row.rank_address == 0 { row.rank_search } else { row.rank_address }.min(25);
             let hits = geo.find_admin(lat, lon).ranked;
             if e.kind() == EntityKind::Area && e.record() == county {

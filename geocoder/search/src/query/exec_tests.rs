@@ -862,3 +862,28 @@ fn an_exact_whole_name_can_answer_beyond_the_prefix_confirmation_window() {
         assert_eq!(first.result.accuracy, 0.);
     });
 }
+
+#[test]
+fn a_place_node_address_does_not_read_distant_name_matches() {
+    use crate::index::SOURCE_ROWS;
+    let tmp = TempDir::new("distant-address");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    f.place("Hilltown", 0, 60., -1.);
+    for _ in 0..512 {
+        f.poi("Bakery", -60., -1., 0);
+    }
+    f.poi("Bakery", 60., -0.999, 0);
+    let geo = f.load(&set);
+    let profile = Profile::Immich;
+    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    let core = CoreIndex::open(&tmp.0).unwrap();
+    let engine = CoreSearch::new(&core, &geo, &set).unwrap();
+    SOURCE_ROWS.with(|n| n.set(0));
+    let req = SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new("Bakery, Hilltown", profile) };
+    let answer = engine.search(&req).unwrap();
+    assert_eq!(answer.results.len(), 1);
+    assert_eq!(answer.results[0].immich.latitude, 60.);
+    let reads = SOURCE_ROWS.with(|n| n.get());
+    assert!(reads <= 32, "{reads} source rows");
+}

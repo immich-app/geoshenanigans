@@ -198,7 +198,8 @@ pub(super) fn build(
             if row.is_unnamed_poi() {
                 rank |= CHAIN_UNNAMED_ROW;
             }
-            sort.push(&key, [chain_id, e.packed(), rank])?;
+            let point = crate::index::point_bounds::grid_point(lat, lon);
+            sort.push(&key, [chain_id, e.packed(), rank, point])?;
         }
     }
     let mut input = sort.finish()?.merge(tmp, "chain-merge")?;
@@ -216,7 +217,27 @@ pub(super) fn build(
     let mut cc = 0;
     let mut chain_has_country = false;
     let mut blob = Vec::new();
-    while let Some([id, packed, rank]) = input.next(&mut key)? {
+    let mut point_bounds = (profile == Profile::Immich)
+        .then(|| writer(&out.join(POINT_BOUNDS_FILE)))
+        .transpose()?;
+    let mut extent = [i16::MAX, i16::MAX, i16::MIN, i16::MIN];
+    if let Some(file) = &mut point_bounds {
+        file.write_all(&0u32.to_le_bytes())?;
+    }
+    while let Some([id, packed, rank, point]) = input.next(&mut key)? {
+        if let Some(file) = &mut point_bounds {
+            let [lat, lon] = crate::index::point_bounds::coordinates(point);
+            if n.is_multiple_of(POINT_BLOCK_ROWS) {
+                if n != 0 {
+                    for coord in extent {
+                        file.write_all(&coord.to_le_bytes())?;
+                    }
+                }
+                extent = [lat, lon, lat, lon];
+            } else {
+                extent = [extent[0].min(lat), extent[1].min(lon), extent[2].max(lat), extent[3].max(lon)];
+            }
+        }
         if id != last_id || prev.as_ref() != Some(&key) {
             last_id = id;
             transition(&mut parents, 0, n, &mut ranges)?;
@@ -321,6 +342,16 @@ pub(super) fn build(
         n = end;
     }
     transition(&mut parents, 0, n, &mut ranges)?;
+    if let Some(mut file) = point_bounds {
+        if n != 0 {
+            for coord in extent {
+                file.write_all(&coord.to_le_bytes())?;
+            }
+        }
+        file.rewind()?;
+        file.write_all(&n.to_le_bytes())?;
+        file.flush()?;
+    }
     ents.finish(n, tmp)?;
     chains.finish(&[n], &tmp.join("core.chn.blob"))?;
     let runs = by_record.finish()?;

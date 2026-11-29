@@ -347,6 +347,7 @@ struct Members<'a> {
     direct: Vec<PostingCursor<'a>>,
     ranges: Vec<Range<u32>>,
     nodes: Vec<PlaceNode>,
+    last_block: Option<(u32, bool)>,
 }
 
 struct PlaceScore {
@@ -520,6 +521,16 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         }
         if m.nodes.is_empty() {
             return false;
+        }
+        if let Some(bounds) = &self.engine.core.point_bounds {
+            let block = id / POINT_BLOCK_ROWS;
+            if m.last_block.is_none_or(|(last, _)| last != block) {
+                let possible = bounds.get(block).is_none_or(|b| node_can_reach(&m.nodes, b));
+                m.last_block = Some((block, possible));
+            }
+            if m.last_block == Some((block, false)) {
+                return false;
+            }
         }
         let Some(row) = candidate() else { return false };
         let Some((lat, lon)) = row.point(&self.engine.records) else { return false };
@@ -1078,6 +1089,16 @@ fn bias_order(mut remaining: Vec<Range<u32>>, areas: impl IntoIterator<Item = Ve
     }
     visit.extend(remaining);
     visit
+}
+
+fn node_can_reach(nodes: &[PlaceNode], bounds: BBox) -> bool {
+    let reach = query_server::MAX_PLACE_FUZZY_HALF_SIDE_M / query_server::METRES_PER_DEGREE;
+    let start = nodes.partition_point(|n| f64::from(n.lat) < bounds.min_lat - reach);
+    nodes[start..].iter().take_while(|n| f64::from(n.lat) <= bounds.max_lat + reach).any(|n| {
+        let lat = f64::from(n.lat).clamp(bounds.min_lat, bounds.max_lat);
+        let lon = f64::from(n.lng).clamp(bounds.min_lon, bounds.max_lon);
+        query_server::fuzzy_area_holds(n.lat, n.lng, query_server::place_fuzzy_half_side_m(n.place_type.into()), lat, lon)
+    })
 }
 
 fn inside(b: BBox, (lat, lon): (f64, f64), growth: f64) -> bool {
