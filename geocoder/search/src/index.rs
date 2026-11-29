@@ -202,3 +202,64 @@ impl BlobTable {
         blob.get(self.field(row, col)? as usize..self.field(row + 1, col)? as usize)
     }
 }
+
+#[cfg(test)]
+mod street_tests;
+
+pub struct FullIndex {
+    pub core: CoreIndex,
+    pub addr: streets::AddrIndex,
+}
+impl FullIndex {
+    pub fn open(dir: &Path) -> io::Result<Self> {
+        let held = crate::build::HeldIndexDir::take(dir, crate::build::Contended::Wait).map_err(invalid)?;
+        Self::open_held(dir, &held)
+    }
+    pub(crate) fn open_held(dir: &Path, held: &crate::build::HeldIndexDir) -> io::Result<Self> {
+        let meta: serde_json::Value = serde_json::from_reader(File::open(dir.join(crate::constants::META_FILE))?)?;
+        if !meta["addr"].is_object() {
+            return Err(invalid("missing address generation"));
+        }
+        let core = CoreIndex::open_held(dir, held)?;
+        if core.areas.profile != crate::profile::Profile::Full {
+            return Err(invalid("expected a full-profile index"));
+        }
+        let addr = streets::AddrIndex::open(dir, core.entities.len())?;
+        Ok(Self { core, addr })
+    }
+    pub fn posting(&self, r: terms::PostingRef) -> Option<PostingList<'_>> {
+        match r.sub {
+            Sub::Core => self.core.terms.posting(r),
+            Sub::Addr => self.addr.terms.posting(r),
+            Sub::AddrX => self.addr.cross.posting(r),
+        }
+    }
+    fn terms_from(&self, mut lookup: impl FnMut(&Dictionary) -> Vec<terms::Term>, max: usize) -> Vec<terms::Term> {
+        let mut terms = std::collections::BTreeMap::new();
+        for dictionary in [&self.core.terms, &self.addr.terms, &self.addr.cross] {
+            for t in lookup(dictionary) {
+                let key = (t.token.clone(), t.word.clone(), t.lookup_word.clone(), t.info.clone());
+                terms
+                    .entry(key)
+                    .and_modify(|a: &mut terms::Term| {
+                        a.count = a.count.saturating_add(t.count);
+                        a.addr_count = a.addr_count.saturating_add(t.addr_count);
+                        a.postings.extend(&t.postings);
+                    })
+                    .or_insert(t);
+            }
+        }
+        terms.into_values().take(max).collect()
+    }
+}
+impl terms::TermSource for FullIndex {
+    fn exact(&self, k: terms::TermKind, s: &str) -> Vec<terms::Term> {
+        self.terms_from(|d| d.exact(k, s), usize::MAX)
+    }
+    fn prefix(&self, k: terms::TermKind, s: &str, max: usize) -> Vec<terms::Term> {
+        self.terms_from(|d| d.prefix(k, s, max), max)
+    }
+    fn fuzzy(&self, k: terms::TermKind, s: &str, f: terms::Fuzz, max: usize) -> Vec<terms::Term> {
+        self.terms_from(|d| d.fuzzy(k, s, f, max), max)
+    }
+}

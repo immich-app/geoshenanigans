@@ -291,6 +291,7 @@ GridCells grid_cells(const std::vector<AddrPoint>& addrs, const std::vector<uint
     parallel_for(n_addrs + n_interps, [&](size_t begin, size_t end, unsigned w) {
         std::vector<uint32_t>& part = parts[w];
         for (size_t i = begin; i < end; i++) {
+            if (i >= n_addrs && (interps[i - n_addrs].interpolation & OSM_INTERPOLATION_FLAG)) continue;
             const uint32_t id = i < n_addrs ? addr_postcodes[i] : interp_postcodes[i - n_addrs];
             if (id != NO_DATA) part.push_back(id);
         }
@@ -356,7 +357,7 @@ GridCells grid_cells(const std::vector<AddrPoint>& addrs, const std::vector<uint
     out.address_votes = votes.size();
     std::vector<uint64_t> lines = parallel_collect<uint64_t>(n_interps, [&](size_t i, std::vector<uint64_t>& v) {
         const InterpWay& w = interps[i];
-        if (interp_postcodes[i] == NO_DATA || !w.node_count || size_t(w.node_offset) + w.node_count > interp_nodes.size()) return;
+        if ((w.interpolation & OSM_INTERPOLATION_FLAG) || interp_postcodes[i] == NO_DATA || !w.node_count || size_t(w.node_offset) + w.node_count > interp_nodes.size()) return;
         const PackedLocation mid = line_middle(interp_nodes.data() + w.node_offset, w.node_count);
         vote_at(mid.lat(), mid.lon(), interp_postcodes[i], v);
     }, threads);

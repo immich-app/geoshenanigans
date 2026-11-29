@@ -25,13 +25,14 @@ pub(super) fn write(
     sort: ExternalSort<[u32; 3]>,
     out: &Path,
     tmp: &Path,
+    name: &str,
     slots: u32,
     mut bounds: Option<File>,
 ) -> io::Result<()> {
     let mut rows = sort.finish()?.merge(tmp, "area-merge")?;
     let mut key = Vec::new();
     let mut next = rows.next(&mut key)?;
-    let mut table = TableWriter::new(out, "core.area", tmp)?;
+    let mut table = TableWriter::new(out, name, tmp)?;
     let mut bytes = Vec::new();
     if let Some(file) = &mut bounds {
         file.rewind()?;
@@ -77,5 +78,5 @@ pub(super) fn write(
     if next.is_some() {
         return Err(invalid("chain contains an unknown polygon"));
     }
-    table.finish(&fields, &tmp.join("core.area.blob"))
+    table.finish(&fields, &tmp.join(format!("{name}.blob")))
 }

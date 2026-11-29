@@ -23,7 +23,7 @@
 //   the blocks' bits, back to back, each block from a byte: per row, LSB
 //     first, its lat key less the block's lat base (wl bits), its lng key
 //     less its lng base (wg bits), its type (TYPE_BITS: place_type in the
-//     low three bits, the top one set where the node is promoted) and
+//     low four bits, the top one set where the node is promoted) and
 //     name_id (wn bits); the last byte filled with zero bits. A visible
 //     node's rank_address is its type's (place_node_rank), PLACE_NODE_PROMOTION
 //     more where it is promoted. A coordinate's key is its
@@ -32,10 +32,10 @@
 //     from them and wn that of its largest name_id;
 //   the block table, TABLE_ENTRY_BYTES a block: the lat base and lng base
 //     (u32), the offset of the block's bits (u32), wl, wg, wn (u8) and 0;
-//   footer, FOOTER_BYTES: the rows (u32), "PNL4".
+//   footer, FOOTER_BYTES: the rows (u32), "PNL5".
 //   A bit reader's 8-byte loads past the last block's bits land in the table.
 // place_hidden.bin, HIDDEN_ROW_BYTES a hidden node, in the logical order: lat,
-//   lng (f32), name_id | place_type << 28 | (label) << 31 (u32, name_id below
+//   lng (f32), name_id | place_type << 28 (u32, name_id below
 //   2^28, place_type below 2^HIDDEN_TYPE_BITS), parent_poly_id (u32): a
 //   label's (PLACE_FLAG_LABEL_OF) boundary polygon, else NO_DATA. A hidden
 //   node's logical rank_address is 0.
@@ -56,10 +56,10 @@ namespace place_files {
 
 inline constexpr size_t LOGICAL_STRIDE = 24, BLOCK_ROWS = 64, TABLE_ENTRY_BYTES = 16, FOOTER_BYTES = 8,
                         CELL_ROW_BYTES = 8, HIDDEN_ROW_BYTES = 16;
-inline constexpr uint32_t TYPE_BITS = 4, HIDDEN_TYPE_BITS = 3, HIDDEN_NAME_BITS = 28;
+inline constexpr uint32_t TYPE_BITS = 5, HIDDEN_TYPE_BITS = 4, HIDDEN_NAME_BITS = 28;
 // The type field's bit of a promoted node.
 inline constexpr uint32_t PROMOTED_BIT = 1u << HIDDEN_TYPE_BITS;
-inline constexpr char MAGIC[4] = {'P', 'N', 'L', '4'};
+inline constexpr char MAGIC[4] = {'P', 'N', 'L', '5'};
 inline constexpr const char* CELLS_FILE = "place_cells.bin";
 inline constexpr const char* NODES_FILE = "place_nodes.bin";
 inline constexpr const char* HIDDEN_FILE = "place_hidden.bin";
@@ -191,7 +191,7 @@ public:
         uint8_t row[HIDDEN_ROW_BYTES];
         put32(row, bits_of(n.lat));
         put32(row + 4, bits_of(n.lng));
-        put32(row + 8, n.name_id | uint32_t(n.place_type) << HIDDEN_NAME_BITS | uint32_t(label) << 31);
+        put32(row + 8, n.name_id | uint32_t(n.place_type) << HIDDEN_NAME_BITS);
         put32(row + 12, n.parent_poly_id);
         hidden_(row, HIDDEN_ROW_BYTES);
         hidden_rows_++;
@@ -301,7 +301,7 @@ struct Footer {
 };
 inline Footer read_footer(const uint8_t* footer, uint64_t size) {
     if (size < FOOTER_BYTES) malformed("place_nodes.bin is shorter than its footer");
-    if (std::memcmp(footer + 4, MAGIC, 4) != 0) malformed("place_nodes.bin's footer has no PNL4");
+    if (std::memcmp(footer + 4, MAGIC, 4) != 0) malformed("place_nodes.bin's footer has no PNL5");
     Footer f;
     f.rows = get32(footer);
     f.blocks = (size_t(f.rows) + BLOCK_ROWS - 1) / BLOCK_ROWS;
@@ -334,9 +334,8 @@ inline LogicalPlace hidden_place(const uint8_t* row) {
     n.lng = float_of(get32(row + 4));
     n.name_id = w & ((1u << HIDDEN_NAME_BITS) - 1);
     n.place_type = uint8_t(w >> HIDDEN_NAME_BITS & ((1u << HIDDEN_TYPE_BITS) - 1));
-    n._pad1 = uint8_t(PLACE_FLAG_HIDDEN | (w >> 31 ? PLACE_FLAG_LABEL_OF : 0));
     n.parent_poly_id = get32(row + 12);
-    if ((w >> 31) != (n.parent_poly_id != NO_DATA)) malformed("a hidden node's parent without its label, or its label without one");
+    n._pad1 = uint8_t(PLACE_FLAG_HIDDEN | (n.parent_poly_id != NO_DATA ? PLACE_FLAG_LABEL_OF : 0));
     p.cell_key = NO_DATA;
     return p;
 }

@@ -1180,3 +1180,38 @@ fn exported_chains_keep_nested_peers_and_skip_ineligible_rows() {
         }
     }
 }
+
+#[test]
+fn only_full_search_indexes_localities_dwellings_farms_squares_and_boroughs() {
+    let tmp = TempDir::new("place-types");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    f.place("Town", 1, 50., 14.);
+    for (typ, name) in (7..).zip(["Meadow", "Cottage", "Farm", "Square", "Borough"]) {
+        f.place(name, typ, 50., 14.);
+    }
+    let geo = f.load(&set);
+    let stamps = crate::dataset::core_stamps(&set).unwrap();
+    for (profile, expected) in [(Profile::Full, 6), (Profile::Immich, 1)] {
+        let mut first = None;
+        for threads in [1, 4, 16] {
+            let out = tmp.0.join(format!("{expected}-{threads}"));
+            let opts = BuildOpts { threads, ..BuildOpts::new(out.join("tmp")) };
+            build_core(&geo, &stamps, &set, &out, profile, &opts).unwrap();
+            assert_eq!(CoreIndex::open(&out).unwrap().entities.len(), expected);
+            let bytes: Vec<_> = crate::constants::CORE_FILES.iter().map(|f| fs::read(out.join(f)).unwrap()).collect();
+            if let Some(reference) = &first {
+                assert_eq!(&bytes, reference);
+            } else {
+                first = Some(bytes);
+            }
+        }
+    }
+    let out = tmp.0.join("v2");
+    crate::fixture::build_search(&geo, &out, None);
+    let index = crate::reader::SearchIndex::open(&geo, &out, None, None).unwrap();
+    let search = crate::query::Searcher::new(&index);
+    for name in ["Meadow", "Cottage", "Farm", "Square", "Borough"] {
+        assert!(search.search(name, 5).0.is_empty(), "{name}");
+    }
+}

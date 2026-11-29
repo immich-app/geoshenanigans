@@ -335,7 +335,8 @@ files. A client refuses a unit of a `transport_version` it doesn't read.
 
 A component's `optional_files` are written only when the data has them
 (`addr_cities.bin` where a region has address points, `interp_postcodes.bin`
-in TIGER regions, the postcode centroids where a region has postcodes,
+where a region has an OSM section postcode or a TIGER ZIP, the postcode
+centroids where a region has postcodes,
 `postcode_grid.bin` and `postal_cities.bin` in the mode dirs of a region
 holding the United States); a client skips any that are absent from `files`.
 

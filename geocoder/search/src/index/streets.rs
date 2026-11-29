@@ -3,6 +3,11 @@
 //! answers stay per way, so every row here names its way.
 use crate::index::entities::{BBox, Category, EntityRef};
 use std::borrow::Cow;
+mod ranges;
+mod records;
+pub use ranges::HouseMatches;
+pub(crate) use ranges::{line_centroid, range_type};
+pub use records::AddrRecords;
 
 /// A way of a street.
 #[derive(Clone, Debug, PartialEq)]
@@ -37,8 +42,24 @@ pub struct NumberRow<'a> {
     pub partial: bool,
 }
 
+impl NumberRow<'_> {
+    pub fn penalty(&self) -> f64 {
+        if self.partial {
+            crate::constants::PARTIAL_NUMBER_PENALTY
+        } else {
+            0.0
+        }
+    }
+}
+impl StreetWay<'_> {
+    /// Check an area after its range has selected the group. An exception can belong to a sibling.
+    pub fn in_area(&self, chain: &[u32], area: u32) -> bool {
+        chain.contains(&area) || self.exceptions.contains(&area)
+    }
+}
+
 /// Where a range of house numbers comes from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RangeSource {
     /// An OSM interpolation line.
     Osm,
@@ -49,13 +70,12 @@ pub enum RangeSource {
 /// A range of house numbers on a way of a street, every step-th from start to end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct InterpolationRow {
-    /// Its row in interp_ways.bin, whose nodes are the range's line: as Nominatim's osmline rows
-    /// (interpolation.sql:196-367), an OSM line split at its numbered nodes is a row a section,
-    /// so a row places its numbers on its own line alone.
+    /// Its row in interp_ways.bin. An OSM interpolation split at numbered
+    /// nodes has one row per section, each with its own geometry.
     pub interpolation: u32,
     pub way: u32,
     pub source: RangeSource,
-    /// start <= end, its line running from start's end to end's.
+    /// The range's geometry runs from the start number to the end number.
     pub start: u32,
     pub end: u32,
     pub step: u32,
@@ -69,4 +89,265 @@ pub trait StreetIndex {
     fn numbers(&self, street: EntityRef, number: &str) -> Vec<NumberRow<'_>>;
     /// The ranges of house numbers on `street`.
     fn interpolations(&self, street: EntityRef) -> Vec<InterpolationRow>;
+    /// Choose the best source for a canonical house number on each way of the group.
+    fn house_matches(&self, street: EntityRef, number: &str) -> Vec<(u32, HouseMatches<'_>)> {
+        ranges::house_matches(self, street, number)
+    }
+}
+
+use super::{
+    areas::AreaRanges,
+    chains::ChainTable,
+    entities::{EntityKind, EntityTable},
+    invalid, map, number, small,
+    terms::{TermInfo, TermKind, TermSource},
+    BlobTable, Dictionary, Sub,
+};
+use crate::{constants::NUMBER_BLOCK_ROWS, keys::Keys, text::housenumber, varint};
+use std::{io, path::Path};
+
+pub struct AddrIndex {
+    pub entities: EntityTable,
+    pub chains: ChainTable,
+    pub areas: AreaRanges,
+    pub terms: Dictionary,
+    pub cross: Dictionary,
+    pub prefix: super::prefix::PrefixTable,
+    parents: BlobTable,
+    ways: BlobTable,
+    ranges: BlobTable,
+    lists: BlobTable,
+    forms: BlobTable,
+    numbers: Keys<memmap2::Mmap>,
+}
+impl AddrIndex {
+    pub(crate) fn open(dir: &Path, core_entities: u32) -> io::Result<Self> {
+        let entities = EntityTable::from_file(&dir.join("addr.ent"), EntityKind::Street)?;
+        let n = entities.len();
+        let ways = BlobTable::open(&dir.join("addr.ways"), size_of::<u32>())?;
+        let lists = BlobTable::open(&dir.join("addr.hn"), size_of::<u32>())?;
+        if ways.rows != lists.rows {
+            return Err(invalid("street and number table sizes differ"));
+        }
+        let parents = BlobTable::open(&dir.join("addr.parents"), 2 * size_of::<u32>())?;
+        Ok(Self {
+            parents,
+            entities,
+            chains: ChainTable::from_file(&dir.join("addr.chn"), n)?,
+            areas: AreaRanges::addresses(dir, n)?,
+            terms: Dictionary::for_sub(dir, n, Sub::Addr)?,
+            cross: Dictionary::for_sub(dir, core_entities, Sub::AddrX)?,
+            prefix: super::prefix::PrefixTable::for_sub(dir, n, Sub::Addr)?,
+            ways,
+            ranges: BlobTable::open(&dir.join("addr.ip"), 2 * size_of::<u32>())?,
+            lists,
+            forms: BlobTable::open(&dir.join("addr.str"), size_of::<u32>())?,
+            numbers: Keys::new(map(&dir.join("addr.hnd"))?).map_err(invalid)?,
+        })
+    }
+    pub fn postcodes(&self, country: &str, formatted: &str) -> Vec<EntityRef> {
+        self.terms
+            .exact(TermKind::Postcode, formatted)
+            .into_iter()
+            .filter(|t| matches!(t.info,TermInfo::Country(cc) if cc.eq_ignore_ascii_case(country.as_bytes())))
+            .flat_map(|t| t.postings)
+            .filter_map(|r| self.terms.posting(r))
+            .flat_map(|p| p.ids().filter_map(|i| self.entities.get(i)).collect::<Vec<_>>())
+            .collect()
+    }
+    fn read_ways(&self, street: EntityRef) -> Option<Vec<StreetWay<'_>>> {
+        if street.kind() != EntityKind::Street {
+            return None;
+        }
+        let bytes = self.ways.slice(street.record() as usize)?;
+        let mut at = 0;
+        let code = small(bytes, &mut at)? as usize;
+        let typ = if let Some(i) = code.checked_sub(1) {
+            *crate::constants::HIGHWAY_TYPES.get(i)?
+        } else {
+            let len = small(bytes, &mut at)? as usize;
+            let name = std::str::from_utf8(bytes.get(at..)?.get(..len)?).ok()?;
+            at += len;
+            name
+        };
+        let rank_search = crate::build::streets::street_rank(typ);
+        let mut result = Vec::new();
+        let mut way = 0u32;
+        let mut origin = [0u32; 2];
+        while at < bytes.len() {
+            way = way.checked_add(small(bytes, &mut at)?)?;
+            let mut coords = [0.; 4];
+            for (i, dst) in coords.iter_mut().enumerate() {
+                let axis = i % origin.len();
+                let bits = if result.is_empty() && i < origin.len() {
+                    let bits = number(bytes, at)?;
+                    at += size_of::<u32>();
+                    bits
+                } else {
+                    let z = small(bytes, &mut at)?;
+                    origin[axis].wrapping_add((z >> 1) ^ 0u32.wrapping_sub(z & 1))
+                };
+                *dst = f32::from_bits(bits).into();
+                if i < origin.len() {
+                    origin[axis] = bits;
+                }
+            }
+            let bbox = from_bounds(coords);
+            let n = small(bytes, &mut at)? as usize;
+            if n > bytes.len() - at {
+                return None;
+            }
+            let exceptions = (0..n).map(|_| small(bytes, &mut at)).collect::<Option<_>>()?;
+            result.push(StreetWay {
+                way,
+                category: Category { class: "highway".into(), typ: typ.into() },
+                rank_search,
+                bbox,
+                exceptions,
+            });
+        }
+        Some(result)
+    }
+    fn read_numbers(&self, street: EntityRef, value: &str) -> Option<Vec<NumberRow<'_>>> {
+        if street.kind() != EntityKind::Street {
+            return None;
+        }
+        let key = housenumber::canonical(value)?;
+        let want = u32::try_from(self.numbers.get(key)?).ok()?;
+        let bytes = self.lists.slice(street.record() as usize)?;
+        let rows = number(bytes, 0)? as usize;
+        let blocks = rows.div_ceil(NUMBER_BLOCK_ROWS);
+        let (dir, data) = bytes.get(4..)?.split_at_checked(blocks.checked_mul(2 * size_of::<u32>())?)?;
+        let first = |i: usize| number(dir, i * 8);
+        let (mut lo, mut hi) = (0, blocks);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if first(mid)? < want {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        let ways = self.read_ways(street)?;
+        let mut result = Vec::new();
+        for block in lo.saturating_sub(1)..blocks {
+            if first(block)? > want {
+                break;
+            }
+            let mut at = number(dir, block * 8 + 4)? as usize;
+            let mut id = 0u32;
+            let mut target = 0i64;
+            for _ in 0..NUMBER_BLOCK_ROWS.min(rows - block * NUMBER_BLOCK_ROWS) {
+                let entry = varint::try_get(data, &mut at)?;
+                id = id.checked_add((entry >> 1).try_into().ok()?)?;
+                if id > want {
+                    break;
+                }
+                let partial = entry & 1 != 0;
+                let whole = if partial { small(data, &mut at)? } else { id };
+                let ordinal = if ways.len() > 1 { small(data, &mut at)? as usize } else { 0 };
+                let way = ways.get(ordinal)?.way;
+                let encoded = varint::try_get(data, &mut at)?;
+                let delta = i64::try_from(encoded >> 3).ok()?;
+                target = target.checked_add(if encoded & 4 != 0 { -delta } else { delta })?;
+                let record = u32::try_from(target).ok()?;
+                if id == want {
+                    let full = std::str::from_utf8(self.forms.slice(whole as usize)?).ok()?;
+                    let target = match encoded & 3 {
+                        0 => NumberTarget::Address(record),
+                        1 => NumberTarget::Entity(EntityRef::new(EntityKind::Address, record)?),
+                        2 => NumberTarget::Entity(EntityRef::new(EntityKind::Poi, record)?),
+                        _ => return None,
+                    };
+                    result.push(NumberRow {
+                        number: full.replace(housenumber::OPTIONAL_SPACE, "").into(),
+                        way,
+                        target,
+                        partial,
+                    });
+                }
+            }
+        }
+        Some(result)
+    }
+}
+impl StreetIndex for AddrIndex {
+    fn ways(&self, street: EntityRef) -> Vec<StreetWay<'_>> {
+        self.read_ways(street).unwrap_or_default()
+    }
+    fn numbers(&self, street: EntityRef, number: &str) -> Vec<NumberRow<'_>> {
+        self.read_numbers(street, number).unwrap_or_default()
+    }
+    fn interpolations(&self, street: EntityRef) -> Vec<InterpolationRow> {
+        self.read_interpolations(street).unwrap_or_default()
+    }
+}
+
+pub fn postcode_rank(cc: [u8; 2], value: &str) -> u8 {
+    let extent = query_server::postcode_extent_m(cc.map(|c| c.to_ascii_uppercase()), value);
+    crate::constants::POSTCODE_RANK_EXTENTS.iter().find(|(max, _)| extent <= *max).unwrap().1
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FiledParent {
+    /// A street_ways.bin slot.
+    Way(u32),
+    Place(EntityRef),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Filing {
+    pub parent: Option<FiledParent>,
+    /// The address row supplying this entity's house number and original address tags.
+    pub address: Option<u32>,
+}
+impl AddrIndex {
+    pub fn filing(&self, e: EntityRef) -> Option<Filing> {
+        if !matches!(e.kind(), EntityKind::Address | EntityKind::Poi) {
+            return None;
+        }
+        let mut lo = 0;
+        let mut hi = self.parents.rows;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if self.parents.field(mid, 0)? <= e.packed() {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        let block = lo.checked_sub(1)?;
+        let bytes = self.parents.slice(block)?;
+        let mut id = self.parents.field(block, 0)?;
+        let mut at = 0;
+        while at < bytes.len() {
+            id = id.checked_add(small(bytes, &mut at)?)?;
+            if id > e.packed() {
+                break;
+            }
+            let code = varint::try_get(bytes, &mut at)?;
+            let entity = EntityRef::unpack(id)?;
+            let address = if entity.kind() == EntityKind::Poi {
+                small(bytes, &mut at)?.checked_sub(1)
+            } else {
+                Some(entity.record())
+            };
+            if id == e.packed() {
+                let types = crate::constants::FILING_PARENT_TYPES;
+                let slot = u32::try_from(code / types).ok()?;
+                let parent = match code % types {
+                    0 if code == 0 => None,
+                    1 => Some(FiledParent::Place(EntityRef::new(EntityKind::Area, slot)?)),
+                    2 => Some(FiledParent::Place(EntityRef::new(EntityKind::Place, slot)?)),
+                    3 => Some(FiledParent::Way(slot)),
+                    _ => return None,
+                };
+                return Some(Filing { parent, address });
+            }
+        }
+        None
+    }
+}
+
+fn from_bounds([min_lat, min_lon, max_lat, max_lon]: [f64; 4]) -> BBox {
+    BBox { min_lat, min_lon, max_lat, max_lon }
 }

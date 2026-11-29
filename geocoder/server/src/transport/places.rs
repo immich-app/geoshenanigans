@@ -61,7 +61,7 @@ pub(super) fn encode(w: &mut impl Write, cells: &Source, nodes: &Source, hidden:
 fn encode_nodes(w: &mut impl Write, nodes: &Source) -> io::Result<()> {
     let n = nodes.bytes();
     if n.len() < FOOTER_BYTES || &n[n.len() - 4..] != MAGIC {
-        return Err(nodes.refuse("no PNL4 footer"));
+        return Err(nodes.refuse("no PNL5 footer"));
     }
     let rows = u32_at(n, n.len() - FOOTER_BYTES) as usize;
     let blocks = rows.div_ceil(BLOCK_ROWS);

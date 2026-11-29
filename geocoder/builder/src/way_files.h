@@ -20,7 +20,11 @@
 //     group's first way with nodes; 0, 0 when none has;
 //   a way: cnt (u16), its nodes, and code (u16), how its block is packed;
 //   interpolations only, a way: start_number (u32), span (u32: end_number -
-//     start_number mod 2^32) and interpolation (u8);
+//     start_number mod 2^32) and interpolation (u8). TIGER stores the parity
+//     code. OSM stores OSM_INTERPOLATION_FLAG plus the numeric step, with
+//     the endpoints at the first and last interpolated numbers. The OSM
+//     identity payload is its origin way id shifted INTERPOLATION_MEMBER_BITS
+//     plus the section's first numbered member position in original way order;
 //   a way: name (u32), a street's name_id, an interpolation's street_id.
 //   Footer, WAYS_FOOTER_BYTES: the ways (u32), "SWY1" (streets) or "IWY1".
 //   So a row is ROW_HEAD_BYTES and 8 bytes a way, 17 an interpolation, and

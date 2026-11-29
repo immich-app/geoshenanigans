@@ -96,13 +96,18 @@ impl Shipped {
     }
 }
 /// Each polygon has an open interval only while the chain's entities can take its rank.
-struct Parent {
-    slot: u32,
-    rank: u8,
-    start: Option<u32>,
+pub(super) struct Parent {
+    pub slot: u32,
+    pub rank: u8,
+    pub start: Option<u32>,
 }
 
-fn transition(parents: &mut [Parent], max_rank: u8, at: u32, ranges: &mut ExternalSort<[u32; 3]>) -> io::Result<()> {
+pub(super) fn transition(
+    parents: &mut [Parent],
+    max_rank: u8,
+    at: u32,
+    ranges: &mut ExternalSort<[u32; 3]>,
+) -> io::Result<()> {
     for p in parents {
         if p.rank != 0 && p.rank < max_rank {
             p.start.get_or_insert(at);
@@ -156,6 +161,9 @@ pub(super) fn build(
             let chain = column.as_mut().and_then(|values| values.next()).flatten();
             let e = EntityRef::new(kind, i).ok_or_else(|| invalid("record exceeds entity row"))?;
             let Some(row) = records.row(e) else { continue };
+            if profile == Profile::Immich && matches!(row, SourceRow::Place(p) if p.place_type >= IMMICH_PLACE_TYPES) {
+                continue;
+            }
             if matches!(row, SourceRow::Poi(p) if p.tier > opts.poi_max_tier) {
                 continue;
             }
@@ -292,7 +300,7 @@ pub(super) fn build(
     ents.finish(n, tmp)?;
     chains.finish(&[n], &tmp.join("core.chn.blob"))?;
     let runs = by_record.finish()?;
-    counts::write(ranges, out, tmp, records.geo.admin_polygon_count(), bounds)?;
+    counts::write(ranges, out, tmp, "core.area", records.geo.admin_polygon_count(), bounds)?;
     let mut rows = runs.merge(tmp, "record-merge")?;
     let mut sorted = writer(&tmp.join("records"))?;
     while let Some(row) = rows.next(&mut key)? {

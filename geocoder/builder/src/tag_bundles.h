@@ -434,7 +434,7 @@ inline std::string without_stored_english(std::string_view bundle, std::string_v
 inline bool poi_name_key(std::string_view k) { return k == "brand" || k == "iata" || k == "icao" || k == "faa"; }
 
 template <class Each>
-std::string select(Use use, Each each, bool road_member = false) {
+std::string select(Use use, Each each, bool road_member = false, std::string_view members = {}) {
     std::vector<Pair> pairs;
     each([&](std::string_view k, std::string_view v) {
         if (use == Use::Wiki) {
@@ -449,13 +449,28 @@ std::string select(Use use, Each each, bool road_member = false) {
         const bool house = k == "addr:housename";
         const bool name = cls == KeyClass::NAME && !house && (use == Use::Poi || !poi_name_key(k));
         bool keep = name;
+        if (use == Use::Street) keep = name || k == "highway";
         if (use == Use::Address) keep = name || house || cls == KeyClass::ADDRESS;
         if (use == Use::PoiAddress) keep = house || cls == KeyClass::ADDRESS;
         if (use == Use::Interpolation) keep = k == "addr:interpolation" || k == "addr:street" || k == "addr:place";
         if (keep) pairs.emplace_back(k, v);
     });
+    if (!members.empty()) pairs.emplace_back("_road_members", members);
     if (road_member) pairs.emplace_back("_road_member", "yes");
     return encode(pairs);
+}
+
+// Two OSM nodes can share coordinates. Keep the identities of just the address
+// and POI nodes on this way, so a parent lookup can distinguish them.
+template <class Each, class Contains>
+std::string street_bundle(Each each, const int64_t* refs, size_t count, Contains member) {
+    std::string ids;
+    for (size_t i = 0; i < count; ++i) {
+        if (!member(refs[i])) continue;
+        if (!ids.empty()) ids += ',';
+        ids += std::to_string(refs[i]);
+    }
+    return select(Use::Street, each, false, ids);
 }
 
 template <class Each>

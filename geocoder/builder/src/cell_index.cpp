@@ -757,14 +757,15 @@ void collect_postcode_centroids(ParsedData& data) {
     data.postcode_accum = std::move(osm);
 }
 
-// The ids of `ids` but NO_DATA, each once, ascending.
-static std::vector<uint32_t> distinct_ids(const std::vector<uint32_t>& ids) {
+// The ZIPs contributed by the TIGER input, each once.
+static std::vector<uint32_t> tiger_postcodes(const ParsedData& data) {
+    const auto& ids = data.interp_postcode_ids;
     const unsigned workers = parallel_threads();
     std::vector<std::vector<uint32_t>> parts(workers);
     parallel_for(ids.size(), [&](size_t begin, size_t end, unsigned w) {
         std::vector<uint32_t>& part = parts[w];
         for (size_t i = begin; i < end; i++)
-            if (ids[i] != NO_DATA) part.push_back(ids[i]);
+            if (ids[i] != NO_DATA && !(data.interp_ways[i].interpolation & OSM_INTERPOLATION_FLAG)) part.push_back(ids[i]);
         std::sort(part.begin(), part.end());
         part.erase(std::unique(part.begin(), part.end()), part.end());
     }, workers);
@@ -810,7 +811,7 @@ void collect_postcode_grid(ParsedData& data) {
         if (code) answered.push_back(GridCode{area.country_code, std::move(*code)});
     }
     const size_t postal_areas = answered.size();
-    for (uint32_t id : distinct_ids(data.interp_postcode_ids))
+    for (uint32_t id : tiger_postcodes(data))
         if (auto code = grid_postcode(pack_country_code('U', 'S'), data.get_string(id)))
             answered.push_back(GridCode{pack_country_code('U', 'S'), std::move(*code)});
     postal_cities::TableCodes codes =

@@ -346,7 +346,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             .get(&t)
             .map_or_else(|| vec![t], |members| members.iter().map(|m| m.term).collect());
         let lists = terms.into_iter().flat_map(|t| self.postings(t));
-        m.ranges = self.engine.core.address_ranges(lists, |slot| {
+        m.ranges = self.engine.core.address_ranges(&self.engine.core.areas, lists, Vec::new(), |slot| {
             if let Some(n) = self.engine.records.geo.place_node_record(slot).filter(|n| n.is_visible()) {
                 m.nodes.push(n);
             }

@@ -1124,6 +1124,19 @@ TEST(search_tags_follow_the_pbf_records_and_host_data_is_optional) {
     f.node(30.1, -98, {{"place", "suburb"}, {"name", "West"}, {"alt_name", "Westside"}});
     f.node(30.2, -98, {{"tourism", "museum"}, {"name", "Museum"}, {"brand", "Foundation"}, {"ref", "MU42"}});
     f.line({{30, -98}, {30.1, -98}}, {{"highway", "residential"}, {"name", "Hauptstraße"}, {"name:en", "Main Street"}});
+    const auto member = f.ways.back().refs.front();
+    auto node = std::find_if(f.nodes.begin(), f.nodes.end(), [&](const auto& n) { return n.id == member; });
+    REQUIRE(node != f.nodes.end());
+    node->tags.emplace_back("addr:housenumber", "7");
+    auto unnamed = [&](const char* type, const char* number, double lat) {
+        f.line({{lat, -98}, {lat, -97.99}}, {{"highway", type}});
+        const auto ref = f.ways.back().refs.front();
+        auto n = std::find_if(f.nodes.begin(), f.nodes.end(), [&](const auto& v) { return v.id == ref; });
+        REQUIRE(n != f.nodes.end());
+        n->tags.emplace_back("addr:housenumber", number);
+    };
+    unnamed("residential", "96", 30.3);
+    unnamed("service", "97", 30.4);
     f.square(30, -98, 30.01, -97.99, {{"building", "commercial"}, {"name", "FUTO"}, {"addr:housenumber", "1044"}});
     ScratchDir scratch("search-tags");
     const auto pbf = scratch.path() + "/fixture.pbf";
@@ -1203,6 +1216,11 @@ TEST(search_tags_follow_the_pbf_records_and_host_data_is_optional) {
             CHECK((pool.find("brand\x1f" "Foundation") != pool.npos) == (std::string_view(names) == "names-all"));
         }
         CHECK(contains(full + "addr_tags.host", "name\x1f" "FUTO") == host);
+        const std::string marked = std::string("_road_member") + TAG_KEY_SEP + "yes" + TAG_PAIR_SEP +
+                                   "addr:housenumber" + TAG_KEY_SEP;
+        CHECK(contains(full + "addr_tags.host", marked + "96") == host);
+        CHECK(!contains(full + "addr_tags.host", marked + "97"));
+        CHECK(contains(full + "street_tags.host", "_road_members\x1f" + std::to_string(member)) == host);
         CHECK(contains(full + "street_tags.host", "name\x1fHauptstraße") == host);
         if (host) {
             for (const auto& entry : std::filesystem::recursive_directory_iterator(scratch.path() + "/client")) {

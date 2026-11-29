@@ -410,10 +410,8 @@ struct ParsedData {
     std::vector<InterpWay> interp_ways;
     // Parallel to interp_ways: packed (OSM_WAY, osm_way_id).
     std::vector<uint64_t> interp_osm_ids;
-    // Parallel to interp_ways: postcode string offset for TIGER-sourced
-    // segments (the CSV's per-segment ZIP), NO_DATA for OSM interpolations.
-    // Empty when the build has no TIGER data — interp_postcodes.bin is then
-    // not written. Mirrors Nominatim's location_property_tiger.postcode.
+    // The OSM section's numbered-node postcode or the TIGER range's CSV ZIP.
+    // Empty when no row has one.
     std::vector<uint32_t> interp_postcode_ids;
     std::vector<NodeCoord> interp_nodes;
     // The records of admin_polygons.bin before their dirs lay their ring

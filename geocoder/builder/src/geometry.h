@@ -491,17 +491,6 @@ private:
     std::vector<std::string_view> a_tokens_, b_tokens_;
 };
 
-// Parse leading digits from a house number string
-inline uint32_t parse_house_number(const char* s) {
-    if (!s) return 0;
-    uint32_t n = 0;
-    while (*s >= '0' && *s <= '9') {
-        n = n * 10 + (*s - '0');
-        s++;
-    }
-    return n;
-}
-
 // Allow-list of highway=* values that count as "streets" for reverse
 // geocoding. Mirrors Nominatim's `MAIN_TAGS_STREETS.default` from
 // lib-lua/themes/nominatim/presets.lua, which is the definitive
@@ -568,6 +557,13 @@ inline bool is_included_highway(const char* value) {
 inline bool is_excluded_footway(const char* footway) {
     return footway && (std::strcmp(footway, "sidewalk") == 0 || std::strcmp(footway, "crossing") == 0 ||
                        std::strcmp(footway, "link") == 0 || std::strcmp(footway, "traffic_aisle") == 0);
+}
+
+// These highway classes are address parents even without a name.
+inline bool is_unnamed_address_road(std::string_view highway) {
+    return highway == "motorway" || highway == "trunk" || highway == "primary" ||
+           highway == "secondary" || highway == "tertiary" || highway == "unclassified" ||
+           highway == "residential" || highway == "road" || highway == "living_street";
 }
 
 // Full filter including the footway subtype check.

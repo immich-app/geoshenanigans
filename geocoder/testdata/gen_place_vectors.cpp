@@ -80,10 +80,10 @@ int main() {
         {visible(52.37f, 4.89f, 3, 0, 0x47c60000, true), visible(52.371f, 4.891f, 4, 1, 0x47c60000, true),
          visible(52.372f, 4.892f, 5, 2, 0x47c60000, true), visible(52.373f, 4.893f, 6, 3, 0x47c60000, true),
          visible(52.374f, 4.894f, 7, 4, 0x47c60000, true), visible(52.375f, 4.895f, 8, 6, 0x47c60000, true),
-         visible(52.376f, 4.896f, 9, 5, 0x47c60000), visible(52.377f, 4.897f, 10, 1, 0x47c60000)});
+         visible(52.376f, 4.896f, 9, 5, 0x47c60000), visible(52.377f, 4.897f, 10, 11, 0x47c60000, true)});
     row("two cells, a label and a hidden node",
-        {visible(52.37f, 4.89f, 3, 1, 0x47c60000), visible(52.38f, 4.90f, 900, 2, 0x47c60000),
-         visible(-33.87f, 151.21f, 0, 6, 0x6b120000), hidden(52.37f, 4.89f, 12, 0, 5), hidden(0.0f, -0.0f, 1, 4, NO_DATA)});
+        {visible(52.37f, 4.89f, 3, 1, 0x47c60000), visible(52.38f, 4.90f, 900, 8, 0x47c60000),
+         visible(-33.87f, 151.21f, 0, 6, 0x6b120000), hidden(52.37f, 4.89f, (1u << 28) - 1, 11, 5), hidden(0.0f, -0.0f, 1, 4, NO_DATA)});
     row("signed zeros and the edges of the globe",
         {visible(-0.0f, 0.0f, 1, 0, 0x10000000), visible(0.0f, -0.0f, 1, 0, 0x10000000), visible(-90.0f, -180.0f, 2, 3, 0x20000000),
          visible(90.0f, 180.0f, (1u << 31) + 5, 5, 0x30000000), hidden(-90.0f, 180.0f, (1u << 28) - 1, 7, 0xFFFFFFFEu)});

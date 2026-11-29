@@ -4,7 +4,7 @@
 //!   search_meta.json records the set's files (dataset.rs): the index belongs to that set alone,
 //!   so --sub builds only over an index of the same files, and files replaced since the set was
 //!   loaded fail the build
-//! place-search build <set dir> <index dir> --profile immich|full [--sub core] [--threads N] [--mem-mb M]
+//! place-search build <set dir> <index dir> --profile immich|full [--sub core|addr|all] [--threads N] [--mem-mb M]
 //! place-search query <set dir> <index dir> --profile immich|full [--mode nominatim|photon]
 //!                    [--limit N] [--lang LANGS] [--countrycodes CODES] [--layer LAYERS]
 //!                    [--bbox WEST,SOUTH,EAST,NORTH] [--lat DEG --lon DEG [--zoom N] [--location-bias-scale N]]
@@ -71,8 +71,13 @@ fn cmd_build(args: &[String]) {
     let (set, out) = (&args[2], PathBuf::from(&args[3]));
     let sub = opt(args, "--sub").unwrap_or_else(|| "all".into());
 
-    let (geo, loaded) =
-        place_search::dataset::load(Path::new(set), || Ok(load_geo(set))).unwrap_or_else(|e| panic!("{e}"));
+    let full = sub == "addr" || flag(args, "--profile") && profile(args) == Profile::Full && sub == "all";
+    let (geo, loaded) = if full {
+        place_search::dataset::load_full(Path::new(set), || Ok(load_geo(set)))
+    } else {
+        place_search::dataset::load(Path::new(set), || Ok(load_geo(set)))
+    }
+    .unwrap_or_else(|e| panic!("{e}"));
     let base = BuildOpts::new(opt(args, "--tmp").map(PathBuf::from).unwrap_or_else(|| out.join("tmp")));
     let opts = BuildOpts {
         threads: opt(args, "--threads").map(|v| v.parse().unwrap()).unwrap_or(base.threads),
@@ -83,9 +88,16 @@ fn cmd_build(args: &[String]) {
         poi_max_tier: opt(args, "--poi-max-tier").map(|v| v.parse().unwrap()).unwrap_or(base.poi_max_tier),
         ..base
     };
+    if full {
+        if flag(args, "--profile") && profile(args) != Profile::Full {
+            panic!("--sub addr requires the full profile");
+        }
+        place_search::build::build_full(&geo, &loaded, Path::new(set), &out, &opts).unwrap_or_else(|e| panic!("{e}"));
+        return;
+    }
     if flag(args, "--profile") || sub == "core" {
         if !matches!(sub.as_str(), "core" | "all") {
-            eprintln!("expected --sub core");
+            eprintln!("use --sub core, full-profile addr, or all");
             std::process::exit(2)
         }
         place_search::build::build_core(&geo, &loaded, Path::new(set), &out, profile(args), &opts)

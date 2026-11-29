@@ -596,7 +596,7 @@ to the same files ([builder/PATCHING.md](builder/PATCHING.md#transport-units)).
 | `addr_postcodes.bin` | Per address point: its own `addr:postcode` where its country's pattern takes it, in blocks as the streets' side files |
 | `addr_cities.bin` | Per address point: its `addr:city` where a place or a boundary has that name (a core string, else none), in blocks as the other side files |
 | `interp_ways.bin`, `interp_nodes.bin` | Interpolation ways and their nodes, in the street ways' format; in cell order as the ways are, then by street and range |
-| `interp_postcodes.bin` | Per interpolation way: its TIGER ZIP (TIGER regions only), in blocks as the other side files |
+| `interp_postcodes.bin` | Postcode of each OSM interpolation section or TIGER range, in blocks aligned with the interpolation ways |
 | `admin_cells.bin`, `admin_entries.bin` | S2 cell index for admin boundaries: lists in blocks of 8 cells, each against the one before (the cell pair layout, `builder/src/cell_pairs.h`) |
 | `admin_polygons.bin`, `admin_rings.bin` | Admin polygon records (postcode areas among them, at level 13; each polygon's Nominatim rank_address, which the builder computes, in the last byte) and their rings, as refs to arcs |
 | `arc_index.bin`, `arc_vertices.bin` | The boundary arcs those rings share, each border once (per boundary tier: `quality/simplified` or `quality/exact`) |

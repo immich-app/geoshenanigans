@@ -504,6 +504,7 @@ ParsedData filter_by_bbox_masked(ParsedData& full, const ContinentBBox& bbox,
                         id = out.addr_postcode_ids[i];
                         if (id != NO_DATA) country = run_country(out.addr_points[i].lat, out.addr_points[i].lng);
                     } else {
+                        if (out.interp_ways[i - n_addrs].interpolation & OSM_INTERPOLATION_FLAG) continue;
                         id = out.interp_postcode_ids[i - n_addrs];
                         country = pack_country_code('U', 'S');
                     }

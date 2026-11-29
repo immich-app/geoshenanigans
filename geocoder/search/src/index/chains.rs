@@ -3,7 +3,10 @@ use std::{io, path::Path};
 pub struct ChainTable(BlobTable);
 impl ChainTable {
     pub(crate) fn open(dir: &Path, entities: u32) -> io::Result<Self> {
-        let table = BlobTable::open(&dir.join("core.chn"), 8)?;
+        Self::from_file(&dir.join("core.chn"), entities)
+    }
+    pub(crate) fn from_file(path: &Path, entities: u32) -> io::Result<Self> {
+        let table = BlobTable::open(path, 8)?;
         if table.field(table.rows, 0) != Some(entities) {
             return Err(invalid("bad final chain boundary"));
         }

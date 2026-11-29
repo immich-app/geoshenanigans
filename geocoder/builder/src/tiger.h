@@ -3,6 +3,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -108,6 +109,10 @@ inline TigerCsv parse_tiger_csv(std::string_view text) {
         coords_str.assign(geometry.substr(paren_start + 1, paren_end - paren_start - 1));
         nodes.clear();
 
+        const bool parity = interp_type == "odd" || interp_type == "even";
+        const double steps = std::abs(to_num - from_num) / (parity ? 2.0 : 1.0);
+        const bool check_length = steps > TIGER_LENGTH_CHECK_STEPS;
+        double length = 0, previous_lat = 0, previous_lng = 0;
         size_t cpos = 0;
         while (cpos < coords_str.size()) {
             // Skip whitespace and commas
@@ -123,11 +128,18 @@ inline TigerCsv parse_tiger_csv(std::string_view text) {
             cpos = end - coords_str.c_str();
 
             if (lat != 0 || lng != 0) {
+                if (check_length) {
+                    if (!nodes.empty()) length += std::hypot(lat - previous_lat, lng - previous_lng);
+                    previous_lat = lat;
+                    previous_lng = lng;
+                }
                 nodes.push_back({static_cast<float>(lat), static_cast<float>(lng)});
             }
         }
 
         if (nodes.size() < 2 || nodes.size() > MAX_NODE_COUNT) continue;
+
+        if (check_length && length / steps < TIGER_MIN_DEGREES_PER_STEP) continue;
 
         // As Nominatim's tiger_line_import: store the range ascending
         // with the geometry running from the start number (TIGER gives
