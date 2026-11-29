@@ -4223,7 +4223,8 @@ impl Index {
         let feature_answers = closest_feature_dist < max_dist;
         let osm_line = if let Some(reach) = street_reach_sq {
             road.as_deref().and_then(|name| self.nearest_numbered_line(lat, lng, Some(name), reach, true))
-        } else if feature_answers {
+        } else if feature_answers && poi_dist > 0.0 {
+            // An address selected inside a containing POI keeps the area's zero lookup distance.
             let reach = if poi_won_primary { poi_dist } else { addr_dist };
             self.nearest_numbered_line(lat, lng, None, reach, true)
         } else {
@@ -10917,6 +10918,18 @@ mod query_path_tests {
         let answer = address_at(&index, 0.0, 0.0);
         assert_eq!(answer["house_number"], "329");
         assert_eq!(answer["postcode"], "2675 LP");
+    }
+
+    #[test]
+    fn osm_line_cannot_replace_an_address_selected_inside_a_covering_poi() {
+        let mut dataset = TestIndex::in_country(b"US");
+        dataset.street("Main Street", &parallel(-60.0, 200.0))
+            .address("33", 20.0, 0.0)
+            .interpolation("Main Street", (17, 17, OSM_INTERPOLATION_FLAG | 1), &parallel(5.0, 100.0));
+        let name = dataset.string("Town Hall");
+        let lane = dataset.string("Main Street");
+        let index = with_polygon_poi(dataset.load(), name, lane, (-30.0, -30.0, 30.0, 30.0));
+        assert_eq!(address_at(&index, 0.0, 0.0)["house_number"], "33");
     }
 
     #[test]
