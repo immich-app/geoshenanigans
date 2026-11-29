@@ -768,6 +768,8 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             .flat_map(|l| &l.terms)
             .map(|t| &self.plan.terms[t.0 as usize])
             .find(|t| t.info == TermInfo::CandidatePrefix);
+        let single = drivers.len() == 1 && self.by_term[drivers[0].0 as usize].len() == 1;
+        let ordered_head = req.profile == Profile::Immich && single && bias.is_none() && self.plan.near.is_none();
         let mut selected = BTreeMap::new();
         for t in drivers {
             for list in self.postings(t) {
@@ -795,7 +797,18 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                     let raw = f64::from(self.engine.core.candidate_importance(last, &self.engine.records)?) * IMP_UNIT;
                     Some(rank::biased_importance(raw, (b.lat, b.lon), Some(b)).to_bits())
                 });
-                let ids = list.select(cap, &ranges, walk.as_deref(), tail_ceiling, |id| {
+                // No tail row can have lower accuracy than the reading penalty.
+                // At that floor, the stored importance and ID order breaks every tie.
+                let mut proven = std::collections::HashSet::new();
+                let complete = |id: u32, &(_, accuracy, _, deferred): &(u64, u64, u64, Option<u64>)| {
+                    ordered_head
+                        && accuracy == penalty.to_bits()
+                        && deferred.is_none()
+                        && self.engine.core.candidate_importance(id, &self.engine.records).is_some()
+                        && proven.insert(id)
+                        && proven.len() == req.fetch_limit()
+                };
+                let ids = list.select(cap, &ranges, walk.as_deref(), tail_ceiling, complete, |id| {
                     let projection = std::cell::OnceCell::new();
                     let candidate =
                         || projection.get_or_init(|| self.engine.core.candidate(id, &self.engine.records)).as_ref();

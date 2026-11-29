@@ -140,10 +140,17 @@ fn a_frequent_term_seeks_and_walks_past_its_importance_head() {
     assert!(list.best_in(1, &[], |_| panic!("empty intersection")).is_empty());
     let mut checked = Vec::new();
     let full = 0..n;
-    let best = list.select(2, std::slice::from_ref(&full), Some(std::slice::from_ref(&full)), Some(1), |id| {
-        checked.push(id);
-        Some((u64::from(id), id % 2))
-    });
+    let best = list.select(
+        2,
+        std::slice::from_ref(&full),
+        Some(std::slice::from_ref(&full)),
+        Some(1),
+        |_, _| false,
+        |id| {
+            checked.push(id);
+            Some((u64::from(id), id % 2))
+        },
+    );
     assert_eq!(best, [(n - 1, (n - 1) % 2), (n - 2, (n - 2) % 2)]);
     assert_eq!(checked, list.head().collect::<Vec<_>>());
     assert_eq!(core.prefix.get("comm")[0], n - 1);

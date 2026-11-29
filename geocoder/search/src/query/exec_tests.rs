@@ -960,3 +960,25 @@ fn stored_names_leave_localized_tags_on_disk() {
         assert!(TAG_READS.with(|n| n.get()) > 0);
     });
 }
+
+#[test]
+fn an_exact_common_name_stops_at_the_proven_head_results() {
+    use crate::index::entities::ROW_LOOKUPS;
+    let names = vec!["Station"; crate::constants::TOPK_MIN_DF as usize + 1];
+    query_fixture(&names, |engine| {
+        let req = SearchRequest {
+            mode: MatchMode::Nominatim,
+            dedupe: false,
+            limit: 5,
+            ..SearchRequest::new("Station", Profile::Immich)
+        };
+        ROW_LOOKUPS.with(|n| n.set(0));
+        let answer = engine.search(&req).unwrap();
+        assert_eq!(answer.results.len(), 5);
+        assert_eq!(
+            answer.results.iter().map(|r| r.result.target.entity().unwrap().record()).collect::<Vec<_>>(),
+            [0, 1, 2, 3, 4]
+        );
+        assert!(ROW_LOOKUPS.with(|n| n.get()) < crate::constants::TOPK_PER_TERM);
+    });
+}
