@@ -697,3 +697,50 @@ fn interpolation_fallbacks_respect_rank_and_the_first_parallel_radius() {
     blob(&set.join("interp_tags.host"), &[&[], &[], &[], &[]]);
     assert!(dataset::read_full(&set, &out).is_err());
 }
+
+#[test]
+fn full_search_returns_numbered_objects_and_sibling_ranges_before_streets() {
+    use crate::{profile::{MatchMode, Profile, SearchRequest}, query::exec::CoreSearch, result::ResultKind};
+    let tmp = TempDir::new("address-answers");
+    let mut f = Geo::default();
+    let us = f.boundary("United States", 2, [0., 0., 1., 1.]);
+    f.country(us, *b"US");
+    f.place_area("Austin", 1, [0.01, 0.01, 0.08, 0.08]);
+    f.place_area("Belton", 1, [0.11, 0.01, 0.18, 0.08]);
+    for y in [0.05, 0.15] {
+        f.street("Liberty Park Drive", &[(y, 0.02), (y, 0.04)]);
+    }
+    f.address("1044", 0.05, 0.03, Some("Liberty Park Drive"), None);
+    f.address("12-14", 0.05, 0.02, Some("Liberty Park Drive"), None);
+    f.interpolation("Liberty Park Dr", (1040, 1048, 0), &[(0.15, 0.02), (0.15, 0.04)]);
+    f.postcode_centroid("78746", *b"US", 0.05, 0.03);
+    fs::create_dir_all(tmp.0.join("data")).unwrap();
+    blob(&tmp.0.join("data/interp_tags.host"), &[&[]]);
+    osm(&tmp.0.join("data/interp_ways.osm_ids"), &[(5, 1)]);
+    let full = filed_fixture(&tmp.0, f, &[&[("highway", "residential")][..]; 2], &[&[("name", "FUTO")], &[]]);
+    let set = tmp.0.join("data");
+    let geo = query_server::Index::load(set.to_str().unwrap(), query_server::DEFAULT_STREET_CELL_LEVEL,
+        query_server::DEFAULT_ADMIN_CELL_LEVEL, query_server::DEFAULT_SEARCH_DISTANCE).unwrap();
+    let engine = CoreSearch::new(&full.core, &geo, &set).unwrap();
+    for mode in [MatchMode::Nominatim, MatchMode::Photon] {
+        let ask = |q: &str| engine.search(&SearchRequest { mode, ..SearchRequest::new(q, Profile::Full) }).unwrap().results;
+        let hits = ask("1044 Liberty Park Drive");
+        assert_eq!(hits.iter().map(|h| h.result.kind).collect::<Vec<_>>(), [ResultKind::House, ResultKind::Tiger]);
+        assert_eq!(hits[0].result.name, "FUTO");
+        assert_eq!(hits[1].full.address["house_number"], "1044");
+        assert_eq!(hits[1].full.address["road"], "Liberty Park Drive");
+        assert!((hits[1].result.point.1 - 0.03).abs() < 1e-6);
+        for q in ["FUTO Austin", "FUTO 1044 Austin", "FUTO Liberty Park Drive"] {
+            assert_eq!(ask(q)[0].result.name, "FUTO", "{q}");
+        }
+        let way = ask("99 Liberty Park Drive");
+        assert!(way.iter().all(|h| h.result.kind == ResultKind::Street));
+        assert!(way[0].result.accuracy >= 1.);
+        let partial = ask("12 Liberty Park Drive");
+        assert_eq!(partial[0].result.kind, ResultKind::House);
+        assert!(partial[0].result.accuracy >= 0.6);
+        for q in ["78746", "78746 Austin"] {
+            assert_eq!(ask(q)[0].result.kind, ResultKind::Postcode, "{q}");
+        }
+    }
+}
