@@ -90,9 +90,10 @@ pub const SUB_INDEX_EXTS: [&str; 4] = ["fst", "post", "pfx.fst", "pfx"];
 /// The boundary slots of the places sub-index.
 pub const BOUNDARY_FILE: &str = "places.bnd";
 /// Hashes of the dataset files beside an index, with the stat each was taken at (not shipped).
-pub const HOST_SEARCH_DATA_DIR: &str = "data";
 pub const FULL_HASH_CACHE_FILE: &str = "dataset_hashes_full.json";
 pub const HASH_CACHE_FILE: &str = "dataset_hashes.json";
+/// The directory under a staged host index that holds its dataset files and local sidecars.
+pub const HOST_SEARCH_DATA_DIR: &str = "data";
 /// Read buffer for hashing a dataset file.
 pub const HASH_READ_BUFFER: usize = 256 * 1024;
 
