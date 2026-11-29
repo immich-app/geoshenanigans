@@ -28,10 +28,10 @@ use place_search::multi::MultiSearch;
 use query_server::{Index, MultiIndex};
 
 use super::catalog::{self, Plan, Shipped};
+use super::sync::{iso, sha256_of};
 
 const FULL_INDEX_DIR: &str = "full";
 type FullSearch = Arc<MultiSearch<FullPlaceSearch>>;
-use super::sync::{iso, sha256_of};
 
 /// How a dataset's place search opens over the index in a dir: its
 /// geocoder index, the stamps of the files that was loaded from, its dir
