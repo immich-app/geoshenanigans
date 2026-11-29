@@ -11,10 +11,17 @@
 #include "geometry.h"
 #include "poi_classify.h"
 
+inline const char* address_number(const char* house, const char* street, const char* conscription) {
+    if (house && *house) return house;
+    if (street && *street) return street;
+    return conscription && *conscription ? conscription : nullptr;
+}
+
 struct WayTags {
     const char* interpolation = nullptr;
     const char* housenumber = nullptr;
     const char* street = nullptr;
+    const char* addr_place = nullptr;
     const char* postcode = nullptr;
     // A building address's addr:city (addr_cities.bin, and the postal
     // cities' votes: postal_cities_build.h).
@@ -84,6 +91,8 @@ struct WayTags {
 inline WayTags parse_way_tags(const uint32_t* tag_keys, const uint32_t* tag_vals, size_t ntags,
                               const std::vector<std::string>& st) {
     WayTags t;
+    const char* street_number = nullptr;
+    const char* conscription_number = nullptr;
     for (size_t i = 0; i < ntags; i++) {
         if (tag_keys[i] >= st.size()) continue;
         const auto& k = st[tag_keys[i]];
@@ -93,6 +102,9 @@ inline WayTags parse_way_tags(const uint32_t* tag_keys, const uint32_t* tag_vals
             case 'a':
                 if (k == "addr:interpolation") t.interpolation = v;
                 else if (k == "addr:housenumber") t.housenumber = v;
+                else if (k == "addr:streetnumber") street_number = v;
+                else if (k == "addr:conscriptionnumber") conscription_number = v;
+                else if (k == "addr:place") t.addr_place = v;
                 else if (k == "addr:street") t.street = v;
                 else if (k == "addr:postcode") t.postcode = v;
                 else if (k == "addr:city") t.city = v;
@@ -146,6 +158,7 @@ inline WayTags parse_way_tags(const uint32_t* tag_keys, const uint32_t* tag_vals
                 break;
         }
     }
+    t.housenumber = address_number(t.housenumber, street_number, conscription_number);
     return t;
 }
 

@@ -260,7 +260,7 @@ impl<'a> PlacesSource<'a> {
     fn fill_node(&self, i: u32, pn: &PlaceNode, e: &mut EntityBuf) -> bool {
         e.names.clear();
         // A hidden node is searchable on its own only when no boundary of this set claims it.
-        if pn.name_id == NO_DATA || self.label_used.get(i) {
+        if pn.place_type >= IMMICH_PLACE_TYPES || pn.name_id == NO_DATA || self.label_used.get(i) {
             return false;
         }
         let kind = place_node_kind(pn.place_type);

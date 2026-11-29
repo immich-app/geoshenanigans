@@ -480,6 +480,9 @@ pub const FST_HASH_PRIME: u64 = 1099511628211;
 pub const FST_SIZE_SHIFT: usize = 4;
 pub const SNAPPY_CRC_ROTATION: u32 = 15;
 
+/// City through quarter are searchable by the Immich profile.
+pub const IMMICH_PLACE_TYPES: u8 = 7;
+
 pub const STREET_LINK_REACH_DEG: f64 = 0.1;
 pub const NEAREST_ROAD_REACH_DEG: f64 = 0.06;
 pub const SMALL_FEATURE_AREA_DEG2: f64 = 0.005;

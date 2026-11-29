@@ -185,14 +185,14 @@ function writeDataset(dir, names, ring = COUNTRY) {
   const wn = width(Math.max(...rows.map((r) => r.name)));
   let rowBits = 0n, at = 0n;
   for (const r of rows) {
-    for (const [v, w] of [[r.lat - latBase, wl], [r.lng - lngBase, wg], [1, 4], [r.name, wn]]) {
+    for (const [v, w] of [[r.lat - latBase, wl], [r.lng - lngBase, wg], [1, 5], [r.name, wn]]) {
       rowBits |= BigInt(v) << at;
       at += BigInt(w);
     }
   }
   const block = Buffer.alloc(Number((at + 7n) / 8n));
   for (let i = 0; i < block.length; i++) block[i] = Number((rowBits >> BigInt(8 * i)) & 0xffn);
-  const nodes = Buffer.concat([block, u32(latBase), u32(lngBase), u32(0), Buffer.from([wl, wg, wn, 0]), u32(rows.length), Buffer.from('PNL4')]);
+  const nodes = Buffer.concat([block, u32(latBase), u32(lngBase), u32(0), Buffer.from([wl, wg, wn, 0]), u32(rows.length), Buffer.from('PNL5')]);
   const placeCells = Buffer.concat(rows.map((r, i) => Buffer.concat([u32(r.key), u32(i)])));
   const [adminCells, adminEntries] = adminIndex(COUNTRY_CELL, 0);
   const files = {
@@ -509,13 +509,13 @@ function goldenUnits() {
   });
 }
 
-// A cols unit (server/src/transport.rs, transport version 2) of one file whose rows are fields of
+// A cols unit (server/src/transport.rs, transport version 3) of one file whose rows are fields of
 // `widths` bytes: the header, one chunk of its whole rows with each field raw (R) in a column of
 // its own, and the bytes after them as the tail.
 function colsUnit(name, bytes, widths) {
   const stride = widths.reduce((a, w) => a + w, 0);
   const rows = Math.floor(bytes.length / stride);
-  const head = Buffer.concat([Buffer.from('GTT1'), u32(2), Buffer.from([4, 1, name.length]), Buffer.from(name), u64(bytes.length),
+  const head = Buffer.concat([Buffer.from('GTT1'), u32(3), Buffer.from([4, 1, name.length]), Buffer.from(name), u64(bytes.length),
     u16(widths.length), ...widths.map((w, c) => Buffer.concat([Buffer.from([w]), u16(c)]))]);
   let at = 0;
   const cols = widths.map((w) => {

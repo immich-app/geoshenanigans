@@ -234,3 +234,18 @@ TEST(tiger_load_interns_many_files_as_a_serial_load_would) {
         check_same_load(got, want);
     }
 }
+
+TEST(tiger_rejects_long_number_ranges_on_short_lines) {
+    auto parsed = parse_tiger_csv(csv(
+        "1003;2;odd;Too Short;;TX;12345;LINESTRING(1 1,1.0001 1)\n"
+        "1;501;all;At Threshold;;TX;;LINESTRING(1 1,1.0001 1)\n"
+        "1;1001;even;Parity;;TX;;LINESTRING(1 1,1.0001 1)\n"
+        "1;502;all;Bent;;TX;;LINESTRING(1 1,1.0004 1,1.0001 1)\n"
+        "1;502;all;Short;;TX;12345;LINESTRING(1 1,1.0004 1)\n"));
+    CHECK_EQ(parsed.rows, uint64_t(5));
+    REQUIRE(parsed.ranges.size() == 3);
+    CHECK_EQ(parsed.strings[parsed.ranges[0].street], std::string("At Threshold"));
+    CHECK_EQ(parsed.strings[parsed.ranges[1].street], std::string("Parity"));
+    CHECK_EQ(parsed.strings[parsed.ranges[2].street], std::string("Bent"));
+    CHECK(parsed.postcodes.empty());
+}

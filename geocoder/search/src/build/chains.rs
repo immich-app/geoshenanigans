@@ -161,6 +161,9 @@ pub(super) fn build(
             let chain = column.as_mut().and_then(|values| values.next()).flatten();
             let e = EntityRef::new(kind, i).ok_or_else(|| invalid("record exceeds entity row"))?;
             let Some(row) = records.row(e) else { continue };
+            if profile == Profile::Immich && matches!(row, SourceRow::Place(p) if p.place_type >= IMMICH_PLACE_TYPES) {
+                continue;
+            }
             if matches!(row, SourceRow::Poi(p) if p.tier > opts.poi_max_tier) {
                 continue;
             }

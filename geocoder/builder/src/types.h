@@ -273,6 +273,13 @@ static const uint64_t FNV1A_OFFSET_BASIS = 14695981039346656037ULL;
 static const uint64_t FNV1A_PRIME        = 1099511628211ULL;
 
 // Processing limits
+inline constexpr size_t INTERPOLATION_NUMBER_DIGITS = 6;
+inline constexpr uint8_t OSM_INTERPOLATION_FLAG = 0x80;
+inline constexpr unsigned INTERPOLATION_MEMBER_BITS = 16;
+
+inline constexpr double TIGER_LENGTH_CHECK_STEPS = 500;
+inline constexpr double TIGER_MIN_DEGREES_PER_STEP = 0.000001;
+
 static constexpr int    MAX_NODE_COUNT          = 65535; // uint16_t node_count (OSM caps ways at 2000)
 static constexpr int    MAX_S2_CELLS_PER_POLY   = 200;   // S2RegionCoverer max_cells
 static constexpr int    BACKTRACK_CALL_BUDGET   = 100000; // per-ring backtracking limit
@@ -480,6 +487,7 @@ struct CollectedRelation {
 enum class PlaceType : uint8_t {
     CITY = 0, TOWN = 1, VILLAGE = 2, SUBURB = 3,
     HAMLET = 4, NEIGHBOURHOOD = 5, QUARTER = 6,
+    LOCALITY = 7, ISOLATED_DWELLING = 8, FARM = 9, SQUARE = 10, BOROUGH = 11,
     UNKNOWN = 255
 };
 

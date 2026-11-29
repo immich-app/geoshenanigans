@@ -149,7 +149,7 @@ TEST(a_build_votes_with_its_grid_countries_addresses_and_tiger_lines) {
                                           {1.05f, -1.05f, 0, 0, 0, NO_DATA, 0}, {2.05f, 2.05f, 0, 0, 0, NO_DATA, 0}};
     const std::vector<uint32_t> addr_postcodes = {1, 0, 1, 2, 0, NO_DATA};
     // A TIGER line through four cells, halfway along it in the second (its
-    // middle node, the third, in the third); an OSM interpolation (no ZIP); a
+    // middle node, the third, in the third); an OSM interpolation with its own postcode; a
     // line of a string no pattern takes; a line of two nodes across three
     // cells and the same line the other way round, halfway along both in the
     // middle cell.
@@ -159,10 +159,11 @@ TEST(a_build_votes_with_its_grid_countries_addresses_and_tiger_lines) {
     std::vector<InterpWay> interps(5);
     interps[0].node_offset = 0, interps[0].node_count = 4;
     interps[1].node_offset = 4, interps[1].node_count = 2;
+    interps[1].interpolation = OSM_INTERPOLATION_FLAG | 1;
     interps[2].node_offset = 6, interps[2].node_count = 1;
     interps[3].node_offset = 7, interps[3].node_count = 2;
     interps[4].node_offset = 9, interps[4].node_count = 2;
-    const std::vector<uint32_t> interp_postcodes = {0, NO_DATA, 3, 0, 0};
+    const std::vector<uint32_t> interp_postcodes = {0, 0, 3, 0, 0};
     const postcode_grid::GridCells got =
         postcode_grid::grid_cells(addrs, addr_postcodes, interps, nodes, interp_postcodes, string_of, country_at, pos_at);
     REQUIRE(got.codes.size() == 2);

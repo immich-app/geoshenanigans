@@ -642,12 +642,12 @@ fn a_unit_with_bytes_past_its_end_or_another_version_or_kind_is_refused() {
     let units = golden_units();
     let unit = &units[0].3;
     assert!(refusal(&[unit.as_slice(), &[0]].concat()).contains("bytes after the last section"));
-    let mut v3 = unit.clone();
-    v3[4] = 3;
-    assert_eq!(refusal(&v3), "transport: a unit of transport version 3: this build reads version 2 only");
+    let mut v4 = unit.clone();
+    v4[4] = 4;
+    assert_eq!(refusal(&v4), "transport: a unit of transport version 4: this build reads version 3 only");
     let mut v1 = unit.clone();
     v1[4] = 1;
-    assert_eq!(refusal(&v1), "transport: a unit of transport version 1: this build reads version 2 only");
+    assert_eq!(refusal(&v1), "transport: a unit of transport version 1: this build reads version 3 only");
     let mut k9 = unit.clone();
     k9[8] = 9;
     assert_eq!(refusal(&k9), "transport: a unit of kind 9, which this build doesn't know");
@@ -713,7 +713,7 @@ fn place_block(entry: [u64; 5], rows: &[[u64; 4]], nodes_size: u64) -> Vec<u8> {
     Stream::head(Kind::Places, &[("place_cells.bin", 0), ("place_nodes.bin", nodes_size), ("place_hidden.bin", 0)], None)
         .end(&[])
         .chunk(1, &cols)
-        .end(&[1, 0, 0, 0, b'P', b'N', b'L', b'4'])
+        .end(&[1, 0, 0, 0, b'P', b'N', b'L', b'5'])
         .end(&[])
         .0
 }
@@ -723,10 +723,10 @@ fn a_width_past_its_familys_most_or_a_value_past_its_width_is_refused() {
     // One row of a 7-bit name: a byte of bits, the 16-byte table entry, the footer.
     let ok = place_block([5, 6, 0, 0, 3], &[[0, 0, 2, 7]], 1 + 16 + 8);
     let (_, m) = decoded(&ok).unwrap_or_else(|(e, _)| panic!("{e}"));
-    assert_eq!(m[1].1, [&[0x72][..], &5u32.to_le_bytes(), &6u32.to_le_bytes(), &[0, 0, 0, 0, 0, 0, 3, 0], &[1, 0, 0, 0], b"PNL4"].concat());
+    assert_eq!(m[1].1, [&[0xe2][..], &5u32.to_le_bytes(), &6u32.to_le_bytes(), &[0, 0, 0, 0, 0, 0, 3, 0], &[1, 0, 0, 0], b"PNL5"].concat());
     assert_eq!(refusal(&place_block([5, 6, 33, 0, 3], &[[0, 0, 2, 7]], 25)), "transport: a place block's width past 32 bits");
     assert_eq!(refusal(&place_block([5, 6, 0, 0, 2], &[[0, 0, 2, 7]], 25)), "transport: a value of 7 in a field of 2 bits");
-    assert_eq!(refusal(&place_block([5, 6, 0, 0, 3], &[[0, 0, 16, 7]], 25)), "transport: a value of 16 in a field of 4 bits");
+    assert_eq!(refusal(&place_block([5, 6, 0, 0, 3], &[[0, 0, 32, 7]], 25)), "transport: a value of 32 in a field of 5 bits");
     // A polygon of encoding 0 at 17 bits a latitude: u16 vertices are 16 bits at most.
     // One vertex (1, 1): a 6-byte header, its bits, the pad.
     let polygon = |tag: u64, wl: u64| {
@@ -829,13 +829,13 @@ fn files_the_stream_cant_give_back_are_refused_by_encode() {
         e.to_string()
     };
     // A place block with a bit set past its last row.
-    let (p, _) = crate::place_files::encode(&[PlaceNode { lat: 1.0, lng: 2.0, name_id: 7, place_type: 1, _pad1: 0, rank_address: 16, parent_poly_id: NO_DATA }], 10);
+    let (p, _) = crate::place_files::encode(&[PlaceNode { lat: 1.0, lng: 2.0, name_id: 3, place_type: 1, _pad1: 0, rank_address: 16, parent_poly_id: NO_DATA }], 10);
     let mut nodes = p.nodes.clone();
     nodes[0] |= 0x80;
     assert_eq!(refused(Kind::Places, &members_of(Kind::Places, vec![p.cells.clone(), nodes, p.hidden.clone()])), "transport: place_nodes.bin: block 0 has bits set past its last row");
     let mut nodes = p.nodes.clone();
     nodes.truncate(nodes.len() - 1);
-    assert!(refused(Kind::Places, &members_of(Kind::Places, vec![p.cells.clone(), nodes, p.hidden.clone()])).contains("no PNL4 footer"));
+    assert!(refused(Kind::Places, &members_of(Kind::Places, vec![p.cells.clone(), nodes, p.hidden.clone()])).contains("no PNL5 footer"));
     // An arc block whose box is not its vertices', and slots out of order.
     let mut fx = ArcFixture::new();
     let line: Vec<PointE7> = (0..20).map(|i| PointE7 { lat: 100 * i, lng: -50 * i }).collect();
@@ -1754,13 +1754,13 @@ fn a_chunk_reader_reads_a_channels_chunks_as_one_stream() {
 
 #[test]
 fn a_place_row_promoting_a_node_no_relation_promotes_is_refused() {
-    // A neighbourhood (24) and a node of no place type (7, 0) with the promoted bit, which the
+    // A neighbourhood (24) and a node of no place type (15, 0) with the promoted bit, which the
     // builder's decoder refuses (place_files.h): decode refuses the unit, encode the files.
-    assert_eq!(refusal(&place_block([5, 6, 0, 0, 3], &[[0, 0, 13, 7]], 25)), "transport: a place block promotes a node of rank 24");
-    assert_eq!(refusal(&place_block([5, 6, 0, 0, 3], &[[0, 0, 15, 7]], 25)), "transport: a place block promotes a node of rank 0");
+    assert_eq!(refusal(&place_block([5, 6, 0, 0, 3], &[[0, 0, 21, 7]], 25)), "transport: a place block promotes a node of rank 24");
+    assert_eq!(refusal(&place_block([5, 6, 0, 0, 3], &[[0, 0, 31, 7]], 25)), "transport: a place block promotes a node of rank 0");
     let (p, _) = crate::place_files::encode(&[PlaceNode { lat: 1.0, lng: 2.0, name_id: 7, place_type: 5, _pad1: 0, rank_address: 24, parent_poly_id: NO_DATA }], 10);
     let mut nodes = p.nodes.clone();
-    nodes[0] |= 0x08;
+    nodes[0] |= 0x10;
     let dir = dir_of(&members_of(Kind::Places, vec![p.cells.clone(), nodes, p.hidden.clone()]));
     let e = encode(Kind::Places, dir.path(), None, io::sink()).err().expect("encoded a promoted neighbourhood");
     assert_eq!(e.to_string(), "transport: place_nodes.bin: block 0 promotes a node of rank 24");

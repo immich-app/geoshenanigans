@@ -438,7 +438,9 @@ int main(int argc, char** argv) try {
                 static const std::pair<const char*, PlaceType> kTypes[] = {
                     {"city", PlaceType::CITY}, {"town", PlaceType::TOWN}, {"village", PlaceType::VILLAGE},
                     {"suburb", PlaceType::SUBURB}, {"hamlet", PlaceType::HAMLET},
-                    {"neighbourhood", PlaceType::NEIGHBOURHOOD}, {"quarter", PlaceType::QUARTER}};
+                    {"neighbourhood", PlaceType::NEIGHBOURHOOD}, {"quarter", PlaceType::QUARTER},
+                    {"locality", PlaceType::LOCALITY}, {"isolated_dwelling", PlaceType::ISOLATED_DWELLING},
+                    {"farm", PlaceType::FARM}, {"square", PlaceType::SQUARE}, {"borough", PlaceType::BOROUGH}};
                 if (name && name[0])
                     for (const auto& [v, pt] : kTypes)
                         if (std::strcmp(place, v) == 0) {

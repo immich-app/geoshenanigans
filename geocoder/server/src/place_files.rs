@@ -13,15 +13,15 @@ use crate::{FileBytes, PlaceNode, NO_DATA, PLACE_FLAG_HIDDEN, PLACE_FLAG_LABEL_O
 pub const CELLS_FILE: &str = "place_cells.bin";
 pub const NODES_FILE: &str = "place_nodes.bin";
 pub const HIDDEN_FILE: &str = "place_hidden.bin";
-pub(crate) const MAGIC: &[u8; 4] = b"PNL4";
+pub(crate) const MAGIC: &[u8; 4] = b"PNL5";
 pub const BLOCK_ROWS: usize = 64;
 pub(crate) const TABLE_ENTRY_BYTES: usize = 16;
 pub(crate) const FOOTER_BYTES: usize = 8;
 pub(crate) const CELL_ROW_BYTES: usize = 8;
 pub(crate) const HIDDEN_ROW_BYTES: usize = 16;
-pub(crate) const TYPE_BITS: u32 = 4;
+pub(crate) const TYPE_BITS: u32 = 5;
 /// A hidden row's place type bits.
-const HIDDEN_TYPE_BITS: u32 = 3;
+const HIDDEN_TYPE_BITS: u32 = 4;
 /// The type field's bit of a promoted node.
 const PROMOTED_BIT: u32 = 1 << HIDDEN_TYPE_BITS;
 const HIDDEN_NAME_BITS: u32 = 28;
@@ -98,7 +98,7 @@ impl PlaceFiles {
     pub fn open(cells: FileBytes, nodes: FileBytes, hidden: FileBytes) -> Result<PlaceFiles, String> {
         let n = nodes.as_slice();
         if n.len() < FOOTER_BYTES || &n[n.len() - 4..] != MAGIC {
-            return Err(format!("{NODES_FILE} has no PNL4 footer"));
+            return Err(format!("{NODES_FILE} has no PNL5 footer"));
         }
         let visible = u32_at(n, n.len() - FOOTER_BYTES);
         let blocks = (visible as usize).div_ceil(BLOCK_ROWS);
@@ -247,14 +247,15 @@ impl PlaceFiles {
         let at = (id - self.visible) as usize * HIDDEN_ROW_BYTES;
         let r = self.hidden.as_slice().get(at..at + HIDDEN_ROW_BYTES)?;
         let w = u32_at(r, 8);
+        let parent_poly_id = u32_at(r, 12);
         Some(PlaceNode {
             lat: f32::from_bits(u32_at(r, 0)),
             lng: f32::from_bits(u32_at(r, 4)),
             name_id: w & ((1 << HIDDEN_NAME_BITS) - 1),
             place_type: (w >> HIDDEN_NAME_BITS & ((1 << HIDDEN_TYPE_BITS) - 1)) as u8,
-            _pad1: PLACE_FLAG_HIDDEN | (w >> 31) as u8 * PLACE_FLAG_LABEL_OF,
+            _pad1: PLACE_FLAG_HIDDEN | u8::from(parent_poly_id != NO_DATA) * PLACE_FLAG_LABEL_OF,
             rank_address: 0,
-            parent_poly_id: u32_at(r, 12),
+            parent_poly_id,
         })
     }
 }
@@ -375,7 +376,7 @@ pub fn encode_logical(rows: &[(PlaceNode, u32)]) -> PlaceFileBytes {
         assert_eq!(label, pn.parent_poly_id != NO_DATA);
         hidden.extend_from_slice(&pn.lat.to_bits().to_le_bytes());
         hidden.extend_from_slice(&pn.lng.to_bits().to_le_bytes());
-        hidden.extend_from_slice(&(pn.name_id | (pn.place_type as u32) << HIDDEN_NAME_BITS | (label as u32) << 31).to_le_bytes());
+        hidden.extend_from_slice(&(pn.name_id | (pn.place_type as u32) << HIDDEN_NAME_BITS).to_le_bytes());
         hidden.extend_from_slice(&pn.parent_poly_id.to_le_bytes());
     }
     let visible = vis.len() as u32;

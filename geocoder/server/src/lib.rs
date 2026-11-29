@@ -970,8 +970,16 @@ pub fn rank_to_field(rank: u8) -> Option<&'static str> {
     }
 }
 
+// Farms and isolated dwellings are the lowest-search-rank primary place nodes.
+const MIN_PRIMARY_PLACE_SEARCH_RANK: u8 = 22;
+const SQUARE_NODE_TYPE: u8 = 10;
+const BOROUGH_NODE_TYPE: usize = 11;
+
 /// The address fields a place node fills, by PlaceNode type.
-pub const PLACE_NODE_FIELDS: [&str; 7] = ["city", "town", "village", "suburb", "hamlet", "neighbourhood", "quarter"];
+pub const PLACE_NODE_FIELDS: [&str; 12] = [
+    "city", "town", "village", "suburb", "hamlet", "neighbourhood", "quarter",
+    "locality", "isolated_dwelling", "farm", "square", "borough",
+];
 
 /// Whether a place area (class=place polygon) only repeats an address entry
 /// already found: a polygon of the same name and rank_address, no larger.
@@ -1018,6 +1026,21 @@ pub const AREA_RESULT_RANK: u8 = 25;
 /// (reverse.py lookup_street_poi: 0.006 degrees and 0.001 of fuzziness), in degrees, planar as
 /// ST_DWithin measures them on lon/lat.
 pub const STREET_POI_REACH_DEG: f64 = 0.007;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InterpolationSource {
+    Osm,
+    Tiger,
+}
+
+#[derive(Clone, Copy)]
+struct NumberedLine {
+    id: u32,
+    name: u32,
+    number: u32,
+}
+
+const STREET_REFINEMENT_RADIUS: f64 = 100.0 / 6_371_000.0;
+const STREET_REFINEMENT_SQ: f64 = STREET_REFINEMENT_RADIUS * STREET_REFINEMENT_RADIUS;
 
 /// The rank_search of boundary=administrative at `level` in `country` (upper case, "" where
 /// unknown): address-levels.json's administrativeN, the first of its pair, the country's entry
@@ -1377,9 +1400,7 @@ pub struct Index {
     pub addrs: Option<AddrFiles>,
     /// The interpolation ways, interp_ways.bin and interp_nodes.bin; none in a dir without them.
     pub interps: Option<WayFiles>,
-    // TIGER per-segment ZIP side file: a postcode string offset per interp
-    // way (NO_DATA for OSM interpolations). Absent on builds without TIGER
-    // data.
+    // The OSM section's own postcode or the TIGER range's ZIP, when present.
     pub interp_postcodes: Option<SideBlocks>,
     pub admin_index: CellPairs,
     pub admin_polygons: FileBytes,
@@ -1500,15 +1521,19 @@ fn interp_position(nodes: &[NodeCoord], origin: &GeoOrigin) -> Option<(f64, f64)
     Some((best_dist, best_t))
 }
 
+const OSM_INTERPOLATION_FLAG: u8 = 0x80;
+
 fn interpolate_house_number(start: u32, end: u32, interpolation: u8, t: f64) -> u32 {
     let raw = start as f64 + t * (end as f64 - start as f64);
-    let step = match interpolation { 1 | 2 => 2.0, _ => 1.0 };
+    let step = if interpolation & OSM_INTERPOLATION_FLAG != 0 {
+        f64::from((interpolation & !OSM_INTERPOLATION_FLAG).max(1))
+    } else if matches!(interpolation, 1 | 2) { 2.0 } else { 1.0 };
     let lo = start.min(end) as f64;
     let hi = start.max(end) as f64;
-    let snapped = if step == 2.0 {
-        start as f64 + ((raw - start as f64) / 2.0).round() * 2.0
-    } else {
+    let snapped = if step == 1.0 {
         raw.round()
+    } else {
+        start as f64 + ((raw - start as f64) / step).round() * step
     };
     snapped.max(lo).min(hi) as u32
 }
@@ -1981,7 +2006,7 @@ impl Index {
 
         let origin = self.geo_origin(lat, lng);
         let addr_result = self.nearest_addr(&lists, &cells, &origin);
-        let street_result = self.nearest_street(streets, &lists, &cells, &origin);
+        let street_result = self.nearest_street(streets, &lists, &cells, &origin, |_| true);
         let interp_result = self.nearest_interp(&lists, &cells, &origin);
 
         GEO_LISTS.with(|g| g.set(lists));
@@ -2028,7 +2053,7 @@ impl Index {
     /// The street way nearest `origin` within the search distance in `lists`, read in
     /// `nearest_addr`'s order, from every cell: its squared distance, its row and its id. An exact
     /// tie goes by `street_tie_key`, then to the way read first.
-    fn nearest_street(&self, streets: &WayFiles, lists: &GeoLists, cells: &NearCells, origin: &GeoOrigin)
+    fn nearest_street(&self, streets: &WayFiles, lists: &GeoLists, cells: &NearCells, origin: &GeoOrigin, accept: impl Fn(u32) -> bool)
         -> Option<(f64, WayRow, u32)>
     {
         let mut best_street_dist = self.max_distance_sq;
@@ -2048,7 +2073,7 @@ impl Index {
 
                     // A corrupt cell entry reads as no way: an id past the last way, a way
                     // whose block can't be read.
-                    if !streets.way(id, nodes) || nodes.len() < 2 { continue; }
+                    if !accept(id) || !streets.way(id, nodes) || nodes.len() < 2 { continue; }
                     for i in 0..nodes.len() - 1 {
                         let (dist, _) = origin.segment(nodes[i], nodes[i + 1]);
                         // A tie with the way's own earlier segment (the node two segments
@@ -2064,6 +2089,34 @@ impl Index {
         });
         let id = best_street?;
         Some((best_street_dist, streets.row(id)?, id))
+    }
+
+    fn interpolation_parent(&self, lat: f64, lng: f64, name: u32, nearest: Option<(f64, WayRow, u32)>)
+        -> Option<(u32, WayRow)>
+    {
+        let (distance, way, id) = nearest?;
+        let line_name = self.get_string(name);
+        let matches = |way: &WayRow| way.name != NO_DATA && street_tokens_overlap(&line_name, &self.get_string(way.name));
+        let nearby = distance <= STREET_REFINEMENT_SQ;
+        if matches(&way) || (line_name.is_empty() && nearby && way.name != NO_DATA) {
+            return Some((id, way));
+        }
+        let streets = self.streets.as_ref()?;
+        let cells = self.geo_cells_around(lat, lng);
+        let origin = self.geo_origin(lat, lng);
+        let mut lists = GEO_LISTS.with(std::cell::Cell::take);
+        self.geo_index.lookup_many(&cells.ids, 1 << geo_index::STREETS, &mut lists);
+        let find = |accept: &dyn Fn(&WayRow) -> bool| {
+            self.nearest_street(streets, &lists, &cells, &origin, |i| streets.row(i).is_some_and(|w| accept(&w)))
+        };
+        let matching = if line_name.is_empty() { None } else { find(&matches) };
+        let parent = matching.or_else(|| {
+            if !nearby { return None; }
+            if way.name != NO_DATA { return Some((distance, way, id)); }
+            find(&|w| w.name != NO_DATA).filter(|(d, _, _)| *d <= STREET_REFINEMENT_SQ)
+        });
+        GEO_LISTS.with(|g| g.set(lists));
+        parent.map(|(_, way, id)| (id, way))
     }
 
     /// The interpolation way nearest `origin` within the search distance in `lists`, read in
@@ -2110,6 +2163,12 @@ impl Index {
     pub fn find_addr_on_way(&self, lat: f64, lng: f64, parent_way_idx: u32, max_dist_sq: f64)
         -> Option<(u32, AddrRecord)>
     {
+        self.house_on_way(lat, lng, parent_way_idx, max_dist_sq).map(|(_, id, house)| (id, house))
+    }
+
+    fn house_on_way(&self, lat: f64, lng: f64, parent_way_idx: u32, max_dist_sq: f64)
+        -> Option<(f64, u32, AddrRecord)>
+    {
         let addrs = self.addrs.as_ref()?;
 
         let cells = self.geo_cells_around(lat, lng);
@@ -2136,25 +2195,35 @@ impl Index {
             })
         });
         GEO_LISTS.with(|g| g.set(lists));
-        best
+        best.map(|(id, house)| (best_dist, id, house))
     }
 
     /// interp_position over interpolation way `id`'s nodes; None for a way
     /// whose nodes can't be read.
     fn interp_way_position(&self, interps: &WayFiles, id: u32, origin: &GeoOrigin) -> Option<(f64, f64)> {
-        with_way_nodes(|nodes| if interps.way(id, nodes) { interp_position(nodes, origin) } else { None })
+        with_way_nodes(|nodes| if interps.way(id, nodes) {
+            if nodes.len() == 2 && nodes[0].lat == nodes[1].lat && nodes[0].lng == nodes[1].lng
+                && interps.row(id).is_some_and(|r| r.interpolation & OSM_INTERPOLATION_FLAG != 0 && r.start_number == r.end_number) {
+                Some((origin.segment(nodes[0], nodes[1]).0, 0.0))
+            } else {
+                interp_position(nodes, origin)
+            }
+        } else { None })
     }
 
-    /// Nominatim's `_find_tiger_number_for_street` (reverse.py): when a US
-    /// street wins without a matching address point, the nearest
-    /// interpolation line of that street within `max_dist_sq` gives the
-    /// house number. TIGER lines carry no parent street, so "of that
-    /// street" is the name-token gate the TIGER postcode tier uses.
-    /// Equally near lines (TIGER's odd and even sides share the street
-    /// centreline) go to the lower start number and type, then to the lesser
-    /// interp_tie_key, never to record order. Like every geo lookup it reaches
-    /// no farther than the search distance.
+    /// The number of a line on this street, with OSM taking precedence over TIGER.
     pub fn find_interp_on_way(&self, lat: f64, lng: f64, street_name: &str, max_dist_sq: f64) -> Option<u32> {
+        self.nearest_numbered_line(lat, lng, Some(street_name), max_dist_sq, InterpolationSource::Osm)
+            .or_else(|| self.nearest_numbered_line(lat, lng, Some(street_name), max_dist_sq, InterpolationSource::Tiger))
+            .map(|line| line.number)
+    }
+
+    /// A line has no parent way ID. For a street winner, shared name tokens
+    /// stand in for the parent. Address and POI winners allow any OSM line.
+    fn nearest_numbered_line(&self, lat: f64, lng: f64, parent: Option<&str>, max_dist_sq: f64, source: InterpolationSource)
+        -> Option<NumberedLine>
+    {
+        if max_dist_sq <= 0.0 { return None; }
         let interps = self.interps.as_ref()?;
 
         let cells = self.geo_cells_around(lat, lng);
@@ -2169,7 +2238,9 @@ impl Index {
             // The row comes first: only a line of the street's name costs its nodes.
             let Some(iw) = interps.row(id) else { continue };
             if iw.start_number == 0 || iw.end_number == 0 { continue; }
-            if !street_tokens_overlap(&self.get_string(iw.name), street_name) { continue; }
+            let row_source = if iw.interpolation & OSM_INTERPOLATION_FLAG != 0 { InterpolationSource::Osm } else { InterpolationSource::Tiger };
+            if row_source != source { continue; }
+            if parent.is_some_and(|name| !street_tokens_overlap(&self.get_string(iw.name), name)) { continue; }
             let Some((dist, t)) = self.interp_way_position(interps, id, &origin) else { continue };
             if dist >= max_dist_sq { continue; }
             let range = |w: &WayRow| (w.start_number, w.interpolation);
@@ -2185,7 +2256,9 @@ impl Index {
             if better { best = Some((dist, id, iw, t)); }
         }
         GEO_LISTS.with(|g| g.set(lists));
-        best.map(|(_, _, iw, t)| interpolate_house_number(iw.start_number, iw.end_number, iw.interpolation, t))
+        best.map(|(_, id, iw, t)| NumberedLine {
+            id, name: iw.name, number: interpolate_house_number(iw.start_number, iw.end_number, iw.interpolation, t),
+        })
     }
 
     // Debug helper — returns primary feature distances + names. Each of
@@ -2260,13 +2333,13 @@ impl Index {
         if self.places.is_none() { return serde_json::json!({"error": "no place nodes"}); }
         let to_m = |d2: f64| (d2.sqrt() * 6_371_000.0) as f64;
         let cos_lat = lat.to_radians().cos();
-        let type_names = ["city", "town", "village", "suburb", "hamlet", "neighbourhood", "quarter"];
+        let type_names = PLACE_NODE_FIELDS;
 
         // The cells find_places looks in around the point.
         let mut nearby: Vec<serde_json::Value> = Vec::new();
         self.for_each_place_in(cells_near_point(lat, lng, MAX_PLACE_FUZZY_HALF_SIDE_M, self.admin_cell_level), |pn| {
                 let pt = pn.place_type as usize;
-                if pt >= 7 { return; }
+                if pt >= type_names.len() { return; }
                 let dlat = (lat - pn.lat as f64).to_radians();
                 let dlng = (lng - pn.lng as f64).to_radians();
                 let dist_sq = dlat * dlat + dlng * dlng * cos_lat * cos_lat;
@@ -2559,16 +2632,31 @@ impl Index {
         result
     }
 
-    /// What answers the point of `scan` where nothing nearer does, inside an area of
-    /// AREA_RESULT_RANK: reverse.py's lookup_area (_lookup_area_address). Of the areas round the
-    /// point of rank_address 4 to 25 but 5 and 11 (a postal area or a country is none), named, it
-    /// takes the one of the highest rank_search, and the smallest of equal ones stands for the
-    /// one Nominatim's order happens to take; only one of AREA_RESULT_RANK, in no address of the
-    /// others, needs an answer of its own. Of the place nodes inside it of a higher rank_search,
-    /// each as near as its reverse_place_diameter in degrees, the one of the highest rank_search,
-    /// then the nearest, answers instead (_place_inside_area_query), its own address leaving the
-    /// area out. `country` is the point's, upper case. The caller knows nothing nearer answers: no
-    /// street, house or POI.
+    fn nearest_square(&self, lat: f64, lng: f64, max_sq: f64) -> Option<AreaAnswer<'_>> {
+        if self.streets.is_none() || max_sq <= 0.0 { return None; }
+        let radius = max_sq.sqrt();
+        let origin = GeoOrigin::new(lat, lng, radius);
+        let mut best = None;
+        let mut best_sq = max_sq;
+        self.for_each_place_in(cells_near_point(lat, lng, radius.to_degrees() * METRES_PER_DEGREE, self.admin_cell_level), |pn| {
+            if pn.place_type != SQUARE_NODE_TYPE || pn.name_id == NO_DATA { return; }
+            let point = (f64::from(pn.lat), f64::from(pn.lng));
+            let distance = origin.point_sq(point.0, point.1);
+            if distance < best_sq {
+                best_sq = distance;
+                best = Some(AreaAnswer::Node(AddressRow {
+                    rank: pn.rank_address, name: self.get_string(pn.name_id), label: Some("square"),
+                }, point));
+            }
+        });
+        best
+    }
+
+    /// The area lookup after streets, addresses and POIs are out of reach (reverse.py).
+    /// A named rank-25 area can lead the address itself. In that area, or in a
+    /// coarser one, a nearby node of a higher search rank can lead instead.
+    /// Rank-25 nodes are primary results only. Lower-ranked nodes already
+    /// participate in the enclosing address walk for ordinary areas.
     pub fn area_result<'a>(&'a self, scan: &mut AdminScan, country: &str) -> Option<AreaAnswer<'a>> {
         let mut near: Vec<(u32, AdminPolygon)> = Vec::new();
         scan.for_each_entry(|_, id, poly| {
@@ -2576,31 +2664,36 @@ impl Index {
             if poly.area <= 0.0 || poly.name_id == NO_DATA || !(4..=AREA_RESULT_RANK).contains(&rank) || rank == 5 || rank == 11 {
                 return;
             }
-            if !matches!(poly.admin_level, 3..=12 | 15) || near.iter().any(|(other, _)| other & ID_MASK == id & ID_MASK) { return; }
+            if !matches!(poly.admin_level, 2..=12 | 15) || near.iter().any(|(other, _)| other & ID_MASK == id & ID_MASK) { return; }
             near.push((id, poly));
         });
         let mut top: Option<(u8, AdminPolygon)> = None;
         for (id, poly) in near {
             let rank_search = area_search_rank(&poly, country);
             let better = top.is_none_or(|(r, best)| rank_search > r || (rank_search == r && poly.area < best.area));
-            if rank_search >= 5 && better && scan.pip.holds(self, id, &poly) {
+            if (rank_search >= 5 || poly.admin_level == 2) && better && scan.pip.holds(self, id, &poly) {
                 top = Some((rank_search, poly));
             }
         }
-        let (rank_search, area) = top.filter(|(_, poly)| poly.rank_address == AREA_RESULT_RANK)?;
+        let (rank_search, area) = top?;
         let name = self.get_string(area.name_id);
         if name.is_empty() { return None; }
 
         // The farthest a node can answer from: the diameter of the lowest rank_search above the
         // area's that a place node has.
-        if let Some(lowest) = PLACE_NODE_SEARCH_RANK.iter().copied().filter(|&r| r > rank_search).min() {
+        let lowest = PLACE_NODE_SEARCH_RANK.iter().zip(PLACE_NODE_RANK)
+            .filter(|(&search, rank)| *rank <= AREA_RESULT_RANK && search > rank_search
+                && (area.rank_address == AREA_RESULT_RANK || search >= MIN_PRIMARY_PLACE_SEARCH_RANK))
+            .map(|(&search, _)| search).min();
+        if let Some(lowest) = lowest {
             let (lat, lng) = scan.pip.point.degrees();
             let cells = cells_near_point(lat, lng, reverse_place_diameter(lowest) * METRES_PER_DEGREE, self.admin_cell_level);
             // The best node so far: (rank_search, distance, node).
             let mut best: Option<(u8, f64, PlaceNode)> = None;
             self.for_each_place_in(cells, |pn| {
                 let Some(&node_search) = PLACE_NODE_SEARCH_RANK.get(pn.place_type as usize) else { return };
-                if node_search <= rank_search || pn.name_id == NO_DATA || pn.rank_address == 0 { return; }
+                if node_search <= rank_search || pn.name_id == NO_DATA || !(1..=AREA_RESULT_RANK).contains(&pn.rank_address) { return; }
+                if node_search < lowest { return; }
                 let distance = (f64::from(pn.lat) - lat).hypot(f64::from(pn.lng) - lng);
                 if distance >= reverse_place_diameter(node_search) { return; }
                 if best.is_some_and(|(r, d, _)| (r, -d) >= (node_search, -distance)) { return; }
@@ -2609,11 +2702,14 @@ impl Index {
                 }
             });
             if let Some((_, _, node)) = best {
+                // A higher-ranked enclosing node already answers through the address walk.
+                if area.rank_address != AREA_RESULT_RANK && node.rank_address != AREA_RESULT_RANK { return None; }
                 return Some(AreaAnswer::Node(AddressRow {
                     rank: node.rank_address, name: self.get_string(node.name_id), label: Some(PLACE_NODE_FIELDS[node.place_type as usize]),
                 }, (f64::from(node.lat), f64::from(node.lng))));
             }
         }
+        if area.rank_address != AREA_RESULT_RANK { return None; }
         let label = place_type_to_field(area.place_type_override)
             .or_else(|| rank_to_field(area.rank_address))
             .unwrap_or("city_block");
@@ -3510,13 +3606,16 @@ impl Index {
     /// POI that answers, `interp` the TIGER line near a street that answers, `postcode_area` the
     /// postal area's postcode at the query point and `country_code` the answer's country.
     pub fn resolve_postcode<'a>(&'a self, lat: f64, lng: f64, street: Option<(usize, &WayRow)>, addr: Option<(usize, &AddrRecord)>, poi: Option<&PoiRecord>, interp: Option<(usize, f64, &str)>, postcode_area: Option<Cow<'a, str>>, country_code: Option<[u8; 2]>) -> Option<Cow<'a, str>> {
-        self.resolve_postcode_in(lat, lng, street, addr, poi, interp, postcode_area, country_code).map(|(postcode, _, _)| postcode)
+        self.resolve_postcode_in(lat, lng, street, addr, poi, interp, None, postcode_area, country_code).map(|(postcode, _, _)| postcode)
     }
 
     /// `resolve_postcode`'s postcode, with the country it is of (the one get_nearest_postcode
     /// takes it in at a street's middle, and a house of the street, else `country_code`) and
     /// where it came from.
-    fn resolve_postcode_in<'a>(&'a self, lat: f64, lng: f64, street: Option<(usize, &WayRow)>, addr: Option<(usize, &AddrRecord)>, poi: Option<&PoiRecord>, interp: Option<(usize, f64, &str)>, postcode_area: Option<Cow<'a, str>>, country_code: Option<[u8; 2]>) -> Option<(Cow<'a, str>, Option<[u8; 2]>, PostcodeSource)> {
+    fn resolve_postcode_in<'a>(&'a self, lat: f64, lng: f64, street: Option<(usize, &WayRow)>, addr: Option<(usize, &AddrRecord)>, poi: Option<&PoiRecord>, interp: Option<(usize, f64, &str)>, osm_section: Option<u32>, postcode_area: Option<Cow<'a, str>>, country_code: Option<[u8; 2]>) -> Option<(Cow<'a, str>, Option<[u8; 2]>, PostcodeSource)> {
+        if let Some(id) = osm_section.and_then(|row| Self::sidecar_u32(self.interp_postcodes.as_ref()?, u64::from(row))) {
+            return Some((self.get_string(id), country_code, PostcodeSource::OsmLine));
+        }
         // 0. The house's own postcode (from addr_postcodes.bin)
         // Matches Nominatim's token_get_postcode — the feature's own
         // addr:postcode tag is the highest-priority source. The
@@ -3905,9 +4004,7 @@ impl Index {
         // house, of the house's postcode.
         let mut street_house: Option<(u32, AddrRecord)> = None;
         let mut road: Option<Cow<'_, str>> = None;
-        // The reach of a TIGER number, where a street won: the house number the street takes from
-        // the nearest interpolation line of its name in the US, without an address point.
-        let mut tiger_reach_sq: Option<f64> = None;
+        let mut street_reach_sq = None;
 
         // POI primary-feature candidate: Nominatim's
         // _find_closest_street_or_pois returns the closest rank-26+
@@ -3950,14 +4047,7 @@ impl Index {
         // centroid distance, matching Nominatim's ST_Distance to a
         // point geometry.
         let addr_dist = addr.as_ref().map(|(d, _, _)| *d).unwrap_or(f64::MAX);
-        // Nominatim's `_find_closest_street_or_pois` queries the placex
-        // table (streets + rank-30 POIs / addr points). Interpolation
-        // rows live in separate tables and are looked up only AFTER a
-        // street wins (reverse.py `_find_tiger_number_for_street`), so
-        // interpolation is not a primary candidate: that picked
-        // abbreviated TIGER names ("W 1st St") over the actual OSM
-        // street ("West 1st Street") whenever the TIGER segment sat
-        // closer than the raw way. It only refines the street below.
+        // Interpolation refines the winning feature after its distance is known.
         let street_dist = street.as_ref().map(|(d, _, _)| *d).unwrap_or(f64::MAX);
         let poi_dist = poi_primary.as_ref().map(|(d, _)| *d).unwrap_or(f64::MAX);
 
@@ -4057,6 +4147,9 @@ impl Index {
             _ => effective_poi_dist,
         };
         let closest_feature_dist = addr_dist.min(street_dist).min(compare_poi_dist);
+        let square = self.nearest_square(lat, lng, closest_feature_dist.min(max_dist));
+        // A square competes at road rank. Its address is resolved at the winning node.
+        let closest_feature_dist = if square.is_some() { f64::MAX } else { closest_feature_dist };
         let mut addr_won_primary = false;
         let mut poi_won_primary = false;
         if closest_feature_dist < max_dist {
@@ -4122,18 +4215,39 @@ impl Index {
                 } else {
                     None
                 };
-                let refine_max_sq = {
-                    let r = 100.0_f64 / 6_371_000.0;
-                    r * r
-                };
-                if let Some((id, addr_pt)) = self.find_addr_on_way(lat, lng, way_idx, refine_max_sq) {
+                let refine_max_sq = STREET_REFINEMENT_SQ;
+                street_reach_sq = Some(refine_max_sq);
+                if let Some((dist, id, addr_pt)) = self.house_on_way(lat, lng, way_idx, refine_max_sq) {
                     if addr_pt.housenumber_id != NO_DATA {
                         house_number = Some(self.get_string(addr_pt.housenumber_id));
+                        street_reach_sq = Some(dist);
                         street_house = Some((id, addr_pt));
                     }
                 }
-                tiger_reach_sq = Some(refine_max_sq);
             }
+        }
+
+        let feature_answers = closest_feature_dist < max_dist;
+        let osm_line = if let Some(reach) = street_reach_sq {
+            road.as_deref().and_then(|name| self.nearest_numbered_line(lat, lng, Some(name), reach, InterpolationSource::Osm))
+        } else if feature_answers && poi_dist > 0.0 {
+            // An address selected inside a containing POI keeps the area's zero lookup distance.
+            let reach = if poi_won_primary { poi_dist } else { addr_dist };
+            self.nearest_numbered_line(lat, lng, None, reach, InterpolationSource::Osm)
+        } else {
+            None
+        };
+        let line_parent = osm_line.and_then(|line| {
+            if street_reach_sq.is_some() { street.map(|(_, way, id)| (id, way)) }
+            else { self.interpolation_parent(lat, lng, line.name, street) }
+        });
+        if let Some(line) = osm_line {
+            let road_name = line_parent.map_or(line.name, |(_, way)| way.name);
+            road = (road_name != NO_DATA).then(|| self.get_string(road_name));
+            house_number = Some(Cow::Owned(line.number.to_string()));
+            street_house = None;
+            addr_won_primary = false;
+            poi_won_primary = false;
         }
 
         // Place nodes are matched against the street the address hangs from:
@@ -4145,6 +4259,8 @@ impl Index {
         // water street, whose address is its own (rank_search <= 27).
         let address_street: Option<u32> = if closest_feature_dist >= max_dist {
             None
+        } else if osm_line.is_some() {
+            line_parent.map(|(id, _)| id)
         } else if poi_won_primary {
             let (_, poi) = poi_primary.unwrap();
             street.as_ref().filter(|(_, w, _)| {
@@ -4176,6 +4292,8 @@ impl Index {
         // nearest the query (reverse.py:46, ST_ClosestPoint for a line), else the point's own.
         let centroid: Option<(f64, f64)> = if closest_feature_dist >= max_dist {
             None
+        } else if osm_line.is_some() {
+            Some((lat, lng))
         } else if poi_won_primary {
             poi_primary.as_ref().map(|(_, poi)| (f64::from(poi.lat), f64::from(poi.lng)))
         } else if addr_won_primary {
@@ -4188,14 +4306,13 @@ impl Index {
         // The coarse rows come from the parent chain of the street the address hangs from, as a
         // house's rows are its parent street's, else of the nearest street; of none where nothing
         // is near enough to answer, and an area does (lookup_area), with the areas round the point.
-        let feature_answers = closest_feature_dist < max_dist;
-        let chain_street = address_street.filter(|&id| id != NO_DATA).or(street.as_ref().map(|(_, _, id)| *id)).filter(|_| feature_answers);
+        let nearest_parent = street.as_ref().filter(|_| osm_line.is_none()).map(|(_, _, id)| *id);
+        let chain_street = address_street.filter(|&id| id != NO_DATA).or(nearest_parent).filter(|_| feature_answers);
         let admin = self.resolve_admin(&mut admin_scan, lat, lng, chain_street, feature, centroid);
-        // No address point: Nominatim falls back to TIGER in the US.
-        if let Some(refine_max_sq) = tiger_reach_sq {
-            if house_number.is_none() && admin.country_code == Some(*b"US") {
-                if let Some(number) = road.as_deref().and_then(|name| self.find_interp_on_way(lat, lng, name, refine_max_sq)) {
-                    house_number = Some(Cow::Owned(number.to_string()));
+        if osm_line.is_none() && house_number.is_none() && admin.country_code == Some(*b"US") {
+            if let (Some(reach), Some(name)) = (street_reach_sq, road.as_deref()) {
+                if let Some(line) = self.nearest_numbered_line(lat, lng, Some(name), reach, InterpolationSource::Tiger) {
+                    house_number = Some(Cow::Owned(line.number.to_string()));
                 }
             }
         }
@@ -4225,7 +4342,9 @@ impl Index {
         // The street the postcode comes from: a house's parent street (placex_update takes the
         // parent's postcode, find_parent_for_poi's street, else the nearest), else the street that
         // won; none where nothing won.
-        let postcode_street: Option<(u32, WayRow)> = if poi_won_primary || !feature_answers {
+        let postcode_street: Option<(u32, WayRow)> = if osm_line.is_some() {
+            line_parent
+        } else if poi_won_primary || !feature_answers {
             None
         } else if addr_won_primary {
             addr.as_ref()
@@ -4248,18 +4367,21 @@ impl Index {
             // Nominatim consults location_property_tiger only after the
             // street wins and no rank-30 housenumber row was found; a POI
             // or addr-point win routes the postcode through that feature.
-            if poi_won_primary || addr_won_primary || street_house.is_some() || !feature_answers { None } else {
-                interp.as_ref().map(|(d, s, _, idx)| (*idx as usize, *d, &**s))
+            if osm_line.is_some() || poi_won_primary || addr_won_primary || street_house.is_some() || !feature_answers { None } else {
+                interp.as_ref().filter(|(_, _, _, id)| self.interps.as_ref().and_then(|ways| ways.row(*id))
+                    .is_some_and(|row| row.interpolation & OSM_INTERPOLATION_FLAG == 0))
+                    .map(|(d, s, _, idx)| (*idx as usize, *d, &**s))
             },
-            admin.postcode_area.clone(),
-            admin.country_code,
+            osm_line.map(|line| line.id), admin.postcode_area.clone(), admin.country_code,
         );
 
         // Where no street, house or POI is near, Nominatim answers with an area round the point,
         // and one of AREA_RESULT_RANK leads the answer (area_result). A dir without streets knows
         // of none: its answers stand for those of a street at the point, which leave such an area
         // out.
-        let area_result = if self.streets.is_some() && closest_feature_dist >= max_dist {
+        let area_result = if square.is_some() {
+            square
+        } else if self.streets.is_some() && closest_feature_dist >= max_dist {
             let country = admin.country_code.map(|c| String::from_utf8_lossy(&c).to_uppercase()).unwrap_or_default();
             self.area_result(&mut admin_scan, &country).filter(|_| !self.feature_within_reach(lat, lng))
         } else {
@@ -4302,7 +4424,7 @@ impl Index {
             let at_node = self.find_admin_in(&mut node_scan, at);
             let node_boundaries = self.find_current_boundaries(&mut node_scan, at_node.country_code, at);
             let node_places = self.find_places(at, &node_boundaries, at_node.boundary_ranks, None);
-            resolved_postcode = self.resolve_postcode_in(*node_lat, *node_lng, None, None, None, None, at_node.postcode_area.clone(),
+            resolved_postcode = self.resolve_postcode_in(*node_lat, *node_lng, None, None, None, None, None, at_node.postcode_area.clone(),
                                                          at_node.country_code.or(admin.country_code));
             node_admin = Some((at_node, node_places));
         }
@@ -5171,6 +5293,11 @@ mod multi_index_tests {
         // descending range: negative offsets must not saturate to start
         assert_eq!(interpolate_house_number(10, 2, 1, 0.5), 6);
         assert_eq!(interpolate_house_number(10, 2, 1, 1.0), 2);
+        assert_eq!(interpolate_house_number(10, 1, 0, 0.5), 6);
+        for step in 1..=9 {
+            let end = 1 + u32::from(step) * 4;
+            assert_eq!(interpolate_house_number(1, end, OSM_INTERPOLATION_FLAG | step, 0.45), 1 + u32::from(step) * 2);
+        }
         // odd step keeps parity of start
         assert_eq!(interpolate_house_number(1, 9, 2, 0.55), 5);
         // clamped to range ends
@@ -6550,7 +6677,7 @@ pub fn poi_order(a: &PoiMatch<'_>, b: &PoiMatch<'_>) -> std::cmp::Ordering {
 pub fn place_fuzzy_half_side_m(pt: usize) -> f64 {
     match pt {
         0 => MAX_PLACE_FUZZY_HALF_SIDE_M, // city
-        1 => 4000.0,               // town
+        1 | BOROUGH_NODE_TYPE => 4000.0,
         2 | 3 => 2000.0,           // village / suburb (rank_search ≤ 19)
         4 | 6 => 1000.0,           // hamlet / quarter (rank_search 20)
         _ => 500.0,                // neighbourhood
@@ -6740,14 +6867,12 @@ pub fn coarse_fields<T, N: PartialEq>(chain: [Option<T>; 3], query: [Option<T>; 
     [a0.or(c0), a1.or(c1), a2.or(c2)]
 }
 
-/// rank_address of each PlaceNode type (0 city, 1 town, 2 village, 3 suburb,
-/// 4 hamlet, 5 neighbourhood, 6 quarter), from address-levels.json: quarter
-/// (22) and neighbourhood (24) are ranks of their own.
-pub const PLACE_NODE_RANK: [u8; 7] = [16, 16, 16, 20, 20, 24, 22];
+/// Default address ranks from address-levels.json, in PLACE_NODE_FIELDS order.
+pub const PLACE_NODE_RANK: [u8; 12] = [16, 16, 16, 20, 20, 24, 22, 25, 25, 25, 26, 18];
 
-/// rank_search of each PlaceNode type, from address-levels.json (no country there sets one of
-/// these types): a town's 18, a village's and a suburb's 19, a hamlet's and a quarter's 20.
-pub const PLACE_NODE_SEARCH_RANK: [u8; 7] = [16, 18, 19, 19, 20, 24, 20];
+/// Search ranks in the same order. A dwelling or farm is searched at rank
+/// 22 and supplies an address at rank 25.
+pub const PLACE_NODE_SEARCH_RANK: [u8; 12] = [16, 18, 19, 19, 20, 24, 20, 25, 22, 22, 26, 18];
 
 /// insert_addresslines' weight on the distance of a candidate of rank_address
 /// 16, area or place node, by its rank_search (placex_triggers.sql:597-605):
@@ -6809,7 +6934,7 @@ pub fn line_crosses_fuzzy_area(line: &[NodeCoord], centre_lat: f32, centre_lng: 
 /// is measured in metres.
 pub fn place_node_covering(pn: &PlaceNode, feature: PlaceFeature<'_>) -> Option<f64> {
     let pt = pn.place_type as usize;
-    if pt >= PLACE_NODE_RANK.len() {
+    if pt >= PLACE_NODE_RANK.len() || pn.rank_address >= AREA_RESULT_RANK {
         return None;
     }
 
@@ -7168,6 +7293,7 @@ pub fn rank_bits<'a>(ranked: impl IntoIterator<Item = &'a RankedPoly>) -> u32 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PostcodeSource {
     Address,
+    OsmLine,
     Street,
     Poi,
     Tiger,
@@ -7233,6 +7359,12 @@ pub struct AddressDetails<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub locality: Option<Cow<'a, str>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub isolated_dwelling: Option<Cow<'a, str>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub farm: Option<Cow<'a, str>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub square: Option<Cow<'a, str>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub postcode: Option<Cow<'a, str>>,
     /// The place name mail to `postcode` is addressed with (postal_cities.bin): in the United
     /// States the ZIP's postal city, which may differ from the city or town the point lies in. Not
@@ -7251,6 +7383,9 @@ impl<'a> AddressDetails<'a> {
     fn place_part(&mut self, field: &str) -> Option<&mut Option<Cow<'a, str>>> {
         Some(match field {
             "locality" => &mut self.locality,
+            "isolated_dwelling" => &mut self.isolated_dwelling,
+            "farm" => &mut self.farm,
+            "square" => &mut self.square,
             "city_block" => &mut self.city_block,
             "neighbourhood" => &mut self.neighbourhood,
             "quarter" => &mut self.quarter,
@@ -10722,6 +10857,144 @@ mod query_path_tests {
 
         let address = address_at(&with_line(TestIndex::new()), 1.0, ALONG_EAST_M);
         assert_eq!((address["road"].as_str(), address.get("house_number")), (Some("Main Street"), None));
+    }
+
+    #[test]
+    fn osm_line_must_be_closer_than_the_house_on_the_winning_street() {
+        let index = TestIndex::in_country(b"CZ")
+            .street("Main Street", &parallel(0.0, 200.0))
+            .address("333", 20.0, 0.0)
+            .interpolation("Main Street", (329, 329, OSM_INTERPOLATION_FLAG | 1), &parallel(-5.0, 100.0))
+            .interpolation("Other Road", (99, 99, OSM_INTERPOLATION_FLAG | 1), &parallel(0.0, 100.0))
+            .load();
+        assert_eq!(address_at(&index, 1.0, 0.0)["house_number"], "329");
+        assert_eq!(address_at(&index, 9.0, 0.0)["house_number"], "333");
+    }
+
+    #[test]
+    fn osm_line_needs_a_matching_name_even_when_the_winning_way_has_none() {
+        let mut dataset = TestIndex::in_country(b"CZ");
+        dataset.street("Unnamed", &parallel(0.0, 200.0));
+        dataset.streets.last_mut().unwrap().name_id = NO_DATA;
+        let index = dataset.interpolation("Venus", (329, 329, OSM_INTERPOLATION_FLAG | 1), &parallel(1.0, 100.0)).load();
+        assert!(address_at(&index, 0.0, 0.0).get("house_number").is_none());
+    }
+
+    #[test]
+    fn osm_line_precedes_a_nearer_tiger_line_of_the_winning_street() {
+        let index = TestIndex::in_country(b"US")
+            .street("Main Street", &parallel(0.0, 200.0))
+            .interpolation("Main St", (2, 100, 1), &parallel(1.0, 100.0))
+            .interpolation("Main Street", (37, 37, OSM_INTERPOLATION_FLAG | 1), &parallel(14.0, 100.0))
+            .load();
+        assert_eq!(address_at(&index, 1.0, 0.0)["house_number"], "37");
+    }
+
+    #[test]
+    fn osm_line_parent_prefers_a_matching_street_even_past_a_closer_one() {
+        let index = TestIndex::in_country(b"US")
+            .street("Flatrock Road", &parallel(60.0, 200.0)).way_postcode("76001")
+            .street("Avoca Street", &parallel(30.0, 200.0)).way_postcode("76002")
+            .address("5", 15.0, 0.0)
+            .interpolation("Flat Rock Road", (17, 17, OSM_INTERPOLATION_FLAG | 1), &parallel(5.0, 100.0)).load();
+        let answer = address_at(&index, 0.0, 0.0);
+        assert_eq!(answer["house_number"], "17");
+        assert_eq!(answer["road"], "Flatrock Road");
+        assert_eq!(answer["postcode"], "76001");
+    }
+
+    #[test]
+    fn osm_line_parent_falls_back_to_a_nearby_street_for_a_nameless_line() {
+        let mut dataset = TestIndex::in_country(b"US");
+        dataset.street("Belden Avenue", &parallel(30.0, 200.0)).way_postcode("76002")
+            .address("5", 15.0, 0.0)
+            .interpolation("", (17, 17, OSM_INTERPOLATION_FLAG | 1), &parallel(5.0, 100.0));
+        dataset.interps.last_mut().unwrap().name_id = NO_DATA;
+        let answer = address_at(&dataset.load(), 0.0, 0.0);
+        assert_eq!(answer["house_number"], "17");
+        assert_eq!(answer["road"], "Belden Avenue");
+        assert_eq!(answer["postcode"], "76002");
+    }
+
+    #[test]
+    fn osm_line_parent_passes_over_a_nearer_nameless_street() {
+        let mut dataset = TestIndex::in_country(b"CZ");
+        dataset.street("", &parallel(10.0, 200.0));
+        dataset.streets.last_mut().unwrap().name_id = NO_DATA;
+        dataset.street("Karlova", &parallel(40.0, 200.0))
+            .address("5", 5.0, 0.0)
+            .interpolation("", (17, 17, OSM_INTERPOLATION_FLAG | 1), &parallel(2.0, 100.0));
+        dataset.interps.last_mut().unwrap().name_id = NO_DATA;
+        let answer = address_at(&dataset.load(), 0.0, 0.0);
+        assert_eq!(answer["house_number"], "17");
+        assert_eq!(answer["road"], "Karlova");
+    }
+
+    #[test]
+    fn osm_line_section_postcode_precedes_its_parent_streets_postcode() {
+        let index = TestIndex::in_country(b"NL")
+            .street("Venus", &parallel(0.0, 200.0)).way_postcode("2675 KR")
+            .interpolation("Venus", (329, 329, OSM_INTERPOLATION_FLAG | 1), &parallel(2.0, 100.0))
+            .interp_postcode("2675 LP").load();
+        let answer = address_at(&index, 0.0, 0.0);
+        assert_eq!(answer["house_number"], "329");
+        assert_eq!(answer["postcode"], "2675 LP");
+    }
+
+    #[test]
+    fn osm_line_cannot_replace_an_address_selected_inside_a_covering_poi() {
+        let mut dataset = TestIndex::in_country(b"US");
+        dataset.street("Main Street", &parallel(-60.0, 200.0))
+            .address("33", 20.0, 0.0)
+            .interpolation("Main Street", (17, 17, OSM_INTERPOLATION_FLAG | 1), &parallel(5.0, 100.0));
+        let name = dataset.string("Town Hall");
+        let lane = dataset.string("Main Street");
+        let index = with_polygon_poi(dataset.load(), name, lane, (-30.0, -30.0, 30.0, 30.0));
+        assert_eq!(address_at(&index, 0.0, 0.0)["house_number"], "33");
+    }
+
+    #[test]
+    fn osm_line_can_replace_a_nearby_address_with_its_own_street() {
+        let index = TestIndex::in_country(b"CZ")
+            .street("Old Road", &parallel(150.0, 200.0))
+            .address("333", 20.0, 0.0).addr_postcode("11001")
+            .interpolation("Venus", (329, 329, OSM_INTERPOLATION_FLAG | 1), &parallel(0.0, 100.0)).load();
+        let address = address_at(&index, 1.0, 0.0);
+        assert_eq!(address["house_number"], "329");
+        assert_eq!(address["road"], "Venus");
+        assert_ne!(address["postcode"], "11001");
+        assert_eq!(address_at(&index, 20.0, 0.0)["house_number"], "333");
+    }
+
+    #[test]
+    fn osm_line_replacing_a_poi_uses_the_nearest_street_if_its_name_does_not_match() {
+        let mut dataset = TestIndex::in_country(b"CZ");
+        let parent = dataset.string("Old Road");
+        let name = dataset.string("Museum");
+        dataset.street("Old Road", &parallel(100.0, 200.0))
+            .interpolation("Venus", (329, 329, OSM_INTERPOLATION_FLAG | 1), &parallel(0.0, 100.0));
+        let index = with_poi(dataset.load(), (1, 0), name, (parent, NO_DATA), (10.0, 0.0, 10.0, 0.0), false);
+        let address = address_at(&index, 1.0, 0.0);
+        assert_eq!(address["house_number"], "329");
+        assert_eq!(address["road"], "Old Road");
+        assert_eq!(address_at(&index, 10.0, 0.0)["road"], "Old Road");
+    }
+
+    #[test]
+    fn osm_line_with_one_number_answers_at_its_point() {
+        let index = TestIndex::in_country(b"CZ")
+            .street("Karlova", &parallel(0.0, 100.0))
+            .interpolation("Karlova", (17, 17, OSM_INTERPOLATION_FLAG | 2), &[(0.0, 0.0), (0.0, 0.0)]).load();
+        assert_eq!(address_at(&index, 0.0, 0.0)["house_number"], "17");
+    }
+
+    #[test]
+    fn osm_line_in_czechia_refines_a_street_while_a_tiger_range_cannot() {
+        let build = |code| TestIndex::in_country(b"CZ")
+            .street("Karlova", &parallel(0.0, 100.0))
+            .interpolation("Karlova", (2, 100, code), &parallel(1.0, 100.0)).load();
+        assert!(address_at(&build(1), 0.0, 0.0).get("house_number").is_none());
+        assert_eq!(address_at(&build(OSM_INTERPOLATION_FLAG | 2), 0.0, ALONG_EAST_M)["house_number"], "32");
     }
 
     #[test]
