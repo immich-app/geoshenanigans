@@ -1026,6 +1026,8 @@ pub const AREA_RESULT_RANK: u8 = 25;
 /// (reverse.py lookup_street_poi: 0.006 degrees and 0.001 of fuzziness), in degrees, planar as
 /// ST_DWithin measures them on lon/lat.
 pub const STREET_POI_REACH_DEG: f64 = 0.007;
+const STREET_REFINEMENT_RADIUS: f64 = 100.0 / 6_371_000.0;
+const STREET_REFINEMENT_SQ: f64 = STREET_REFINEMENT_RADIUS * STREET_REFINEMENT_RADIUS;
 
 /// The rank_search of boundary=administrative at `level` in `country` (upper case, "" where
 /// unknown): address-levels.json's administrativeN, the first of its pair, the country's entry
@@ -1993,7 +1995,7 @@ impl Index {
 
         let origin = self.geo_origin(lat, lng);
         let addr_result = self.nearest_addr(&lists, &cells, &origin);
-        let street_result = self.nearest_street(streets, &lists, &cells, &origin);
+        let street_result = self.nearest_street(streets, &lists, &cells, &origin, |_| true);
         let interp_result = self.nearest_interp(&lists, &cells, &origin);
 
         GEO_LISTS.with(|g| g.set(lists));
@@ -2040,7 +2042,7 @@ impl Index {
     /// The street way nearest `origin` within the search distance in `lists`, read in
     /// `nearest_addr`'s order, from every cell: its squared distance, its row and its id. An exact
     /// tie goes by `street_tie_key`, then to the way read first.
-    fn nearest_street(&self, streets: &WayFiles, lists: &GeoLists, cells: &NearCells, origin: &GeoOrigin)
+    fn nearest_street(&self, streets: &WayFiles, lists: &GeoLists, cells: &NearCells, origin: &GeoOrigin, accept: impl Fn(u32) -> bool)
         -> Option<(f64, WayRow, u32)>
     {
         let mut best_street_dist = self.max_distance_sq;
@@ -2060,7 +2062,7 @@ impl Index {
 
                     // A corrupt cell entry reads as no way: an id past the last way, a way
                     // whose block can't be read.
-                    if !streets.way(id, nodes) || nodes.len() < 2 { continue; }
+                    if !accept(id) || !streets.way(id, nodes) || nodes.len() < 2 { continue; }
                     for i in 0..nodes.len() - 1 {
                         let (dist, _) = origin.segment(nodes[i], nodes[i + 1]);
                         // A tie with the way's own earlier segment (the node two segments
@@ -2076,6 +2078,34 @@ impl Index {
         });
         let id = best_street?;
         Some((best_street_dist, streets.row(id)?, id))
+    }
+
+    fn interpolation_parent(&self, lat: f64, lng: f64, name: u32, nearest: Option<(f64, WayRow, u32)>)
+        -> Option<(u32, WayRow)>
+    {
+        let (distance, way, id) = nearest?;
+        let line_name = self.get_string(name);
+        let matches = |way: &WayRow| way.name != NO_DATA && street_tokens_overlap(&line_name, &self.get_string(way.name));
+        let nearby = distance <= STREET_REFINEMENT_SQ;
+        if matches(&way) || (line_name.is_empty() && nearby && way.name != NO_DATA) {
+            return Some((id, way));
+        }
+        let streets = self.streets.as_ref()?;
+        let cells = self.geo_cells_around(lat, lng);
+        let origin = self.geo_origin(lat, lng);
+        let mut lists = GEO_LISTS.with(std::cell::Cell::take);
+        self.geo_index.lookup_many(&cells.ids, 1 << geo_index::STREETS, &mut lists);
+        let find = |accept: &dyn Fn(&WayRow) -> bool| {
+            self.nearest_street(streets, &lists, &cells, &origin, |i| streets.row(i).is_some_and(|w| accept(&w)))
+        };
+        let matching = if line_name.is_empty() { None } else { find(&matches) };
+        let parent = matching.or_else(|| {
+            if !nearby { return None; }
+            if way.name != NO_DATA { return Some((distance, way, id)); }
+            find(&|w| w.name != NO_DATA).filter(|(d, _, _)| *d <= STREET_REFINEMENT_SQ)
+        });
+        GEO_LISTS.with(|g| g.set(lists));
+        parent.map(|(_, way, id)| (id, way))
     }
 
     /// The interpolation way nearest `origin` within the search distance in `lists`, read in
@@ -4168,10 +4198,7 @@ impl Index {
                 } else {
                     None
                 };
-                let refine_max_sq = {
-                    let r = 100.0_f64 / 6_371_000.0;
-                    r * r
-                };
+                let refine_max_sq = STREET_REFINEMENT_SQ;
                 street_reach_sq = Some(refine_max_sq);
                 if let Some((dist, id, addr_pt)) = self.house_on_way(lat, lng, way_idx, refine_max_sq) {
                     if addr_pt.housenumber_id != NO_DATA {
@@ -4192,10 +4219,13 @@ impl Index {
         } else {
             None
         };
+        let line_parent = osm_line.and_then(|(name, _)| {
+            if street_reach_sq.is_some() { street.map(|(_, way, id)| (id, way)) }
+            else { self.interpolation_parent(lat, lng, name, street) }
+        });
         if let Some((name, number)) = osm_line {
-            if street_reach_sq.is_none() {
-                road = (name != NO_DATA).then(|| self.get_string(name));
-            }
+            let road_name = line_parent.map_or(name, |(_, way)| way.name);
+            road = (road_name != NO_DATA).then(|| self.get_string(road_name));
             house_number = Some(Cow::Owned(number.to_string()));
             street_house = None;
             addr_won_primary = false;
@@ -4212,8 +4242,7 @@ impl Index {
         let address_street: Option<u32> = if closest_feature_dist >= max_dist {
             None
         } else if osm_line.is_some() {
-            street.as_ref().filter(|(_, way, _)| road.as_deref().is_some_and(|name|
-                street_tokens_overlap(name, &self.get_string(way.name)))).map(|(_, _, id)| *id)
+            line_parent.map(|(id, _)| id)
         } else if poi_won_primary {
             let (_, poi) = poi_primary.unwrap();
             street.as_ref().filter(|(_, w, _)| {
@@ -4296,7 +4325,7 @@ impl Index {
         // parent's postcode, find_parent_for_poi's street, else the nearest), else the street that
         // won; none where nothing won.
         let postcode_street: Option<(u32, WayRow)> = if osm_line.is_some() {
-            address_street.and_then(|id| Some((id, self.streets.as_ref()?.row(id)?)))
+            line_parent
         } else if poi_won_primary || !feature_answers {
             None
         } else if addr_won_primary {
@@ -10842,6 +10871,32 @@ mod query_path_tests {
     }
 
     #[test]
+    fn osm_line_parent_prefers_a_matching_street_even_past_a_closer_one() {
+        let index = TestIndex::in_country(b"US")
+            .street("Flatrock Road", &parallel(60.0, 200.0)).way_postcode("76001")
+            .street("Avoca Street", &parallel(30.0, 200.0)).way_postcode("76002")
+            .address("5", 15.0, 0.0)
+            .interpolation("Flat Rock Road", (17, 17, OSM_INTERPOLATION_FLAG | 1), &parallel(5.0, 100.0)).load();
+        let answer = address_at(&index, 0.0, 0.0);
+        assert_eq!(answer["house_number"], "17");
+        assert_eq!(answer["road"], "Flatrock Road");
+        assert_eq!(answer["postcode"], "76001");
+    }
+
+    #[test]
+    fn osm_line_parent_falls_back_to_a_nearby_street_for_a_nameless_line() {
+        let mut dataset = TestIndex::in_country(b"US");
+        dataset.street("Belden Avenue", &parallel(30.0, 200.0)).way_postcode("76002")
+            .address("5", 15.0, 0.0)
+            .interpolation("", (17, 17, OSM_INTERPOLATION_FLAG | 1), &parallel(5.0, 100.0));
+        dataset.interps.last_mut().unwrap().name_id = NO_DATA;
+        let answer = address_at(&dataset.load(), 0.0, 0.0);
+        assert_eq!(answer["house_number"], "17");
+        assert_eq!(answer["road"], "Belden Avenue");
+        assert_eq!(answer["postcode"], "76002");
+    }
+
+    #[test]
     fn osm_line_can_replace_a_nearby_address_with_its_own_street() {
         let index = TestIndex::in_country(b"CZ")
             .street("Old Road", &parallel(150.0, 200.0))
@@ -10855,7 +10910,7 @@ mod query_path_tests {
     }
 
     #[test]
-    fn osm_line_can_replace_a_nearby_poi_with_its_own_street() {
+    fn osm_line_replacing_a_poi_uses_the_nearest_street_if_its_name_does_not_match() {
         let mut dataset = TestIndex::in_country(b"CZ");
         let parent = dataset.string("Old Road");
         let name = dataset.string("Museum");
@@ -10864,7 +10919,7 @@ mod query_path_tests {
         let index = with_poi(dataset.load(), (1, 0), name, (parent, NO_DATA), (10.0, 0.0, 10.0, 0.0), false);
         let address = address_at(&index, 1.0, 0.0);
         assert_eq!(address["house_number"], "329");
-        assert_eq!(address["road"], "Venus");
+        assert_eq!(address["road"], "Old Road");
         assert_eq!(address_at(&index, 10.0, 0.0)["road"], "Old Road");
     }
 
