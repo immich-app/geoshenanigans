@@ -70,6 +70,7 @@
 #include "rank_dump.h"
 #include "relation_import.h"
 #include "scratch_dir.h"
+#include "search_chains.h"
 #include "tiger.h"
 #include "way_tags.h"
 #include "node_index.h"
@@ -4656,6 +4657,16 @@ static int run(int argc, char* argv[]) {
 
     // --- Write index files ---
     write_all_index_files(data, cfg, generate_continents, _pt, _cpu);
+
+    auto chains = [&](const std::string& region) {
+        timed_phase(region + ": search chains", [&] {
+            write_search_chains(std::filesystem::path(output_dir) / region, multi_output, num_threads,
+                                kStreetCellLevel, kAdminCellLevel);
+        });
+    };
+    chains("planet");
+    if (generate_continents)
+        for (size_t i = 0; i < kContinentCount; ++i) chains(kContinents[i].name);
 
     std::cerr << "Done." << std::endl;
     return 0;

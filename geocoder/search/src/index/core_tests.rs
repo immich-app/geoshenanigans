@@ -1083,3 +1083,100 @@ fn compact_candidate_ranking_uses_the_same_linked_importance_as_the_result() {
         }
     }
 }
+
+
+#[test]
+fn exported_chains_keep_nested_peers_and_skip_ineligible_rows() {
+    let tmp = TempDir::new("export-chains");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    let outer = f.boundary("Outer", 8, [1., 1., 4., 4.]);
+    let inner = f.boundary("Inner", 8, [2., 2., 3., 3.]);
+    let skipped = f.boundary("Unranked", 6, [1., 1., 4., 4.]);
+    f.area_rank(skipped, 0);
+    let label = f.place("Label", 1, 2.5, 2.5);
+    f.claim(inner, label);
+    f.poi("Inside", 2.5, 2.5, 1);
+    f.poi("Outside", 0., 0., 1);
+    let ring = f.poi("Second ring", 2.5, 2.5, 1);
+    f.classify_poi(ring, 1, 1, query_server::POI_FLAG_SECONDARY_RING);
+    let geo = f.load(&set);
+    let points: Vec<_> =
+        (0..101).map(|i| query_server::AdminPoint::new(2.5, 2.0 + (i as f64 - 50.) / 100000.).e7()).collect();
+    let mut seen = vec![false; points.len()];
+    let cell = query_server::cell_id_at_level(2.5, 2., geo.admin_cell_level);
+    query_server::RankedCells::new(&geo).for_each(cell, &points, |rows, ranked| {
+        for &row in rows {
+            let (lat, lng) = points[row].degrees();
+            assert_eq!(
+                ranked.iter().map(|p| p.slot).collect::<Vec<_>>(),
+                geo.ranked_at(lat, lng).iter().map(|p| p.slot).collect::<Vec<_>>()
+            );
+            seen[row] = true;
+        }
+    });
+    assert!(seen.iter().all(|v| *v));
+    let build = |name: &str| {
+        let out = tmp.0.join(name);
+        build_core(
+            &geo,
+            &crate::dataset::core_stamps(&set).unwrap(),
+            &set,
+            &out,
+            Profile::Immich,
+            &BuildOpts::new(out.join("tmp")),
+        )
+        .unwrap();
+        crate::constants::CORE_FILES.iter().map(|f| fs::read(out.join(f)).unwrap()).collect::<Vec<_>>()
+    };
+    let expected = build("computed");
+    let poi = tmp.0.join("poi");
+    let all = poi.join("all");
+    fs::create_dir_all(&all).unwrap();
+    fs::hard_link(set.join("poi_records.bin"), all.join("poi_records.bin")).unwrap();
+    for split in [false, true] {
+        let mut first = Vec::new();
+        for threads in [1, 4] {
+            let out = tmp.0.join(format!("export-{split}-{threads}"));
+            crate::build::chain_export::export(
+                f.load(&tmp.0.join(format!("geometry-{split}-{threads}"))),
+                &poi,
+                &out,
+                &["none", "all"],
+                split,
+                threads,
+            )
+            .unwrap();
+            let base = if split { out.join("all") } else { out.clone() };
+            if split {
+                for file in ["search_chains.bin", "place_chains.bin", "admin_chains.bin"] {
+                    assert_eq!(fs::read(out.join("none").join(file)).unwrap(), fs::read(base.join(file)).unwrap());
+                }
+            }
+            let mut files = Vec::new();
+            for file in crate::constants::CORE_CHAIN_FILES.into_iter().chain([crate::constants::CHAIN_DICTIONARY]) {
+                let source = if !split && file == "poi_chains.bin" { &all } else { &base };
+                files.push(fs::read(source.join(file)).unwrap());
+                fs::copy(source.join(file), set.join(file)).unwrap();
+            }
+            let dict = fs::read(set.join(crate::constants::CHAIN_DICTIONARY)).unwrap();
+            let mut tuples = Vec::new();
+            let mut offset = 0;
+            while offset < dict.len() {
+                let count = crate::varint::try_get(&dict, &mut offset).unwrap();
+                tuples
+                    .push((0..count).map(|_| crate::varint::try_get(&dict, &mut offset).unwrap()).collect::<Vec<_>>());
+            }
+            let ids = crate::build::sources::side(&set.join("poi_chains.bin"), 3).unwrap().unwrap();
+            assert_eq!(tuples[ids.get(0).unwrap() as usize], [u64::from(outer), u64::from(inner)]);
+            assert!(tuples[ids.get(1).unwrap() as usize].is_empty());
+            assert_eq!(ids.get(2), Some(query_server::NO_DATA));
+            assert_eq!(expected, build(&format!("shipped-{split}-{threads}")));
+            if threads == 1 {
+                first = files;
+            } else {
+                assert_eq!(first, files);
+            }
+        }
+    }
+}

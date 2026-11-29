@@ -781,9 +781,8 @@ files, old file sizes and strings sections are read by position, everything
 after them by marker):
 
 ```
-Header: "GCPATCH\0" (8) + version=26 (u32) + flags=0 (u32)
-  (a v26 patcher accepts only v26 patches; the v8 to v26 changes are marked
-  below)
+Header: "GCPATCH\0" (8) + version=29 (u32) + flags=0 (u32)
+  (a v29 patcher accepts only v29 patches)
 
 Client Files: marker 0xFFFFFFF2 (u32) + n (u32)
   + n × {name_len:u16, name, size:u64, inline:u8, [bytes] if inline}
@@ -944,6 +943,8 @@ Per-file section: file_id (u32) + stride (u32) + old_size (u64) + new_size (u64)
     both reuse the old side value. No parent rows are needed to apply it.
     The slot-ordered admin_tags and poi/all name columns use positional
     sparse deltas.
+  stride=0x100 (v29): a search chain dictionary or one of its row columns,
+    as the chain section below describes.
   stride=0xFB: none since v19 (to v18 a cell list delta of the postcode
     centroid index): the patcher refuses it as a record stride ("Malformed
     record stride: <file>"), with 0xFF
@@ -1199,6 +1200,46 @@ own names beside the admin polygons.
 | 44, 46 | `place_tags.bin`, `poi_tags.bin` | STG1 offsets into the names dir's own tier; a parallel delta that carries the parent's merge runs inline (stride 0xFE, v28), except `poi/all`'s `poi_tags.bin`, a sparse delta by row; string remap |
 | 45 | `admin_tags.bin` | STG1 offsets into the names dir's own tier, sparse delta by polygon slot, string remap |
 | 47–49 | `place_imp.bin`, `admin_imp.bin`, `poi_imp.bin` | SDB1 importance values, zero for absent, no remap |
+| 50 | `search_chains.bin` | tuple source runs, inserted tuples and polygon slot edits |
+| 51–53 | `place_chains.bin`, `admin_chains.bin`, `poi_chains.bin` | SDB1 chain ids, remapped row merges |
+
+Each selection takes its dictionary and columns from
+`chains/{simplified,exact,minimal}/{none,major,notable,all}` under its region.
+The geometry determines membership. Admin-minimal alone has its own polygon
+slots. With POIs it uses the minimal boundaries in shared slots. Each chain
+directory patches independently. POI tiers on the same geometry share identical
+dictionary, place and admin bytes. A standalone build keeps one dictionary
+in the base directory and each POI tier's column beside its records.
+
+Dictionary rows follow lexicographic level-tuple order. Each is an unsigned
+varint count followed by that many absolute varint polygon slots. Columns
+store dictionary row numbers in record order, with NO_DATA for excluded
+records. The device sorts on the ids and reads the dictionary in one forward
+pass.
+
+GCPATCH v29 uses stride 0x100 for chain edits. The dictionary section starts
+with the old and new tuple counts, a list of retired polygon slots, and a list
+of edit recipes. Counts, slots, positions and recipe ids are unsigned varints.
+Each recipe lists newly included slots with their positions in the output tuple.
+The diff matches tuples by their full bytes first and then by the polygon
+slots that occur in both dictionaries. A boundary retiring from thousands
+of tuples is sent once.
+
+Runs follow in target dictionary order. Each gives its recipe id and row
+count. Id 0 carries literal tuples. Id 1 copies a span of old tuples. Higher
+ids copy a span, remove its retired slots, and apply the indexed additions.
+Source spans start at a zigzag delta from the preceding source span's end.
+Old tuples without a target drop out. A separate stream maps old ids to the
+new ids used by the columns, including multiple old ids that now name the
+same tuple. Each run gives the count of unmapped old ids to skip, a count
+of consecutive mapped ids, and a zigzag delta from the previous target end.
+A skip that reaches the end of the old dictionary terminates the stream.
+
+A column carries MATCH, DELETE, INSERT and REPLACE runs. MATCH copies old
+ids through the dictionary remap, preserving NO_DATA. INSERT and REPLACE
+carry new ids as varints. Place and POI columns carry their own row alignment
+from the parent points. An isolated diff can align on neighbouring chain ids.
+Admin columns follow polygon slots. The device needs only the old chain dir.
 
 The four admin geometry files (`ADMIN_SLOT_FAMILIES`) follow the place nodes
 as arc_index, arc_vertices, admin_polygons, admin_rings, ahead of the admin

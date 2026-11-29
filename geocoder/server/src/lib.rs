@@ -30,6 +30,8 @@ pub mod place_files;
 pub mod poi_files;
 pub mod geography_box;
 pub mod postal_cities;
+mod ranked_cells;
+pub use ranked_cells::RankedCells;
 pub mod postcode_files;
 pub mod postcode_grid;
 pub mod side_blocks;
@@ -2423,9 +2425,17 @@ impl Index {
         self.find_admin_at(scan, feature, None)
     }
 
-    /// `find_admin_in` for a result whose centroid is `centroid` (area_rows), the point where
-    /// none is given.
-    fn find_admin_at(&self, scan: &mut AdminScan, feature: PlaceFeature<'_>, centroid: Option<(f64, f64)>) -> AdminResult<'_> {
+    /// The polygon slots of a point's address, before formatting address rows or choosing its postcode.
+    pub fn ranked_at(&self, lat: f64, lng: f64) -> Vec<RankedPoly> {
+        self.ranked_in(&mut AdminScan::new(self, lat, lng)).0
+    }
+
+    fn ranked_in(&self, scan: &mut AdminScan) -> (Vec<RankedPoly>, Option<AdminPolygon>, Vec<AdminPolygon>) {
+        self.ranked_by(scan, |a, b| self.admin_geometry.polygon_within(a, b))
+    }
+
+    fn ranked_by(&self, scan: &mut AdminScan, mut within: impl FnMut(&AdminPolygon, &AdminPolygon) -> bool)
+        -> (Vec<RankedPoly>, Option<AdminPolygon>, Vec<AdminPolygon>) {
         // Every boundary and place area holding the point, at the rank_address the builder gave
         // it (placex_update's, builder/src/rank_address.h): Nominatim's address takes each one,
         // however many of a level hold the point (Brussels' level 10 boundary round Quays
@@ -2495,21 +2505,12 @@ impl Index {
             if (3..=12).contains(&level) {
                 match smallest[level] {
                     None => smallest[level] = Some(poly),
-                    Some(first) if !self.admin_geometry.polygon_within(&first, &poly) => continue,
+                    Some(first) if !within(&first, &poly) => continue,
                     Some(_) => {}
                 }
             }
             ranked.push(RankedPoly::of(id & ID_MASK, poly));
         }
-
-        let mut result = AdminResult::default();
-
-        // Get country code from level 2 polygon
-        let country_code_str: String = country
-            .map(|poly| format!("{}{}", (poly.country_code >> 8) as u8 as char, (poly.country_code & 0xFF) as u8 as char).to_uppercase())
-            .unwrap_or_default();
-        result.postcode_area = self.postal_area_postcode(&postal_areas, &country_code_str, scan.pip.point.degrees());
-
 
         // Add class='place' polygons (our admin_level=15 marker) to
         // the ranked list. These come from closed ways / relations
@@ -2530,6 +2531,20 @@ impl Index {
             }
             ranked.push(RankedPoly::of(pid, poly));
         }
+        (ranked, country, postal_areas)
+    }
+
+    /// `find_admin_in` for a result whose centroid is `centroid` (area_rows), the point where
+    /// none is given.
+    fn find_admin_at(&self, scan: &mut AdminScan, feature: PlaceFeature<'_>, centroid: Option<(f64, f64)>) -> AdminResult<'_> {
+        let (ranked, country, postal_areas) = self.ranked_in(scan);
+        let mut result = AdminResult::default();
+
+        // Get country code from level 2 polygon
+        let country_code_str: String = country
+            .map(|poly| format!("{}{}", (poly.country_code >> 8) as u8 as char, (poly.country_code & 0xFF) as u8 as char).to_uppercase())
+            .unwrap_or_default();
+        result.postcode_area = self.postal_area_postcode(&postal_areas, &country_code_str, scan.pip.point.degrees());
         let shown = self.area_rows(&ranked, feature, &country_code_str, true, centroid);
         result.boundary_ranks = rank_bits(shown.iter().map(|&k| &ranked[k]));
         result.country_code = shown.iter()

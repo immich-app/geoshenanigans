@@ -426,6 +426,9 @@ pub const SKIP_BYTES: usize = 2 * size_of::<u32>();
 pub const TERM_MERGE_BATCH: usize = 16;
 pub const POSTING_BUFFER_BYTES: usize = WRITE_BUFFER;
 pub const CHAIN_CACHE_CELLS: usize = 64;
+pub const CHAIN_WORK_ROWS: usize = 4096;
+/// High bits of the Hilbert cell id. Neighbouring cells share polygon and tuple working sets.
+pub const CHAIN_CELL_BUCKET_BITS: u32 = 16;
 pub const PHOTON_MAX_EDITS: u8 = 2;
 pub const CORE_CHAIN_FILES: [&str; 3] = ["place_chains.bin", "admin_chains.bin", "poi_chains.bin"];
 pub const CHAIN_DICTIONARY: &str = "search_chains.bin";

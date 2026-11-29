@@ -23,6 +23,7 @@
 # Jobs start largest first and only while their estimated peak memory fits:
 # 9/8 × the bytes a diff maps for its old + new record files, plus 4 × the
 # string tiers it loads, its own or borrowed from ../full, plus 64 MiB a day.
+# A chain variant holds 9 × the mapped bytes for its dictionary and row merge.
 # The mapped bytes are the first number of geocoder-diff --logical-size: a
 # dir's non-string .bin files, those the builder writes encoded at their
 # logical size, which is what the diff maps of them. Measured peak (max RSS)
@@ -106,7 +107,13 @@ logical_sizes() {
 # every string tier as the diff resolves it (dir, ../full, ../../full), and
 # 64 MiB.
 side_weight_kib() {
-  local dir=$1 mapped=$2 tier source f strings=0 parent=$1
+  local dir=$1 mapped_kib=$(($2 / 1024)) tier source f strings=0 parent=$1
+  local records_kib=$((mapped_kib * 9 / 8))
+  # Alongside each 4-byte id, alignment holds the decoded id, a 12-byte
+  # parent key, jump indexes and sort workspace. The dictionary has its own
+  # tuple views and hash table. These allocations live in RAM for the diff.
+  local chain_weight=9
+  if [[ ${dir%/*/*} == */chains ]]; then records_kib=$((mapped_kib * chain_weight)); fi
   case "$dir" in
     */names-en|*/names-all)
       if [[ -f "$dir/place_tags.bin" || ( -f "$dir/poi_tags.bin" && "${dir%/*}" != */poi/all ) ]]; then
@@ -121,7 +128,7 @@ side_weight_kib() {
       if [ -s "$f/strings_$tier.bin" ]; then strings=$((strings + $(size_kib "$f/strings_$tier.bin"))); break; fi
     done
   done
-  echo $(( mapped / 1024 * 9 / 8 + strings * 4 + 64 * 1024 ))
+  echo $(( records_kib + strings * 4 + 64 * 1024 ))
 }
 
 # The bytes of a variant dir's client files: the set link_client_files.sh

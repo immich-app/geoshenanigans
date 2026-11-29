@@ -177,8 +177,8 @@ impl SideBlocks {
     }
 }
 
-/// The file's bytes for `values` (fixtures and tests), the builder's encoding.
-#[cfg(any(test, feature = "fixtures"))]
+/// The file's bytes for `values`, the builder's encoding.
+#[cfg(any(test, feature = "side-encoder"))]
 pub fn encode(values: &[u32]) -> Vec<u8> {
     encode_column(values, false)
 }
@@ -188,7 +188,7 @@ pub fn encode_tags(values: &[u32]) -> Vec<u8> {
     encode_column(values, true)
 }
 
-#[cfg(any(test, feature = "fixtures"))]
+#[cfg(any(test, feature = "side-encoder"))]
 fn encode_column(values: &[u32], tags: bool) -> Vec<u8> {
     use crate::coord_keys::BitWriter;
     let (mut blocks, mut table) = (Vec::new(), Vec::new());

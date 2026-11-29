@@ -1133,6 +1133,22 @@ TEST(search_tags_follow_the_pbf_records_and_host_data_is_optional) {
         std::vector<std::string> args{GEOCODER_BUILD_INDEX_BIN, out, pbf, "--multi-output", "--multi-quality"};
         if (host) args.push_back("--host-data");
         REQUIRE(gctest::run(args, out + ".log"));
+        for (const auto geometry : {"minimal", "simplified", "exact"}) {
+            for (const auto tier : {"none", "major", "notable", "all"}) {
+                const auto dir = out + "/planet/chains/" + geometry + "/" + tier + "/";
+                REQUIRE(!file_bytes(dir + "search_chains.bin").empty());
+                for (const auto column : {"place_chains.bin", "admin_chains.bin", "poi_chains.bin"}) {
+                    const bool wanted = std::string(tier) != "none" || std::string(column) != "poi_chains.bin";
+                    CHECK(std::filesystem::exists(dir + column) == wanted);
+                    if (wanted) {
+                        const auto bytes = file_bytes(dir + column);
+                        REQUIRE(bytes.size() >= side_blocks::FOOTER_BYTES);
+                        const auto* end = reinterpret_cast<const uint8_t*>(bytes.data()) + bytes.size();
+                        side_blocks::read_footer(column, end - side_blocks::FOOTER_BYTES, bytes.size());
+                    }
+                }
+            }
+        }
         const auto full = out + "/planet/full/";
         const auto minimal = out + "/planet/admin-minimal/";
         auto contains = [&](const std::string& path, std::string_view value) {
@@ -1196,4 +1212,20 @@ TEST(search_tags_follow_the_pbf_records_and_host_data_is_optional) {
             }
         }
     }
+}
+
+TEST(the_chain_lookup_uses_the_builders_selected_cell_levels) {
+    Fixture f;
+    f.country(29, -99, 31, -97, "United States", "US");
+    f.node(30, -98, {{"place", "town"}, {"name", "Seat"}});
+    f.line({{30, -98}, {30.1, -98}}, {{"highway", "residential"}, {"name", "Main Street"}});
+    ScratchDir root("search-chain-cell-level");
+    const auto pbf = root.path() + "/fixture.pbf";
+    const auto out = root.path() + "/out";
+    write_test_pbf(pbf, f.objects(), 1000);
+    const bool built = gctest::run({GEOCODER_BUILD_INDEX_BIN, out, pbf, "--admin-level", "9", "--street-level", "16"}, out + ".log");
+    if (!built) print_failure("build-index", out + ".log");
+    REQUIRE(built);
+    const std::vector<char> country_chain{1, 0};
+    CHECK(file_bytes(out + "/planet/search_chains.bin") == country_chain);
 }

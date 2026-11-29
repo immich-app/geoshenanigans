@@ -222,6 +222,15 @@ class GeneratePatchesTest(unittest.TestCase):
                          % (memory, 5 * MIB + 7 * MIB, verify))
         self.assertEqual(night.result("r/full")[:2], ["PASS", "3"])
 
+    def test_chain_diff_weight_covers_parent_row_alignment(self):
+        variant = "r/chains/simplified/all"
+        night = Night(self, [variant])
+        night.sizes(variant, 128 * MIB, 120 * MIB)
+        night.run()
+        expected = 2 * (9 * 128 * MIB + DIFF_DAY_KIB)
+        self.assertIn("diff %d KiB of memory and %d KiB of scratch" % (expected, 240 * MIB), night.stdout)
+        self.assertEqual(night.result(variant)[0], "PASS")
+
     def two_diffs_of_600_mib(self):
         night = Night(self, ["r/a", "r/b"])
         night.sizes("r/a", 1, 300 * MIB)
