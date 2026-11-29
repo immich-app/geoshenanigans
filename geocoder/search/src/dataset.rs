@@ -34,53 +34,64 @@ pub(crate) fn core_stamps(dir: &Path) -> std::io::Result<Stamps> {
 /// Search-only files. Opening reverse data never reads a bundle or importance column.
 #[derive(Default)]
 pub struct SearchFiles {
-    tiers: [Option<(u32, query_server::strings::Tier)>; 2],
+    tiers: [Option<query_server::strings::Tier>; 2],
     tags: [Option<query_server::side_blocks::SideBlocks>; 3],
     wiki: [Option<query_server::side_blocks::SideBlocks>; 3],
 }
 
 impl SearchFiles {
     pub fn open(dir: &Path, geo: &Index) -> Result<Self, String> {
+        Self::with_access(dir, geo, false)
+    }
+
+    pub(crate) fn with_access(dir: &Path, geo: &Index, sequential: bool) -> Result<Self, String> {
         let mut files = Self::default();
-        let counts = [geo.place_node_count(), geo.admin_polygon_count(), geo.poi_records.as_ref().map_or(0, |p| p.len())];
-        let optional = |name: &str| {
+        let counts =
+            [geo.place_node_count(), geo.admin_polygon_count(), geo.poi_records.as_ref().map_or(0, |p| p.len())];
+        let optional = |name: &str, in_order: bool| {
             let path = dir.join(name);
-            if !path.try_exists().map_err(|e| e.to_string())? { return Ok(None); }
-            query_server::mmap_file(path.to_str().ok_or("invalid dataset path")?).map(Some)
+            if !path.try_exists().map_err(|e| e.to_string())? {
+                return Ok(None);
+            }
+            let bytes = query_server::mmap_file(path.to_str().ok_or("invalid dataset path")?)?;
+            if in_order {
+                bytes.advise_in_order(true);
+            }
+            Ok::<_, String>(Some(bytes))
         };
+        use query_server::side_blocks::SideBlocks;
         for (i, name) in [PLACE_TAGS_FILE, ADMIN_TAGS_FILE, POI_TAGS_FILE].into_iter().enumerate() {
-            for (file, col) in [(name, &mut files.tags[i]), (IMPORTANCE_FILES[i], &mut files.wiki[i])] {
-                if let Some(bytes) = optional(file)? {
-                    let side = query_server::side_blocks::SideBlocks::open(bytes, file)?;
+            let wiki = IMPORTANCE_FILES[i];
+            files.tags[i] = optional(name, sequential)?.map(|bytes| SideBlocks::open_tags(bytes, name)).transpose()?;
+            files.wiki[i] = optional(wiki, sequential)?.map(|bytes| SideBlocks::open(bytes, wiki)).transpose()?;
+            for (file, column) in [(name, &files.tags[i]), (wiki, &files.wiki[i])] {
+                if let Some(side) = column {
                     if side.count() != counts[i] { return Err(format!("{file} has {} rows, expected {}", side.count(), counts[i])); }
-                    *col = Some(side);
                 }
             }
         }
         for (i, name) in TAG_TIERS.into_iter().enumerate() {
-            if let Some(bytes) = optional(name)? {
-                let layout: Value = serde_json::from_reader(File::open(dir.join("strings_layout.json")).map_err(|e| e.to_string())?)
-                    .map_err(|e| e.to_string())?;
-                let entry = layout["tiers"].as_array().and_then(|ts| ts.iter().find(|t| t["file"] == name))
-                    .ok_or_else(|| format!("missing layout for {name}"))?;
-                let bounds = |field: &str| entry[field].as_u64().and_then(|u| u32::try_from(u).ok()).ok_or_else(|| format!("bad {field} for {name}"));
-                let tier = query_server::strings::Tier::open(bytes)?;
-                let base = bounds("start")?;
-                if tier.len() > bounds("end")?.checked_sub(base).ok_or("reversed tier bounds")? {
-                    return Err(format!("{name} exceeds its layout"));
-                }
-                files.tiers[i] = Some((base, tier));
-            }
+            files.tiers[i] = optional(name, false)?.map(query_server::strings::Tier::open).transpose()?;
         }
         Ok(files)
     }
 
     /// Place rows, admin slots and POI rows respectively.
     pub fn bundle(&self, kind: crate::model::Kind, row: u32) -> Option<crate::tags::TagBundle<'_>> {
-        let k = Self::column(kind);
-        let offset = self.tags[k].as_ref()?.get(row)?;
-        let (base, tier) = self.tiers[usize::from(k == 2)].as_ref()?;
-        crate::tags::TagBundle::parse(tier.get(offset.checked_sub(*base)?))
+        self.bundle_at(Self::column(kind) == 2, self.bundle_id(kind, row)?)
+    }
+
+    pub(crate) fn bundle_at(&self, poi: bool, offset: u32) -> Option<crate::tags::TagBundle<'_>> {
+        let tier = self.tiers[usize::from(poi)].as_ref()?;
+        crate::tags::TagBundle::parse(tier.get(offset))
+    }
+
+    pub(crate) fn string_directory_bytes(&self) -> usize {
+        self.tiers.iter().flatten().map(|tier| tier.directory_bytes()).sum()
+    }
+
+    pub(crate) fn bundle_id(&self, kind: crate::model::Kind, row: u32) -> Option<u32> {
+        self.tags[Self::column(kind)].as_ref()?.get(row).filter(|&v| v != query_server::NO_DATA)
     }
 
     pub fn wiki_importance(&self, kind: crate::model::Kind, row: u32) -> Option<u32> {
@@ -318,7 +329,7 @@ pub fn open<'g>(geo: &'g Index, loaded: &Stamps, dir: &Path, index: &Path, on_de
     let held = HeldIndexDir::take(index, Contended::Wait)?;
     let cache = index.join(HASH_CACHE_FILE);
     let mut hashes = HashCache::load(&cache);
-    let search_files = SearchFiles::open(dir, geo)?;
+    let search_files = Arc::new(SearchFiles::open(dir, geo)?);
     let have = fingerprint_loaded(dir, loaded, &mut hashes)?;
 
     // Held, so an unfinished publish is a dead build's: some files there may be its own and some
@@ -340,7 +351,10 @@ pub fn open<'g>(geo: &'g Index, loaded: &Stamps, dir: &Path, index: &Path, on_de
             _ => {}
         }
         let _ = std::fs::remove_dir_all(index.join(BUILD_STAGE_DIR));
-        let opts = BuildOpts { threads: on_device.threads, mem_mb: on_device.mem_mb, ..BuildOpts::new(index.join("tmp")) };
+        let opts = BuildOpts {
+            threads: on_device.threads, mem_mb: on_device.mem_mb, name_bundles: Some(search_files.clone()),
+            ..BuildOpts::new(index.join("tmp"))
+        };
         let meta = index_meta(geo, &opts, &have);
         build_held(geo, &held_subs(geo, PLACES_SUB_INDEXES), &held, &opts, || Ok(meta.into()))?;
         Origin::Built

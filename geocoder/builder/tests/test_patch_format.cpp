@@ -344,6 +344,7 @@ TEST(patch_format_stride_sentinel_values) {
     CHECK_EQ(SPARSE_DELTA_STRIDE, uint32_t(0xFC));
     CHECK_EQ(COPY_OLD_STRIDE, uint32_t(0xFD));
     CHECK_EQ(PARALLEL_DELTA_STRIDE, uint32_t(0xFA));
+    CHECK_EQ(DETACHED_PARALLEL_STRIDE, uint32_t(0xFE));
     // From 0xFA up a stride is a section kind's or refused (0xFB was the cell
     // list delta's to v18): no merge section has one.
     CHECK_EQ(MAX_RECORD_STRIDE, uint32_t(0xF9));
@@ -370,6 +371,7 @@ TEST(patch_format_stride_sentinels_no_collision_with_real_strides) {
         CHECK(s != SPARSE_DELTA_STRIDE);
         CHECK(s != COPY_OLD_STRIDE);
         CHECK(s != PARALLEL_DELTA_STRIDE);
+        CHECK(s != DETACHED_PARALLEL_STRIDE);
         CHECK(s <= MAX_RECORD_STRIDE);
     }
 }
@@ -416,9 +418,9 @@ TEST(patch_format_hashed_old_files_are_the_ones_a_replay_copies_unread_or_copies
 
 TEST(patch_format_magic_and_version) {
     // GCPATCH_VERSION is bound to the value actually emitted/checked by the
-    // diff/patch tools. v29 edits polygon slots across entire tuple runs.
-    // v28 merges the chain dictionary and remaps its columns.
-    // v27 added the chain dictionary and columns, v26 the tag tiers and search columns.
+    // diff/patch tools. v29 adds the search chain dictionary and columns,
+    // v28 the detached tag columns' row runs, v27 the sparse tag columns and
+    // v26 the tag tiers and search columns.
     // v25 introduced the polygons' and place nodes' rank_address
     // (v24: a water dir's cut arcs under file id 39; v23: the postal cities'
     // logical stream; v22: the address points' addr:city side file; v20: the
