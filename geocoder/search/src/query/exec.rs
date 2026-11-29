@@ -135,7 +135,7 @@ impl<'a> CoreSearch<'a> {
     }
 
     fn execute(&self, req: &SearchRequest, plans: &[SearchPlan], spent: usize) -> (Vec<PlaceMatch<'_>>, usize, usize) {
-        let vectors: Vec<_> = plans.iter().map(|plan| Vectors::new(self.core, &self.records, plan)).collect();
+        let vectors: Vec<_> = plans.iter().map(|plan| Vectors::new(self, plan)).collect();
         let mut searches: Vec<_> =
             plans.iter().enumerate().flat_map(|(i, p)| p.searches.iter().map(move |s| (i, s))).collect();
         if plans.len() > 1 {
@@ -268,8 +268,7 @@ struct Members {
 }
 
 struct Vectors<'a, 'g, 'p> {
-    core: &'a CoreIndex,
-    records: &'a CoreRecords<'g>,
+    engine: &'a CoreSearch<'g>,
     plan: &'p SearchPlan,
     address: RefCell<HashMap<TermId, Members>>,
     lists: Vec<PostingList<'a>>,
@@ -278,7 +277,8 @@ struct Vectors<'a, 'g, 'p> {
 }
 
 impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
-    fn new(core: &'a CoreIndex, records: &'a CoreRecords<'g>, plan: &'p SearchPlan) -> Self {
+    fn new(engine: &'a CoreSearch<'g>, plan: &'p SearchPlan) -> Self {
+        let core = engine.core;
         let mut lists = Vec::new();
         let mut indices = HashMap::<PostingRef, Option<usize>>::new();
         let by_term = plan
@@ -298,7 +298,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             })
             .collect();
         let cursors = RefCell::new(lists.iter().map(|p| p.cursor()).collect());
-        Self { core, records, plan, address: Default::default(), lists, by_term, cursors }
+        Self { engine, plan, address: Default::default(), lists, by_term, cursors }
     }
 
     fn postings(&self, t: TermId) -> impl Iterator<Item = PostingList<'a>> + '_ {
@@ -317,17 +317,17 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             let mut target = 0;
             while let Some(id) = cursor.advance_to(target) {
                 target = id + 1;
-                let Some(e) = self.core.entities.get(id) else { continue };
+                let Some(e) = self.engine.core.entities.get(id) else { continue };
                 // Within a chain the core orders rows by (kind, record). Once a
                 // frequent word reaches POIs, the rest of that chain has no areas or nodes.
                 if e.kind() == EntityKind::Poi && list.df >= SKIP_EVERY {
-                    target = self.core.chains.end_of_chain(id).unwrap_or(target).max(target);
+                    target = self.engine.core.chains.end_of_chain(id).unwrap_or(target).max(target);
                     continue;
                 }
                 match e.kind() {
-                    EntityKind::Area => m.ranges.extend(self.core.areas.ranges(e.record())),
+                    EntityKind::Area => m.ranges.extend(self.engine.core.areas.ranges(e.record())),
                     EntityKind::Place => {
-                        if let Some(n) = self.records.geo.place_node_record(e.record()).filter(|n| n.is_visible()) {
+                        if let Some(n) = self.engine.records.geo.place_node_record(e.record()).filter(|n| n.is_visible()) {
                             m.nodes.push(n);
                         }
                     }
@@ -365,7 +365,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         if m.ranges.get(idx).is_some_and(|r| r.contains(&id)) {
             return true;
         }
-        let geo = self.records.geo;
+        let geo = self.engine.records.geo;
         let (lat, lon) = row.point;
         let feature = PlaceFeature::Point(lat, lon);
         let mut boundaries = None;
@@ -394,8 +394,8 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
     }
 
     fn ranges(&self, data: &SearchData) -> Vec<Range<u32>> {
-        let mut best = Vec::from_iter(std::iter::once(0..self.core.entities.len()));
-        let mut size = self.core.entities.len();
+        let mut best = Vec::from_iter(std::iter::once(0..self.engine.core.entities.len()));
+        let mut size = self.engine.core.entities.len();
         for lookup in &data.lookups {
             if lookup.field != Field::Address || lookup.kind == LookupKind::Any {
                 continue;
@@ -417,11 +417,16 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
 
     fn field_cost(&self, id: u32, row: &EntityRecord, field: Field, t: TermId) -> Option<f64> {
         if let Some(members) = self.plan.partial_matches.get(&t) {
-            return members
+            let stored = members
                 .iter()
                 .filter(|m| self.has(id, row, field, m.term))
                 .map(|m| m.penalty)
                 .min_by(f64::total_cmp);
+            let term = &self.plan.terms[t.0 as usize];
+            if field != Field::Address && term.info == TermInfo::CandidatePrefix && stored != Some(0.) {
+                return stored.into_iter().chain(self.engine.candidate_prefix_cost(id, term)).min_by(f64::total_cmp);
+            }
+            return stored;
         }
         self.has(id, row, field, t).then_some(0.)
     }
@@ -464,11 +469,15 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                 if l.kind == LookupKind::Any {
                     l.terms.clone()
                 } else {
-                    l.terms.iter().min_by_key(|t| self.plan.terms[t.0 as usize].count).copied().into_iter().collect()
+                    l.terms.iter().min_by_key(|t| {
+                        let term = &self.plan.terms[t.0 as usize];
+                        (term.info == TermInfo::CandidatePrefix, term.count)
+                    }).copied().into_iter().collect()
                 }
             })
             .min_by_key(|terms: &Vec<TermId>| {
-                terms.iter().map(|t| u64::from(self.plan.terms[t.0 as usize].count)).sum::<u64>()
+                (terms.iter().any(|t| self.plan.terms[t.0 as usize].info == TermInfo::CandidatePrefix),
+                 terms.iter().map(|t| u64::from(self.plan.terms[t.0 as usize].count)).sum::<u64>())
             });
         let Some(drivers) = drivers else {
             return vec![];
@@ -496,9 +505,9 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         let ranges = self.ranges(data);
         let bias = req.bias.filter(|b| req.mode == MatchMode::Photon && b.zoom >= BIAS_MIN_ZOOM);
         let walk = bias.map(|b| {
-            let mut ranked = self.records.geo.find_admin(b.lat, b.lon).ranked;
+            let mut ranked = self.engine.records.geo.find_admin(b.lat, b.lon).ranked;
             ranked.sort_by_key(|p| std::cmp::Reverse(p.rank_address));
-            bias_order(ranges.clone(), ranked.iter().map(|p| self.core.areas.ranges(p.slot).collect()))
+            bias_order(ranges.clone(), ranked.iter().map(|p| self.engine.core.areas.ranges(p.slot).collect()))
         });
         let mut selected = BTreeMap::new();
         for t in drivers {
@@ -508,11 +517,11 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                     // point. Its locality is at most one and its raw importance is
                     // bounded by the last stored head entry.
                     let last = list.head().last()?;
-                    let raw = self.core.record(last, self.records)?.importance;
+                    let raw = self.engine.core.record(last, &self.engine.records)?.importance;
                     Some(rank::biased_importance(raw, (b.lat, b.lon), Some(b)).to_bits())
                 });
                 let ids = list.select(cap, &ranges, walk.as_deref(), tail_ceiling, |id| {
-                    let row = self.core.record(id, self.records)?;
+                    let row = self.engine.core.record(id, &self.engine.records)?;
                     let cost = score(id, &row)?;
                     Some((rank::biased_importance(row.importance, row.point, bias).to_bits(), cost.to_bits()))
                 });
@@ -520,7 +529,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                     if selected.contains_key(&id) {
                         continue;
                     }
-                    if let Some(row) = self.core.record(id, self.records) {
+                    if let Some(row) = self.engine.core.record(id, &self.engine.records) {
                         selected.insert(
                             id,
                             (
@@ -589,7 +598,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             return true;
         }
         address
-            && self.core.entities.get(id).and_then(|e| self.records.poi_address(e)).is_some_and(|tags| {
+            && self.engine.core.entities.get(id).and_then(|e| self.engine.records.poi_address(e)).is_some_and(|tags| {
                 ["addr:housenumber", "addr:streetnumber", "addr:conscriptionnumber", "addr:housename"]
                     .iter()
                     .any(|k| tags.get(k).is_some())
@@ -597,7 +606,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
     }
 
     fn result(&self, req: &SearchRequest, id: u32, row: EntityRecord<'a>, accuracy: f64) -> SearchResult<'a> {
-        let e = self.core.entities.get(id).expect("readable entity");
+        let e = self.engine.core.entities.get(id).expect("readable entity");
         let importance = match self.plan.near.filter(|_| !self.plan.reverse) {
             Some(n) => -(row.point.0 - n.lat).hypot(row.point.1 - n.lon),
             None => {
@@ -632,7 +641,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             text::normalize::{name_normalized, transliterated},
         };
         let near = self.plan.near?;
-        let geo = self.records.geo;
+        let geo = self.engine.records.geo;
         let address = geo.query(near.lat, near.lon).address;
         let landmark = address.landmark.as_deref();
         if landmark.is_none() && (address.road.is_some() || address.house_number.is_some()) {
@@ -649,10 +658,10 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         let term = transliterated(&name_normalized(name));
         let mut best = None;
         let mut distance = f64::INFINITY;
-        for t in self.core.terms.exact(TermKind::Word, &term) {
-            for list in t.postings.iter().filter_map(|p| self.core.terms.posting(*p)) {
+        for t in self.engine.core.terms.exact(TermKind::Word, &term) {
+            for list in t.postings.iter().filter_map(|p| self.engine.core.terms.posting(*p)) {
                 for id in list.ids() {
-                    let Some(e) = self.core.entities.get(id) else { continue };
+                    let Some(e) = self.engine.core.entities.get(id) else { continue };
                     match e.kind() {
                         EntityKind::Poi if landmark.is_some() => {}
                         EntityKind::Place
@@ -664,7 +673,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                         EntityKind::Area if rank.is_some() && polygons.iter().any(|p| p.slot == e.record()) => {}
                         _ => continue,
                     }
-                    let Some(row) = self.core.record(id, self.records) else { continue };
+                    let Some(row) = self.engine.core.record(id, &self.engine.records) else { continue };
                     let d = (row.point.0 - near.lat).hypot(row.point.1 - near.lon);
                     if rank.is_none_or(|r| r == row.rank_address)
                         && d < distance
@@ -686,7 +695,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             let Some(extra) = countries.penalty_of(&cc) else { continue };
             for list in self.postings(TermId(i as u32)) {
                 for id in list.ids() {
-                    let Some(row) = self.core.record(id, self.records) else { continue };
+                    let Some(row) = self.engine.core.record(id, &self.engine.records) else { continue };
                     if row.rank_address == COUNTRY_ADDRESS_RANK && self.filter(req, id, &row).is_some() {
                         rows.insert(id, self.result(req, id, row, cost + extra));
                     }
@@ -759,7 +768,7 @@ mod tests {
         let s = CoreSearch::new(&core,&geo,&set).unwrap();
         let p = plan::read(&SearchRequest {mode: MatchMode::Nominatim, ..SearchRequest::new("Maple",profile)}, &s, Pass::First).unwrap();
         let id = p.terms.iter().position(|t| t.kind == TermKind::Partial && t.token=="maple").unwrap();
-        let v = Vectors::new(&core, &s.records, &p);
+        let v = Vectors::new(&s, &p);
         ROW_LOOKUPS.with(|v| v.set(0));
         let m = v.members(TermId(id as u32));
         assert_eq!(m.nodes.len(),1);

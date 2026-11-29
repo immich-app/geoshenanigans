@@ -60,6 +60,8 @@ pub enum TermInfo {
     None,
     /// Query-only partial backed by the core's bounded entity table.
     Prefix,
+    /// A last-word prefix that another required name term can drive.
+    CandidatePrefix,
     /// A country term's country, lower-case ISO 3166-1 alpha-2.
     Country([u8; 2]),
     /// A category term's main tag.

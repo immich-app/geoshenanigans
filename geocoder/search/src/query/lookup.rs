@@ -160,12 +160,12 @@ pub fn tokens(nodes: Nodes, source: &dyn TermSource, lookup: Lookup) -> QueryGra
         }
     }
     if lookup != Lookup::Exact {
-        let mut members = g.completions(&words, source);
+        let (mut members, table) = g.completions(&words, source);
         if lookup == Lookup::Typo {
             g.near_spellings(source, &mut members);
         }
         for (i, terms) in members {
-            g.widen_partial(i, terms, &exact_names);
+            g.widen_partial(i, terms, &exact_names, table && i + 1 == g.slots());
         }
     }
     g.fill_missing_partials();
@@ -341,7 +341,7 @@ impl QueryGraph {
     /// The photon mode's completions of the last word: every n-gram that ends with it gets the
     /// names, house numbers and countries it starts; the last word's partial terms that it starts
     /// are returned, its own among them.
-    fn completions(&mut self, words: &[(String, Vec<Span>)], source: &dyn TermSource) -> BTreeMap<usize, Vec<Term>> {
+    fn completions(&mut self, words: &[(String, Vec<Span>)], source: &dyn TermSource) -> (BTreeMap<usize, Vec<Term>>, bool) {
         let slots = self.slots();
         let last = slots - 1;
         let last_word = &self.nodes[last].node.token;
@@ -365,7 +365,7 @@ impl QueryGraph {
                         }
                     }
                 }
-                return BTreeMap::from([(last, partials)]);
+                return (BTreeMap::from([(last, partials)]), true);
             }
         }
         for (word, spans) in words {
@@ -387,7 +387,7 @@ impl QueryGraph {
             .into_iter()
             .filter(|t| completes(&t.token, prefix, numeric))
             .collect();
-        BTreeMap::from([(last, partials)])
+        (BTreeMap::from([(last, partials)]), false)
     }
 
     /// The photon mode's near spellings (Photon's AUTO fuzziness), in a query of
@@ -424,7 +424,7 @@ impl QueryGraph {
 
     /// Node `i`'s partial becomes the union of `members` and its own: their posting lists, their
     /// summed counts, at the partial penalty and the best match penalty of any of them.
-    fn widen_partial(&mut self, i: usize, members: Vec<Term>, exact_names: &[PostingRef]) {
+    fn widen_partial(&mut self, i: usize, members: Vec<Term>, exact_names: &[PostingRef], from_table: bool) {
         let node = &self.nodes[i];
         let mut union: Vec<Term> = node.partial.map(|p| self.term(p.term).clone()).into_iter().collect();
         for term in members {
@@ -432,11 +432,11 @@ impl QueryGraph {
                 union.push(term);
             }
         }
-        if union.len() <= 1 && node.partial.is_some() || union.is_empty() {
+        if union.is_empty() || (!from_table && union.len() <= 1 && node.partial.is_some()) {
             return;
         }
 
-        let from_table = union.iter().any(|t| t.info == TermInfo::Prefix);
+        let candidate_prefix = from_table && i > 0;
         // A complete name such as Eji may lie outside the prefix table. Add its
         // exact name posting without driving every partial-word match (e.g. 's).
         let mut postings = if from_table { exact_names.to_vec() } else { Vec::new() };
@@ -455,7 +455,7 @@ impl QueryGraph {
             lookup_word: word,
             count: union.iter().fold(0u32, |s, t| s.saturating_add(t.count.max(1))),
             addr_count: union.iter().fold(0u32, |s, t| s.saturating_add(t.addr_count.max(1))),
-            info: TermInfo::None,
+            info: if candidate_prefix { TermInfo::CandidatePrefix } else { TermInfo::None },
             postings,
         };
         let mut members: Vec<_> = union
@@ -465,7 +465,7 @@ impl QueryGraph {
                 Token { term: id, penalty: match_penalty(&self.term(id).lookup_word, &term.lookup_word) }
             })
             .collect();
-        let best = members.iter().map(|m| m.penalty).fold(f64::INFINITY, f64::min);
+        let best = if candidate_prefix { 0. } else { members.iter().map(|m| m.penalty).min_by(f64::total_cmp).unwrap_or(0.) };
         for member in &mut members {
             member.penalty -= best;
         }
@@ -633,7 +633,7 @@ impl QueryGraph {
 }
 
 // A numeric prefix can finish at a word boundary or a suffix, but 1044 must never find 10440.
-fn completes(token: &str, prefix: &str, numeric: bool) -> bool {
+pub(super) fn completes(token: &str, prefix: &str, numeric: bool) -> bool {
     token
         .strip_prefix(prefix)
         .is_some_and(|suffix| !numeric || suffix.chars().next().is_none_or(|c| decimal_digit(c).is_none()))
