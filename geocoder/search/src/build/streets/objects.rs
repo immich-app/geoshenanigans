@@ -200,7 +200,7 @@ impl<'a, 'b> Objects<'a, 'b> {
                 .map(|r| self.names.records.importance(record, r, &cc_string(cc)))
                 .unwrap_or_default()
         } else {
-            importance(POI_SEARCH_RANK)
+            default_importance_units(POI_SEARCH_RANK)
         };
         let mut keys = name_keys(&place);
         if record.kind() == K::Poi && !keys.is_empty() {
