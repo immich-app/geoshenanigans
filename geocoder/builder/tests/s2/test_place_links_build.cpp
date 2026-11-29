@@ -1396,6 +1396,10 @@ TEST(everything_keeps_open_waterways_and_unnamed_parking_in_its_own_planet_tier)
     f.area(30.4, -98.4, 30.6, -98.2, {{"type","multipolygon"},{"amenity","parking"},{"name","Courtyard"}},
            {{OsmType::Way, f.square(30.45, -98.35, 30.55, -98.25), "inner"}});
     f.node(30.3, -98.2, {{"power", "plant"}, {"name", "Power Station"}});
+    const auto upper = f.line({{30.7,-98},{30.8,-98}});
+    const auto lower = f.line({{30.9,-98},{30.8,-98}});
+    f.relation({{"type","waterway"},{"waterway","river"},{"name","Fork"}}, {},
+               {{OsmType::Way, lower, "tributary"}, {OsmType::Way, upper, "main_stream"}});
     ScratchDir scratch("everything");
     const auto pbf = scratch.path() + "/fixture.pbf";
     write_test_pbf(pbf, f.objects(), 1000);
@@ -1417,7 +1421,7 @@ TEST(everything_keeps_open_waterways_and_unnamed_parking_in_its_own_planet_tier)
     const auto dir = std::filesystem::path(on) / sub;
     CHECK(std::filesystem::exists(std::filesystem::path(on) / "planet/chains/exact/everything/poi_chains.bin"));
     REQUIRE(file_bytes(dir / "poi_classes.host").size() > 0);
-    CHECK(importance_values(dir / "poi_classes.host").size() == 6);
+    CHECK(importance_values(dir / "poi_classes.host").size() == 7);
     const auto names = file_bytes(dir / "strings_poi_everything.bin");
     REQUIRE(!names.empty());
     std::string pool;
@@ -1432,6 +1436,6 @@ TEST(everything_keeps_open_waterways_and_unnamed_parking_in_its_own_planet_tier)
                           if (row[poi_files::OFF_COMBO + 2] & 0x80) ++holed;
                           if (poi_files::rd32(row + poi_files::OFF_VERTEX_COUNT) == 3) ++open_lines;
                       }, [](const uint8_t*, size_t) {});
-    CHECK(open_lines == 1);
+    CHECK(open_lines == 2);
     CHECK(holed == 1);
 }

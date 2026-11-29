@@ -15,7 +15,7 @@
 #include <s2/s2region_coverer.h>
 #include <deque>
 #include <mutex>
-#include <numeric>
+#include <map>
 #include <unordered_set>
 
 namespace {
@@ -149,6 +149,48 @@ void add(Worker &w, const Tags &tags, const Feature &f, Geometry geom, uint64_t 
     w.rows.push_back(row);
 }
 
+// Continue across a shared endpoint only when exactly two member lines meet.
+// Osmium's multilinestring includes all member ways, regardless of role.
+template <class Emit>
+void emit_waterway(const Relation& relation, const WayGeometries& ways, Emit emit) {
+    std::vector<CoordSpan> lines;
+    std::map<PackedLocation, std::vector<size_t>> ends;
+    for (const auto& member : relation.members) {
+        const auto* way = ways.find(member.first);
+        if (!way) continue;
+        auto line = ways.coords_of(*way);
+        ends[line.front()].push_back(lines.size());
+        ends[line.back()].push_back(lines.size());
+        lines.push_back(line);
+    }
+    std::vector<bool> used(lines.size());
+    auto extend = [&](std::vector<PackedLocation>& line) {
+        for (;;) {
+            const auto& adjacent = ends.at(line.back());
+            if (adjacent.size() != 2) return;
+            const auto next = used[adjacent.front()] ? adjacent.back() : adjacent.front();
+            if (used[next]) return;
+            used[next] = true;
+            const auto member = lines[next];
+            if (member.front() == line.back())
+                line.insert(line.end(), member.begin() + 1, member.end());
+            else
+                line.insert(line.end(), std::make_reverse_iterator(member.end() - 1),
+                            std::make_reverse_iterator(member.begin()));
+        }
+    };
+    size_t part = 0;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        if (used[i]) continue;
+        used[i] = true;
+        std::vector<PackedLocation> line(lines[i].begin(), lines[i].end());
+        extend(line);
+        std::reverse(line.begin(), line.end());
+        extend(line);
+        emit(line, part++);
+    }
+}
+
 void collect(const std::vector<std::string> &inputs, Workers &workers, bool host, unsigned threads) {
     std::vector<std::unique_ptr<PbfFile>> files;
     for (const auto &input : inputs) files.push_back(std::make_unique<PbfFile>(input, threads));
@@ -267,14 +309,7 @@ void collect(const std::vector<std::string> &inputs, Workers &workers, bool host
                         add(*assembly[t], tags, f, geom, admin_ring_id(r.id, 0), ring, points, host, outer);
                 };
                 if (r.line) {
-                    size_t part = 0;
-                    for (const auto &[id, role] : r.members) {
-                        const auto *w = ways.find(id);
-                        if (w && one_of(role, {"", "main_stream", "side_stream"})) {
-                            const auto p = ways.coords_of(*w);
-                            emit(std::vector<PackedLocation>(p.begin(), p.end()), part++);
-                        }
-                    }
+                    emit_waterway(r, ways, emit);
                 } else {
                     auto rings = assemble_area_rings(r.members, ways);
                     const auto around = enclosing_rings(rings.rings);
