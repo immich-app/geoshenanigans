@@ -586,6 +586,7 @@ fn projected_area_candidates_leave_full_reads_and_country_scans_bounded() {
         let x = i as f32 * 0.005;
         f.boundary("County", 6, [x, 0.1, x + 0.004, 0.2]);
     }
+    f.boundary("Offshore", 6, [4., 4., 5., 5.]);
     let geo = f.load(&set);
     let profile = Profile::Immich;
     build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
@@ -604,6 +605,14 @@ fn projected_area_candidates_leave_full_reads_and_country_scans_bounded() {
     assert!(NAME_READS.with(|n| n.get()) <= limit, "name reads {}", NAME_READS.with(|n| n.get()));
     assert!(COUNTRY_SCANS.with(|n| n.get()) <= limit, "country scans {}", COUNTRY_SCANS.with(|n| n.get()));
     assert!(FULL_READS.with(|n| n.get()) <= limit, "full reads {}", FULL_READS.with(|n| n.get()));
+    AREA_CENTRES.with(|n| n.set(0));
+    let offshore = SearchRequest {
+        countries: [*b"us"].into(),
+        mode: MatchMode::Nominatim,
+        ..SearchRequest::new("Offshore", profile)
+    };
+    assert!(search.search(&offshore).unwrap().results.is_empty());
+    assert_eq!(AREA_CENTRES.with(|n| n.get()), 0, "area country filter read the geometry");
 }
 
 #[test]
