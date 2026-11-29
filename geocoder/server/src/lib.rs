@@ -11674,7 +11674,7 @@ mod query_path_tests {
             })
             .collect();
         pois.push(((40, 0), cafe, (NO_DATA, NO_DATA), (0.0, 0.0, 0.0, 0.0), false));
-        pois.push(((1, 0), museum, (NO_DATA, NO_DATA), (0.0, 0.0, 0.0, 0.0), false));
+        pois.push(((1, 0), museum, (NO_DATA, NO_DATA), (-15.0, -15.0, 15.0, 15.0), true));
         pois.push(((99, POI_FLAG_BELOW_RANK30), lake, (NO_DATA, NO_DATA), (-5.0, -5.0, 5.0, 5.0), true));
         let p = at(0.0, 0.0);
 
