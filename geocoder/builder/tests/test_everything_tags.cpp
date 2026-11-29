@@ -1,5 +1,5 @@
-#include "test_framework.h"
 #include "everything_tags.h"
+#include "test_framework.h"
 
 TEST(everything_imports_each_poi_class_by_value_name_and_geometry) {
     using namespace everything;
@@ -50,4 +50,29 @@ TEST(everything_imports_each_poi_class_by_value_name_and_geometry) {
     CHECK(has({{"place", "island"}, {"name", "Island"}}, G::Area, "place"));
     CHECK(!has({{"highway", "residential"}}, G::Line, "highway"));
     CHECK(has({{"highway", "bus_stop"}}, G::Point, "highway"));
+}
+
+TEST(everything_features_use_the_main_tags_rank_and_names) {
+    using namespace everything;
+    using G = Geometry;
+    for (Text value : {"plot", "subdistrict"})
+        CHECK(classify({{"place", value}, {"name", "Centre"}}, G::Point).empty());
+    for (Text value : {"1", "13"}) {
+        auto rows = classify({{"boundary", "administrative"}, {"admin_level", value}, {"name", "Area"}}, G::Area, true);
+        REQUIRE(rows.size() == 1);
+        CHECK_EQ(rows[0].rank, 25);
+    }
+    CHECK(classify({{"boundary", "administrative"}, {"admin_level", "8"}, {"name", "Town"}}, G::Area, true).empty());
+    auto islands = classify({{"place", "archipelago"}, {"capital", "yes"}}, G::Point);
+    REQUIRE(islands.size() == 1);
+    CHECK_EQ(islands[0].rank, 15);
+    for (auto geometry : {G::Line, G::Area}) {
+        auto river =
+            classify({{"waterway", "river"}, {"name:de", "Fluss"}, {"addr:housename", "Villa"}}, geometry, true);
+        REQUIRE(river.size() == 1);
+        CHECK_EQ(river[0].rank, geometry == G::Line ? 18 : 19);
+        CHECK(river[0].name == "Fluss");
+    }
+    CHECK(classify({{"waterway", "lock_gate"}, {"name", "Lock"}}, G::Line, true).empty());
+    CHECK(classify({{"amenity", "pub"}, {"capital", "yes"}}, G::Point).empty());
 }

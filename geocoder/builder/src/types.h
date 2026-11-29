@@ -703,6 +703,7 @@ constexpr uint8_t POI_FLAG_LINE = 0x20;
 constexpr uint8_t POI_FLAG_UNNAMED = 0x40;
 constexpr uint8_t POI_FLAG_HOLES = 0x80;
 constexpr int POI_EVERYTHING_CELL_LEVEL = 11;
+constexpr uint8_t POI_ARCHIPELAGO_SEARCH_RANK = 16;
 constexpr size_t STR_TIER_POI_EVERYTHING = 7;
 constexpr uint8_t POI_PART_BRIDGE = 1, POI_PART_TUNNEL = 2, POI_PART_LOCK = 3;
 constexpr unsigned POI_PART_SHIFT = 52, POI_RING_BITS = 16;

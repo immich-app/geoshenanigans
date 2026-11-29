@@ -139,11 +139,12 @@ inline std::vector<Feature> classify(const Tags &tags, Geometry geometry, bool r
     if (name.empty()) {
         Text best;
         for (auto [k, v] : tags)
-            if (!v.empty() && main_name(k) && (best.empty() || k < best)) {
+            if (!v.empty() && main_name(k) && k != "addr:housename" && (best.empty() || k < best)) {
                 best = k;
                 name = v;
             }
     }
+    if (name.empty()) name = get(tags, "addr:housename");
     const bool named = !name.empty() || !get(tags, "addr:housenumber").empty() ||
                        !get(tags, "addr:streetnumber").empty() || !get(tags, "addr:conscriptionnumber").empty();
     Feature best;
@@ -209,16 +210,28 @@ inline std::vector<Feature> classify(const Tags &tags, Geometry geometry, bool r
             best = {k, v, name};
     }
     auto [k, v, n, rank, part] = best;
-    if (k.empty() || (k == "building" && n.empty()) ||
-        (k == "boundary" && one_of(v, {"administrative", "postal_code"})) ||
-        (k == "place" && (v == "house" || place_value_ranks(0, place_value_of(v.data())).address)) ||
-        (k == "highway" && geometry != Geometry::Point && poi_highway_ranks_street(v.data())) ||
-        (k == "landuse" && geometry == Geometry::Area && has_lower_rank_main_tag(nullptr, v.data(), nullptr, true)))
+    if (k.empty() || (k == "building" && n.empty()) || (k == "boundary" && v == "postal_code")) return out;
+    if (k == "boundary" && v == "administrative" &&
+        admin_rank_address(0, nominatim_admin_level(get(tags, "admin_level").data())))
         return out;
-    best.rank = k == "place"
-                    ? place_value_ranks(0, place_value_of(v.data())).search
-                    : search_importance::poi_rank(k, v, geometry == Geometry::Area, get(tags, "capital") == "yes");
-    if (relation && k == "waterway") --best.rank;
+    if (k == "place" && (v == "house" || has_lower_rank_main_tag(v.data(), nullptr, nullptr, false))) return out;
+    if (k == "highway" && geometry != Geometry::Point && poi_highway_ranks_street(v.data())) return out;
+    if (k == "landuse" && geometry == Geometry::Area && has_lower_rank_main_tag(nullptr, v.data(), nullptr, true))
+        return out;
+
+    const bool capital = get(tags, "capital") == "yes";
+    if (k == "place") {
+        const auto base =
+            v == "archipelago" ? POI_ARCHIPELAGO_SEARCH_RANK : place_value_ranks(0, place_value_of(v.data())).search;
+        best.rank = base - capital;
+    } else {
+        const auto base = search_importance::poi_rank(k, v, geometry == Geometry::Area, false);
+        const bool fixed =
+            (k == "highway" && geometry == Geometry::Point) || (k == "landuse" && geometry != Geometry::Area);
+        best.rank = base - (!fixed && capital) - (relation && geometry == Geometry::Line && k == "waterway");
+        // A promoted rank-30 row keeps its positive address rank.
+        if (base == POI_DEFAULT_SEARCH_RANK && best.rank < base && k != "building") return out;
+    }
     out.push_back(best);
     return out;
 }
