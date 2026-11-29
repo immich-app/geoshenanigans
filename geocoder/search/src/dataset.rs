@@ -501,6 +501,49 @@ pub fn open_full(
     Ok((full, Origin::Built))
 }
 
+/// An opened host search index, held alongside the geocoder data it addresses.
+pub struct FullPlaceSearch {
+    searcher: crate::query::exec::CoreSearch<'static>,
+    _index: Arc<crate::index::CoreIndex>,
+    _geo: Arc<Index>,
+}
+
+impl FullPlaceSearch {
+    pub(crate) fn open(geo: Arc<Index>, loaded: &Stamps, dir: &Path, index: &Path) -> Result<(Self, Origin), String> {
+        let host_data = index.join(HOST_SEARCH_DATA_DIR);
+        let has_host_data = host_data.try_exists().map_err(|e| e.to_string())?;
+        let dir = if has_host_data { host_data.as_path() } else { dir };
+        let current = || -> Result<Stamps, String> {
+            let mut stamps = core_stamps(dir).map_err(|e| e.to_string())?;
+            stamps.0.extend(stamps_of(dir, &OSM_ID_FILES).map_err(|e| e.to_string())?);
+            stamps.0.extend(stamps_of(dir, &["poi_classes.host", "poi_class_names.host", "poi_addr.host"]).map_err(|e| e.to_string())?);
+            Ok(stamps)
+        };
+        let changed = || format!("The dataset in {} does not match the loaded dataset", dir.display());
+        let snapshot = current()?;
+        let mut base = snapshot.clone();
+        base.0.retain(|name, _| DATASET_FILES.contains(&name.as_str()));
+        // The host sidecars can be local, but postings must address the loaded publication's rows.
+        if base != *loaded {
+            return Err(changed());
+        }
+
+        let index = Arc::new(read_core(dir, index, Profile::Full)?);
+        // SAFETY: the shared allocations are held by this struct until its searcher drops.
+        let geo_ref = unsafe { &*Arc::as_ptr(&geo) };
+        let index_ref = unsafe { &*Arc::as_ptr(&index) };
+        let searcher = crate::query::exec::CoreSearch::new(index_ref, geo_ref, dir).map_err(|e| e.to_string())?;
+        if current()? != snapshot {
+            return Err(changed());
+        }
+        Ok((Self { searcher, _index: index, _geo: geo }, Origin::Current))
+    }
+
+    pub(crate) fn search(&self, req: &SearchRequest) -> Result<crate::query::exec::Answer<'_>, String> {
+        self.searcher.search(req)
+    }
+}
+
 /// A place search `open` opened, held with the geocoder index its postings point into, so that it
 /// can be kept and shared across threads: the node binding's and the test portal's.
 pub struct PlaceSearch {
@@ -557,6 +600,8 @@ pub(crate) fn require_supported(req: &SearchRequest) -> Result<(), RequestError>
         ("viewbox", req.viewbox.is_some()),
         ("countries", !req.countries.is_empty()),
         ("layers", req.layers.is_some()),
+        ("photon layers", !req.photon_layers.is_empty()),
+        ("osm tags", !req.osm_tags.is_empty()),
         ("categories", !req.categories.is_empty()),
         ("dedupe", !req.dedupe),
     ];

@@ -5,13 +5,13 @@ use std::sync::Arc;
 use query_server::{Continent, Index, MultiIndex};
 
 use crate::constants::DATASET_SEARCH_DIR;
-use crate::dataset::{self, BuildOnDevice, Origin, PlaceSearch, Stamps};
+use crate::dataset::{self, BuildOnDevice, FullPlaceSearch, Origin, PlaceSearch, Stamps};
 use crate::index::entities::BBox;
 use crate::profile::{RequestError, SearchRequest, Viewbox};
 use crate::query::{Found, QueryStats, SameName};
 
-pub struct MultiSearch {
-    regions: Vec<(Option<&'static Continent>, PlaceSearch)>,
+pub struct MultiSearch<T = PlaceSearch> {
+    regions: Vec<(Option<&'static Continent>, T)>,
 }
 
 impl MultiSearch {
@@ -26,35 +26,7 @@ impl MultiSearch {
         index_dir: Option<&Path>,
         open: impl Fn(Arc<Index>, &Stamps, &Path, &Path) -> Result<(PlaceSearch, Origin), String>,
     ) -> Result<(Self, Origin), String> {
-        let root = Path::new(&index.root_dir);
-        let mut regions = Vec::new();
-        let mut origin = Origin::Current;
-        for slot in &index.continents {
-            let Some(geo) = slot.index.load_full() else { continue };
-            let dataset = match slot.continent {
-                Some(_) => root.join(slot.name),
-                None => root.to_path_buf(),
-            };
-            let output = match (index_dir, slot.continent) {
-                (Some(dir), Some(_)) => dir.join(slot.name),
-                (Some(dir), None) => dir.to_path_buf(),
-                (None, _) => dataset.join(DATASET_SEARCH_DIR),
-            };
-            let (search, opened) = geo
-                .search_stamps
-                .as_ref()
-                .map_err(Clone::clone)
-                .and_then(|stamps| open(geo.clone(), stamps, &dataset, &output))
-                .map_err(|e| if slot.continent.is_some() { format!("{}: {e}", slot.name) } else { e })?;
-            if opened == Origin::Built {
-                origin = Origin::Built;
-            }
-            regions.push((slot.continent, search));
-        }
-        if regions.is_empty() {
-            return Err("Dataset not loaded".to_string());
-        }
-        Ok((Self { regions }, origin))
+        Self::open_regions(index, index_dir, open)
     }
 
     pub fn require_supported(&self, req: &SearchRequest) -> Result<(), RequestError> {
@@ -94,6 +66,78 @@ impl MultiSearch {
             .map(|(region, hit)| self.regions[region].1.describe_candidate(hit, &mut stats))
             .collect();
         Ok((results, stats))
+    }
+}
+
+impl<T> MultiSearch<T> {
+    fn open_regions(
+        index: &MultiIndex,
+        index_dir: Option<&Path>,
+        open: impl Fn(Arc<Index>, &Stamps, &Path, &Path) -> Result<(T, Origin), String>,
+    ) -> Result<(Self, Origin), String> {
+        let root = Path::new(&index.root_dir);
+        let mut regions = Vec::new();
+        let mut origin = Origin::Current;
+        for slot in &index.continents {
+            let Some(geo) = slot.index.load_full() else { continue };
+            let dataset = match slot.continent {
+                Some(_) => root.join(slot.name),
+                None => root.to_path_buf(),
+            };
+            let output = match (index_dir, slot.continent) {
+                (Some(dir), Some(_)) => dir.join(slot.name),
+                (Some(dir), None) => dir.to_path_buf(),
+                (None, _) => dataset.join(DATASET_SEARCH_DIR),
+            };
+            let (search, opened) = geo
+                .search_stamps
+                .as_ref()
+                .map_err(Clone::clone)
+                .and_then(|stamps| open(geo.clone(), stamps, &dataset, &output))
+                .map_err(|e| if slot.continent.is_some() { format!("{}: {e}", slot.name) } else { e })?;
+            if opened == Origin::Built {
+                origin = Origin::Built;
+            }
+            regions.push((slot.continent, search));
+        }
+        if regions.is_empty() {
+            return Err("Dataset not loaded".to_string());
+        }
+        Ok((Self { regions }, origin))
+    }
+}
+
+impl MultiSearch<FullPlaceSearch> {
+    pub fn open_full(index: &MultiIndex, index_dir: &Path) -> Result<Self, String> {
+        Self::open_regions(index, Some(index_dir), FullPlaceSearch::open).map(|(search, _)| search)
+    }
+
+    pub fn search_full(&self, req: &SearchRequest) -> Result<crate::query::exec::Answer<'_>, String> {
+        use crate::query::{exec::Answer, output::dedupe_and_limit};
+
+        let mut regions = self.regions.iter().filter(|(boundary, _)| matches_region(*boundary, req.viewbox));
+        let empty = Answer { results: Vec::new(), plan: Default::default(), rounds: 0, searches: 0 };
+        let Some((_, first)) = regions.next() else { return Ok(empty) };
+        let Some(second) = regions.next() else { return first.search(req) };
+
+        let per_region = SearchRequest {
+            dedupe: false,
+            limit: req.fetch_limit().min(req.policy().max_limit),
+            ..req.clone()
+        };
+        let mut answer = first.search(&per_region)?;
+        for (_, region) in std::iter::once(second).chain(regions) {
+            let next = region.search(&per_region)?;
+            if answer.results.is_empty() && !next.results.is_empty() {
+                answer.plan = next.plan;
+            }
+            answer.results.extend(next.results);
+            answer.rounds += next.rounds;
+            answer.searches += next.searches;
+        }
+        answer.results.sort_by(|a, b| a.result.ranking.total_cmp(&b.result.ranking));
+        dedupe_and_limit(req, &mut answer.results);
+        Ok(answer)
     }
 }
 
@@ -154,6 +198,37 @@ mod tests {
                 assert_eq!(got[field], want, "{region} {field}");
             }
         }
+    }
+
+    #[test]
+    fn full_search_filters_regions_and_deduplicates_ranked_results() {
+        use crate::profile::{MatchMode, Profile};
+
+        let dir = TempDir::new("full-continent-union");
+        let output = dir.0.join("full-index");
+        for (region, lat, lon) in [("europe", 50., 14.), ("asia", 35., 90.)] {
+            let set = dir.0.join(region);
+            let mut geo = Geo::default();
+            geo.place("Testville", 1, lat, lon);
+            geo.write(&set);
+            let (geo, stamps) = dataset::load(&set, || {
+                Index::load(set.to_str().unwrap(), DEFAULT_STREET_CELL_LEVEL, DEFAULT_ADMIN_CELL_LEVEL, DEFAULT_SEARCH_DISTANCE)
+            }).unwrap();
+            dataset::open_core(&geo, &stamps, &set, &output.join(region), Profile::Full, &Default::default()).unwrap();
+        }
+
+        let search = MultiSearch::open_full(&load(&dir.0), &output).unwrap();
+        let mut req = SearchRequest::new("Testville", Profile::Full);
+        req.mode = MatchMode::Nominatim;
+        assert_eq!(search.search_full(&req).unwrap().results.len(), 1);
+        req.dedupe = false;
+        assert_eq!(search.search_full(&req).unwrap().results.len(), 2);
+        req.viewbox = Some(Viewbox::Bounded(BBox { min_lat: 30., max_lat: 40., min_lon: 85., max_lon: 95. }));
+        let results = search.search_full(&req).unwrap().results;
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].result.point, (35., 90.));
+        req.viewbox = Some(Viewbox::Bounded(BBox { min_lat: -80., max_lat: -70., min_lon: -50., max_lon: -40. }));
+        assert!(search.search_full(&req).unwrap().results.is_empty());
     }
 
     #[test]

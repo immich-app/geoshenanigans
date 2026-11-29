@@ -196,7 +196,7 @@ pub enum ReadError {
 impl fmt::Display for ReadError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            ReadError::TooLong => write!(f, "Query too long"),
+            ReadError::TooLong => write!(f, "Query is too long."),
         }
     }
 }
@@ -484,7 +484,7 @@ mod tests {
     fn more_than_fifty_slots_is_too_long() {
         assert_eq!(split(&"a ".repeat(QUERY_MAX_SLOTS)).map(|r| r.slots()), Ok(50));
         assert_eq!(split(&"a ".repeat(QUERY_MAX_SLOTS + 1)), Err(ReadError::TooLong));
-        assert_eq!(ReadError::TooLong.to_string(), "Query too long");
+        assert_eq!(ReadError::TooLong.to_string(), "Query is too long.");
     }
 
     #[test]

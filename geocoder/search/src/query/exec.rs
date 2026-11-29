@@ -51,7 +51,7 @@ use crate::{
         terms::{PostingRef, TermInfo},
         CoreIndex, CoreRecords, PostingCursor, PostingList,
     },
-    profile::{Layer, MatchMode, Profile, SearchRequest, Viewbox},
+    profile::{Layer, MatchMode, OsmTagFilter, Profile, SearchRequest, Viewbox},
     result::{ResultKind, SearchResult, Target},
 };
 use query_server::{AdminScan, Index, PlaceFeature, PlaceNode};
@@ -556,6 +556,8 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         let bias = req.bias.filter(|b| req.mode == MatchMode::Photon && b.zoom >= BIAS_MIN_ZOOM);
         let request_filters = req.layers.is_some()
             || !req.categories.is_empty()
+            || !req.photon_layers.is_empty()
+            || !req.osm_tags.is_empty()
             || !req.countries.is_empty()
             || req.viewbox.is_some()
             || self.plan.near.is_some();
@@ -741,6 +743,15 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                 && !row.country(&self.engine.records).is_some_and(|cc| req.countries.contains(&cc)))
         {
             return None;
+        }
+        if !req.photon_layers.is_empty() || !req.osm_tags.is_empty() {
+            let records = &self.engine.records;
+            let label = (row.entity.kind() == EntityKind::Area).then(|| records.label(row.entity.record())).flatten();
+            if (!req.photon_layers.is_empty() && !req.photon_layers.contains(&output::photon_layer(row.rank_address, label)))
+                || (!req.osm_tags.is_empty() && !OsmTagFilter::allows(&req.osm_tags, &output::photon_category(row.category(records), label)))
+            {
+                return None;
+            }
         }
         if let Some(n) = self.plan.near.filter(|_| !self.plan.reverse) {
             let (lat, lon) = row.point(&self.engine.records)?;

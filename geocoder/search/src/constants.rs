@@ -90,6 +90,7 @@ pub const SUB_INDEX_EXTS: [&str; 4] = ["fst", "post", "pfx.fst", "pfx"];
 /// The boundary slots of the places sub-index.
 pub const BOUNDARY_FILE: &str = "places.bnd";
 /// Hashes of the dataset files beside an index, with the stat each was taken at (not shipped).
+pub const HOST_SEARCH_DATA_DIR: &str = "data";
 pub const FULL_HASH_CACHE_FILE: &str = "dataset_hashes_full.json";
 pub const HASH_CACHE_FILE: &str = "dataset_hashes.json";
 /// Read buffer for hashing a dataset file.
@@ -156,6 +157,19 @@ pub const SEARCH_QUERY_MAX: usize = 256;
 /// Nominatim's (v1/server_glue.py:352) for the full profile.
 pub const IMMICH_DEFAULT_LIMIT: usize = 20;
 pub const FULL_DEFAULT_LIMIT: usize = 10;
+/// Photon RequestBase.java's default before a limit is supplied.
+pub const PHOTON_DEFAULT_LIMIT: usize = 15;
+/// Languages of the reference Photon import.
+pub const PHOTON_LANGUAGES: [&str; 6] = ["cs", "de", "en", "it", "fr", "nl"];
+/// Photon AddressType.java maps a result's address rank to its external layer.
+pub const PHOTON_LAYERS: [(crate::profile::PhotonLayer, u8, u8); 9] = {
+    use crate::profile::PhotonLayer::*;
+    [
+        (House, 29, 30), (Street, 26, 28), (Locality, 22, 25),
+        (District, 17, 21), (City, 13, 16), (County, 10, 12),
+        (State, 5, 9), (Country, 4, 4), (Other, 0, 0),
+    ]
+};
 /// The most results a request asks for (v1/server_glue.py:352).
 pub const SEARCH_LIMIT_MAX: usize = 50;
 /// A search that deduplicates as Nominatim does fetches limit + min(this, limit) results for its
@@ -165,6 +179,8 @@ pub const DEDUPE_EXTRA_MAX: usize = 10;
 pub const BIAS_ZOOM_DEFAULT: u8 = 12;
 pub const BIAS_SCALE_DEFAULT: f64 = 0.4;
 pub const BIAS_ZOOM_MAX: u8 = 18;
+pub const LATITUDE_MAX: f64 = 90.0;
+pub const LONGITUDE_MAX: f64 = 180.0;
 pub const BIAS_SCALE_MAX: f64 = 1.0;
 pub const LANG_WEIGHT_DEFAULT: f64 = 1.0;
 

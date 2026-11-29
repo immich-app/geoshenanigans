@@ -969,3 +969,121 @@ async fn a_portal_dataset_with_continents_searches_all_loaded_regions() {
     let answer = fetch(&format!("{url}/search?q=Testville&key=test&profile=immich")).await;
     assert_eq!(answer.json().as_array().unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn compatible_search_reports_engine_parameter_errors() {
+    let data = ScratchDir::new();
+    let p = portal(data.path(), config_at("http://127.0.0.1:1", Arc::new(load_dataset)));
+    let url = serve(router(p, db())).await;
+    for (path, error) in [
+        ("nominatim/search?limit=bad", serde_json::json!({"error":{"code":400,"message":"Parameter 'limit' must be a number."}})),
+        ("nominatim/search?q=Testville&layer=city", serde_json::json!({"error":{"code":400,"message":"Parameter 'layer' must be a comma-separated list of: address, poi, railway, natural, manmade"}})),
+        ("nominatim/search?q=Testville&viewbox=1,2", serde_json::json!({"error":{"code":400,"message":"Bounding box parameter needs 4 coordinates."}})),
+        ("photon/api?limit=bad", serde_json::json!({"limit":[{"message":"TYPE_CONVERSION_FAILED","args":{},"value":"bad"}]})),
+        ("photon/api?q=Testville&lat=10", serde_json::json!({"lat":[{"message":"Missing parameter 'lon'.","args":{},"value":10.0}]})),
+        ("photon/api?q=Testville&layer=city,county", serde_json::json!({"layer":[{"message":"Unknown layer type. Available layers: [house, street, locality, district, city, county, state, country, other]","args":{},"value":["city,county"]}]})),
+        ("photon/api?q=Testville&osm_tag=place:", serde_json::json!({"osm_tag":[{"message":"TYPE_CONVERSION_FAILED","args":{},"value":"place:"}]})),
+        ("nominatim/search?q=Testville&viewbox=1,2,1,4", serde_json::json!({"error":{"code":400,"message":"Bounding box with invalid parameters."}})),
+        ("nominatim/search?q=Testville&viewbox=1,2,NaN,4", serde_json::json!({"error":{"code":400,"message":"Bounding box parameter needs to be numbers."}})),
+        ("nominatim/search?q=%20", serde_json::json!({"error":{"code":400,"message":"Nothing to search for."}})),
+        ("photon/api?q=%20", serde_json::json!({"message":"q parameter is required when no include categories are specified"})),
+        ("photon/api?q=Testville&lat=91", serde_json::json!({"lat":[{"message":"Invalid value for 'lat' parameter.","args":{},"value":91.0},{"message":"Missing parameter 'lon'.","args":{},"value":91.0}]})),
+        ("photon/api?q=Testville&lon=181&lat=0", serde_json::json!({"lon":[{"message":"Invalid value for 'lon' parameter.","args":{},"value":181.0}]})),
+        ("photon/api?q=Testville&zoom=1.5", serde_json::json!({"zoom":[{"message":"TYPE_CONVERSION_FAILED","args":{},"value":"1.5"}]})),
+        ("photon/api?q=Testville&location_bias_scale=NaN", serde_json::json!({"location_bias_scale":[{"message":"TYPE_CONVERSION_FAILED","args":{},"value":"NaN"}]})),
+        ("photon/api?q=Testville&bbox=0,0,200,0", serde_json::json!({"bbox":[{"message":"TYPE_CONVERSION_FAILED","args":{},"value":"0,0,200,0"}]})),
+        ("photon/api?q=Testville&lang=de-DE", serde_json::json!({"lang":[{"message":"Language is not supported. Supported are: default, cs, de, en, it, fr, nl","args":{},"value":"de-DE"}]})),
+    ] {
+        let got = fetch(&format!("{url}/{path}&key=test")).await;
+        assert_eq!(got.status, 400, "{path}: {}", got.body);
+        assert_eq!(got.json(), error, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn compatible_search_uses_the_full_index_and_its_route_match_mode() {
+    let bucket = sharing().await;
+    let (data, files) = (ScratchDir::new(), ScratchDir::new());
+    let load = testland(&files);
+    let p = portal(data.path(), config(&bucket, load.clone()));
+    p.round(true).await.unwrap();
+    let served = p.served().unwrap();
+    let group = served.search.index_of(served.plan.default);
+    let full = index_dir(data.path(), &served.dir, group).join("full");
+    let loaded = load(files.path()).unwrap();
+    let set = Path::new(&loaded.root_dir);
+    let host = full.join(place_search::constants::HOST_SEARCH_DATA_DIR);
+    std::fs::create_dir_all(&host).unwrap();
+    for entry in std::fs::read_dir(set).unwrap() {
+        let entry = entry.unwrap();
+        std::fs::hard_link(entry.path(), host.join(entry.file_name())).unwrap();
+    }
+    let (geo, stamps) = place_search::dataset::load(&host, || Ok(loaded.continents[0].index.load_full().unwrap())).unwrap();
+    place_search::dataset::open_core(&geo, &stamps, &host, &full, Profile::Full, &Default::default()).unwrap();
+    let url = serve(router(p, db())).await;
+
+    let search = |path: &str, query: &str| {
+        let at = format!("{url}/{path}?key=test&{query}");
+        async move { fetch(&at).await }
+    };
+    let nom = search("nominatim/search", "q=Testville&format=jsonv2&addressdetails=1&limit=0").await;
+    assert_eq!(nom.status, 200, "{}", nom.body);
+    let nom = nom.json();
+    assert_eq!(nom.as_array().unwrap().len(), 1);
+    assert_eq!(nom[0]["licence"], query_server::OSM_LICENCE);
+    assert_eq!(nom[0]["name"], "Testville");
+    assert_eq!(nom[0]["category"], "place");
+    assert_eq!(nom[0]["address"]["country_code"], "lt");
+    assert_eq!(nom[0]["boundingbox"].as_array().unwrap().len(), 4);
+
+    let legacy = search("nominatim/search", "q=Testville&format=json").await.json();
+    assert_eq!(legacy[0]["class"], "place");
+    assert!(legacy[0].get("category").is_none());
+    assert!(legacy[0].get("address").is_none());
+
+    let repeat = search("nominatim/search", "q=unknown&q=Testville&countrycodes=wrong,LT&layer=ADDRESS").await.json();
+    assert_eq!(repeat[0]["name"], "Testville");
+    let invalid_format = search("nominatim/search", "q=Testville&format=xml").await;
+    assert_eq!(invalid_format.status, 400);
+
+    let empty = search("nominatim/search", "q=Testvil&mode=photon").await;
+    assert_eq!(empty.json(), serde_json::json!([]));
+    let photon = search("photon/api", "q=Testvil&layer=city&layer=county&osm_tag=place:town&countrycode=LT").await;
+    assert_eq!(photon.status, 200, "{}", photon.body);
+    let photon = photon.json();
+    assert_eq!(photon["type"], "FeatureCollection");
+    assert_eq!(photon["features"][0]["type"], "Feature");
+    assert_eq!(photon["features"][0]["geometry"]["type"], "Point");
+    let point = photon["features"][0]["geometry"]["coordinates"].as_array().unwrap();
+    for (coordinate, want) in point.iter().zip([POINT.1, POINT.0]) {
+        assert!((coordinate.as_f64().unwrap() - want).abs() < 0.00001);
+    }
+    let properties = &photon["features"][0]["properties"];
+    for (key, value) in [("name", "Testville"), ("osm_key", "place"), ("osm_value", "town"), ("countrycode", "LT"), ("type", "city")] {
+        assert_eq!(properties[key], value, "{key}: {properties}");
+    }
+
+    for (path, query, want) in [
+        ("nominatim/search", "q=Testville&countrycodes=DE", serde_json::json!([])),
+        ("nominatim/search", "q=Testville&viewbox=0,0,2,2&bounded=false", serde_json::json!([])),
+        ("photon/api", "q=Testville&layer=house", serde_json::json!({"type":"FeatureCollection","features":[]})),
+        ("photon/api", "q=Testville&osm_tag=place:!town", serde_json::json!({"type":"FeatureCollection","features":[]})),
+        ("photon/api", "q=Testville&osm_tag=place&osm_tag=!place:town", serde_json::json!({"type":"FeatureCollection","features":[]})),
+        ("photon/api", "q=Testville&bbox=0,0,2,2", serde_json::json!({"type":"FeatureCollection","features":[]})),
+    ] {
+        assert_eq!(search(path, query).await.json(), want, "{path}?{query}");
+    }
+    assert_eq!(search("nominatim/search", "q=Testville&viewbox=0,0,2,2").await.json()[0]["name"], "Testville");
+    let long = search("nominatim/search", &format!("q={}", "word+".repeat(51))).await;
+    assert_eq!(long.status, 400);
+    assert_eq!(long.json()["error"]["message"], "Query is too long.");
+    assert_eq!(search("nominatim/search", "q=").await.json(), serde_json::json!([]));
+    assert_eq!(search("nominatim/search", &format!("q={}", "a".repeat(501))).await.json(), serde_json::json!([]));
+    let photon = search("photon/api", "q=Testville&q=unknown&osm_tag=:town&osm_tag=amenity:cafe&osm_tag=!place:city&bbox=21,11,20,10&lat=10.5&lon=20.5&zoom=999&location_bias_scale=-2&limit=-1&lang=default").await.json();
+    assert_eq!(photon["features"][0]["properties"]["name"], "Testville");
+
+    let native = search("search", "q=Testville&profile=full&mode=nominatim&debug=1").await.json();
+    assert_eq!(native["results"][0]["name"], "Testville");
+    let immich = search("search", "q=Testville&profile=immich").await.json();
+    assert_eq!(immich[0].as_object().unwrap().len(), 8);
+}
