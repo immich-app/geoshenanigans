@@ -1198,3 +1198,34 @@ fn a_postal_boundary_supplies_the_geometry_for_its_country_and_code() {
     };
     assert_eq!(engine.search(&bounded).unwrap().results.len(), 1);
 }
+
+#[test]
+fn a_lower_rank_poi_does_not_pick_up_a_nearby_road_as_a_search_term() {
+    let tmp = TempDir::new("ranked-poi-filing");
+    let set = tmp.0.join("data");
+    let mut f = Geo::default();
+    f.street("Teplice Road", &[(0.1, 0.1), (0.1, 0.11)]);
+    let peak = f.poi("Penzion", 0.101, 0.105, 0);
+    let cafe = f.poi("Cafe", 0.101, 0.105, 0);
+    f.classify_poi(peak, 80, query_server::POI_EVERYTHING_TIER, query_server::POI_FLAG_BELOW_RANK30);
+    f.write(&set);
+    string_blob(&set.join("poi_addr.host"), &["", ""]);
+    street_map(&set, 1);
+    osm(&set.join("poi_rows.osm_ids"), &[(1, 1), (1, 2)]);
+    blob(&set.join("street_tags.host"), &[&[("highway", "residential")]]);
+    let (geo, stamps) = dataset::load_full(&set, || {
+        query_server::Index::load(
+            set.to_str().unwrap(),
+            query_server::DEFAULT_STREET_CELL_LEVEL,
+            query_server::DEFAULT_ADMIN_CELL_LEVEL,
+            query_server::DEFAULT_SEARCH_DISTANCE,
+        )
+    })
+    .unwrap();
+    let full = dataset::open_full(&geo, &stamps, &set, &tmp.0.join("index"), &dataset::BuildOnDevice::default())
+        .unwrap()
+        .0;
+    let parent = |row| full.addr.filing(EntityRef::new(EntityKind::Poi, row).unwrap()).and_then(|f| f.parent);
+    assert_eq!(parent(peak), None);
+    assert_eq!(parent(cafe), Some(super::streets::FiledParent::Way(0)));
+}
