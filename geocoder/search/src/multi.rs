@@ -113,7 +113,10 @@ impl MultiSearch<FullPlaceSearch> {
     }
 
     pub fn search_full(&self, req: &SearchRequest) -> Result<crate::query::exec::Answer<'_>, String> {
-        use crate::query::{exec::Answer, output::dedupe_and_limit};
+        use crate::query::{
+            exec::Answer,
+            output::{compare_matches, dedupe_and_limit},
+        };
 
         let mut regions = self.regions.iter().filter(|(boundary, _)| matches_region(*boundary, req.viewbox));
         let empty = Answer { results: Vec::new(), plan: Default::default(), rounds: 0, searches: 0 };
@@ -135,7 +138,7 @@ impl MultiSearch<FullPlaceSearch> {
             answer.rounds += next.rounds;
             answer.searches += next.searches;
         }
-        answer.results.sort_by(|a, b| a.result.ranking.total_cmp(&b.result.ranking));
+        answer.results.sort_by(compare_matches);
         dedupe_and_limit(req, &mut answer.results);
         Ok(answer)
     }
@@ -229,6 +232,44 @@ mod tests {
         assert_eq!(results[0].result.point, (35., 90.));
         req.viewbox = Some(Viewbox::Bounded(BBox { min_lat: -80., max_lat: -70., min_lon: -50., max_lon: -40. }));
         assert!(search.search_full(&req).unwrap().results.is_empty());
+    }
+
+    #[test]
+    fn full_search_prefers_larger_bounds_when_regional_rankings_tie() {
+        use crate::profile::{MatchMode, Profile};
+
+        let dir = TempDir::new("full-continent-bbox-tie");
+        let output = dir.0.join("full-index");
+        let small = [35., 90., 36., 91.];
+        let large = [50., 14., 52., 16.];
+        for (region, bounds) in [("asia", small), ("europe", large)] {
+            let set = dir.0.join(region);
+            let mut geo = Geo::default();
+            geo.boundary("Testville", 8, bounds);
+            geo.write(&set);
+            let (geo, stamps) = dataset::load(&set, || {
+                Index::load(
+                    set.to_str().unwrap(),
+                    DEFAULT_STREET_CELL_LEVEL,
+                    DEFAULT_ADMIN_CELL_LEVEL,
+                    DEFAULT_SEARCH_DISTANCE,
+                )
+            })
+            .unwrap();
+            dataset::open_core(&geo, &stamps, &set, &output.join(region), Profile::Full, &Default::default()).unwrap();
+        }
+
+        let search = MultiSearch::open_full(&load(&dir.0), &output).unwrap();
+        let req = SearchRequest {
+            mode: MatchMode::Nominatim,
+            dedupe: false,
+            ..SearchRequest::new("Testville", Profile::Full)
+        };
+        let answer = search.search_full(&req).unwrap();
+        let [a, b] = answer.results.as_slice() else { panic!("expected one result per region") };
+        assert_eq!(a.result.ranking, b.result.ranking);
+        assert_eq!(a.result.bbox.unwrap().min_lon, f64::from(large[1]));
+        assert_eq!(b.result.bbox.unwrap().min_lon, f64::from(small[1]));
     }
 
     #[test]

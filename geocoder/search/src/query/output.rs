@@ -253,6 +253,10 @@ fn area(b: Option<BBox>) -> f64 {
     b.map_or(0., |b| (b.max_lat - b.min_lat) * (b.max_lon - b.min_lon))
 }
 
+pub(crate) fn compare_matches(a: &PlaceMatch<'_>, b: &PlaceMatch<'_>) -> std::cmp::Ordering {
+    a.result.ranking.total_cmp(&b.result.ranking).then_with(|| area(b.result.bbox).total_cmp(&area(a.result.bbox)))
+}
+
 pub(super) fn finish(req: &SearchRequest, results: &mut Vec<PlaceMatch>) {
     if results.len() <= 1 {
         return;
@@ -276,9 +280,7 @@ pub(super) fn finish(req: &SearchRequest, results: &mut Vec<PlaceMatch>) {
         );
         r.ranking = r.accuracy - r.importance;
     }
-    results.sort_by(|a, b| {
-        a.result.ranking.total_cmp(&b.result.ranking).then_with(|| area(b.result.bbox).total_cmp(&area(a.result.bbox)))
-    });
+    results.sort_by(compare_matches);
     let mut min_rank = results[0].result.rank_search;
     let ceiling = results[0].result.ranking + RESULT_WINDOW;
     results.retain(|item| {
