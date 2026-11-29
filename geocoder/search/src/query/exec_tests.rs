@@ -725,7 +725,13 @@ fn common_driver(check: impl FnOnce(&CoreSearch<'_>)) {
     names.extend(["Church Stone".to_owned(), "Church Store".to_owned()]);
     names.extend((0..200).map(|i| format!("Church Hall {i}")));
     names.extend((0..80).map(|i| format!("Tiger {i}")));
-    query_fixture(&names.iter().map(String::as_str).collect::<Vec<_>>(), check);
+    query_fixture(&names.iter().map(String::as_str).collect::<Vec<_>>(), |engine| {
+        super::exec::KEY_CACHE_LIMIT.with(|limit| {
+            let previous = limit.replace(8192);
+            check(engine);
+            limit.set(previous);
+        });
+    });
 }
 
 #[test]
@@ -743,16 +749,14 @@ fn few_completions_need_only_a_bounded_number_of_spelling_rebuilds() {
 
 #[test]
 fn candidate_checks_keep_recent_table_spellings_resident() {
-    use super::exec::{KEY_BUILDS, KEY_CACHE_LIMIT};
+    use super::exec::KEY_BUILDS;
     common_driver(|engine| {
-        KEY_CACHE_LIMIT.with(|c| c.set(8192));
         let ask = |q| engine.search(&SearchRequest::new(q, Profile::Immich)).unwrap();
         assert!(!ask("Ti").results.is_empty());
         assert!(!ask("Church St").results.is_empty());
         KEY_BUILDS.with(|n| n.set(0));
         assert!(!ask("Ti").results.is_empty());
         assert_eq!(KEY_BUILDS.with(|n| n.get()), 0);
-        KEY_CACHE_LIMIT.with(|c| c.set(crate::constants::PREFIX_KEY_CACHE_BYTES));
     });
 }
 

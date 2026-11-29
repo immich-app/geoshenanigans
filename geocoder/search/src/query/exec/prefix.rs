@@ -170,3 +170,23 @@ impl TermSource for CoreSearch<'_> {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn table_eviction_keeps_the_more_recent_hit() {
+        let mut cache = PrefixKeys::default();
+        let keys: Arc<[u8]> = Arc::from([1, 2, 3]);
+        let before = KEY_CACHE_LIMIT.with(|limit| limit.replace(2 * Entry::bytes(&keys)));
+        cache.insert(1, keys.clone(), true);
+        cache.insert(2, keys.clone(), true);
+        assert!(cache.get(1, true).is_some());
+        cache.insert(3, keys, true);
+        assert!(cache.get(2, true).is_none());
+        assert!(cache.get(1, true).is_some());
+        assert!(cache.get(3, true).is_some());
+        KEY_CACHE_LIMIT.with(|limit| limit.set(before));
+    }
+}
