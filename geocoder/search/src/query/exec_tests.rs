@@ -779,3 +779,34 @@ fn a_space_transposed_with_a_letter_preserves_the_whole_name() {
         assert!(hits.results.is_empty());
     });
 }
+
+#[test]
+fn deferred_completions_fill_the_limit_independently_of_cached_spellings() {
+    let tmp = TempDir::new("deferred-spellings");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    for i in 0..crate::constants::PREFIX_TABLE_TOP {
+        f.place(&format!("Star {i}"), 0, 1., 1.);
+    }
+    for i in 0..160 {
+        f.poi(&format!("Stone Church {i}"), 1., 1., 0);
+    }
+    let geo = f.load(&set);
+    let profile = Profile::Immich;
+    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    let core = CoreIndex::open(&tmp.0).unwrap();
+    for limit in [SearchRequest::new("", profile).limit, 1] {
+        let req = SearchRequest { limit, ..SearchRequest::new("Church St", profile) };
+        let ask = |engine: &CoreSearch<'_>| {
+            engine.search(&req).unwrap().results.iter()
+                .map(|hit| (hit.immich.name.to_string(), hit.result.accuracy.to_bits())).collect::<Vec<_>>()
+        };
+        let engine = CoreSearch::new(&core, &geo, &set).unwrap();
+        let cold = ask(&engine);
+        assert_eq!(ask(&engine), cold, "repeated query at limit {limit}");
+        let fresh = CoreSearch::new(&core, &geo, &set).unwrap();
+        fresh.search(&SearchRequest::new("Church Sto", profile)).unwrap();
+        assert_eq!(ask(&fresh), cold, "warmed query at limit {limit}");
+        assert_eq!(cold.len(), limit);
+    }
+}
