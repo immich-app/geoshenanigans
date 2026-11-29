@@ -1356,6 +1356,8 @@ TEST(a_fire_pond_alone_or_on_a_basin_is_written_as_one_and_answered) {
     }
 
     const std::string dataset = poi_dataset(out, "all", root.path() + "/dataset");
+    CHECK(fs::is_regular_file(dataset + "/poi_chains.bin"));
+    CHECK(fs::is_regular_file(dataset + "/search_chains.bin"));
     const std::vector<std::string> answers =
         server_answers(dataset, {{47.1404, 8.1424}, {47.1404, 8.1439}}, root.path() + "/q", log);
     REQUIRE(answers.size() == 2);

@@ -193,26 +193,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .tools-cache
-          key: tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('geocoder/builder/**', '!geocoder/builder/**/*.md') }}
-
-      # The tools compile or come from the cache, and their unit tests run,
-      # beside Setup and the downloads, which don't use them: detached so they
-      # outlive this step. Run builder tests (a step name the watchdog
-      # matches) waits for both before anything uses the tools.
-      - name: Build tools
-        env:
-          RUNNER_TEMP: ${{ runner.temp }}
-        run: |
-          echo "$GITHUB_WORKSPACE/geocoder/builder/build" >> "$GITHUB_PATH"
-          # The unit tests' scratch (mkdtemp under TMPDIR) goes on the work
-          # volume, not the container's /tmp: this starts before Setup sets
-          # TMPDIR.
-          mkdir -p "$RUNNER_TEMP/tools-tmp"
-          # The inner script expands its own arguments ($0 is the status file).
-          # shellcheck disable=SC2016
-          TMPDIR="$RUNNER_TEMP/tools-tmp" setsid nohup bash -c '"$@"; echo $? > "$0"' "$RUNNER_TEMP/tools.status" \
-            geocoder/builder/tools/ci_build_tools.sh geocoder/builder/build .tools-cache "$GITHUB_WORKSPACE/.s2-prefix" \
-            > "$RUNNER_TEMP/tools.log" 2>&1 < /dev/null &
+          key: tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('geocoder/builder/**', '!geocoder/builder/**/*.md', 'geocoder/search/src/**', 'geocoder/search/data/**', 'geocoder/search/Cargo.*', 'geocoder/server/src/**', 'geocoder/server/Cargo.toml') }}
 
       # place-search, for the place search indexes the bigger packs ship
       # (Build place search indexes), and geocoder-transport, a bin of the
@@ -236,6 +217,29 @@ jobs:
             geocoder/builder/tools/rust_toolchain.sh "$RUNNER_TEMP/rust-toolchain.status" \
             cargo build --release --locked --manifest-path geocoder/search/Cargo.toml \
             > "$RUNNER_TEMP/search.log" 2>&1 < /dev/null &
+
+      # The tools compile or come from the cache, and their unit tests run,
+      # beside Setup and the downloads, which don't use them: detached so they
+      # outlive this step. Run builder tests (a step name the watchdog
+      # matches) waits for both before anything uses the tools.
+      - name: Build tools
+        env:
+          RUNNER_TEMP: ${{ runner.temp }}
+        run: |
+          echo "$GITHUB_WORKSPACE/geocoder/builder/build" >> "$GITHUB_PATH"
+          # The unit tests' scratch (mkdtemp under TMPDIR) goes on the work
+          # volume, not the container's /tmp: this starts before Setup sets
+          # TMPDIR.
+          mkdir -p "$RUNNER_TEMP/tools-tmp"
+          export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
+          # The builder links the search crate after the shared toolchain install.
+          # shellcheck disable=SC2016
+          TMPDIR="$RUNNER_TEMP/tools-tmp" setsid nohup bash -c '
+            until [ -s "$RUNNER_TEMP/rust-toolchain.status" ]; do sleep 1; done
+            test "$(cat "$RUNNER_TEMP/rust-toolchain.status")" = 0 && "$@"
+            echo $? > "$0"' "$RUNNER_TEMP/tools.status" \
+            geocoder/builder/tools/ci_build_tools.sh geocoder/builder/build .tools-cache "$GITHUB_WORKSPACE/.s2-prefix" \
+            > "$RUNNER_TEMP/tools.log" 2>&1 < /dev/null &
 
       - name: Setup
         id: setup

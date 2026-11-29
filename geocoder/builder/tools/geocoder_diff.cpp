@@ -57,6 +57,7 @@
 
 #include "addr_files.h"
 #include "cell_id_diff.h"
+#include "chain_diff.h"
 #include "geo_corrections.h"
 #include "identity_sidecar.h"
 #include "logical_decode.h"
@@ -2952,6 +2953,30 @@ static int run(int argc, char* argv[]) {
     if (res_addr_v.stride == 0) {
         emit_raw(PatchFileId::ADDR_VERTICES, "addr_vertices.bin");
     }
+    std::optional<std::vector<uint32_t>> chain_remap;
+    auto emit_chain = [&](PatchFileId id) {
+        const uint32_t fid = static_cast<uint32_t>(id);
+        const char* name = patch_file_names[fid];
+        if (!std::filesystem::exists(new_dir + "/" + name)) return;
+        const auto old_path = merge_path(old_dir, name), new_path = merge_path(new_dir, name);
+        FamilyFileMap old(old_path), next(new_path);
+        const uint64_t old_size = old.map.size, new_size = next.map.size;
+        if (next.size == FamilyFileMap::ABSENT) throw std::runtime_error("Cannot read " + new_path);
+        if (try_emit_copy_old(patch, fid, old_path, new_path, old_size, new_size, name)) return;
+        const size_t before = patch.size();
+        wval(patch, &fid, sizeof fid);
+        wval(patch, &CHAIN_DELTA_STRIDE, sizeof CHAIN_DELTA_STRIDE);
+        wval(patch, &old_size, sizeof old_size);
+        wval(patch, &new_size, sizeof new_size);
+        if (id == PatchFileId::SEARCH_CHAINS) {
+            chain_remap = chain_diff::dictionary(patch, old.map, next.map, file_records_max);
+        } else {
+            chain_diff::column(patch, old_dir, new_dir, id, old.map, next.map, chain_remap, file_records_max);
+        }
+        std::cerr << "  " << name << ": " << patch.size() - before << " patch bytes\n";
+    };
+    emit_chain(PatchFileId::SEARCH_CHAINS);
+    for (auto id : CHAIN_COLUMNS) emit_chain(id);
     // A string tier the old dir lacks has no old file to rebuild from.
     for (int t = 0; t < STRING_TIER_COUNT; t++)
         if (tier_files.newly_shipped >> t & 1) emit_raw(string_tier_file_id(t), STRING_TIER_FILES[t]);

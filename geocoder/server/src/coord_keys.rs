@@ -198,8 +198,8 @@ pub fn varint(bytes: &[u8], at: &mut usize, max_bytes: usize) -> Option<u64> {
     None
 }
 
-/// Bit fields packed LSB first, back to back (fixtures and tests).
-#[cfg(any(test, feature = "fixtures"))]
+/// Bit fields packed LSB first, back to back.
+#[cfg(any(test, feature = "side-encoder"))]
 #[derive(Default)]
 pub struct BitWriter {
     bytes: Vec<u8>,
@@ -207,7 +207,7 @@ pub struct BitWriter {
     n: u32,
 }
 
-#[cfg(any(test, feature = "fixtures"))]
+#[cfg(any(test, feature = "side-encoder"))]
 impl BitWriter {
     /// Appends `v`, of `w` bits (at most 32; `v` below 2^w).
     pub fn put(&mut self, v: u32, w: u32) {

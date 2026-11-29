@@ -245,6 +245,58 @@ impl AdminGeometry {
         self.ring_block(poly).and_then(|block| ring_block_contains(block, self.arcs(), p.e7(), None)).unwrap_or(false)
     }
 
+    /// Cross the edges once for a longitude-ordered group of points in the same cell.
+    pub(crate) fn contains_many(&self, poly: &AdminPolygon, points: &[PointE7], inside: &mut [bool]) {
+        if let [p] = points {
+            inside[0] = self.contains_once(poly, AdminPoint(*p));
+            return;
+        }
+        struct Rays<'a> {
+            arcs: ArcFiles<'a>,
+            points: &'a [PointE7],
+            odd: &'a mut [bool],
+            south: i64,
+        }
+        impl RingVisitor for Rays<'_> {
+            fn wants_chunk(&mut self, b: &ChunkBox) -> bool {
+                self.points[0].lng < i64::from(b.max_lng) + CHUNK_BOX_SLACK_E7
+                    && self.points.last().unwrap().lng >= i64::from(b.min_lng) - CHUNK_BOX_SLACK_E7
+                    && self.south < i64::from(b.max_lat) + CHUNK_BOX_SLACK_E7
+            }
+            fn arc(&mut self, r: ArcRef) -> Option<()> {
+                let block = self.arcs.block(r.slot)?;
+                if let Some([west, east, north]) = arc_box(block) {
+                    if self.points[0].lng >= east || self.points.last()?.lng < west || self.south >= north {
+                        return Some(());
+                    }
+                }
+                let mut prev: Option<PointE7> = None;
+                arc_vertices(block, |b| {
+                    if let Some(a) = prev {
+                        let (west, east) = (a.lng.min(b.lng), a.lng.max(b.lng));
+                        if west != east && self.south < a.lat.max(b.lat) {
+                            let from = self.points.partition_point(|p| p.lng < west);
+                            let to = self.points.partition_point(|p| p.lng < east);
+                            for (p, odd) in self.points[from..to].iter().zip(&mut self.odd[from..to]) {
+                                *odd ^= edge_crosses(a, b, *p);
+                            }
+                        }
+                    }
+                    prev = Some(b);
+                })?;
+                Some(())
+            }
+        }
+        inside.fill(false);
+        if let (Some(block), Some(south)) = (self.ring_block(poly), points.iter().map(|p| p.lat).min()) {
+            if walk_rings(block, &mut Rays { arcs: self.arcs(), points, odd: inside, south }).is_none() {
+                for (p, bit) in points.iter().zip(inside) {
+                    *bit = self.contains_once(poly, AdminPoint(*p));
+                }
+            }
+        }
+    }
+
     /// Whether an edge of `poly`'s rings that lies nearer than `metres` to `p`, measured flat in
     /// the local frame at `p` (METRES_PER_DEGREE a degree of latitude, that times the cosine of
     /// `p`'s latitude one of longitude), is one `counts` takes, given its arc slot and its ends
@@ -420,7 +472,7 @@ impl AdminGeometry {
     /// The memo key of `poly`'s ring block, whose answer depends on nothing else. Never all ones:
     /// a block ends within the 4 GiB its u32 offset addresses (`ring_block`), so one at offset
     /// u32::MAX is empty, and an empty block has no key.
-    fn block_key(poly: &AdminPolygon) -> u64 {
+    pub(crate) fn block_key(poly: &AdminPolygon) -> u64 {
         (poly.ring_offset as u64) << 32 | poly.ring_bytes as u64
     }
 

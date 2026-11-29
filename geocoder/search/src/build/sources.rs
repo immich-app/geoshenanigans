@@ -28,6 +28,25 @@ pub(super) enum SourceRow {
     Poi(query_server::PoiRecord),
 }
 impl SourceRow {
+    pub(super) fn read(geo: &Index, e: EntityRef) -> Option<Self> {
+        let i = e.record();
+        match e.kind() {
+            EntityKind::Place => geo
+                .place_node_record(i)
+                .filter(|p| p.is_visible() && p.name_id != NO_DATA && (p.place_type as usize) < PLACE_NODE_TYPES.len())
+                .map(SourceRow::Place),
+            EntityKind::Area => geo
+                .admin_polygon(i)
+                .filter(|p| {
+                    ((COUNTRY_LEVEL..=ADMIN_LEVEL_MAX).contains(&p.admin_level) || p.admin_level == PLACE_AREA_LEVEL)
+                        && geo.admin_geometry.has_rings(p)
+                })
+                .map(SourceRow::Area),
+            EntityKind::Poi => geo.poi_record(i).filter(|p| p.flags & POI_FLAG_SECONDARY_RING == 0).map(SourceRow::Poi),
+            _ => None,
+        }
+    }
+
     pub(super) fn point(self, geo: &Index) -> Option<(f64, f64)> {
         match self {
             Self::Area(a) => geo.area_centre(&a),
@@ -163,26 +182,7 @@ impl<'a> CoreRecords<'a> {
         })
     }
     pub(super) fn row(&self, e: EntityRef) -> Option<SourceRow> {
-        let i = e.record();
-        match e.kind() {
-            EntityKind::Place => self
-                .geo
-                .place_node_record(i)
-                .filter(|p| p.is_visible() && p.name_id != NO_DATA && (p.place_type as usize) < PLACE_NODE_TYPES.len())
-                .map(SourceRow::Place),
-            EntityKind::Area => self
-                .geo
-                .admin_polygon(i)
-                .filter(|p| {
-                    ((COUNTRY_LEVEL..=ADMIN_LEVEL_MAX).contains(&p.admin_level) || p.admin_level == PLACE_AREA_LEVEL)
-                        && self.geo.admin_geometry.has_rings(p)
-                })
-                .map(SourceRow::Area),
-            EntityKind::Poi => {
-                self.geo.poi_record(i).filter(|p| p.flags & POI_FLAG_SECONDARY_RING == 0).map(SourceRow::Poi)
-            }
-            _ => None,
-        }
+        SourceRow::read(self.geo, e)
     }
     fn kind(e: EntityRef) -> crate::model::Kind {
         match e.kind() {

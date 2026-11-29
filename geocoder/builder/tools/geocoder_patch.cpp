@@ -62,6 +62,7 @@
 #include "geo_index.h"
 #include "merge_sequence.h"
 #include "patch_format.h"
+#include "chain_replay.h"
 #include "scratch_dir.h"
 #include "sequential_file_reader.h"
 #include "gcs_patch.h"
@@ -922,6 +923,7 @@ static int run(int argc, char* argv[]) {
     };
 
     bool saw_end = false;
+    std::optional<RecordRemap> chain_remap;
     while (pos < patch_size) {
         uint32_t file_id = patch.u32();
         if (file_id == SECTION_END_MARKER) { saw_end = true; break; }
@@ -1002,6 +1004,35 @@ static int run(int argc, char* argv[]) {
         const char* fname = patch_file_names[file_id];
         require_old_file_size(cur_dir, fname, old_size);
 
+        if (stride == CHAIN_DELTA_STRIDE) {
+            const auto id = static_cast<PatchFileId>(file_id);
+            const bool dict = id == PatchFileId::SEARCH_CHAINS;
+            if (!dict && std::find(std::begin(CHAIN_COLUMNS), std::end(CHAIN_COLUMNS), id) == std::end(CHAIN_COLUMNS))
+                throw std::runtime_error(std::string("Malformed record stride: ") + fname);
+            FILE* out = open_out(fname);
+            if (dict) {
+                auto old = mmap_file(cur_dir + "/" + fname);
+                if (old.size != old_size) throw std::runtime_error("Cannot read old chain dictionary");
+                // Request the physical prefixes together. Otherwise footer and block reads
+                // split a small chain directory into many tiny I/Os on a cold device.
+                if (old.size) advise_pages(old.data, std::min(old.size, CHAIN_READ_AHEAD_BYTES), MADV_WILLNEED);
+                for (const auto col : CHAIN_COLUMNS) {
+                    const char* name = patch_file_names[static_cast<uint32_t>(col)];
+                    if (!listed.count(name)) continue;
+                    int fd = open((cur_dir + "/" + name).c_str(), O_RDONLY);
+                    if (fd < 0) continue;
+                    posix_fadvise(fd, 0, CHAIN_READ_AHEAD_BYTES, POSIX_FADV_WILLNEED);
+                    close(fd);
+                }
+                chain_replay::dictionary(patch, old, new_size, out, tmpdir, chain_remap, file_records_max);
+                unmap_file(old);
+            } else {
+                SequentialFileReader old(cur_dir + "/" + fname);
+                chain_replay::column(patch, old, new_size, out, chain_remap, file_records_max);
+            }
+            close_patch_outputs({{out, fname}});
+            continue;
+        }
         if (stride == 0) {
             // Full replacement — write directly from patch mmap
             uint32_t nf = patch.u32(); (void)nf; uint64_t ds = patch.u64();

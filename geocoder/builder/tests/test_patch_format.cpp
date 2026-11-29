@@ -4,6 +4,8 @@
 // refactor of the patch tooling can't silently shift them (the constants are
 // load-bearing: diff and patch must agree on them byte-for-byte).
 #include "cell_index_io.h"
+#include "chain_diff.h"
+#include "chain_replay.h"
 #include "patch_format.h"
 #include "place_files.h"
 #include "scratch_dir.h"
@@ -416,22 +418,81 @@ TEST(patch_format_hashed_old_files_are_the_ones_a_replay_copies_unread_or_copies
 
 TEST(patch_format_magic_and_version) {
     // GCPATCH_VERSION is bound to the value actually emitted/checked by the
-    // diff/patch tools. v26 adds the tag tiers and search columns.
+    // diff/patch tools. v29 adds the search chain dictionary and columns,
+    // v28 the detached tag columns' row runs, v27 the sparse tag columns and
+    // v26 the tag tiers and search columns.
     // v25 introduced the polygons' and place nodes' rank_address
     // (v24: a water dir's cut arcs under file id 39; v23: the postal cities'
     // logical stream; v22: the address points' addr:city side file; v20: the
     // postcode grid's logical stream; v19: the postcode centroids'). The
     // patcher accepts this version only.
-    CHECK_EQ(GCPATCH_VERSION, uint32_t(28));
+    CHECK_EQ(GCPATCH_VERSION, uint32_t(29));
     const char expect[8] = {'G','C','P','A','T','C','H','\0'};
     for (int i = 0; i < 8; i++) CHECK_EQ(GCPATCH_MAGIC[i], expect[i]);
 }
 
+TEST(chain_edits_remap_a_tuple_that_moves_when_a_polygon_changes_level) {
+    const char a[]{1, 0, 1, 1, 1, 2}, b[]{1, 2, 1, 0, 1, 1};
+    std::vector<char> wire;
+    CHECK(chain_diff::dictionary(wire, {a,sizeof a}, {b,sizeof b}) == std::vector<uint32_t>({1, 2, 0}));
+
+    ScratchDir dir("chain-reorder");
+    std::optional<RecordRemap> map;
+    size_t at = 0;
+    SectionReader in(wire.data(), wire.size(), at, "chains");
+    FILE* out = std::fopen((dir.path() + "/dictionary").c_str(), "wb");
+    REQUIRE(out);
+    chain_replay::dictionary(in, {a,sizeof a}, sizeof b, out, dir.path(), map, FILE_RECORDS_MAX);
+    REQUIRE(std::fclose(out) == 0);
+    CHECK(in.at_end());
+    CHECK((*map)[0] == 1 && (*map)[1] == 2 && (*map)[2] == 0);
+    CHECK(read_file(dir.path() + "/dictionary") == std::vector<char>(b,b+sizeof b));
+}
+
+TEST(chain_dictionary_edits_validate_sources_insert_positions_and_column_id_runs) {
+    const char old[]{1, 4};
+    ScratchDir dir("chain-invalid");
+    // Every section has one old and one new tuple. The last two cases have
+    // a valid copied tuple followed by an out-of-range old skip or new id.
+    for (const std::vector<char>& wire : std::vector<std::vector<char>>{
+        {1,1,0,0, CHAIN_LITERAL,0},
+        {1,1,0,0, CHAIN_COPY,1,2},
+        {1,1,0,0, CHAIN_FIRST_RECIPE,1,0},
+        {1,1,0,1, 2,0,8,0,9, CHAIN_FIRST_RECIPE,1,0},
+        {1,1,0,1, 1,4,8, CHAIN_FIRST_RECIPE,1,0},
+        {1,1,0,0, CHAIN_COPY,1,0, 2},
+        {1,1,0,0, CHAIN_COPY,1,0, 0,1,2},
+    }) {
+        size_t at = 0;
+        SectionReader in(wire.data(), wire.size(), at, "chain edits");
+        std::optional<RecordRemap> remap;
+        FILE* out = std::fopen((dir.path() + "/out").c_str(), "wb");
+        REQUIRE(out);
+        CHECK(!refusal_of([&] { chain_replay::dictionary(in, {old,sizeof old}, sizeof old, out, dir.path(), remap, FILE_RECORDS_MAX); }).empty());
+        CHECK(std::fclose(out) == 0);
+    }
+}
+
+TEST(chain_edits_refuse_runs_outside_the_declared_inputs) {
+    for (std::vector<char> bytes : {std::vector<char>{OP_MATCH_RUN,0}, {OP_MATCH_RUN,2},
+                                    {OP_DELETE_RUN,2}, {OP_INSERT_RUN,2}, {99,1}}) {
+        size_t pos = 0;
+        SectionReader in(bytes.data(),bytes.size(),pos,"chain runs");
+        CHECK(refusal_of([&] { chain_replay::runs(in,1,1,[](auto...){ }); }) == "Malformed chain runs");
+    }
+    const char torn[]{2,1};
+    CHECK(!refusal_of([&] { chain_diff::tuples({torn,sizeof torn}); }).empty());
+}
+
 TEST(patch_format_fileid_count_and_names_aligned) {
     // The names table must have exactly COUNT entries (one per PatchFileId).
-    CHECK_EQ(static_cast<uint32_t>(PatchFileId::COUNT), uint32_t(50));
+    CHECK_EQ(static_cast<uint32_t>(PatchFileId::COUNT), uint32_t(54));
     const size_t n_names = sizeof(patch_file_names) / sizeof(patch_file_names[0]);
-    CHECK_EQ(n_names, size_t(50));
+    CHECK_EQ(n_names, static_cast<size_t>(PatchFileId::COUNT));
+    CHECK(std::string(patch_file_names[50]) == "search_chains.bin");
+    CHECK(std::string(patch_file_names[51]) == "place_chains.bin");
+    CHECK(std::string(patch_file_names[52]) == "admin_chains.bin");
+    CHECK(std::string(patch_file_names[53]) == "poi_chains.bin");
     // Spot-check that index lines up with the enum value.
     CHECK(std::string(patch_file_names[static_cast<uint32_t>(PatchFileId::STRINGS)]) == "strings.bin");
     CHECK(std::string(patch_file_names[static_cast<uint32_t>(PatchFileId::POI_RECORDS)]) == "poi_records.bin");
