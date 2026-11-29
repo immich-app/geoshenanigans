@@ -244,7 +244,7 @@ impl<'a, 'b> Objects<'a, 'b> {
         Ok(Some(prepared))
     }
 }
-fn normalized<'a>(cache: &'a mut HashMap<String, String>, s: &str) -> &'a str {
+pub(super) fn normalized<'a>(cache: &'a mut HashMap<String, String>, s: &str) -> &'a str {
     if !cache.contains_key(s) {
         if cache.len() >= ADDRESS_TILE_CACHE {
             cache.clear();

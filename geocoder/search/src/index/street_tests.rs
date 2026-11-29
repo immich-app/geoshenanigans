@@ -530,3 +530,165 @@ fn ways_share_name_analysis_across_highways_and_members_but_keep_aliases() {
         serde_json::from_slice(&fs::read(tmp.0.join("index").join(crate::constants::META_FILE)).unwrap()).unwrap();
     assert_eq!(meta["addr"]["name_analyses"].as_u64(), Some(3));
 }
+
+#[test]
+fn interpolation_sources_keep_their_individual_parent_ways() {
+    use super::streets::{AddrRecords, HouseMatches, InterpolationRow, RangeSource};
+    use crate::constants::OSM_INTERPOLATION_FLAG;
+
+    let tmp = TempDir::new("interpolation-parents");
+    let set = tmp.0.join("data");
+    let mut f = Geo::default();
+    let us = f.boundary("United States", 2, [0., 0., 0.5, 0.5]);
+    f.country(us, *b"US");
+    let main = f.street("Liberty Park Drive", &[(0.05, 0.02), (0.05, 0.04)]);
+    let sibling = f.street("Liberty Park Drive", &[(0.07, 0.02), (0.07, 0.04)]);
+    let cross = f.street("Cross Road", &[(0.069, 0.02), (0.069, 0.04)]);
+    let parallel = f.street("Parallel Street", &[(0.101, 0.02), (0.101, 0.04)]);
+    let crossing = f.street("Crossing Street", &[(0.099, 0.03), (0.105, 0.03)]);
+    let distant = f.street("Distant Road", &[(0.2, 0.02), (0.2, 0.04)]);
+    f.address("100-102", 0.05, 0.025, Some("Liberty Park Drive"), Some(main));
+    let osm_line = f.interpolation("", (100, 109, OSM_INTERPOLATION_FLAG | 3), &[(0.05, 0.02), (0.05, 0.04)]);
+    f.interp_postcode(osm_line, "78746");
+    let tiger = f.interpolation("Liberty Park Dr", (100, 109, 1), &[(0.069, 0.02), (0.069, 0.04)]);
+    let parallel_line = f.interpolation("Absent", (1, 9, 2), &[(0.1013, 0.02), (0.1013, 0.04)]);
+    let fallback = f.interpolation("Absent", (7, 7, 0), &[(0.22, 0.02), (0.22, 0.04), (0.24, 0.04)]);
+    let osm_unnamed = f.interpolation("", (12, 12, OSM_INTERPOLATION_FLAG | 1), &[(0.0998, 0.02), (0.0998, 0.04)]);
+    let far_osm = f.interpolation("", (12, 12, OSM_INTERPOLATION_FLAG | 1), &[(0.219, 0.02), (0.219, 0.04)]);
+    let far_tiger = f.interpolation("Absent", (1, 9, 0), &[(0.4, 0.02), (0.4, 0.04)]);
+    let tiger_main = f.interpolation("Liberty Park Drive", (100, 109, 0), &[(0.05, 0.02), (0.05, 0.04)]);
+    f.write(&set);
+    street_map(&set, 6);
+    blob(&set.join("street_tags.host"), &[&[("highway", "residential")][..]; 6]);
+    osm(&set.join("addr_points.osm_ids"), &[(1, 1)]);
+    blob(&set.join("addr_tags.host"), &[&[]]);
+    blob(&set.join("interp_tags.host"), &[&[("addr:street", "Liberty Park Dr")], &[], &[], &[], &[], &[], &[], &[]]);
+    osm(
+        &set.join("interp_ways.osm_ids"),
+        &[(2, (1 << 16) | 3), (5, 2), (5, 3), (5, 4), (2, 5 << 16), (2, 6 << 16), (5, 7), (5, 8)],
+    );
+    let (geo, stamps) = dataset::load_full(&set, || {
+        query_server::Index::load(
+            set.to_str().unwrap(),
+            query_server::DEFAULT_STREET_CELL_LEVEL,
+            query_server::DEFAULT_ADMIN_CELL_LEVEL,
+            query_server::DEFAULT_SEARCH_DISTANCE,
+        )
+    })
+    .unwrap();
+    let out = tmp.0.join("index");
+    let (full, _) = dataset::open_full(&geo, &stamps, &set, &out, &dataset::BuildOnDevice::default()).unwrap();
+    let group_for = |way| {
+        (0..5)
+            .map(|g| EntityRef::new(EntityKind::Street, g).unwrap())
+            .find(|&g| full.addr.ways(g).iter().any(|w| w.way == way))
+            .unwrap()
+    };
+    let row = |interpolation, way, source, start, end, step| InterpolationRow {
+        interpolation,
+        way,
+        source,
+        start,
+        end,
+        step,
+    };
+    let group = group_for(main);
+    assert_eq!(group, group_for(sibling));
+    let osm_row = row(osm_line, main, RangeSource::Osm, 100, 109, 3);
+    let tiger_main_row = row(tiger_main, main, RangeSource::Tiger, 100, 109, 1);
+    let tiger_row = row(tiger, sibling, RangeSource::Tiger, 100, 109, 2);
+    assert_eq!(full.addr.interpolations(group), [osm_row, tiger_main_row, tiger_row],);
+    let both = full.addr.house_matches(group, "100");
+    assert!(matches!(&both[0], (way, HouseMatches::Points(points)) if *way == main && points[0].partial));
+    assert_eq!(both[1], (sibling, HouseMatches::Ranges { number: 100, rows: vec![tiger_row] }));
+    assert_eq!(
+        full.addr.house_matches(group, "106"),
+        [
+            (main, HouseMatches::Ranges { number: 106, rows: vec![osm_row] }),
+            (sibling, HouseMatches::Ranges { number: 106, rows: vec![tiger_row] }),
+        ],
+    );
+    assert_eq!(
+        full.addr.house_matches(group, "101"),
+        [(main, HouseMatches::Ranges { number: 101, rows: vec![tiger_main_row] })]
+    );
+    assert!(full.addr.house_matches(group, "101a").is_empty());
+    assert!(osm_row.position(&geo, 101).is_none());
+    let (_, lon) = osm_row.position(&geo, 106).unwrap();
+    assert!((lon - (0.02 + 0.02 * 2. / 3.)).abs() < 1e-7);
+    let records = AddrRecords::open(&geo, &set, &full.addr).unwrap();
+    assert_eq!(records.interpolation_osm(osm_row).unwrap().id, 1);
+    assert_eq!(records.interpolation_postcode(osm_row).as_deref(), Some("78746"));
+    assert!(records.interpolation_osm(tiger_row).is_none());
+    assert!(full.addr.interpolations(group_for(cross)).is_empty());
+    assert_eq!(
+        full.addr.interpolations(group_for(parallel)),
+        [row(parallel_line, parallel, RangeSource::Tiger, 1, 9, 2)]
+    );
+    assert_eq!(
+        full.addr.interpolations(group_for(crossing)),
+        [row(osm_unnamed, crossing, RangeSource::Osm, 12, 12, 1)]
+    );
+    let singleton = row(fallback, distant, RangeSource::Tiger, 7, 7, 1);
+    assert_eq!(full.addr.interpolations(group_for(distant)), [singleton]);
+    let (lat, lon) = singleton.position(&geo, 7).unwrap();
+    assert!((lat - 0.225).abs() < 1e-7 && (lon - 0.035).abs() < 1e-7);
+    let all: Vec<_> =
+        (0..5).flat_map(|g| full.addr.interpolations(EntityRef::new(EntityKind::Street, g).unwrap())).collect();
+    assert!(!all.iter().any(|r| [far_osm, far_tiger].contains(&r.interpolation)));
+}
+
+#[test]
+fn interpolation_fallbacks_respect_rank_and_the_first_parallel_radius() {
+    use crate::constants::OSM_INTERPOLATION_FLAG;
+
+    let tmp = TempDir::new("interpolation-fallbacks");
+    let set = tmp.0.join("data");
+    let mut f = Geo::default();
+    let us = f.boundary("United States", 2, [0., 0., 0.5, 0.5]);
+    f.country(us, *b"US");
+    f.place("Village", 2, 0.2, 0.03);
+    let short = f.street("Short Road", &[(0.1, 0.0201), (0.1, 0.0202)]);
+    let long = f.street("Mill St", &[(0.1008, 0.02), (0.1008, 0.04)]);
+    let service = f.street("Service Road", &[(0.2, 0.02), (0.2, 0.04)]);
+    let residential = f.street("Residential Road", &[(0.2005, 0.02), (0.2005, 0.04)]);
+    let tiger = f.interpolation("Mill Street", (1, 10, 0), &[(0.1, 0.02), (0.1, 0.04)]);
+    let osm_line = f.interpolation("", (2, 4, OSM_INTERPOLATION_FLAG | 2), &[(0.2, 0.02), (0.2, 0.04)]);
+    let place_line = f.interpolation("", (8, 12, OSM_INTERPOLATION_FLAG | 2), &[(0.2, 0.02), (0.2, 0.04)]);
+    let named_line = f.interpolation("", (24, 26, OSM_INTERPOLATION_FLAG | 2), &[(0.2005, 0.02), (0.2005, 0.04)]);
+    f.write(&set);
+    street_map(&set, 4);
+    blob(
+        &set.join("street_tags.host"),
+        &[
+            &[("highway", "residential")],
+            &[("highway", "residential")],
+            &[("highway", "service")],
+            &[("highway", "residential")],
+        ],
+    );
+    blob(&set.join("interp_tags.host"), &[&[], &[], &[("addr:place", "Village")], &[("addr:street", "Service Road")]]);
+    let (geo, stamps) = dataset::load_full(&set, || {
+        query_server::Index::load(
+            set.to_str().unwrap(),
+            query_server::DEFAULT_STREET_CELL_LEVEL,
+            query_server::DEFAULT_ADMIN_CELL_LEVEL,
+            query_server::DEFAULT_SEARCH_DISTANCE,
+        )
+    })
+    .unwrap();
+    let out = tmp.0.join("index");
+    let (full, _) = dataset::open_full(&geo, &stamps, &set, &out, &dataset::BuildOnDevice::default()).unwrap();
+    let links: Vec<_> = (0..4)
+        .flat_map(|i| full.addr.interpolations(EntityRef::new(EntityKind::Street, i).unwrap()))
+        .map(|r| (r.interpolation, r.way))
+        .collect();
+    assert!(links.contains(&(tiger, short)));
+    assert!(links.contains(&(osm_line, residential)));
+    assert!(links.contains(&(named_line, service)));
+    assert!(!links.iter().any(|&(i, w)| i == place_line || w == long));
+    drop(full);
+
+    blob(&set.join("interp_tags.host"), &[&[], &[], &[], &[]]);
+    assert!(dataset::read_full(&set, &out).is_err());
+}

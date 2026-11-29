@@ -8,6 +8,7 @@ pub struct AddrRecords<'a> {
     address_tags: Option<crate::tags::TagBlob>,
     ways: Option<crate::build::sources::OsmRows>,
     addresses: Option<crate::build::sources::OsmRows>,
+    interpolations: Option<crate::build::sources::OsmRows>,
     areas: Option<crate::build::sources::OsmRows>,
 }
 impl<'a> AddrRecords<'a> {
@@ -22,8 +23,27 @@ impl<'a> AddrRecords<'a> {
             address_tags: crate::build::streets::column(set, "addr_tags.host", n)?,
             ways: OsmRows::open(&set.join("street_ways.osm_ids"), count)?,
             addresses: OsmRows::open(&set.join("addr_points.osm_ids"), n)?,
+            interpolations: OsmRows::open(
+                &set.join("interp_ways.osm_ids"),
+                geo.interps.as_ref().map_or(0, |ways| ways.count()),
+            )?,
             areas: OsmRows::open(&set.join("admin_polygons.osm_ids"), geo.admin_polygon_count())?,
         })
+    }
+    /// The original OSM way shared by all of its split interpolation sections.
+    pub fn interpolation_osm(&self, row: InterpolationRow) -> Option<crate::index::entities::OsmRef> {
+        use crate::index::entities::OsmKind;
+        let mut osm = self.interpolations.as_ref()?.get(row.interpolation)?;
+        if row.source != RangeSource::Osm || osm.kind != OsmKind::Way {
+            return None;
+        }
+        osm.id >>= crate::constants::INTERPOLATION_MEMBER_BITS;
+        (osm.id != 0).then_some(osm)
+    }
+    pub fn interpolation_postcode(&self, row: InterpolationRow) -> Option<Cow<'_, str>> {
+        let id = self.geo.interp_postcodes.as_ref()?.get(row.interpolation)?;
+        let value = self.geo.get_string(id);
+        (!value.is_empty()).then_some(value)
     }
     pub fn way(&self, w: u32) -> Option<crate::index::entities::EntityRecord<'_>> {
         let ways = self.geo.streets.as_ref()?;

@@ -1,6 +1,6 @@
 use super::*;
 
-type Point = (f64, f64);
+pub(super) type Point = (f64, f64);
 type Cell = (i32, i32);
 type NamedCell = ([u8; 2], Cell);
 type NamedWay = (u32, u32);
@@ -226,7 +226,7 @@ impl Roads {
         }
         best
     }
-    fn geometry(&self, geo: &Index, p: &Object) -> Option<u32> {
+    pub(super) fn nearest(&self, geo: &Index, envelope: Envelope, cc: [u8; 2], hint: Option<u32>) -> Option<u32> {
         let ways = geo.streets.as_ref()?;
         let mut best = None;
         let mut distance = NEAREST_ROAD_REACH_DEG;
@@ -234,29 +234,29 @@ impl Roads {
         let mut consider = |w: u32, limit: &mut f64| {
             let Some(r) = self.road(w) else { return };
             let b = r.bounds.map(f64::from);
-            if r.cc != p.cc {
+            if r.cc != cc {
                 return;
             }
-            let lower = p.envelope.gap(Envelope(b));
+            let lower = envelope.gap(Envelope(b));
             if lower > *limit || !ways.way(w, &mut nodes) {
                 return;
             }
-            let d = nodes.windows(2).map(|v| p.envelope.segment(v)).fold(f64::INFINITY, f64::min);
+            let d = nodes.windows(2).map(|v| envelope.segment(v)).fold(f64::INFINITY, f64::min);
             if d < *limit || (d == *limit && best.is_some_and(|prev| w < prev)) {
                 best = Some(w);
                 *limit = d;
             }
         };
-        if let Some(w) = p.nearest {
+        if let Some(w) = hint {
             consider(w, &mut distance);
         }
-        let c = cell(p.envelope.centre(), ROAD_GRID_DEG);
+        let c = cell(envelope.centre(), ROAD_GRID_DEG);
         if let Some(ids) = self.gazetteer.grid.lines.get(&c) {
             for &w in ids {
                 consider(w, &mut distance);
             }
         }
-        for neighbour in p.envelope.cells(distance, ROAD_GRID_DEG).filter(|&n| n != c) {
+        for neighbour in envelope.cells(distance, ROAD_GRID_DEG).filter(|&n| n != c) {
             if let Some(ids) = self.gazetteer.grid.lines.get(&neighbour) {
                 for &w in ids {
                     consider(w, &mut distance);
@@ -264,6 +264,14 @@ impl Roads {
             }
         }
         best
+    }
+    pub(super) fn near_line(&self, envelope: Envelope, reach: f64) -> impl Iterator<Item = (u32, &Road)> {
+        envelope
+            .cells(reach, ROAD_GRID_DEG)
+            .filter_map(|c| self.gazetteer.grid.lines.get(&c))
+            .flatten()
+            .map(|&w| (w, &self.rows[w as usize]))
+            .filter(move |(_, r)| envelope.gap(Envelope(r.bounds.map(f64::from))) <= reach)
     }
     pub fn parent(
         &self,
@@ -285,7 +293,7 @@ impl Roads {
             return self.gazetteer.members.get(&node).copied().map(Parent::Way);
         }
         if !p.envelope.large() && (p.place.is_none() || p.has_street) {
-            return self.geometry(geo, p).map(Parent::Way);
+            return self.nearest(geo, p.envelope, p.cc, p.nearest).map(Parent::Way);
         }
         areas
             .iter()

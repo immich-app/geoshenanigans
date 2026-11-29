@@ -8,6 +8,8 @@ pub(crate) use ways::bounds;
 use ways::{Road, Roads};
 mod address_tags;
 mod batches;
+#[path = "interp.rs"]
+mod interp;
 mod numbers;
 mod objects;
 use super::{
@@ -255,6 +257,11 @@ pub(super) fn build(
             keys: HashMap::new(),
         })
     };
+    let lookup = address_tags::NameLookup::open(out, core_n)?;
+    let links = interp::build(geo, set, out, tmp, opts, &roads, || {
+        Ok((open_names()?, address_tags::AreaMatches::new(&lookup)))
+    })?;
+    let filing_start = std::time::Instant::now();
     let mut names = open_names()?;
     let addr_count = geo.addrs.as_ref().map_or(0, |a| a.count());
     let poi_count = names.records.sizes[K::Poi as usize];
@@ -333,7 +340,6 @@ pub(super) fn build(
             }
         }
     }
-    let lookup = address_tags::NameLookup::open(out, core_n)?;
     let setup = || Ok(Objects::new(geo, &roads, open_names()?, &core_chains, &core_ids, &lookup));
     let mut emit_object = |row: objects::Prepared| row.emit(&mut emit, &mut numbers);
     if let Some(addrs) = &geo.addrs {
@@ -433,8 +439,8 @@ pub(super) fn build(
     let name_analyses = roads.names.len();
     drop(std::mem::take(&mut roads.names));
     drop(std::mem::take(&mut roads.chains));
-    eprintln!("address and POI filing finished in {:.2}s", start.elapsed().as_secs_f64());
-    let file_s = start.elapsed().as_secs_f64() - road_s;
+    let file_s = filing_start.elapsed().as_secs_f64();
+    eprintln!("address and POI filing: {file_s:.2}s");
     let mut postcode = |e: E, p: (f64, f64), cc: [u8; 2], value: &str, rank: u8| -> io::Result<()> {
         let country = cc_string(cc);
         let Some(code) = crate::text::postcode::PostcodeFormats::get().formatted(&country, value) else {
@@ -591,7 +597,7 @@ pub(super) fn build(
     let stats = terms::merge(addr.finish()?, out, tmp, Sub::Addr)?;
     let x = terms::merge(cross.finish()?, out, tmp, Sub::AddrX)?;
     Ok(
-        serde_json::json!({"entities":n,"groups":roads.groups.len(),"number_rows":number_rows,"name_analyses":name_analyses,"terms":stats.terms,"postings":stats.postings,
+        serde_json::json!({"entities":n,"groups":roads.groups.len(),"number_rows":number_rows,"interpolations":links,"name_analyses":name_analyses,"terms":stats.terms,"postings":stats.postings,
         "cross_terms":x.terms,"cross_postings":x.postings,"ways_with_exceptions":roads.exceptions.len(),"street_exceptions":ex_count,"street_exception_bytes":ex_bytes,"road_s":road_s,"filing_s":file_s,"wall_s":start.elapsed().as_secs_f64(),"vm_hwm_kb":super::vm_hwm_kb()}),
     )
 }

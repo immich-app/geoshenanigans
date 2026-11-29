@@ -485,6 +485,16 @@ pub const IMMICH_PLACE_TYPES: u8 = 7;
 
 pub const STREET_LINK_REACH_DEG: f64 = 0.1;
 pub const NEAREST_ROAD_REACH_DEG: f64 = 0.06;
+pub const OSM_LINE_REACH_DEG: f64 = 0.001;
+pub const TIGER_PARALLEL_REACHES_DEG: &[f64] = &[0.0005, 0.001, 0.002, 0.004, 0.008];
+pub const TIGER_COUNTRY: [u8; 2] = *b"us";
+pub const OSM_INTERPOLATION_FLAG: u8 = 0x80;
+pub const MAX_OSM_INTERPOLATION_STEP: u8 = 9;
+pub const TIGER_INTERPOLATION_ALL: u8 = 0;
+pub const TIGER_INTERPOLATION_EVEN: u8 = 1;
+pub const TIGER_INTERPOLATION_ODD: u8 = 2;
+pub const INTERPOLATION_MEMBER_BITS: u32 = 16;
+pub const MAX_INTERPOLATION_QUERY_DIGITS: usize = 7;
 pub const SMALL_FEATURE_AREA_DEG2: f64 = 0.005;
 pub const E7_DEGREE_PADDING: f64 = 1.0 / 10_000_000.0;
 pub const ROAD_GRID_DEG: f64 = 0.01;
@@ -545,6 +555,7 @@ pub const ADDR_FILES: &[&str] = &[
     "addr.str",
     "addr.ways",
     "addr.parents",
+    "addr.ip",
 ];
 pub const ADDR_INPUTS: &[&str] = &[
     "street_ways.bin",
@@ -569,6 +580,11 @@ pub const ADDR_INPUTS: &[&str] = &[
     "strings_postcode.bin",
     "addr_postcodes.bin",
     "addr_cities.bin",
+    "interp_ways.bin",
+    "interp_nodes.bin",
+    "interp_ways.osm_ids",
+    "interp_tags.host",
+    "interp_postcodes.bin",
 ];
 pub const FILING_BLOCK_ROWS: usize = 64;
 pub const FILING_PARENT_TYPES: u64 = 4;

@@ -3,7 +3,10 @@
 //! answers stay per way, so every row here names its way.
 use crate::index::entities::{BBox, Category, EntityRef};
 use std::borrow::Cow;
+mod ranges;
 mod records;
+pub use ranges::HouseMatches;
+pub(crate) use ranges::{line_centroid, range_type};
 pub use records::AddrRecords;
 
 /// A way of a street.
@@ -56,7 +59,7 @@ impl StreetWay<'_> {
 }
 
 /// Where a range of house numbers comes from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RangeSource {
     /// An OSM interpolation line.
     Osm,
@@ -67,13 +70,12 @@ pub enum RangeSource {
 /// A range of house numbers on a way of a street, every step-th from start to end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct InterpolationRow {
-    /// Its row in interp_ways.bin, whose nodes are the range's line: as Nominatim's osmline rows
-    /// (interpolation.sql:196-367), an OSM line split at its numbered nodes is a row a section,
-    /// so a row places its numbers on its own line alone.
+    /// Its row in interp_ways.bin. An OSM interpolation split at numbered
+    /// nodes has one row per section, each with its own geometry.
     pub interpolation: u32,
     pub way: u32,
     pub source: RangeSource,
-    /// start <= end, its line running from start's end to end's.
+    /// The range's geometry runs from the start number to the end number.
     pub start: u32,
     pub end: u32,
     pub step: u32,
@@ -87,6 +89,10 @@ pub trait StreetIndex {
     fn numbers(&self, street: EntityRef, number: &str) -> Vec<NumberRow<'_>>;
     /// The ranges of house numbers on `street`.
     fn interpolations(&self, street: EntityRef) -> Vec<InterpolationRow>;
+    /// Choose the best source for a canonical house number on each way of the group.
+    fn house_matches(&self, street: EntityRef, number: &str) -> Vec<(u32, HouseMatches<'_>)> {
+        ranges::house_matches(self, street, number)
+    }
 }
 
 use super::{
@@ -109,6 +115,7 @@ pub struct AddrIndex {
     pub prefix: super::prefix::PrefixTable,
     parents: BlobTable,
     ways: BlobTable,
+    ranges: BlobTable,
     lists: BlobTable,
     forms: BlobTable,
     numbers: Keys<memmap2::Mmap>,
@@ -132,6 +139,7 @@ impl AddrIndex {
             cross: Dictionary::for_sub(dir, core_entities, Sub::AddrX)?,
             prefix: super::prefix::PrefixTable::for_sub(dir, n, Sub::Addr)?,
             ways,
+            ranges: BlobTable::open(&dir.join("addr.ip"), 2 * size_of::<u32>())?,
             lists,
             forms: BlobTable::open(&dir.join("addr.str"), size_of::<u32>())?,
             numbers: Keys::new(map(&dir.join("addr.hnd"))?).map_err(invalid)?,
@@ -270,8 +278,8 @@ impl StreetIndex for AddrIndex {
     fn numbers(&self, street: EntityRef, number: &str) -> Vec<NumberRow<'_>> {
         self.read_numbers(street, number).unwrap_or_default()
     }
-    fn interpolations(&self, _street: EntityRef) -> Vec<InterpolationRow> {
-        Vec::new()
+    fn interpolations(&self, street: EntityRef) -> Vec<InterpolationRow> {
+        self.read_interpolations(street).unwrap_or_default()
     }
 }
 
