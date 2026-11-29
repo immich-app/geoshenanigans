@@ -1500,15 +1500,19 @@ fn interp_position(nodes: &[NodeCoord], origin: &GeoOrigin) -> Option<(f64, f64)
     Some((best_dist, best_t))
 }
 
+const OSM_INTERPOLATION_FLAG: u8 = 0x80;
+
 fn interpolate_house_number(start: u32, end: u32, interpolation: u8, t: f64) -> u32 {
     let raw = start as f64 + t * (end as f64 - start as f64);
-    let step = match interpolation { 1 | 2 => 2.0, _ => 1.0 };
+    let step = if interpolation & OSM_INTERPOLATION_FLAG != 0 {
+        f64::from((interpolation & !OSM_INTERPOLATION_FLAG).max(1))
+    } else if matches!(interpolation, 1 | 2) { 2.0 } else { 1.0 };
     let lo = start.min(end) as f64;
     let hi = start.max(end) as f64;
-    let snapped = if step == 2.0 {
-        start as f64 + ((raw - start as f64) / 2.0).round() * 2.0
-    } else {
+    let snapped = if step == 1.0 {
         raw.round()
+    } else {
+        start as f64 + ((raw - start as f64) / step).round() * step
     };
     snapped.max(lo).min(hi) as u32
 }
@@ -2142,7 +2146,14 @@ impl Index {
     /// interp_position over interpolation way `id`'s nodes; None for a way
     /// whose nodes can't be read.
     fn interp_way_position(&self, interps: &WayFiles, id: u32, origin: &GeoOrigin) -> Option<(f64, f64)> {
-        with_way_nodes(|nodes| if interps.way(id, nodes) { interp_position(nodes, origin) } else { None })
+        with_way_nodes(|nodes| if interps.way(id, nodes) {
+            if nodes.len() == 2 && nodes[0].lat == nodes[1].lat && nodes[0].lng == nodes[1].lng
+                && interps.row(id).is_some_and(|r| r.interpolation & OSM_INTERPOLATION_FLAG != 0 && r.start_number == r.end_number) {
+                Some((origin.segment(nodes[0], nodes[1]).0, 0.0))
+            } else {
+                interp_position(nodes, origin)
+            }
+        } else { None })
     }
 
     /// Nominatim's `_find_tiger_number_for_street` (reverse.py): when a US
@@ -2155,6 +2166,10 @@ impl Index {
     /// interp_tie_key, never to record order. Like every geo lookup it reaches
     /// no farther than the search distance.
     pub fn find_interp_on_way(&self, lat: f64, lng: f64, street_name: &str, max_dist_sq: f64) -> Option<u32> {
+        self.street_interpolation(lat, lng, street_name, max_dist_sq, true)
+    }
+
+    fn street_interpolation(&self, lat: f64, lng: f64, street_name: &str, max_dist_sq: f64, include_tiger: bool) -> Option<u32> {
         let interps = self.interps.as_ref()?;
 
         let cells = self.geo_cells_around(lat, lng);
@@ -2169,6 +2184,7 @@ impl Index {
             // The row comes first: only a line of the street's name costs its nodes.
             let Some(iw) = interps.row(id) else { continue };
             if iw.start_number == 0 || iw.end_number == 0 { continue; }
+            if !include_tiger && iw.interpolation & OSM_INTERPOLATION_FLAG == 0 { continue; }
             if !street_tokens_overlap(&self.get_string(iw.name), street_name) { continue; }
             let Some((dist, t)) = self.interp_way_position(interps, id, &origin) else { continue };
             if dist >= max_dist_sq { continue; }
@@ -4191,10 +4207,11 @@ impl Index {
         let feature_answers = closest_feature_dist < max_dist;
         let chain_street = address_street.filter(|&id| id != NO_DATA).or(street.as_ref().map(|(_, _, id)| *id)).filter(|_| feature_answers);
         let admin = self.resolve_admin(&mut admin_scan, lat, lng, chain_street, feature, centroid);
-        // No address point: Nominatim falls back to TIGER in the US.
+        // A street can supply an OSM interpolation anywhere, and a TIGER range in the US.
         if let Some(refine_max_sq) = tiger_reach_sq {
-            if house_number.is_none() && admin.country_code == Some(*b"US") {
-                if let Some(number) = road.as_deref().and_then(|name| self.find_interp_on_way(lat, lng, name, refine_max_sq)) {
+            if house_number.is_none() {
+                let include_tiger = admin.country_code == Some(*b"US");
+                if let Some(number) = road.as_deref().and_then(|name| self.street_interpolation(lat, lng, name, refine_max_sq, include_tiger)) {
                     house_number = Some(Cow::Owned(number.to_string()));
                 }
             }
@@ -5171,6 +5188,11 @@ mod multi_index_tests {
         // descending range: negative offsets must not saturate to start
         assert_eq!(interpolate_house_number(10, 2, 1, 0.5), 6);
         assert_eq!(interpolate_house_number(10, 2, 1, 1.0), 2);
+        assert_eq!(interpolate_house_number(10, 1, 0, 0.5), 6);
+        for step in 1..=9 {
+            let end = 1 + u32::from(step) * 4;
+            assert_eq!(interpolate_house_number(1, end, OSM_INTERPOLATION_FLAG | step, 0.45), 1 + u32::from(step) * 2);
+        }
         // odd step keeps parity of start
         assert_eq!(interpolate_house_number(1, 9, 2, 0.55), 5);
         // clamped to range ends

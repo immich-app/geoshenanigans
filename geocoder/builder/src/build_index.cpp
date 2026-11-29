@@ -2728,6 +2728,9 @@ static int run(int argc, char* argv[]) {
             // same way_needs_nodes rule to the same blobs, and a lookup of
             // an unmarked id fails the build after it.
             SparseNodeIndex index(MAX_NODE_ID_DEFAULT);
+            std::unordered_set<int64_t> interpolation_refs;
+            std::mutex interpolation_refs_mutex;
+            std::unordered_map<int64_t, InterpolationMember> interpolation_members;
             std::unique_ptr<SparseNodeIndex> roads;
             if (host_data) roads = std::make_unique<SparseNodeIndex>(MAX_NODE_ID_DEFAULT);
             {
@@ -2739,6 +2742,11 @@ static int run(int argc, char* argv[]) {
                     if (refs.empty()) return;
                     bool relation_member = is_admin_way(way_id) || is_poi_way(way_id);
                     const WayTags t = parse_way_tags(tag_keys, tag_vals, ntags, st);
+                    if (t.interpolation && interpolation_step(t.interpolation)) {
+                        const auto& ids = refs.get();
+                        std::lock_guard<std::mutex> lock(interpolation_refs_mutex);
+                        interpolation_refs.insert(ids.begin(), ids.end());
+                    }
                     if (roads && t.highway && is_included_highway_full(t.highway, t.footway))
                         for (int64_t ref : refs.get()) roads->mark(ref);
                     if (!way_needs_nodes(t, relation_member) &&
@@ -2763,6 +2771,7 @@ static int run(int argc, char* argv[]) {
             std::cerr << "  Pass 2: processing nodes with " << num_threads << " threads..." << std::endl;
             {
                 struct NodeThreadLocal {
+                    std::vector<std::pair<int64_t, InterpolationMember>> interpolation_members;
                     tag_bundles::Collections tags;
                     // Strings below are codes into `strings` (kNone: none).
                     StringDict strings;
@@ -2818,6 +2827,7 @@ static int run(int argc, char* argv[]) {
                     // Check for address + POI tags (fast — no string copies for tagless nodes)
                     if (ntags > 0) {
                         const char* housenumber = nullptr;
+                        const char* addr_place = nullptr;
                         const char* street_number = nullptr;
                         const char* conscription_number = nullptr;
                         const char* street = nullptr;
@@ -2855,6 +2865,7 @@ static int run(int argc, char* argv[]) {
                             switch (k.size() > 0 ? k[0] : 0) {
                                 case 'a':
                                     if (k == "addr:housenumber") housenumber = v;
+                                    else if (k == "addr:place") addr_place = v;
                                     else if (k == "addr:streetnumber") street_number = v;
                                     else if (k == "addr:conscriptionnumber") conscription_number = v;
                                     else if (k == "addr:street") street = v;
@@ -2911,6 +2922,10 @@ static int run(int argc, char* argv[]) {
                         if (n_place) {
                             tl_node_data->tags.add(Use::Core, key, each);
                             tl_node_data->tags.add(Use::Wiki, key, each);
+                        }
+                        if ((housenumber || street || addr_place) && interpolation_refs.count(id)) {
+                            tl_node_data->interpolation_members.emplace_back(id, InterpolationMember{
+                                interpolation_number(housenumber ? housenumber : ""), street ? street : "", addr_place ? addr_place : ""});
                         }
                         housenumber = address_number(housenumber, street_number, conscription_number);
                         if (housenumber) {
@@ -3029,6 +3044,10 @@ static int run(int argc, char* argv[]) {
 
                 // Reset thread_local for next use
                 roads.reset();
+                interpolation_refs = {};
+                for (auto& local : ntld)
+                    interpolation_members.insert(std::make_move_iterator(local.interpolation_members.begin()),
+                                                 std::make_move_iterator(local.interpolation_members.end()));
                 for (auto& local : ntld) data.search_tags->absorb(local.tags);
                 tl_node_data = nullptr;
                 uint64_t total_nodes = 0;
@@ -3330,26 +3349,43 @@ static int run(int argc, char* argv[]) {
 
                     // Address interpolation
                     if (t.interpolation) {
-                        if (refs_size >= 2 && all_valid) {
-                            const char* street = t.street;
-                            if (street) {
-                                uint32_t interp_id = static_cast<uint32_t>(local.interp_ways.size());
-                                uint32_t node_offset = static_cast<uint32_t>(local.interp_nodes.size());
-                                for (const auto& loc : resolved_locs)
-                                    local.interp_nodes.push_back({static_cast<float>(loc.lat()), static_cast<float>(loc.lon())});
-                                uint8_t interp_type = 0;
-                                if (std::strcmp(t.interpolation, "even") == 0) interp_type = 1;
-                                else if (std::strcmp(t.interpolation, "odd") == 0) interp_type = 2;
-                                InterpWay iw{}; iw.node_offset = node_offset;
-                                iw.node_count = static_cast<uint16_t>(std::min(refs_size, size_t(MAX_NODE_COUNT)));
-                                iw.interpolation = interp_type;
-                                local.interp_ways.push_back(iw);
-                                local.interp_osm_way_ids.push_back(way_id);
-                                local.interp_strings.push_back(local.strings.add(street));
-                                local.deferred_interps.push_back({interp_id, node_offset, iw.node_count});
-                                if (host_data) local.tags.add(Use::Interpolation, key, each);
-                                local.interp_count++;
+                        if (!all_valid || refs_size < 2) return;
+                        const char* street = t.street;
+                        const char* place = t.addr_place;
+                        if (!street && !place) {
+                            for (int64_t ref : ref_list) {
+                                const auto it = interpolation_members.find(ref);
+                                if (it == interpolation_members.end()) continue;
+                                const auto& member = it->second;
+                                if (member.street.empty() && member.place.empty()) continue;
+                                if (!member.street.empty()) street = member.street.c_str();
+                                if (!member.place.empty()) place = member.place.c_str();
+                                break;
                             }
+                        }
+                        for (auto& range : interpolation_ranges(ref_list, resolved_locs, interpolation_members, t.interpolation)) {
+                            const uint32_t interp_id = static_cast<uint32_t>(local.interp_ways.size());
+                            InterpWay iw{};
+                            iw.node_offset = static_cast<uint32_t>(local.interp_nodes.size());
+                            iw.node_count = static_cast<uint16_t>(range.nodes.size());
+                            iw.interpolation = OSM_INTERPOLATION_FLAG | interpolation_step(t.interpolation);
+                            iw.start_number = range.first;
+                            iw.end_number = range.last;
+                            local.interp_nodes.insert(local.interp_nodes.end(), range.nodes.begin(), range.nodes.end());
+                            local.interp_ways.push_back(iw);
+                            // The origin way and first numbered member distinguish all its sections.
+                            const int64_t segment_id = (way_id << INTERPOLATION_MEMBER_BITS) | range.member_index;
+                            local.interp_osm_way_ids.push_back(segment_id);
+                            local.interp_strings.push_back(street ? local.strings.add(street) : StringDict::kNone);
+                            local.deferred_interps.push_back({interp_id, iw.node_offset, iw.node_count});
+                            if (host_data) {
+                                local.tags.add(Use::Interpolation, way_boundary_id(segment_id), [&](auto put) {
+                                    put("addr:interpolation", t.interpolation);
+                                    if (street) put("addr:street", street);
+                                    if (place) put("addr:place", place);
+                                });
+                            }
+                            local.interp_count++;
                         }
                         return;
                     }

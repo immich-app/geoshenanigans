@@ -273,6 +273,10 @@ static const uint64_t FNV1A_OFFSET_BASIS = 14695981039346656037ULL;
 static const uint64_t FNV1A_PRIME        = 1099511628211ULL;
 
 // Processing limits
+inline constexpr size_t INTERPOLATION_NUMBER_DIGITS = 6;
+inline constexpr uint8_t OSM_INTERPOLATION_FLAG = 0x80;
+inline constexpr unsigned INTERPOLATION_MEMBER_BITS = 16;
+
 inline constexpr double TIGER_LENGTH_CHECK_STEPS = 500;
 inline constexpr double TIGER_MIN_DEGREES_PER_STEP = 0.000001;
 

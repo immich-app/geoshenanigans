@@ -40,3 +40,51 @@ TEST(a_numbered_multipolygon_has_an_address_without_a_named_poi) {
     CHECK(names(answers[2], "house_number", "21"));
     CHECK(!names(answers[3], "house_number", "25"));
 }
+
+TEST(interpolation_splits_at_member_house_numbers_and_inherits_their_street) {
+    Fixture f;
+    f.country(49, 13, 51, 16, "Czechia", "CZ");
+    f.line({{50, 14}, {50, 14.09}}, {{"highway", "residential"}, {"name", "Karlova"}});
+    f.line({{50, 14}, {50, 14.02}, {50, 14.04}}, {{"addr:interpolation", "3"}});
+    auto& refs = f.ways.back().refs;
+    for (auto [id, number] : std::vector<std::pair<int64_t, std::string>>{{refs[0], "1"}, {refs[1], "25"}, {refs[2], "10"}}) {
+        f.nodes[id - 1].tags = {{"addr:housenumber", number}, {"addr:street", "Karlova"}};
+    }
+    f.line({{50, 14.06}, {50, 14.08}}, {{"addr:street", "Karlova"}, {"addr:interpolation", "alphabetic"}});
+    f.nodes[f.ways.back().refs.front() - 1].tags = {{"addr:housenumber", "1"}};
+    f.nodes[f.ways.back().refs.back() - 1].tags = {{"addr:housenumber", "15"}};
+    auto answers = answers_of(f, "member-interpolation", {{50, 14.01}, {50, 14.029}, {50, 14.07}});
+    REQUIRE(answers.size() == 3);
+    CHECK(names(answers[0], "house_number", "13"));
+    CHECK(names(answers[1], "house_number", "19"));
+    CHECK(answers[2].find("\"house_number\"") == std::string::npos);
+}
+
+TEST(split_interpolation_rows_keep_the_ways_own_or_inherited_address_tags) {
+    Fixture f;
+    f.country(49, 13, 51, 16, "Czechia", "CZ");
+    for (const bool own : {false, true}) {
+        Tags tags{{"addr:interpolation", "2"}};
+        if (own) tags.emplace_back("addr:place", "Upper Meadow");
+        const double lat = own ? 50.1 : 50.0;
+        f.line({{lat, 14}, {lat, 14.02}, {lat, 14.04}}, tags);
+        const auto& refs = f.ways.back().refs;
+        for (size_t i = 0; i < refs.size(); ++i)
+            f.nodes[refs[i] - 1].tags = {{"addr:housenumber", std::to_string(i * 10 + 1)}, {"addr:place", "Lower Meadow"}};
+    }
+    const ScratchDir root("interpolation-address-tags");
+    const auto pbf = root.path() + "/fixture.pbf", out = root.path() + "/out";
+    write_test_pbf(pbf, f.objects(), 1000);
+    REQUIRE(gctest::run({GEOCODER_BUILD_INDEX_BIN, out, pbf, "--multi-output", "--multi-quality", "--host-data"},
+                        root.path() + "/build.log"));
+    std::ifstream file(out + "/planet/full/interp_tags.host", std::ios::binary);
+    const std::string payload{std::istreambuf_iterator<char>(file), {}};
+    for (const auto* place : {"Lower Meadow", "Upper Meadow"}) {
+        const std::string tag = std::string("addr:place\x1f") + place;
+        const auto first = payload.find(tag);
+        REQUIRE(first != std::string::npos);
+        const auto second = payload.find(tag, first + tag.size());
+        REQUIRE(second != std::string::npos);
+        CHECK(payload.find(tag, second + tag.size()) == std::string::npos);
+    }
+}

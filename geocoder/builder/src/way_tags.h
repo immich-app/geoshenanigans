@@ -21,6 +21,7 @@ struct WayTags {
     const char* interpolation = nullptr;
     const char* housenumber = nullptr;
     const char* street = nullptr;
+    const char* addr_place = nullptr;
     const char* postcode = nullptr;
     // A building address's addr:city (addr_cities.bin, and the postal
     // cities' votes: postal_cities_build.h).
@@ -103,6 +104,7 @@ inline WayTags parse_way_tags(const uint32_t* tag_keys, const uint32_t* tag_vals
                 else if (k == "addr:housenumber") t.housenumber = v;
                 else if (k == "addr:streetnumber") street_number = v;
                 else if (k == "addr:conscriptionnumber") conscription_number = v;
+                else if (k == "addr:place") t.addr_place = v;
                 else if (k == "addr:street") t.street = v;
                 else if (k == "addr:postcode") t.postcode = v;
                 else if (k == "addr:city") t.city = v;
