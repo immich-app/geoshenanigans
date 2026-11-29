@@ -428,12 +428,17 @@ pub(crate) fn dedupe_and_limit(req: &SearchRequest, results: &mut Vec<PlaceMatch
 }
 
 pub(super) fn photon_layer(rank: u8, label: Option<query_server::PlaceNode>) -> PhotonLayer {
-    let rank = label.map_or(rank, |node| query_server::PLACE_NODE_RANK[node.place_type as usize]);
+    let rank = label
+        .filter(|node| node.place_type != query_server::PLACE_NODE_LABEL_TYPE)
+        .map_or(rank, |node| query_server::PLACE_NODE_RANK[node.place_type as usize]);
     PhotonLayer::from_rank(rank)
 }
 
 pub(super) fn photon_category<'a>(category: Category<'a>, label: Option<query_server::PlaceNode>) -> Category<'a> {
-    label.map_or(category, |node| Category { class: "place".into(), typ: PLACE_NODE_TYPES[node.place_type as usize].into() })
+    label.filter(|node| node.place_type != query_server::PLACE_NODE_LABEL_TYPE).map_or(category, |node| Category {
+        class: "place".into(),
+        typ: PLACE_NODE_TYPES[node.place_type as usize].into(),
+    })
 }
 
 impl PlaceMatch<'_> {
@@ -545,6 +550,22 @@ mod tests {
             linked_place: None,
         }
     }
+    #[test]
+    fn a_label_without_a_settlement_type_uses_the_area_photon_layer_and_category() {
+        let label = query_server::PlaceNode {
+            lat: 0.,
+            lng: 0.,
+            name_id: 0,
+            place_type: query_server::PLACE_NODE_LABEL_TYPE,
+            rank_address: 0,
+            _pad1: query_server::PLACE_FLAG_LABEL_OF,
+            parent_poly_id: 0,
+        };
+        let category = Category { class: "boundary".into(), typ: "administrative".into() };
+        assert_eq!(photon_layer(8, Some(label)), PhotonLayer::State);
+        assert_eq!(photon_category(category.clone(), Some(label)), category);
+    }
+
     #[test]
     fn the_preliminary_window_excludes_its_upper_endpoint() {
         let mut rows = vec![hit(1, 0., 20, 1.).result, hit(2, 0.5, 20, 1.).result, hit(3, 0.499, 20, 1.).result];

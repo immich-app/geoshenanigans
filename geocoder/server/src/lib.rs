@@ -983,6 +983,8 @@ const SQUARE_NODE_TYPE: u8 = 10;
 const BOROUGH_NODE_TYPE: usize = 11;
 
 /// The address fields a place node fills, by PlaceNode type.
+pub const PLACE_NODE_LABEL_TYPE: u8 = 12;
+
 pub const PLACE_NODE_FIELDS: [&str; 13] = [
     "city", "town", "village", "suburb", "hamlet", "neighbourhood", "quarter",
     "locality", "isolated_dwelling", "farm", "square", "borough", "label",
