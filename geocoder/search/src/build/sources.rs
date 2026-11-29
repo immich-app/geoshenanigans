@@ -28,6 +28,10 @@ pub(super) enum SourceRow {
     Poi(query_server::PoiRecord),
 }
 impl SourceRow {
+    pub(super) fn is_unnamed_poi(self) -> bool {
+        matches!(self, Self::Poi(p) if p.name_id == NO_DATA)
+    }
+
     pub(super) fn read(geo: &Index, e: EntityRef) -> Option<Self> {
         let i = e.record();
         match e.kind() {
@@ -206,6 +210,18 @@ impl<'a> CoreRecords<'a> {
         Self::with_areas(geo, set, None, profile, true)
     }
 
+    pub(super) fn for_categories(geo: &'a Index, set: &Path) -> io::Result<Self> {
+        let mut records = Self::for_build(geo, set, crate::profile::Profile::Full)?;
+        records.classes = Self::poi_classes(set, records.sizes[EntityKind::Poi as usize])?;
+        Ok(records)
+    }
+
+    fn poi_classes(set: &Path, rows: u32) -> io::Result<Option<(SideBlocks, crate::tags::TagBlob)>> {
+        let Some(ids) = side(&set.join("poi_classes.host"), rows)? else { return Ok(None) };
+        let names = crate::dataset::host_tags(&set.join("poi_class_names.host")).map_err(invalid)?;
+        Ok(Some((ids, names)))
+    }
+
     /// Display keeps the hidden node's stored name and type for a linked boundary.
     pub(crate) fn label(&self, slot: u32) -> Option<query_server::PlaceNode> {
         let labels = self.display_labels.get_or_init(|| {
@@ -253,15 +269,7 @@ impl<'a> CoreRecords<'a> {
             }
         }
         let classes = if areas.is_some() && profile == crate::profile::Profile::Full {
-            side(&set.join("poi_classes.host"), sizes[EntityKind::Poi as usize])?
-                .map(|ids| {
-                    let file = set.join("poi_class_names.host");
-                    let bytes =
-                        query_server::mmap_file(file.to_str().ok_or_else(|| invalid("invalid class table path"))?)
-                            .map_err(invalid)?;
-                    Ok::<_, io::Error>((ids, crate::tags::TagBlob::open(bytes).map_err(invalid)?))
-                })
-                .transpose()?
+            Self::poi_classes(set, sizes[EntityKind::Poi as usize])?
         } else {
             None
         };
@@ -407,7 +415,9 @@ impl<'a> CoreRecords<'a> {
 
     pub(crate) fn candidate(&self, e: EntityRef, outer: Option<u32>) -> Option<Candidate> {
         let row = self.row(e)?;
-        if row.name_id() == NO_DATA {
+        if row.name_id() == NO_DATA
+            && !(row.is_unnamed_poi() && self.areas.is_some_and(|a| a.profile == crate::profile::Profile::Full))
+        {
             return None;
         }
         let label = match row {
@@ -459,7 +469,7 @@ impl<'a> CoreRecords<'a> {
         self.geo.find_admin(point.0, point.1).country_code
     }
 
-    fn category(&self, e: EntityRef, row: SourceRow) -> Category<'_> {
+    pub(super) fn category(&self, e: EntityRef, row: SourceRow) -> Category<'_> {
         let (class, typ) = match row {
             SourceRow::Place(p) => ("place", PLACE_NODE_TYPES[p.place_type as usize]),
             SourceRow::Area(a) if a.admin_level == PLACE_AREA_LEVEL => {
@@ -497,7 +507,7 @@ impl Entities for CoreRecords<'_> {
         let candidate = self.candidate(e, outer_slot)?;
         let row = candidate.row;
         let name = self.name(row);
-        if name.is_empty() {
+        if name.is_empty() && !row.is_unnamed_poi() {
             return None;
         }
         let bbox = match row {

@@ -193,6 +193,13 @@ impl Geo {
         (p.category, p.tier, p.flags) = (category, tier, flags);
     }
 
+    pub fn unnamed_poi(&mut self, lat: f32, lng: f32) -> u32 {
+        let id = self.poi("", lat, lng, 0);
+        self.classify_poi(id, 0, query_server::POI_EVERYTHING_TIER, query_server::POI_FLAG_UNNAMED);
+        self.pois[id as usize].name_id = NO_DATA;
+        id
+    }
+
     /// A street named `name` through `nodes`, (lat, lng); returns its way index.
     pub fn street(&mut self, name: &str, nodes: &[(f32, f32)]) -> u32 {
         let name_id = self.string(name);

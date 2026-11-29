@@ -305,6 +305,9 @@ fn emit(
         let e = EntityRef::unpack(number(b, 0).unwrap()).unwrap();
         let id = number(b, 4).unwrap();
         let Some(row) = records.row(e) else { continue };
+        if row.is_unnamed_poi() {
+            continue;
+        }
         let cc = row.country().or_else(|| query_server::country_code_bytes(number(b, 8).unwrap() as u16));
         let upper = cc.unwrap_or(*b"  ").map(|v| v.to_ascii_uppercase());
         let country = std::str::from_utf8(&upper).unwrap_or("").trim();

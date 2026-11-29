@@ -3,6 +3,7 @@ use crate::constants::*;
 use super::lookup::PhraseLookups;
 
 mod prefix;
+mod category;
 #[cfg(test)]
 pub(super) use prefix::{KEY_BUILDS, KEY_CACHE_LIMIT};
 
@@ -48,8 +49,9 @@ use crate::{
     build::sources::Candidate,
     index::{
         entities::{BBox, EntityKind, EntityRecord},
+        streets::AddrRecords,
         terms::{PostingRef, TermInfo},
-        CoreIndex, CoreRecords, PostingCursor, PostingList,
+        CoreIndex, CoreRecords, FullIndex, PostingCursor, PostingList, Sub,
     },
     profile::{Layer, MatchMode, OsmTagFilter, Profile, SearchRequest, Viewbox},
     result::{ResultKind, SearchResult, Target},
@@ -65,6 +67,7 @@ use std::{
 
 pub struct CoreSearch<'a> {
     core: &'a CoreIndex,
+    full: Option<(&'a FullIndex, AddrRecords<'a>)>,
     records: CoreRecords<'a>,
     boxes: output::AreaBoxes,
     prefix_keys: std::sync::Mutex<prefix::PrefixKeys>,
@@ -81,10 +84,17 @@ impl<'a> CoreSearch<'a> {
     pub fn new(core: &'a CoreIndex, geo: &'a Index, set: &Path) -> io::Result<Self> {
         Ok(Self {
             core,
+            full: None,
             records: CoreRecords::for_index(geo, set, core)?,
             boxes: Default::default(),
             prefix_keys: Default::default(),
         })
+    }
+
+    pub fn full(full: &'a FullIndex, geo: &'a Index, set: &Path) -> io::Result<Self> {
+        let mut search = Self::new(&full.core, geo, set)?;
+        search.full = Some((full, AddrRecords::open(geo, set, &full.addr)?));
+        Ok(search)
     }
 
     pub fn search(&self, req: &SearchRequest) -> Result<Answer<'_>, String> {
@@ -140,7 +150,16 @@ impl<'a> CoreSearch<'a> {
         spent: usize,
         phrases: &mut PhraseLookups,
     ) -> Result<Answer<'_>, String> {
-        let plan = plan::read_with_phrases(req, self, pass, phrases).map_err(|e| e.to_string())?;
+        let mut plan = plan::read_with_phrases(req, self, pass, phrases).map_err(|e| e.to_string())?;
+        if let Some((full, _)) = &self.full {
+            // A geographic category can use a street as its base.
+            if plan.tokens.iter().any(|t| t.ttype == super::lookup::TokenType::NearItem)
+                || (req.mode == MatchMode::Nominatim && super::tokenize::front_door(&req.q).category.is_some())
+            {
+                plan = plan::read_with_phrases(req, *full, pass, &mut PhraseLookups::default())
+                    .map_err(|e| e.to_string())?;
+            }
+        }
         let (results, rounds, searches) = self.execute(req, std::slice::from_ref(&plan), spent);
         Ok(Answer { results, plan, rounds, searches })
     }
@@ -174,10 +193,9 @@ impl<'a> CoreSearch<'a> {
                     country_found |= !found.is_empty();
                     found
                 }
-                // These searches use the street, postcode or category postings of the address sub-index.
-                Search::Address { .. } | Search::Postcode { .. } | Search::Near { .. } | Search::Poi { .. } => {
-                    Vec::new()
-                }
+                Search::Poi { qualifiers, countries, penalty } => vectors.poi(req, qualifiers, countries, *penalty),
+                Search::Near { categories, base, penalty } => vectors.near(req, categories, base, *penalty),
+                Search::Address { .. } | Search::Postcode { .. } => Vec::new(),
             };
             for r in found {
                 rounds.found(r.accuracy);
@@ -336,7 +354,11 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                     .iter()
                     .filter_map(|p| {
                         *indices.entry(*p).or_insert_with(|| {
-                            let list = core.terms.posting(*p)?;
+                            let list = match p.sub {
+                                Sub::Core => core.terms.posting(*p)?,
+                                Sub::AddrX => engine.full.as_ref()?.0.posting(*p)?,
+                                Sub::Addr => return None,
+                            };
                             lists.push(list);
                             Some(lists.len() - 1)
                         })
@@ -737,6 +759,32 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
     }
 
     fn filter(&self, req: &SearchRequest, row: &Candidate) -> Option<f64> {
+        self.filter_attributes(req, row)?;
+        self.filter_location(req, || row.point(&self.engine.records))
+    }
+
+    fn filter_location(&self, req: &SearchRequest, point: impl FnOnce() -> Option<(f64, f64)>) -> Option<f64> {
+        let near = self.plan.near.filter(|_| !self.plan.reverse);
+        if near.is_none() && req.viewbox.is_none() {
+            return Some(0.);
+        }
+        let point = point()?;
+        if near.is_some_and(|n| (point.0 - n.lat).hypot(point.1 - n.lon) >= n.radius) {
+            return None;
+        }
+        let Some(viewbox) = req.viewbox else { return Some(0.) };
+        match viewbox {
+            Viewbox::Bounded(b) => inside(b, point, 0.).then_some(0.),
+            Viewbox::Preferred(b) if !inside(b, point, 0.) => Some(if inside(b, point, VIEWBOX_EXTENSION) {
+                VIEWBOX_EXTENDED_PENALTY
+            } else {
+                VIEWBOX_OUTSIDE_PENALTY
+            }),
+            _ => Some(0.),
+        }
+    }
+
+    fn filter_attributes(&self, req: &SearchRequest, row: &Candidate) -> Option<()> {
         if req.layers.as_ref().is_some_and(|layers| !self.in_layers(row, layers))
             || (!req.categories.is_empty() && !req.categories.iter().any(|c| *c == row.category(&self.engine.records)))
             || (!req.countries.is_empty()
@@ -753,23 +801,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                 return None;
             }
         }
-        if let Some(n) = self.plan.near.filter(|_| !self.plan.reverse) {
-            let (lat, lon) = row.point(&self.engine.records)?;
-            if (lat - n.lat).hypot(lon - n.lon) >= n.radius {
-                return None;
-            }
-        }
-        let Some(viewbox) = req.viewbox else { return Some(0.) };
-        let point = row.point(&self.engine.records)?;
-        match viewbox {
-            Viewbox::Bounded(b) => inside(b, point, 0.).then_some(0.),
-            Viewbox::Preferred(b) if !inside(b, point, 0.) => Some(if inside(b, point, VIEWBOX_EXTENSION) {
-                VIEWBOX_EXTENDED_PENALTY
-            } else {
-                VIEWBOX_OUTSIDE_PENALTY
-            }),
-            _ => Some(0.),
-        }
+        Some(())
     }
 
     fn in_layers(&self, row: &Candidate, layers: &std::collections::BTreeSet<Layer>) -> bool {

@@ -100,6 +100,12 @@ pub struct Category<'a> {
     pub typ: Cow<'a, str>,
 }
 
+impl Category<'_> {
+    pub(crate) fn key(&self) -> String {
+        format!("{}={}", self.class, self.typ)
+    }
+}
+
 /// A box in degrees, its edges inside it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BBox {

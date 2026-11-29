@@ -187,11 +187,11 @@ pub const POI_FLAG_SECONDARY_RING: u8 = 0x08;
 /// tag address-levels.json ranks below 30 alone, a waterway=* or most natural=* ones, which is
 /// no rank-30 row of placex.
 pub const POI_FLAG_BELOW_RANK30: u8 = 0x10;
-const POI_FLAG_LINE: u8 = 0x20;
-const POI_FLAG_UNNAMED: u8 = 0x40;
+pub const POI_FLAG_LINE: u8 = 0x20;
+pub const POI_FLAG_UNNAMED: u8 = 0x40;
 const POI_FLAG_HOLES: u8 = 0x80;
 const POI_EVERYTHING_CELL_LEVEL: u64 = 11;
-const POI_EVERYTHING_TIER: u8 = 4;
+pub const POI_EVERYTHING_TIER: u8 = 4;
 const POI_BUILDING: u8 = 163;
 const STR_TIER_POI_EVERYTHING: usize = 7;
 const _: () = assert!(POI_FLAG_BELOW_RANK30 & (POI_FLAG_WIKIDATA | POI_FLAG_HIGHWAY | POI_FLAG_SECONDARY_RING) == 0);

@@ -75,7 +75,7 @@ fn grow(bbox: &mut Option<BBox>, (lat, lon): (f64, f64)) {
     b.max_lon = b.max_lon.max(lon);
 }
 
-fn outline(nodes: &[query_server::NodeCoord]) -> Option<BBox> {
+pub(super) fn outline(nodes: &[query_server::NodeCoord]) -> Option<BBox> {
     let mut b = None;
     for p in nodes {
         grow(&mut b, (p.lat.into(), p.lng.into()));
@@ -86,7 +86,7 @@ fn outline(nodes: &[query_server::NodeCoord]) -> Option<BBox> {
 #[derive(Default)]
 pub(super) struct AreaBoxes(std::sync::Mutex<std::collections::HashMap<u32, Option<BBox>>>);
 impl AreaBoxes {
-    fn get(&self, geo: &query_server::Index, slot: u32) -> Option<BBox> {
+    pub(super) fn get(&self, geo: &query_server::Index, slot: u32) -> Option<BBox> {
         if let Some(b) = self.0.lock().unwrap().get(&slot) {
             return *b;
         }
@@ -223,7 +223,7 @@ pub(super) fn describe<'a>(
                 None
             }
         }),
-        landmark: Some(r.name.clone()),
+        landmark: (!r.name.is_empty()).then(|| r.name.clone()),
         ..Default::default()
     };
     addr.label(rows);
@@ -231,7 +231,9 @@ pub(super) fn describe<'a>(
     let mut address = json!(&addr);
     let obj = address.as_object_mut().unwrap();
     obj.remove("landmark");
-    obj.insert(address_type.clone(), json!(r.name));
+    if !r.name.is_empty() {
+        obj.insert(address_type.clone(), json!(r.name));
+    }
     let mut country_names = Vec::new();
     if rank == COUNTRY_ADDRESS_RANK {
         if let Some(tags) = records.tags(e) {
@@ -249,7 +251,7 @@ pub(super) fn describe<'a>(
     PlaceMatch { result: r, kind, immich, full: NominatimJsonV2 { display_name, address, address_type }, country_names, linked_place: label }
 }
 
-fn area(b: Option<BBox>) -> f64 {
+pub(super) fn area(b: Option<BBox>) -> f64 {
     b.map_or(0., |b| (b.max_lat - b.min_lat) * (b.max_lon - b.min_lon))
 }
 

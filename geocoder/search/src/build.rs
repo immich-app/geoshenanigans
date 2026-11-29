@@ -47,7 +47,7 @@ pub struct BuildOpts {
     /// per record); a file left out leaves its records without them.
     pub imp_dir: Option<String>,
     pub area_proxy: bool,
-    /// POIs of tiers above this are left out (3 = all).
+    /// POIs of tiers above this are left out.
     pub poi_max_tier: u8,
 }
 
@@ -63,8 +63,12 @@ impl BuildOpts {
             name_bundles: None,
             imp_dir: None,
             area_proxy: false,
-            poi_max_tier: 3,
+            poi_max_tier: MAX_CORE_POI_TIER,
         }
+    }
+
+    pub fn new_full(tmp: PathBuf) -> Self {
+        Self { poi_max_tier: query_server::POI_EVERYTHING_TIER, ..Self::new(tmp) }
     }
 }
 

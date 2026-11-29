@@ -270,6 +270,13 @@ pub const BREAK_PENALTY_TOKEN: f64 = 0.4;
 /// Coordinates in a nominatim-mode query make a point results lie within this many degrees of
 /// (v1/server_glue.py:313).
 pub const NEAR_RADIUS_DEG: f64 = 0.1;
+// Nominatim search/db_searches/near_search.py.
+pub const CATEGORY_BASE_LIMIT: usize = 5;
+pub const CATEGORY_BASE_ACCURACY_WINDOW: f64 = 0.5;
+pub const CATEGORY_BASE_BBOX_AREA_MAX: f64 = 20.;
+pub const CATEGORY_BASE_RANK_WINDOW: u8 = 4;
+pub const CATEGORY_POLYGON_MIN_RANK: u8 = 10;
+pub const CATEGORY_BOX_HALF_SIDE: f64 = 0.05;
 /// N-grams a query's words are looked up as: at most this many nodes and characters
 /// (query.py:474-480).
 pub const NGRAM_MAX_NODES: usize = 20;
@@ -679,6 +686,9 @@ pub const ADDR_INPUTS: &[&str] = &[
     "addr_points.osm_ids",
     "addr_tags.host",
     "poi_addr.host",
+    "poi_classes.host",
+    "poi_class_names.host",
+    "poi_meta.json",
     "poi_rows.osm_ids",
     "place_nodes.osm_ids",
     "admin_polygons.osm_ids",

@@ -78,7 +78,8 @@ fn cmd_build(args: &[String]) {
         place_search::dataset::load(Path::new(set), || Ok(load_geo(set)))
     }
     .unwrap_or_else(|e| panic!("{e}"));
-    let base = BuildOpts::new(opt(args, "--tmp").map(PathBuf::from).unwrap_or_else(|| out.join("tmp")));
+    let tmp = opt(args, "--tmp").map(PathBuf::from).unwrap_or_else(|| out.join("tmp"));
+    let base = if full { BuildOpts::new_full(tmp) } else { BuildOpts::new(tmp) };
     let opts = BuildOpts {
         threads: opt(args, "--threads").map(|v| v.parse().unwrap()).unwrap_or(base.threads),
         mem_mb: opt(args, "--mem-mb").map(|v| v.parse().unwrap()).unwrap_or(base.mem_mb),
@@ -151,9 +152,9 @@ fn profile(args: &[String]) -> Profile {
 
 fn cmd_core_query(args: &[String], bench: bool) {
     use place_search::{
-        dataset::{load, read_core},
+        dataset::{load, QueryIndex},
         profile::SearchRequest,
-        query::{exec::CoreSearch, output},
+        query::output,
         request_params::{self, LanguageInput},
     };
     let profile = profile(args);
@@ -165,7 +166,7 @@ fn cmd_core_query(args: &[String], bench: bool) {
         })
     }
     let set = Path::new(&args[2]);
-    let ((geo, index), _) = load(set, || Ok((load_geo(&args[2]), read_core(set, Path::new(&args[3]), profile)?)))
+    let ((geo, index), _) = load(set, || Ok((load_geo(&args[2]), QueryIndex::open(set, Path::new(&args[3]), profile)?)))
         .unwrap_or_else(|e| {
             eprintln!("{e}");
             std::process::exit(1)
@@ -190,7 +191,7 @@ fn cmd_core_query(args: &[String], bench: bool) {
     request.bias =
         request_params::bias(number("--lat"), number("--lon"), number("--zoom"), number("--location-bias-scale"))
             .expect("valid location bias");
-    let engine = CoreSearch::new(&index, &geo, set).unwrap_or_else(|e| panic!("{e}"));
+    let engine = index.searcher(&geo, set).unwrap_or_else(|e| panic!("{e}"));
     if bench {
         let queries: Vec<_> = std::io::stdin().lock().lines().collect::<Result<_, _>>().expect("queries");
         let repeats = opt(args, "--bench").map_or(1, |v| v.parse::<usize>().expect("repeat count"));
