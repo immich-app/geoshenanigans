@@ -119,6 +119,16 @@ struct Feature {
     uint8_t part = 0;
 };
 
+inline bool zero_address_rank(const Feature& f, const Tags& tags) {
+    if (f.key == "place")
+        return f.value == "archipelago" || place_value_ranks(0, place_value_of(f.value.data())).address == 0;
+    if (f.key == "boundary" && f.value == "administrative")
+        return admin_rank_address(0, nominatim_admin_level(get(tags, "admin_level").data())) == 0;
+    if (has_lower_rank_main_tag(nullptr, f.key == "landuse" ? f.value.data() : nullptr,
+                               f.key == "highway" ? f.value.data() : nullptr, true)) return false;
+    return search_importance::poi_rank(f.key, f.value, true, false) < POI_DEFAULT_SEARCH_RANK;
+}
+
 inline int priority(Text k, Text v) {
     if (k == "boundary" && v == "administrative") return POI_PRIO_ADMIN;
     if (k == "place") return v == "house" ? POI_PRIO_HOUSE : POI_PRIO_PLACE;

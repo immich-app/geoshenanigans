@@ -1,4 +1,5 @@
 #include "everything.h"
+#include "everything_geometry.h"
 #include "everything_tags.h"
 #include "node_index.h"
 #include "pbf_reader.h"
@@ -264,8 +265,17 @@ void collect(const std::vector<std::string> &inputs, Workers &workers, bool host
                             std::hypot(points[i].lat() - points[i - 1].lat(), points[i].lon() - points[i - 1].lon());
                     if (length > POI_MAX_LINE_DEGREES) return;
                 }
-                for (const auto &f : features)
-                    add(local, tags, f, geom, pack_osm_id(ObjectType::OSM_WAY, id), 0, points, host);
+                Polygons simplified;
+                for (const auto &f : features) {
+                    const bool simplify = geom == Geometry::Area && large_polygon(1, points.size()) &&
+                                          zero_address_rank(f, tags);
+                    if (simplify && simplified.empty()) {
+                        simplified.push_back({points, {}});
+                        simplify_large_polygons(simplified);
+                    }
+                    add(local, tags, f, geom, pack_osm_id(ObjectType::OSM_WAY, id), 0,
+                        simplify ? simplified.front().outer : points, host);
+                }
             });
     };
     way(true);
@@ -314,20 +324,27 @@ void collect(const std::vector<std::string> &inputs, Workers &workers, bool host
                     auto rings = assemble_area_rings(r.members, ways);
                     const auto around = enclosing_rings(rings.rings);
                     auto polygons = nest_rings(std::move(rings.rings), around, ring_depths(around));
-                    for (size_t j = 0; j < polygons.size(); ++j) {
-                        auto &polygon = polygons[j];
-                        auto &outer = polygon.outer;
-                        canonicalize_ring_rotation(outer);
-                        const auto count = outer.size();
-                        const bool positive = signed_area2(outer) > 0;
-                        for (auto &hole : polygon.holes) {
-                            if ((signed_area2(hole) > 0) == positive) std::reverse(hole.begin(), hole.end());
-                            canonicalize_ring_rotation(hole);
-                            // A cut walked in both directions has zero winding and area.
-                            outer.insert(outer.end(), hole.begin(), hole.end());
-                            outer.push_back(outer.front());
+                    for (const auto& f : features) {
+                        // Separate bridge, tunnel and lock rows can have another address rank.
+                        Polygons parts = &f == &features.back() ? std::move(polygons) : polygons;
+                        if (zero_address_rank(f, tags)) simplify_large_polygons(parts);
+                        for (size_t j = 0; j < parts.size(); ++j) {
+                            auto& polygon = parts[j];
+                            auto& outer = polygon.outer;
+                            canonicalize_ring_rotation(outer);
+                            const auto count = outer.size();
+                            const bool positive = signed_area2(outer) > 0;
+                            for (auto& hole : polygon.holes) {
+                                if ((signed_area2(hole) > 0) == positive) std::reverse(hole.begin(), hole.end());
+                                canonicalize_ring_rotation(hole);
+                                // A cut walked in both directions has zero winding and area.
+                                outer.insert(outer.end(), hole.begin(), hole.end());
+                                outer.push_back(outer.front());
+                            }
+                            if (j > UINT16_MAX) throw std::length_error("too many components of a POI relation");
+                            add(*assembly[t], tags, f, geom, admin_ring_id(r.id, 0), j, outer, host,
+                                polygon.holes.empty() ? 0 : count);
                         }
-                        emit(outer, j, polygon.holes.empty() ? 0 : count);
                     }
                 }
             }

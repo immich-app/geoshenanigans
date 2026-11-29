@@ -24,6 +24,9 @@ constexpr const char* IMPORTANCE_WIKI_LANGUAGES[] = {
     "lt", "hu", "ms", "nl", "ja", "no", "pl", "pt", "kk", "ro", "ru", "sk", "sl", "sr", "fi", "sv", "tr", "uk",
     "vi", "vo", "war", "zh",
 };
+constexpr size_t POI_SIMPLIFY_BYTES = 3000000;
+constexpr double POI_SIMPLIFY_DEGREES = 0.0001;
+constexpr size_t POI_GEOMETRY_HEADER_BYTES = 8 + 4 * sizeof(float); // GSERIALIZED header and XY bounds
 constexpr uint8_t POI_DEFAULT_SEARCH_RANK = 30;
 struct ImportanceRankRule {
     const char* key;

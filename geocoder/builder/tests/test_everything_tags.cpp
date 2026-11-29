@@ -86,3 +86,13 @@ TEST(postal_boundaries_leave_main_tag_selection_to_other_tags) {
     REQUIRE(rows.size() == 1);
     CHECK(rows.front().key == "leisure");
 }
+
+TEST(polygon_simplification_uses_address_rank_independently_of_search_rank) {
+    using namespace everything;
+    CHECK(zero_address_rank({"place", "island", "Island"}, {}));
+    CHECK(zero_address_rank({"boundary", "protected_area", "Park"}, {}));
+    CHECK(!zero_address_rank({"building", "commercial", "Offices"}, {{"capital", "yes"}}));
+    CHECK(!zero_address_rank({"boundary", "administrative", "City"}, {{"admin_level", "8"}}));
+    CHECK(!zero_address_rank({"landuse", "residential", "Estate"}, {}));
+    CHECK(!zero_address_rank({"highway", "residential", "Street"}, {}));
+}

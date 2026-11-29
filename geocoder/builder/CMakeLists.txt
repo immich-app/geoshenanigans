@@ -77,6 +77,7 @@ file(WRITE "${EMBEDDED_POLY_HEADER}" "${_hdr}")
 add_executable(build-index
     src/build_index.cpp
     src/everything.cpp
+    src/everything_geometry.cpp
     src/search_importance.cpp
     src/search_chains.cpp
     src/pbf_reader.cpp
@@ -186,6 +187,7 @@ function(geocoder_link_s2 target)
     endif()
 endfunction()
 geocoder_link_s2(build-index)
+target_link_libraries(build-index PRIVATE geos_c)
 target_link_libraries(build-index PRIVATE
     ZLIB::ZLIB
     libdeflate::libdeflate
@@ -242,6 +244,7 @@ file(GLOB GEOCODER_S2_TEST_SRCS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/t
 add_executable(geocoder-s2-tests
     tests/test_main.cpp
     ${GEOCODER_S2_TEST_SRCS}
+    src/everything_geometry.cpp
     src/admin_arcs.cpp
     src/admin_arc_blocks.cpp
     src/admin_arc_tiers.cpp
@@ -254,6 +257,7 @@ add_executable(geocoder-s2-tests
     src/water_layer.cpp
     src/water_names_s2.cpp
 )
+target_link_libraries(geocoder-s2-tests PRIVATE geos_c)
 target_include_directories(geocoder-s2-tests PRIVATE src tools tests)
 # tests/s2/test_admin_dirs_build.cpp runs build-index on a PBF it writes.
 target_compile_definitions(geocoder-s2-tests PRIVATE GEOCODER_BUILD_INDEX_BIN="$<TARGET_FILE:build-index>"
