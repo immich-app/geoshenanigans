@@ -43,8 +43,8 @@ pub use dictionary::Dictionary;
 #[cfg(test)]
 pub(crate) use dictionary::HEADER_READS;
 use memmap2::Mmap;
-pub(crate) use posting::PostingCursor;
 pub use posting::PostingList;
+pub(crate) use posting::{PostingCursor, PostingUnion};
 use std::{fs::File, io, path::Path};
 
 pub(crate) fn map(path: &Path) -> io::Result<Mmap> {

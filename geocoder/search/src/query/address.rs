@@ -12,7 +12,7 @@ use std::{cell::OnceCell, rc::Rc};
 thread_local! { static EMPTY_WAY_RANKINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
 struct IdUnion<'a> {
-    lists: Vec<PostingCursor<'a>>,
+    lists: crate::index::PostingUnion<'a>,
     ranges: Vec<Range<u32>>,
     size: u64,
     spatial: Option<SpatialSeek<'a>>,
@@ -40,18 +40,16 @@ impl<'a> IdUnion<'a> {
     fn new(lists: Vec<PostingCursor<'a>>, ranges: Vec<Range<u32>>) -> Self {
         let size = lists.iter().map(|p| u64::from(p.list().df)).sum::<u64>()
             + ranges.iter().map(|r| u64::from(r.end - r.start)).sum::<u64>();
-        Self { lists, ranges, size, spatial: None }
+        Self { lists: crate::index::PostingUnion::new(lists), ranges, size, spatial: None }
     }
 
     fn seek(&mut self, target: u32) -> Option<u32> {
         let mut next = self.ranges.get(self.ranges.partition_point(|r| r.end <= target)).map(|r| r.start.max(target));
-        for c in &mut self.lists {
-            if next == Some(target) {
-                break;
-            }
-            if let Some(id) = c.advance_to(target) {
-                next = Some(next.map_or(id, |n| n.min(id)));
-            }
+        if next == Some(target) {
+            return next;
+        }
+        if let Some(id) = self.lists.seek(target) {
+            next = Some(next.map_or(id, |n| n.min(id)));
         }
         if next != Some(target) {
             if let Some(hint) = self.spatial.as_mut().and_then(|s| s.seek(target)) {

@@ -445,6 +445,8 @@ pub const SCORE_BATCH_ROWS: usize = 1024;
 pub const SCORE_MIN_ROWS_PER_READER: usize = 64;
 pub const SCORE_READERS: usize = 4;
 pub const SKIP_EVERY: u32 = 128;
+/// Above a handful of alternative spellings, retain their ordered posting successors.
+pub const POSTING_HEAP_MIN_LISTS: usize = 8;
 pub const GEO_POSTING_CACHE_BYTES: usize = 4 << 20;
 pub const GEO_POSTING_CACHE_ENTRIES: usize = 2048;
 pub const TOPK_MIN_DF: u32 = 1024;

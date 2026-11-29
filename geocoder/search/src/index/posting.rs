@@ -151,12 +151,16 @@ pub(crate) struct PostingCursor<'a> {
 }
 #[cfg(test)]
 thread_local! { static DECODED_DELTAS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+#[cfg(test)]
+thread_local! { static CURSOR_SEEKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 impl<'a> PostingCursor<'a> {
     pub(crate) fn list(&self) -> PostingList<'a> {
         self.list
     }
 
     pub(crate) fn advance_to(&mut self, target: u32) -> Option<u32> {
+        #[cfg(test)]
+        CURSOR_SEEKS.with(|n| n.set(n.get() + 1));
         let back = self.known_from.is_some_and(|first| target < first);
         if !back && self.known_from.is_some() && self.current.is_none_or(|n| n >= target) {
             return self.current;
@@ -217,9 +221,93 @@ impl<'a> PostingCursor<'a> {
     }
 }
 
+/// The next match in any of several postings, for monotonically increasing targets.
+pub(crate) struct PostingUnion<'a> {
+    lists: Vec<PostingCursor<'a>>,
+    heads: Option<BinaryHeap<Reverse<(u32, usize)>>>,
+}
+
+impl<'a> PostingUnion<'a> {
+    pub(crate) fn new(lists: Vec<PostingCursor<'a>>) -> Self {
+        Self { lists, heads: None }
+    }
+    pub(crate) fn seek(&mut self, target: u32) -> Option<u32> {
+        if self.lists.len() >= POSTING_HEAP_MIN_LISTS {
+            let heads = self.heads.get_or_insert_with(|| {
+                self.lists
+                    .iter_mut()
+                    .enumerate()
+                    .filter_map(|(i, list)| list.advance_to(target).map(|id| Reverse((id, i))))
+                    .collect()
+            });
+            loop {
+                let mut first = heads.peek_mut()?;
+                let Reverse((id, i)) = *first;
+                if id >= target {
+                    return Some(id);
+                }
+                if let Some(next) = self.lists[i].advance_to(target) {
+                    *first = Reverse((next, i));
+                } else {
+                    std::collections::binary_heap::PeekMut::pop(first);
+                }
+            }
+        }
+        let mut next = None;
+        for list in &mut self.lists {
+            if let Some(id) = list.advance_to(target) {
+                if id == target {
+                    return Some(id);
+                }
+                next = Some(next.map_or(id, |n: u32| n.min(id)));
+            }
+        }
+        next
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_union_of_sparse_spellings_seeks_only_the_postings_that_fall_behind() {
+        let n = 64;
+        let mut union = PostingUnion::new(
+            (0..n)
+                .map(|i| {
+                    PostingList::read(&[], (u64::from(2 * i) << 1) | INLINE_POSTING, n * 2, false).unwrap().cursor()
+                })
+                .collect(),
+        );
+        CURSOR_SEEKS.with(|c| c.set(0));
+        for target in 0..n * 2 {
+            let expected = target.div_ceil(2) * 2;
+            assert_eq!(union.seek(target), (expected < n * 2).then_some(expected));
+        }
+        assert_eq!(union.seek(n * 2 + 10), None);
+        assert!(CURSOR_SEEKS.with(|c| c.get()) <= 2 * n as usize, "{} cursor seeks", CURSOR_SEEKS.with(|c| c.get()));
+    }
+
+    #[test]
+    fn overlapping_posting_lists_keep_the_next_shared_id_across_jumps() {
+        let list = PostingList {
+            count: 4,
+            addr_count: 0,
+            df: 4,
+            skips: &[],
+            deltas: &[0, 10, 20, 40],
+            head: &[],
+            singleton: None,
+            entities: 100,
+        };
+        for len in [1, POSTING_HEAP_MIN_LISTS] {
+            let mut union = PostingUnion::new(vec![list.cursor(); len]);
+            for (target, next) in [(5, Some(10)), (10, Some(10)), (25, Some(30)), (65, Some(70)), (90, None)] {
+                assert_eq!(union.seek(target), next);
+            }
+        }
+    }
 
     #[test]
     fn ranked_probes_within_a_posting_gap_reuse_its_successor() {
