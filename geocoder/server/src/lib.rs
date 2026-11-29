@@ -3284,13 +3284,18 @@ impl Index {
     /// The POIs near (lat, lng); none for a point off the globe, or NaN: S2 would wrap it onto a
     /// cell of the globe, whose interior entries hold that cell's points, not this one.
     pub fn find_pois(&self, lat: f64, lng: f64) -> Vec<PoiMatch<'_>> {
+        let ranked = self.ranked_pois(lat, lng);
+        distinct_pois(ranked.iter().map(|p| &p.hit)).cloned().collect()
+    }
+
+    fn ranked_pois(&self, lat: f64, lng: f64) -> Vec<RankedPoi<'_>> {
         let Some(poi_index) = &self.poi_index else { return vec![] };
         if self.poi_records.is_none() || !coords_in_range(lat, lng) { return vec![]; }
 
         let cell = cell_id_at_level(lat, lng, poi_index.level(self.admin_cell_level));
         let neighbors = cell_neighbors_at_level(cell, poi_index.level(self.admin_cell_level));
 
-        let mut results: Vec<PoiMatch<'_>> = Vec::new();
+        let mut results = Vec::new();
 
         for c in std::iter::once(cell).chain(neighbors.into_iter()) {
             poi_index.for_each(c, |id| {
@@ -3306,9 +3311,7 @@ impl Index {
                 let poi_id = (id & ID_MASK) as u32;
                 let Some(poi) = self.poi_record(poi_id) else { return; };
 
-                if poi.name_id == NO_DATA || (poi.tier == POI_EVERYTHING_TIER && poi.flags & POI_FLAG_BELOW_RANK30 != 0) {
-                    return;
-                }
+                if poi.name_id == NO_DATA { return; }
                 let line = poi.tier == POI_EVERYTHING_TIER && poi.flags & POI_FLAG_LINE != 0;
                 let ref_dist = self.poi_meta.reference_distance(poi.category);
                 let importance = if poi.importance > 0 {
@@ -3393,39 +3396,23 @@ impl Index {
                 let name = self.get_string(poi.name_id);
                 if name.is_empty() { return; }
 
-                results.push(PoiMatch {
-                    name,
-                    category: self.poi_meta.category_name(poi.category),
-                    category_id: poi.category,
-                    distance_m: if contained { 0.0 } else { dist_m },
-                    contained,
-                    is_point: !poi.is_polygon(),
-                    score,
-                    area: area_sq_deg,
+                results.push(RankedPoi {
+                    hit: PoiMatch {
+                        name,
+                        category: self.poi_meta.category_name(poi.category),
+                        category_id: poi.category,
+                        distance_m: if contained { 0.0 } else { dist_m },
+                        contained,
+                        is_point: !poi.is_polygon(),
+                        score,
+                        area: area_sq_deg,
+                    },
+                    below_rank_thirty: poi.tier == POI_EVERYTHING_TIER && poi.flags & POI_FLAG_BELOW_RANK30 != 0,
                 });
             });
         }
 
-        results.sort_by(poi_order);
-        // Dedup rules:
-        //   - always drop duplicate NAMES regardless of containment
-        //     (a user clicking once shouldn't see two "Starbucks" even
-        //     if they're in different polygons)
-        //   - for non-contained CENTROID-ONLY point POIs, also drop
-        //     duplicate categories so the nearest cafe / restaurant
-        //     / bar wins and others of the same kind don't flood the
-        //     list. Polygon POIs are exempt — two nearby polygons of
-        //     the same category are distinct landmarks (Big Ben +
-        //     Palace of Westminster, both attractions, are both
-        //     worth keeping).
-        let mut seen_names = std::collections::HashSet::new();
-        let mut seen_point_cats = std::collections::HashSet::new();
-        results.retain(|r| {
-            if !seen_names.insert(r.name.clone()) { return false; }
-            if !r.contained && r.is_point && !seen_point_cats.insert(r.category) { return false; }
-            true
-        });
-        results.truncate(5);
+        results.sort_by(|a, b| poi_order(&a.hit, &b.hit));
         results
     }
 
@@ -3983,15 +3970,9 @@ impl Index {
     // POI's category and polygon area, plus the name-deduped list of
     // nearby POIs for the response.
     fn collect_landmark_and_places(&self, lat: f64, lng: f64) -> (Option<(Cow<'_, str>, LandmarkPoi)>, Vec<PoiDetail>) {
-        let pois = self.find_pois(lat, lng);
-        // Landmark: name of the smallest contained polygon POI whose
-        // category is a surfaceable landmark class (filters out
-        // admin-level area labels, GENERIC_RANK30 and very
-        // large natural / boundary features). find_pois already
-        // sorts contained polygons first by area ascending, so the
-        // first qualifying hit is the most specific enclosing
-        // landmark.
-        let landmark = pois.iter().find_map(|p| {
+        let pois = self.ranked_pois(lat, lng);
+        // The first qualifying hit is the smallest enclosing landmark.
+        let landmark = distinct_pois(pois.iter().map(|p| &p.hit)).find_map(|p| {
             if !p.contained { return None; }
             if poi_category_to_osm_class(p.category_id).is_some() {
                 Some((p.name.clone(), LandmarkPoi { category: p.category_id, area: p.area }))
@@ -3999,26 +3980,13 @@ impl Index {
                 None
             }
         });
-        // De-dupe by name, keep nearest instance. Chain outlets in
-        // dense cities (Starbucks / McDonald's / 7-Eleven) often
-        // cluster several branches inside a single query radius — a
-        // user browsing nearby landmarks wants a diverse list, not
-        // three copies of the same brand. Pure-name dedup is safe in
-        // practice because distinct venues with the same name are
-        // rare at rank-30; where they legitimately exist (e.g. two
-        // "Central Park" instances) the nearest one is still the one
-        // the user most likely means.
-        let mut places: Vec<PoiDetail> = Vec::with_capacity(pois.len());
-        let mut seen_names: std::collections::HashSet<String> = std::collections::HashSet::with_capacity(pois.len());
-        for p in pois.into_iter() {
-            if seen_names.insert(p.name.to_string()) {
-                places.push(PoiDetail {
-                    name: p.name.to_string(),
-                    category: p.category.to_string(),
-                    distance_m: (p.distance_m * 10.0).round() / 10.0,
-                });
-            }
-        }
+        let places = distinct_pois(pois.iter().filter(|p| !p.below_rank_thirty).map(|p| &p.hit))
+            .map(|p| PoiDetail {
+                name: p.name.to_string(),
+                category: p.category.to_string(),
+                distance_m: (p.distance_m * 10.0).round() / 10.0,
+            })
+            .collect();
         (landmark, places)
     }
 
@@ -6704,6 +6672,7 @@ pub fn point_in_polygon(lat: f32, lng: f32, vertices: &[NodeCoord]) -> bool {
 
 // --- API types ---
 
+#[derive(Clone)]
 pub struct PoiMatch<'a> {
     pub name: Cow<'a, str>,
     pub category: &'a str,
@@ -6723,6 +6692,25 @@ pub struct PoiMatch<'a> {
     // smallest polygon is the most specific ("Eiffel Tower" rather
     // than "Field of Mars"). 0.0 for point POIs or uncontained.
     pub area: f64,
+}
+
+struct RankedPoi<'a> {
+    hit: PoiMatch<'a>,
+    below_rank_thirty: bool,
+}
+
+const NEARBY_POI_LIMIT: usize = 5;
+
+fn distinct_pois<'a, 'b: 'a>(matches: impl Iterator<Item = &'a PoiMatch<'b>>) -> impl Iterator<Item = &'a PoiMatch<'b>> {
+    let mut seen_names = std::collections::HashSet::new();
+    let mut seen_point_cats = std::collections::HashSet::new();
+    // Point POIs of the same category can crowd out other categories.
+    // Polygons have distinct footprints and only need the name check.
+    matches
+        .filter(move |&r| {
+            seen_names.insert(r.name.as_ref()) && (r.contained || !r.is_point || seen_point_cats.insert(r.category))
+        })
+        .take(NEARBY_POI_LIMIT)
 }
 
 /// Ordering of POI matches (and so the landmark, the first contained one):
@@ -11677,6 +11665,8 @@ mod query_path_tests {
     fn nearby_places_keep_rank_thirty_features_with_the_everything_tier() {
         let mut dataset = TestIndex::new();
         let cafe = dataset.string("Corner Cafe");
+        let museum = dataset.string("Town Museum");
+        let lake = dataset.string("Town Lake");
         let names = ["America/Chicago Timezone", "Texas DPS Region 6", "Contiguous United States"];
         let mut pois: Vec<_> = names.into_iter()
             .map(|name| {
@@ -11684,17 +11674,20 @@ mod query_path_tests {
             })
             .collect();
         pois.push(((40, 0), cafe, (NO_DATA, NO_DATA), (0.0, 0.0, 0.0, 0.0), false));
+        pois.push(((1, 0), museum, (NO_DATA, NO_DATA), (0.0, 0.0, 0.0, 0.0), false));
+        pois.push(((99, POI_FLAG_BELOW_RANK30), lake, (NO_DATA, NO_DATA), (-5.0, -5.0, 5.0, 5.0), true));
         let p = at(0.0, 0.0);
 
         let everything = with_pois_of_tier(dataset.load(), &pois, POI_EVERYTHING_TIER);
-        let names_at = |index: &Index| {
-            index.query(p.lat.into(), p.lng.into()).places.into_iter().map(|poi| poi.name).collect::<Vec<_>>()
-        };
-        assert_eq!(names_at(&everything), ["Corner Cafe"]);
+        let found = everything.query(p.lat.into(), p.lng.into());
+        assert_eq!(found.address.landmark.as_deref(), Some("Town Lake"));
+        let mut names: Vec<_> = found.places.iter().map(|p| p.name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["Corner Cafe", "Town Museum"]);
 
         let regular = with_pois(dataset.load(), &pois);
-        let names = names_at(&regular);
-        assert!(names.iter().any(|name| name == "America/Chicago Timezone"), "{names:?}");
+        let found = regular.query(p.lat.into(), p.lng.into());
+        assert!(found.places.iter().any(|p| p.name == "America/Chicago Timezone"));
     }
 
     /// with_pois, every record of `tier`.
