@@ -403,6 +403,7 @@ inline constexpr ArcStage kWaterArcStage{"Water", "water", kWaterArcTiers, kWate
 namespace land {
 inline constexpr int32_t kTreatyLatitudeE7 = -600000000;
 inline constexpr int32_t kSouthPoleE7 = -900000000;
+inline constexpr int64_t kDegreeE7 = 10000000, kFullTurnE7 = 360 * kDegreeE7;
 inline constexpr uint16_t kIsland = 1, kIslet = 2, kArchipelago = 3;
 inline constexpr uint8_t kCountryLevel = 2;
 inline constexpr uint16_t kAntarcticaCode = pack_country_code('A', 'Q');

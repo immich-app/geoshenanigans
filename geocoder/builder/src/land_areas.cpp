@@ -34,6 +34,21 @@ struct CoastRing {
     }
 };
 
+// Whether a ring across the antimeridian turns clockwise in (lng, lat), its
+// longitudes carried on across it: sea the land surrounds. A ring round the
+// pole crosses an odd number of times and never is.
+bool sea_across_the_seam(const Ring& v) {
+    int64_t offset = 0;
+    __int128 area2 = 0;
+    for (size_t i = 1; i < v.size(); ++i) {
+        const int64_t x0 = v[i - 1].lon_e7 + offset;
+        if (water::segment_wraps(v[i - 1], v[i])) offset += v[i - 1].lon_e7 < 0 ? -kFullTurnE7 : kFullTurnE7;
+        const int64_t x1 = v[i].lon_e7 + offset;
+        area2 += static_cast<__int128>(x0) * v[i].lat_e7 - static_cast<__int128>(x1) * v[i - 1].lat_e7;
+    }
+    return offset == 0 && area2 < 0;
+}
+
 // The planar rings end at the antimeridian. Follow it with land on the left,
 // going through the South Pole where the continent surrounds it.
 std::vector<CoastRing> cut_seam(CoastRing ring) {
@@ -41,6 +56,18 @@ std::vector<CoastRing> cut_seam(CoastRing ring) {
     size_t first = 1;
     while (first < v.size() && !water::segment_wraps(v[first - 1], v[first])) ++first;
     if (first == v.size()) return {std::move(ring)};
+    if (sea_across_the_seam(v)) {
+        // Walking the boundary with land on the left would close the sea's
+        // pieces over the top of the map: cut it as land, then turn them back.
+        std::reverse(ring.vertices.begin(), ring.vertices.end());
+        std::reverse(ring.runs.begin(), ring.runs.end());
+        auto pieces = cut_seam(std::move(ring));
+        for (auto& piece : pieces) {
+            std::reverse(piece.vertices.begin(), piece.vertices.end());
+            std::reverse(piece.runs.begin(), piece.runs.end());
+        }
+        return pieces;
+    }
     const auto seam = water::kAntimeridianE7;
     std::vector<int64_t> way;
     for (auto r : ring.runs) way.insert(way.end(), r.edges, r.way);

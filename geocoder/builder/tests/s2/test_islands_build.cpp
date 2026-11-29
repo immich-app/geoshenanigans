@@ -131,19 +131,33 @@ TEST(a_mercator_rendering_way_does_not_cut_off_antarctica) {
     CHECK(got.back().find("\"country\"") == std::string::npos);
 }
 
-TEST(an_unclosable_coastline_at_the_seam_does_not_discard_the_mainland) {
+TEST(rings_that_close_no_land_at_the_seam_leave_the_mainland_whole) {
     Fixture f;
     const Tags coast = {{"natural", "coastline"}};
     f.ring({{-78,160}, {-78,70}, {-78,-20}, {-78,-110}}, coast);
+    // Sea out at sea, and a shore round the pole with its land to the north.
     f.ring({{-70,179.5}, {-70,-179.5}, {-71,-179.5}, {-71,179.5}}, coast);
+    f.ring({{-65,-110}, {-65,-20}, {-65,70}, {-65,160}}, coast);
     const ScratchDir root("bad-coastline-seam");
     const auto pbf = root.path() + "/coast.pbf", log = root.path() + "/build.log", out = root.path() + "/out";
     write_test_pbf(pbf, f.objects(), 1000);
     REQUIRE(gctest::run({GEOCODER_BUILD_INDEX_BIN, out, pbf}, log));
     const auto bytes = read_file(log);
-    CHECK(std::string(bytes.begin(), bytes.end()).find("1 seam rings dropped") != std::string::npos);
-    const auto got = server_answers(out + "/planet", {{-80,30}, {-70.5,179.75}, {-70.5,-179.75}}, root.path() + "/answers", log);
-    REQUIRE(got.size() == 3);
+    CHECK(std::string(bytes.begin(), bytes.end()).find("2 orphan holes, 1 seam rings dropped") != std::string::npos);
+    const auto got = server_answers(out + "/planet", {{-80,30}, {-70.5,179.75}, {-70.5,-179.75}, {-66,0}},
+                                    root.path() + "/answers", log);
+    REQUIRE(got.size() == 4);
     CHECK(names(got[0], "country", "Antarctica"));
     for (size_t i = 1; i < got.size(); ++i) CHECK(got[i].find("\"country\"") == std::string::npos);
+}
+
+TEST(sea_across_the_seam_inside_the_continent_has_no_country) {
+    Fixture f;
+    const Tags coast = {{"natural", "coastline"}};
+    f.ring({{-70,160}, {-72,70}, {-74,-20}, {-72,-110}}, coast);
+    f.ring({{-80,179.5}, {-80,-179.5}, {-81,-179.5}, {-81,179.5}}, coast);
+    const auto got = answers_of(f, "seam-sea", {{-80.5,179.75}, {-80.5,-179.75}, {-80.5,179}, {-80.5,-179}, {-85,0}});
+    REQUIRE(got.size() == 5);
+    for (size_t i = 0; i < 2; ++i) CHECK(got[i].find("\"country\"") == std::string::npos);
+    for (size_t i = 2; i < got.size(); ++i) CHECK(names(got[i], "country_code", "AQ"));
 }
