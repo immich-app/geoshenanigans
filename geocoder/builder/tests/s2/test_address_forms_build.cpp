@@ -101,3 +101,21 @@ TEST(a_tiger_range_keeps_its_csv_numbers_when_an_osm_address_shares_an_endpoint)
     REQUIRE(answers.size() == 1);
     CHECK(names(answers[0], "house_number", "52"));
 }
+
+TEST(only_a_single_ring_address_relation_covers_its_distant_interior) {
+    for (bool with_hole : {false, true}) {
+        Fixture f;
+        f.country(49, 13, 51, 16, "Czechia", "CZ");
+        const auto outer = f.square(49.998, 14, 50.002, 14.006);
+        const auto inner = f.square(49.999, 14.0014, 50.001, 14.0024);
+        std::vector<std::tuple<OsmType, int64_t, std::string>> holes;
+        if (with_hole) holes.emplace_back(OsmType::Way, inner, "inner");
+        f.relation({{"type", "multipolygon"}, {"building", "yes"}, {"addr:housenumber", "17"},
+                    {"addr:street", "Karlova"}}, {outer}, holes);
+        // The point is inside the shell, 171 m from its centre. The
+        // default 130 m reach can select the solid building only by its outline.
+        const auto answers = answers_of(f, "relation-footprint", {{49.9988, 14.0045}});
+        REQUIRE(answers.size() == 1);
+        CHECK(names(answers[0], "house_number", "17") == !with_hole);
+    }
+}
