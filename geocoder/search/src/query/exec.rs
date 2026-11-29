@@ -917,7 +917,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             }
             let pos = confirmed.partition_point(|(v, _)| !order(v, &r).is_gt());
             if pos < limit {
-                let Some(record) = self.engine.core.record(r.id, &self.engine.records) else { continue };
+                let Some(record) = self.result_record(req, r.id) else { continue };
                 confirmed.insert(pos, (r, record));
                 confirmed.truncate(limit);
             }
@@ -995,6 +995,12 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             })
     }
 
+    fn result_record(&self, req: &SearchRequest, id: u32) -> Option<EntityRecord<'a>> {
+        let core = self.engine.core;
+        let tags = !req.langs.is_empty() || req.policy().default_name != crate::profile::DefaultName::Stored;
+        self.engine.records.display_record(core.entities.get(id)?, core.chains.outer_slot(id), tags)
+    }
+
     fn result(&self, req: &SearchRequest, id: u32, row: EntityRecord<'a>, accuracy: f64) -> SearchResult<'a> {
         let e = self.engine.core.entities.get(id).expect("readable entity");
         let importance = match self.plan.near.filter(|_| !self.plan.reverse) {
@@ -1067,7 +1073,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                     let Some((lat, lon)) = row.point(&self.engine.records) else { continue };
                     let d = (lat - near.lat).hypot(lon - near.lon);
                     if rank.is_none_or(|r| r == row.rank_address) && d < distance && self.filter(req, &row).is_some() {
-                        let Some(row) = self.engine.core.record(id, &self.engine.records) else { continue };
+                        let Some(row) = self.result_record(req, id) else { continue };
                         distance = d;
                         best = Some(self.result(req, id, row, 0.));
                     }
@@ -1086,7 +1092,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                 for id in list.ids() {
                     let Some(row) = self.engine.core.candidate(id, &self.engine.records) else { continue };
                     if row.rank_address == COUNTRY_ADDRESS_RANK && self.filter(req, &row).is_some() {
-                        let Some(row) = self.engine.core.record(id, &self.engine.records) else { continue };
+                        let Some(row) = self.result_record(req, id) else { continue };
                         rows.insert(id, self.result(req, id, row, cost + extra));
                     }
                 }

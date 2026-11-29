@@ -945,3 +945,18 @@ fn repeated_address_terms_reuse_their_geographic_members() {
         assert_eq!(GEOGRAPHIC_LISTS.with(|n| n.get()), 0);
     });
 }
+
+#[test]
+fn stored_names_leave_localized_tags_on_disk() {
+    use crate::build::sources::TAG_READS;
+    query_fixture(&["Central Station"], |engine| {
+        let mut req =
+            SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new("Central Station", Profile::Immich) };
+        TAG_READS.with(|n| n.set(0));
+        assert_eq!(engine.search(&req).unwrap().results[0].immich.name, "Central Station");
+        assert_eq!(TAG_READS.with(|n| n.get()), 0);
+        req.langs.push("de".into());
+        assert_eq!(engine.search(&req).unwrap().results[0].immich.name, "Central Station");
+        assert!(TAG_READS.with(|n| n.get()) > 0);
+    });
+}

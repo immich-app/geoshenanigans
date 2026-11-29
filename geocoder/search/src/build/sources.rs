@@ -344,6 +344,8 @@ impl<'a> CoreRecords<'a> {
         self.files.bundle_at(poi, offset)
     }
     pub(crate) fn tags(&self, e: EntityRef) -> Option<TagBundle<'_>> {
+        #[cfg(test)]
+        TAG_READS.with(|n| n.set(n.get() + 1));
         self.files.bundle(Self::kind(e), e.record())
     }
     pub(crate) fn poi_address(&self, e: EntityRef) -> Option<TagBundle<'_>> {
@@ -516,11 +518,25 @@ impl<'a> CoreRecords<'a> {
         }
     }
 }
+#[cfg(test)]
+thread_local! { pub(crate) static TAG_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 impl Entities for CoreRecords<'_> {
     fn read(&self, e: EntityRef) -> Option<EntityRecord<'_>> {
         self.read_in_chain(e, None)
     }
     fn read_in_chain(&self, e: EntityRef, outer_slot: Option<u32>) -> Option<EntityRecord<'_>> {
+        self.display_record(e, outer_slot, true)
+    }
+}
+
+impl CoreRecords<'_> {
+    pub(crate) fn display_record(
+        &self,
+        e: EntityRef,
+        outer_slot: Option<u32>,
+        with_tags: bool,
+    ) -> Option<EntityRecord<'_>> {
         #[cfg(test)]
         FULL_READS.with(|n| n.set(n.get() + 1));
         let candidate = self.candidate(e, outer_slot)?;
@@ -543,7 +559,7 @@ impl Entities for CoreRecords<'_> {
             importance: f64::from(candidate.importance) * IMP_UNIT,
             country_code: candidate.country(self),
             name,
-            tags: self.tags(e),
+            tags: with_tags.then(|| self.tags(e)).flatten(),
             osm,
         })
     }

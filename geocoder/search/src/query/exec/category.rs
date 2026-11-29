@@ -356,7 +356,7 @@ impl<'a> Vectors<'a, '_, '_> {
         selected
             .into_iter()
             .filter_map(|(distance, id)| {
-                let row = core.record(id, records)?;
+                let row = self.result_record(req, id)?;
                 let mut result = self.result(req, id, row, accuracy);
                 if scope.distance_order {
                     result.importance = -f64::from_bits(distance);
