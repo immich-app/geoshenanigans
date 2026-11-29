@@ -1026,6 +1026,13 @@ pub const AREA_RESULT_RANK: u8 = 25;
 /// (reverse.py lookup_street_poi: 0.006 degrees and 0.001 of fuzziness), in degrees, planar as
 /// ST_DWithin measures them on lon/lat.
 pub const STREET_POI_REACH_DEG: f64 = 0.007;
+#[derive(Clone, Copy)]
+struct NumberedLine {
+    id: u32,
+    name: u32,
+    number: u32,
+}
+
 const STREET_REFINEMENT_RADIUS: f64 = 100.0 / 6_371_000.0;
 const STREET_REFINEMENT_SQ: f64 = STREET_REFINEMENT_RADIUS * STREET_REFINEMENT_RADIUS;
 
@@ -1387,9 +1394,7 @@ pub struct Index {
     pub addrs: Option<AddrFiles>,
     /// The interpolation ways, interp_ways.bin and interp_nodes.bin; none in a dir without them.
     pub interps: Option<WayFiles>,
-    // TIGER per-segment ZIP side file: a postcode string offset per interp
-    // way (NO_DATA for OSM interpolations). Absent on builds without TIGER
-    // data.
+    // The OSM section's own postcode or the TIGER range's ZIP, when present.
     pub interp_postcodes: Option<SideBlocks>,
     pub admin_index: CellPairs,
     pub admin_polygons: FileBytes,
@@ -2204,13 +2209,13 @@ impl Index {
     pub fn find_interp_on_way(&self, lat: f64, lng: f64, street_name: &str, max_dist_sq: f64) -> Option<u32> {
         self.nearest_numbered_line(lat, lng, Some(street_name), max_dist_sq, true)
             .or_else(|| self.nearest_numbered_line(lat, lng, Some(street_name), max_dist_sq, false))
-            .map(|(_, number)| number)
+            .map(|line| line.number)
     }
 
     /// A line has no parent way ID. For a street winner, shared name tokens
     /// stand in for the parent. Address and POI winners allow any OSM line.
     fn nearest_numbered_line(&self, lat: f64, lng: f64, parent: Option<&str>, max_dist_sq: f64, osm: bool)
-        -> Option<(u32, u32)>
+        -> Option<NumberedLine>
     {
         if max_dist_sq <= 0.0 { return None; }
         let interps = self.interps.as_ref()?;
@@ -2244,7 +2249,9 @@ impl Index {
             if better { best = Some((dist, id, iw, t)); }
         }
         GEO_LISTS.with(|g| g.set(lists));
-        best.map(|(_, _, iw, t)| (iw.name, interpolate_house_number(iw.start_number, iw.end_number, iw.interpolation, t)))
+        best.map(|(_, id, iw, t)| NumberedLine {
+            id, name: iw.name, number: interpolate_house_number(iw.start_number, iw.end_number, iw.interpolation, t),
+        })
     }
 
     // Debug helper — returns primary feature distances + names. Each of
@@ -3592,13 +3599,16 @@ impl Index {
     /// POI that answers, `interp` the TIGER line near a street that answers, `postcode_area` the
     /// postal area's postcode at the query point and `country_code` the answer's country.
     pub fn resolve_postcode<'a>(&'a self, lat: f64, lng: f64, street: Option<(usize, &WayRow)>, addr: Option<(usize, &AddrRecord)>, poi: Option<&PoiRecord>, interp: Option<(usize, f64, &str)>, postcode_area: Option<Cow<'a, str>>, country_code: Option<[u8; 2]>) -> Option<Cow<'a, str>> {
-        self.resolve_postcode_in(lat, lng, street, addr, poi, interp, postcode_area, country_code).map(|(postcode, _, _)| postcode)
+        self.resolve_postcode_in(lat, lng, street, addr, poi, interp, None, postcode_area, country_code).map(|(postcode, _, _)| postcode)
     }
 
     /// `resolve_postcode`'s postcode, with the country it is of (the one get_nearest_postcode
     /// takes it in at a street's middle, and a house of the street, else `country_code`) and
     /// where it came from.
-    fn resolve_postcode_in<'a>(&'a self, lat: f64, lng: f64, street: Option<(usize, &WayRow)>, addr: Option<(usize, &AddrRecord)>, poi: Option<&PoiRecord>, interp: Option<(usize, f64, &str)>, postcode_area: Option<Cow<'a, str>>, country_code: Option<[u8; 2]>) -> Option<(Cow<'a, str>, Option<[u8; 2]>, PostcodeSource)> {
+    fn resolve_postcode_in<'a>(&'a self, lat: f64, lng: f64, street: Option<(usize, &WayRow)>, addr: Option<(usize, &AddrRecord)>, poi: Option<&PoiRecord>, interp: Option<(usize, f64, &str)>, osm_section: Option<u32>, postcode_area: Option<Cow<'a, str>>, country_code: Option<[u8; 2]>) -> Option<(Cow<'a, str>, Option<[u8; 2]>, PostcodeSource)> {
+        if let Some(id) = osm_section.and_then(|row| Self::sidecar_u32(self.interp_postcodes.as_ref()?, u64::from(row))) {
+            return Some((self.get_string(id), country_code, PostcodeSource::OsmLine));
+        }
         // 0. The house's own postcode (from addr_postcodes.bin)
         // Matches Nominatim's token_get_postcode — the feature's own
         // addr:postcode tag is the highest-priority source. The
@@ -4219,14 +4229,14 @@ impl Index {
         } else {
             None
         };
-        let line_parent = osm_line.and_then(|(name, _)| {
+        let line_parent = osm_line.and_then(|line| {
             if street_reach_sq.is_some() { street.map(|(_, way, id)| (id, way)) }
-            else { self.interpolation_parent(lat, lng, name, street) }
+            else { self.interpolation_parent(lat, lng, line.name, street) }
         });
-        if let Some((name, number)) = osm_line {
-            let road_name = line_parent.map_or(name, |(_, way)| way.name);
+        if let Some(line) = osm_line {
+            let road_name = line_parent.map_or(line.name, |(_, way)| way.name);
             road = (road_name != NO_DATA).then(|| self.get_string(road_name));
-            house_number = Some(Cow::Owned(number.to_string()));
+            house_number = Some(Cow::Owned(line.number.to_string()));
             street_house = None;
             addr_won_primary = false;
             poi_won_primary = false;
@@ -4293,8 +4303,8 @@ impl Index {
         let admin = self.resolve_admin(&mut admin_scan, lat, lng, chain_street, feature, centroid);
         if osm_line.is_none() && house_number.is_none() && admin.country_code == Some(*b"US") {
             if let (Some(reach), Some(name)) = (street_reach_sq, road.as_deref()) {
-                if let Some((_, number)) = self.nearest_numbered_line(lat, lng, Some(name), reach, false) {
-                    house_number = Some(Cow::Owned(number.to_string()));
+                if let Some(line) = self.nearest_numbered_line(lat, lng, Some(name), reach, false) {
+                    house_number = Some(Cow::Owned(line.number.to_string()));
                 }
             }
         }
@@ -4350,10 +4360,11 @@ impl Index {
             // street wins and no rank-30 housenumber row was found; a POI
             // or addr-point win routes the postcode through that feature.
             if osm_line.is_some() || poi_won_primary || addr_won_primary || street_house.is_some() || !feature_answers { None } else {
-                interp.as_ref().map(|(d, s, _, idx)| (*idx as usize, *d, &**s))
+                interp.as_ref().filter(|(_, _, _, id)| self.interps.as_ref().and_then(|ways| ways.row(*id))
+                    .is_some_and(|row| row.interpolation & OSM_INTERPOLATION_FLAG == 0))
+                    .map(|(d, s, _, idx)| (*idx as usize, *d, &**s))
             },
-            admin.postcode_area.clone(),
-            admin.country_code,
+            osm_line.map(|line| line.id), admin.postcode_area.clone(), admin.country_code,
         );
 
         // Where no street, house or POI is near, Nominatim answers with an area round the point,
@@ -4405,7 +4416,7 @@ impl Index {
             let at_node = self.find_admin_in(&mut node_scan, at);
             let node_boundaries = self.find_current_boundaries(&mut node_scan, at_node.country_code, at);
             let node_places = self.find_places(at, &node_boundaries, at_node.boundary_ranks, None);
-            resolved_postcode = self.resolve_postcode_in(*node_lat, *node_lng, None, None, None, None, at_node.postcode_area.clone(),
+            resolved_postcode = self.resolve_postcode_in(*node_lat, *node_lng, None, None, None, None, None, at_node.postcode_area.clone(),
                                                          at_node.country_code.or(admin.country_code));
             node_admin = Some((at_node, node_places));
         }
@@ -7274,6 +7285,7 @@ pub fn rank_bits<'a>(ranked: impl IntoIterator<Item = &'a RankedPoly>) -> u32 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PostcodeSource {
     Address,
+    OsmLine,
     Street,
     Poi,
     Tiger,
@@ -10894,6 +10906,17 @@ mod query_path_tests {
         assert_eq!(answer["house_number"], "17");
         assert_eq!(answer["road"], "Belden Avenue");
         assert_eq!(answer["postcode"], "76002");
+    }
+
+    #[test]
+    fn osm_line_section_postcode_precedes_its_parent_streets_postcode() {
+        let index = TestIndex::in_country(b"NL")
+            .street("Venus", &parallel(0.0, 200.0)).way_postcode("2675 KR")
+            .interpolation("Venus", (329, 329, OSM_INTERPOLATION_FLAG | 1), &parallel(2.0, 100.0))
+            .interp_postcode("2675 LP").load();
+        let answer = address_at(&index, 0.0, 0.0);
+        assert_eq!(answer["house_number"], "329");
+        assert_eq!(answer["postcode"], "2675 LP");
     }
 
     #[test]

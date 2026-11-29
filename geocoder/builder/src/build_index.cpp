@@ -168,9 +168,7 @@ static std::future<void> load_tiger_data(ParsedData& data, const std::string& pa
     if (csv_files.empty())
         throw std::runtime_error("--tiger-data given but no .csv files found under " + path);
 
-    // Per-segment ZIP sidecar: cover every already-parsed OSM interpolation
-    // with NO_DATA, then record each TIGER row's postcode below. Stays empty
-    // (and interp_postcodes.bin unwritten) when no TIGER data is loaded.
+    // TIGER rows follow the OSM sections, whose node postcodes are resolved later.
     data.interp_postcode_ids.resize(data.interp_ways.size(), NO_DATA);
 
     // Files parse on every core; their strings intern as a serial load
@@ -191,13 +189,6 @@ static std::future<void> load_tiger_data(ParsedData& data, const std::string& pa
     auto layout = std::async(std::launch::async, [&] { return grow_tiger_arrays(data, parsed); });
     const auto string_ids = intern_tiger_csvs(data, parsed);
     fill_tiger_ranges(data, parsed, string_ids, layout.get());
-
-    // Sidecar exists iff it carries at least one real ZIP: an empty/ZIP-less
-    // TIGER path must not materialize an all-NO_DATA planet-sized file (nor a
-    // pointless patch section every day after).
-    bool any_zip = false;
-    for (uint32_t pc : data.interp_postcode_ids) if (pc != NO_DATA) { any_zip = true; break; }
-    if (!any_zip) data.interp_postcode_ids.clear();
 
     if (loaded_rows == 0)
         throw std::runtime_error("--tiger-data given but 0 address ranges loaded from " + path);
@@ -2111,6 +2102,7 @@ static int run(int argc, char* argv[]) {
     if (!marine_path.empty()) marine::check_file(marine_path);
 
     ParsedData data;
+    std::vector<SectionPostcodeNodes> section_postcode_nodes;
     data.search_tags->host = host_data;
     using tag_bundles::Use;
     // The postal cities' inputs, small and read before the parse, so a bad
@@ -2916,7 +2908,8 @@ static int run(int argc, char* argv[]) {
                         }
                         if ((housenumber || street || addr_place) && interpolation_refs.count(id)) {
                             tl_node_data->interpolation_members.emplace_back(id, InterpolationMember{
-                                interpolation_number(housenumber ? housenumber : ""), street ? street : "", addr_place ? addr_place : ""});
+                                interpolation_number(housenumber ? housenumber : ""), street ? street : "", addr_place ? addr_place : "",
+                                housenumber && postcode && *postcode ? static_cast<uint32_t>(tl_node_data->addr_coords.size()) : NO_DATA});
                         }
                         housenumber = address_number(housenumber, street_number, conscription_number);
                         if (housenumber) {
@@ -3041,9 +3034,6 @@ static int run(int argc, char* argv[]) {
                 // Reset thread_local for next use
                 roads.reset();
                 interpolation_refs = {};
-                for (auto& local : ntld)
-                    interpolation_members.insert(std::make_move_iterator(local.interpolation_members.begin()),
-                                                 std::make_move_iterator(local.interpolation_members.end()));
                 for (auto& local : ntld) data.search_tags->absorb(local.tags);
                 tl_node_data = nullptr;
                 uint64_t total_nodes = 0;
@@ -3097,6 +3087,12 @@ static int run(int argc, char* argv[]) {
 
                 // Merge address points
                 const size_t addr_base = addrs_grown.get();
+                for (size_t k = 0; k < ntld.size(); ++k) {
+                    for (auto& [id, member] : ntld[k].interpolation_members) {
+                        if (member.postcode_node != NO_DATA) member.postcode_node += addr_base + addr_at[k];
+                        interpolation_members.emplace(id, std::move(member));
+                    }
+                }
                 parallel_for_parts(addr_at, kMergeGrain, [&](size_t k, size_t begin, size_t end, size_t at) {
                     const auto& local = ntld[k];
                     const auto& ids = name_ids[k];
@@ -3186,6 +3182,7 @@ static int run(int argc, char* argv[]) {
                     std::vector<NodeCoord> street_nodes;
                     std::vector<DeferredWay> deferred_ways;
                     std::vector<InterpWay> interp_ways;
+                    std::vector<SectionPostcodeNodes> postcode_nodes;
                     std::vector<NodeCoord> interp_nodes;
                     std::vector<DeferredInterp> deferred_interps;
                     std::vector<NodeCoord> building_addrs;  // centroids
@@ -3369,6 +3366,7 @@ static int run(int argc, char* argv[]) {
                             iw.end_number = range.last;
                             local.interp_nodes.insert(local.interp_nodes.end(), range.nodes.begin(), range.nodes.end());
                             local.interp_ways.push_back(iw);
+                            local.postcode_nodes.push_back(range.postcode_nodes);
                             // The origin way and first numbered member distinguish all its sections.
                             const int64_t segment_id = (way_id << INTERPOLATION_MEMBER_BITS) | range.member_index;
                             local.interp_osm_way_ids.push_back(segment_id);
@@ -3814,6 +3812,7 @@ static int run(int argc, char* argv[]) {
                         data.interp_osm_ids.push_back(
                             pack_osm_id(gc::id_alloc::ObjectType::OSM_WAY, iw_osm_id));
                     }
+                    section_postcode_nodes.insert(section_postcode_nodes.end(), local.postcode_nodes.begin(), local.postcode_nodes.end());
                     data.interp_nodes.insert(data.interp_nodes.end(),
                         local.interp_nodes.begin(), local.interp_nodes.end());
 
@@ -4704,6 +4703,21 @@ static int run(int argc, char* argv[]) {
         std::future<void> tiger_freed = external_data.get();
         compute_way_parent_polygons(data, num_threads);
         timed_phase("    Addr: house postcodes", [&] { normalise_addr_postcodes(data, num_threads); });
+        // Use the same country-normalised postcode as each numbered address node.
+        // Sections are still in member order here, before the cell-index sort.
+        data.interp_postcode_ids.resize(data.interp_ways.size(), NO_DATA);
+        for (size_t i = 0; i < section_postcode_nodes.size(); ++i) {
+            const auto [start, end] = section_postcode_nodes[i];
+            uint32_t pc = start == NO_DATA ? NO_DATA : data.addr_postcode_ids[start];
+            if (pc == NO_DATA && end != NO_DATA) pc = data.addr_postcode_ids[end];
+            if (pc == NO_DATA && i && (data.interp_osm_ids[i] >> INTERPOLATION_MEMBER_BITS) ==
+                                      (data.interp_osm_ids[i - 1] >> INTERPOLATION_MEMBER_BITS))
+                pc = data.interp_postcode_ids[i - 1];
+            data.interp_postcode_ids[i] = pc;
+        }
+        free_storage(section_postcode_nodes);
+        if (std::none_of(data.interp_postcode_ids.begin(), data.interp_postcode_ids.end(), [](uint32_t pc) { return pc != NO_DATA; }))
+            free_storage(data.interp_postcode_ids);
         arenas_trimmed.get();
 #ifdef __GLIBC__
         std::cerr << "Trimmed malloc arenas: " << rss_before_trim << " -> "

@@ -71,7 +71,10 @@ std::vector<InterpolationRange> interpolation_ranges(const std::vector<int64_t>&
                 const bool ascending = *previous < number;
                 auto nodes = clip_section(points, ascending ? prev : i, ascending ? i : prev,
                                           double(first - lo) / (hi - lo), double(last - lo) / (hi - lo));
-                if (!nodes.empty()) ranges.push_back({first, last, static_cast<uint16_t>(prev), std::move(nodes)});
+                if (!nodes.empty()) {
+                    ranges.push_back({first, last, static_cast<uint16_t>(prev), std::move(nodes),
+                                      {members.at(refs[prev]).postcode_node, it->second.postcode_node}});
+                }
             }
         }
         prev = i;

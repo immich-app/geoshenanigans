@@ -119,3 +119,26 @@ TEST(only_a_single_ring_address_relation_covers_its_distant_interior) {
         CHECK(names(answers[0], "house_number", "17") == !with_hole);
     }
 }
+
+TEST(osm_sections_use_the_numbered_nodes_postcodes_in_way_order) {
+    Fixture f;
+    f.country(51, 3, 53, 6, "Netherlands", "NL");
+    f.line({{52, 4}, {52, 4.08}}, {{"highway", "residential"}, {"name", "Venus"}});
+    f.line({{52, 4}, {52, 4.02}, {52, 4.04}, {52, 4.06}, {52, 4.08}},
+           {{"addr:street", "Venus"}, {"addr:interpolation", "all"}});
+    const auto& refs = f.ways.back().refs;
+    for (size_t i = 0; i < refs.size(); ++i) {
+        f.nodes[refs[i] - 1].tags = {{"addr:housenumber", std::to_string(90 - 20 * i)}, {"addr:street", "Venus"}};
+    }
+    f.nodes[refs[0] - 1].tags.emplace_back("addr:postcode", "2675lp");
+    f.nodes[refs[1] - 1].tags.emplace_back("addr:postcode", "2675ln");
+    f.nodes[refs[4] - 1].tags.emplace_back("addr:postcode", "2675kr");
+    auto answers = answers_of(f, "section-postcodes", {{52, 4.01}, {52, 4.03}, {52, 4.05}, {52, 4.07}});
+    REQUIRE(answers.size() == 4);
+    for (size_t i = 0; i < answers.size(); ++i)
+        CHECK(names(answers[i], "house_number", std::to_string(80 - 20 * i)));
+    CHECK(names(answers[0], "postcode", "2675 LP"));
+    CHECK(names(answers[1], "postcode", "2675 LN"));
+    CHECK(names(answers[2], "postcode", "2675 LN"));
+    CHECK(names(answers[3], "postcode", "2675 KR"));
+}
