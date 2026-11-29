@@ -252,7 +252,7 @@ pub(super) fn build(
     eprintln!("address road groups: {} in {road_s:.2}s", roads.groups.len());
     let open_names = || -> io::Result<CoreNames> {
         Ok(CoreNames {
-            records: CoreRecords::for_build(geo, set)?,
+            records: CoreRecords::for_build(geo, set, crate::profile::Profile::Full)?,
             labels: crate::index::areas::AreaRanges::open(out, core_n, crate::profile::Profile::Full)?,
             keys: HashMap::new(),
         })
