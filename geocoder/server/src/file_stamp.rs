@@ -40,7 +40,7 @@ impl FileStamp {
 /// tiers of their names (the polygons' own names beside them among them) and the boundary
 /// geometry its label points come from, the boundary tier's own arcs among it (the records and
 /// rings are the same in every tier).
-pub const DATASET_FILES: [&str; 20] = [
+pub const DATASET_FILES: [&str; 21] = [
     "admin_own_names.bin",
     "admin_polygons.bin",
     "admin_rings.bin",
@@ -53,6 +53,7 @@ pub const DATASET_FILES: [&str; 20] = [
     "strings_core.bin",
     "strings_layout.json",
     "strings_poi.bin",
+    "strings_poi_everything.bin",
     "strings_tags_core.bin",
     "strings_tags_poi.bin",
     "place_tags.bin",

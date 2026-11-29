@@ -187,6 +187,13 @@ pub const POI_FLAG_SECONDARY_RING: u8 = 0x08;
 /// tag address-levels.json ranks below 30 alone, a waterway=* or most natural=* ones, which is
 /// no rank-30 row of placex.
 pub const POI_FLAG_BELOW_RANK30: u8 = 0x10;
+const POI_FLAG_LINE: u8 = 0x20;
+const POI_FLAG_UNNAMED: u8 = 0x40;
+const POI_FLAG_HOLES: u8 = 0x80;
+const POI_EVERYTHING_CELL_LEVEL: u64 = 11;
+const POI_EVERYTHING_TIER: u8 = 4;
+const POI_BUILDING: u8 = 163;
+const STR_TIER_POI_EVERYTHING: usize = 7;
 const _: () = assert!(POI_FLAG_BELOW_RANK30 & (POI_FLAG_WIKIDATA | POI_FLAG_HIGHWAY | POI_FLAG_SECONDARY_RING) == 0);
 
 /// Whether (lat, lng) is a point on the globe: lat within ±90 and lng within ±180, so neither is NaN.
@@ -897,7 +904,7 @@ pub fn poi_category_to_osm_class(cat: u8) -> Option<&'static str> {
         // man_made (110..=119)
         110..=119 => Some("man_made"),
         // building (cathedral, palace)
-        120..=121 => Some("building"),
+        120..=121 | POI_BUILDING => Some("building"),
         // boundary — national_park, protected_area can legitimately
         // be named landmarks (Sherwood Forest NNR, Yosemite). Our
         // 'contained polygon, smallest area wins' sort makes sure a
@@ -943,11 +950,11 @@ pub fn poi_category_to_osm_class(cat: u8) -> Option<&'static str> {
 /// one (GENERIC_RANK30) is taken as of a rank-30 tag, but one the builder flags
 /// POI_FLAG_BELOW_RANK30 (`flags`): a waterway=* or natural=* one, of a lower rank.
 pub fn poi_is_reverse_feature(category: u8, flags: u8) -> bool {
-    flags & POI_FLAG_BELOW_RANK30 == 0 && !matches!(category,
+    flags & (POI_FLAG_BELOW_RANK30 | POI_FLAG_LINE) == 0 && !matches!(category,
         51 | 60 | 61 | 63 // cemetery (landuse, [24, 0]), park, nature_reserve [24, 0], garden [25, 0]
         | 80 | 81 // peak, volcano [18, 0]
         | 82 | 85..=88 | 91..=99 // beach, waterfall, glacier, cliff, arch, bay, cape, island, wood .. water
-        | 120 | 121 // building
+        | 120 | 121 | POI_BUILDING // building
         | 130..=136 // boundary [25, 0]; valley .. bare_rock [22, 0]
         | 142..=152 // landuse [24, 0]; power=plant
         | 255)
@@ -1135,6 +1142,7 @@ pub const STR_TIER_FILENAMES: [&str; STR_TIER_COUNT] = [
 ];
 
 pub struct StringPool {
+    everything: Option<(std::ops::Range<u32>, Option<strings::Tier>)>,
     pub tiers: [Option<strings::Tier>; STR_TIER_COUNT],
     pub bases: [u32; STR_TIER_COUNT + 1],
 }
@@ -1150,6 +1158,7 @@ impl StringPool {
     /// the loader (which mmaps then opens).
     pub fn from_parts(tiers: [Option<strings::Tier>; STR_TIER_COUNT], bases: [u32; STR_TIER_COUNT + 1]) -> Self {
         StringPool {
+            everything: None,
             tiers,
             bases,
         }
@@ -1193,7 +1202,17 @@ impl StringPool {
         if tiers[0].is_none() {
             return Err(format!("Required {}/{} missing", dir, STR_TIER_FILENAMES[0]));
         }
-        Ok(StringPool::from_parts(tiers, bases))
+        let mut pool = StringPool::from_parts(tiers, bases);
+        if let Some(entry) = entries.get(STR_TIER_POI_EVERYTHING).filter(|_| count >= STR_TIER_COUNT) {
+            let extent = |key: &str| entry[key].as_u64().and_then(|n| u32::try_from(n).ok())
+                .ok_or_else(|| format!("{layout_path}: invalid poi_everything {key}"));
+            let range = extent("start")?..extent("end")?;
+            let path = format!("{dir}/strings_poi_everything.bin");
+            let tier = mmap_file_optional(&path).map(strings::Tier::open).transpose()
+                .map_err(|e| format!("{path}: {e}"))?;
+            pool.everything = Some((range, tier));
+        }
+        Ok(pool)
     }
 
     /// The string at a global offset: borrowed from its tier's file when the
@@ -1208,6 +1227,9 @@ impl StringPool {
                 if offset < self.bases[t] { return Cow::Borrowed(""); }
                 return tier.get(offset - self.bases[t]);
             }
+        }
+        if let Some((range, Some(tier))) = &self.everything {
+            if range.contains(&offset) { return tier.get(offset - range.start); }
         }
         Cow::Borrowed("")
     }
@@ -1779,8 +1801,10 @@ impl Index {
         };
         let poi_records =
             poi_records.map(|f| PoiRecords::open(f).map_err(|e| format!("{dir}/poi_records.bin: {e}"))).transpose()?;
+        let strings = StringPool::load(dir)?;
+        let poi_level = if strings.everything.is_some() { POI_EVERYTHING_CELL_LEVEL } else { admin_cell_level };
         let poi_index = match (poi_cells, poi_entries) {
-            (Some(c), Some(e)) => Some(pairs("poi", c, e, cell_pairs::POI)?),
+            (Some(c), Some(e)) => Some(CellPairs::open(c, e, cell_pairs::POI, poi_level).map_err(|err| format!("{dir}/poi_cells.bin: {err}"))?),
             _ => None,
         };
         let admin_index = pairs("admin", mmap_file(&format!("{}/admin_cells.bin", dir))?,
@@ -1824,7 +1848,7 @@ impl Index {
             postcode_centroids,
             postcode_grid,
             postal_cities,
-            strings: StringPool::load(dir)?,
+            strings,
             water: WaterLayer::open(&format!("{dir}/{WATER_DIR}"), admin_cell_level)?,
             street_cell_level,
             admin_cell_level,
@@ -1896,8 +1920,7 @@ impl Index {
     #[inline]
     pub fn poi_record(&self, idx: u32) -> Option<PoiRecord> {
         let pr = self.poi_records.as_ref()?.record(idx)?;
-        // The builder ships no unnamed POI, so a nameless record is a tombstone.
-        if pr.name_id == NO_DATA { return None; }
+        if pr.name_id == NO_DATA && !(pr.tier == POI_EVERYTHING_TIER && pr.flags & POI_FLAG_UNNAMED != 0) { return None; }
         Some(pr)
     }
 
@@ -2863,19 +2886,19 @@ impl Index {
         let outline_near = |poi: &PoiRecord| {
             let Some(verts) = poi.is_polygon().then(|| self.poi_verts(poi)).flatten() else { return true };
             point_in_polygon(lat as f32, lng as f32, &verts)
-                || verts.iter().zip(verts.iter().cycle().skip(1)).any(|(a, b)| {
+                || poi_edges(&verts, poi.flags).any(|(a, b)| {
                     planar_segment_distance((lat, lng), (f64::from(a.lat), f64::from(a.lng)), (f64::from(b.lat), f64::from(b.lng)))
                         <= STREET_POI_REACH_DEG
                 })
         };
         if let (Some(poi_index), true) = (self.poi_index.as_ref(), self.poi_records.is_some()) {
-            let cell = cell_id_at_level(lat, lng, self.admin_cell_level);
+            let cell = cell_id_at_level(lat, lng, poi_index.level(self.admin_cell_level));
             let mut found = false;
-            for c in std::iter::once(cell).chain(cell_neighbors_at_level(cell, self.admin_cell_level)) {
+            for c in std::iter::once(cell).chain(cell_neighbors_at_level(cell, poi_index.level(self.admin_cell_level))) {
                 poi_index.for_each(c, |id| {
                     if found { return; }
                     let Some(poi) = self.poi_record(id & ID_MASK) else { return };
-                    found = poi_is_reverse_feature(poi.category, poi.flags) && poi.name_id != NO_DATA && near(f64::from(poi.lat), f64::from(poi.lng))
+                    found = poi_is_reverse_feature(poi.category, poi.flags) && near(f64::from(poi.lat), f64::from(poi.lng))
                         && outline_near(&poi);
                 });
                 if found { return true; }
@@ -3097,8 +3120,13 @@ impl Index {
 
     // Whether `poi` stays out of the primary slot: a water kind below the
     // POI rank, but a water street (is_water_street).
+    fn everything_excludes_primary(poi: &PoiRecord) -> bool {
+        poi.tier == POI_EVERYTHING_TIER &&
+            (poi.flags & (POI_FLAG_LINE | POI_FLAG_BELOW_RANK30) != 0 || poi.category == POI_BUILDING)
+    }
+
     pub fn is_out_of_the_primary_lanes(poi: &PoiRecord) -> bool {
-        Self::is_below_poi_rank(poi.category, poi.is_polygon()) && !Self::is_water_street(poi)
+        Self::everything_excludes_primary(poi) || (Self::is_below_poi_rank(poi.category, poi.is_polygon()) && !Self::is_water_street(poi))
     }
 
     // Chain-containment check for a POI primary candidate.
@@ -3148,8 +3176,8 @@ impl Index {
         let poi_index = self.poi_index.as_ref()?;
         if self.poi_records.is_none() || !coords_in_range(lat, lng) { return None; }
 
-        let cell = cell_id_at_level(lat, lng, self.admin_cell_level);
-        let neighbors = cell_neighbors_at_level(cell, self.admin_cell_level);
+        let cell = cell_id_at_level(lat, lng, poi_index.level(self.admin_cell_level));
+        let neighbors = cell_neighbors_at_level(cell, poi_index.level(self.admin_cell_level));
 
         let cos_lat = lat.to_radians().cos();
         let mut best_dist_sq = f64::MAX;
@@ -3179,7 +3207,7 @@ impl Index {
                 // when this POI wins — without it we have nothing to
                 // surface as the road name; a water street's own name is
                 // its road.
-                if (poi.parent_street_id == NO_DATA && !Self::is_water_street(&poi))
+                if Self::everything_excludes_primary(&poi) || (poi.parent_street_id == NO_DATA && !Self::is_water_street(&poi))
                     || (!water && Self::is_out_of_the_primary_lanes(&poi)) {
                     return;
                 }
@@ -3190,22 +3218,10 @@ impl Index {
                 let dist_sq_val;
                 if poi.is_polygon() {
                     let Some(verts) = self.poi_verts(&poi) else { return; };
-                    let count = verts.len();
                     if is_interior || point_in_polygon(lat as f32, lng as f32, &verts) {
                         dist_sq_val = 0.0;
                     } else {
-                        let mut mind = f64::MAX;
-                        for i in 0..count {
-                            let j = if i + 1 < count { i + 1 } else { 0 };
-                            let d = point_to_segment_distance(
-                                lat, lng,
-                                verts[i].lat as f64, verts[i].lng as f64,
-                                verts[j].lat as f64, verts[j].lng as f64,
-                                cos_lat,
-                            );
-                            if d < mind { mind = d; }
-                        }
-                        dist_sq_val = mind;
+                        dist_sq_val = poi_edge_distance(lat, lng, &verts, poi.flags, cos_lat);
                     }
                 } else {
                     let dlat = (lat - poi.lat as f64).to_radians();
@@ -3253,8 +3269,8 @@ impl Index {
         let Some(poi_index) = &self.poi_index else { return vec![] };
         if self.poi_records.is_none() || !coords_in_range(lat, lng) { return vec![]; }
 
-        let cell = cell_id_at_level(lat, lng, self.admin_cell_level);
-        let neighbors = cell_neighbors_at_level(cell, self.admin_cell_level);
+        let cell = cell_id_at_level(lat, lng, poi_index.level(self.admin_cell_level));
+        let neighbors = cell_neighbors_at_level(cell, poi_index.level(self.admin_cell_level));
 
         let mut results: Vec<PoiMatch<'_>> = Vec::new();
 
@@ -3272,6 +3288,8 @@ impl Index {
                 let poi_id = (id & ID_MASK) as u32;
                 let Some(poi) = self.poi_record(poi_id) else { return; };
 
+                if poi.name_id == NO_DATA { return; }
+                let line = poi.tier == POI_EVERYTHING_TIER && poi.flags & POI_FLAG_LINE != 0;
                 let ref_dist = self.poi_meta.reference_distance(poi.category);
                 let importance = if poi.importance > 0 {
                     poi.importance as f64
@@ -3295,7 +3313,7 @@ impl Index {
                 if poi.is_polygon() {
                     let Some(verts) = self.poi_verts(&poi) else { return; };
                     let count = verts.len();
-                    contained = is_interior || point_in_polygon(lat as f32, lng as f32, &verts);
+                    contained = !line && (is_interior || point_in_polygon(lat as f32, lng as f32, &verts));
 
                     if contained {
                         dist_m = 0.0;
@@ -3307,17 +3325,7 @@ impl Index {
                         }
                         area_sq_deg = (a / 2.0).abs();
                     } else {
-                        let mut min_dist_sq = f64::MAX;
-                        for i in 0..count {
-                            let j = if i + 1 < count { i + 1 } else { 0 };
-                            let d = point_to_segment_distance(
-                                lat, lng,
-                                verts[i].lat as f64, verts[i].lng as f64,
-                                verts[j].lat as f64, verts[j].lng as f64,
-                                cos_lat,
-                            );
-                            if d < min_dist_sq { min_dist_sq = d; }
-                        }
+                        let min_dist_sq = poi_edge_distance(lat, lng, &verts, poi.flags, cos_lat);
                         dist_m = min_dist_sq.sqrt() * 6_371_000.0;
                     }
                 } else {
@@ -6594,6 +6602,35 @@ pub fn polygon_distance_sq(lat: f64, lng: f64, vertices: &[NodeCoord], cos_lat: 
         if d < best { best = d; }
     }
     best
+}
+
+// A polygon's cuts join the first outer vertex to each closed hole and back.
+// Their two crossings cancel in containment. Distance must ignore both edges.
+fn poi_edges(vertices: &[NodeCoord], flags: u8) -> impl Iterator<Item = (NodeCoord, NodeCoord)> + '_ {
+    let pairs = vertices.iter().copied().zip(vertices.iter().copied().cycle().skip(1));
+    let key = |p: NodeCoord| (p.lat.to_bits(), p.lng.to_bits());
+    let anchor = vertices.first().copied().map(key);
+    let holes = flags & POI_FLAG_HOLES != 0;
+    let mut balance = std::collections::HashMap::new();
+    if holes {
+        for (a, b) in pairs.clone() {
+            if Some(key(a)) == anchor { *balance.entry(key(b)).or_insert(0_i64) += 1; }
+            if Some(key(b)) == anchor { *balance.entry(key(a)).or_insert(0_i64) -= 1; }
+        }
+    }
+    let count = vertices.len().saturating_sub(usize::from(flags & POI_FLAG_LINE != 0));
+    pairs.take(count).filter(move |&(a, b)| {
+        if !holes { return true; }
+        if Some(key(a)) == anchor { return balance[&key(b)] != 0; }
+        if Some(key(b)) == anchor { return balance[&key(a)] != 0; }
+        true
+    })
+}
+
+fn poi_edge_distance(lat: f64, lng: f64, vertices: &[NodeCoord], flags: u8, cos_lat: f64) -> f64 {
+    poi_edges(vertices, flags).map(|(a, b)| {
+        point_to_segment_distance(lat, lng, a.lat.into(), a.lng.into(), b.lat.into(), b.lng.into(), cos_lat)
+    }).fold(f64::MAX, f64::min)
 }
 
 // Ray casting point-in-polygon test
@@ -11540,6 +11577,52 @@ mod query_path_tests {
     /// `index` with `pois`, each as with_poi takes one, record i the i-th.
     fn with_pois(index: Index, pois: &[((u8, u8), u32, (u32, u32), Span, bool)]) -> Index {
         with_pois_of_tier(index, pois, 0)
+    }
+
+    #[test]
+    fn everything_names_follow_the_two_tag_tiers() {
+        let dir = ScratchDir::new();
+        let core = b"City\0";
+        std::fs::write(dir.path().join("strings_core.bin"), strings::encode(core)).unwrap();
+        let extra = b"Main Street\0";
+        std::fs::write(dir.path().join("strings_poi_everything.bin"), strings::encode(extra)).unwrap();
+        let mut tiers = vec![serde_json::json!({"start": core.len(), "end": core.len()}); STR_TIER_POI_EVERYTHING];
+        tiers[0]["start"] = 0.into();
+        tiers.last_mut().unwrap()["end"] = 100.into();
+        tiers.push(serde_json::json!({"start": 100, "end": 100 + extra.len()}));
+        std::fs::write(dir.path().join("strings_layout.json"), serde_json::json!({"tiers": tiers}).to_string()).unwrap();
+        let path = dir.path().to_str().unwrap();
+        let pool = StringPool::load(path).unwrap();
+        assert_eq!(pool.get(0), "City");
+        assert_eq!(pool.get(99), "");
+        assert_eq!(pool.get(100), "Main Street");
+        assert_eq!(StringPool::load_tiers(path, 1).unwrap().get(100), "");
+    }
+
+    #[test]
+    fn a_hole_has_no_edge_along_the_cut_to_its_outer_ring() {
+        let vertex = |lat, lng| NodeCoord { lat, lng };
+        let o = vertex(0.0, 0.0);
+        let h = vertex(2.0, 2.0);
+        let ring = [o, vertex(5.0,0.0), vertex(0.0,5.0), o, h, vertex(2.0,3.0), vertex(3.0,2.0), h, o];
+        let boundary: Vec<_> = poi_edges(&ring, POI_FLAG_HOLES).collect();
+        assert_eq!(boundary.len(), 6);
+        assert!(boundary.iter().all(|(a,b)| a.lng != a.lat || b.lng != b.lat));
+        assert_eq!(poi_edges(&[o, h, vertex(3.0,2.0)], POI_FLAG_LINE).count(), 2);
+    }
+
+    #[test]
+    fn everything_parking_can_win_but_lines_buildings_and_lower_ranks_cannot() {
+        for (category, flags, expected) in [(170, POI_FLAG_UNNAMED, true), (170, POI_FLAG_LINE, false), (170, POI_FLAG_BELOW_RANK30, false), (POI_BUILDING, 0, false)] {
+            let mut dataset = TestIndex::new();
+            let lane = dataset.string("Mill Lane");
+            let name = if expected { NO_DATA } else { dataset.string("Feature") };
+            let idx = with_pois_of_tier(dataset.load(), &[((category, flags), name, (lane, NO_DATA), (0.0,0.0,0.0,0.0),false)], POI_EVERYTHING_TIER);
+            let p = at(0.0,0.0);
+            assert_eq!(idx.find_nearest_poi_with_parent(p.lat.into(),p.lng.into()).is_some(),expected);
+            assert_eq!(idx.find_nearest_poi_or_water_with_parent(p.lat.into(),p.lng.into()).is_some(),expected);
+            if expected { assert!(idx.find_pois(p.lat.into(),p.lng.into()).is_empty()); }
+        }
     }
 
     /// with_pois, every record of `tier`.

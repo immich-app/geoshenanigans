@@ -160,6 +160,10 @@ fn group_gaps(k: &[u8], p: &mut usize, n: u64, mut v: u32, inc: u32, flag: u32, 
 }
 
 impl CellPairs {
+    pub fn level(&self, fallback: u64) -> u64 {
+        self.layout.as_ref().map_or(fallback, |l| u64::from((61 - l.shift) / 2))
+    }
+
     /// The index of `format` at `level` in these files; an error names what is wrong with them.
     pub fn open(cells: FileBytes, entries: FileBytes, format: Format, level: u64) -> Result<CellPairs, String> {
         if format.kind == Kind::Ranges {
