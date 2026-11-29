@@ -39,6 +39,7 @@ struct Worker {
     StringDict strings;
     tag_bundles::Collector wiki;
     WayGeometries ways;
+    size_t simplification_failures = 0;
 };
 
 // Streaming callbacks run on a fresh set of threads for each PBF phase.
@@ -274,7 +275,7 @@ void collect(const std::vector<std::string> &inputs, Workers &workers, bool host
                                           zero_address_rank(f, tags);
                     if (simplify && simplified.empty()) {
                         simplified.push_back({points, {}});
-                        simplify_large_polygons(simplified);
+                        if (!simplify_large_polygons(simplified)) ++local.simplification_failures;
                     }
                     add(local, tags, f, geom, pack_osm_id(ObjectType::OSM_WAY, id), 0,
                         simplify ? simplified.front().outer : points, host);
@@ -330,7 +331,8 @@ void collect(const std::vector<std::string> &inputs, Workers &workers, bool host
                     for (const auto& f : features) {
                         // Separate bridge, tunnel and lock rows can have another address rank.
                         Polygons parts = &f == &features.back() ? std::move(polygons) : polygons;
-                        if (zero_address_rank(f, tags)) simplify_large_polygons(parts);
+                        if (zero_address_rank(f, tags) && !simplify_large_polygons(parts))
+                            ++assembly[t]->simplification_failures;
                         for (size_t j = 0; j < parts.size(); ++j) {
                             auto& polygon = parts[j];
                             auto& outer = polygon.outer;
@@ -367,6 +369,9 @@ void EverythingLayer::extract(const std::vector<std::string> &inputs, const std:
     std::filesystem::create_directories(dir);
     Workers workers;
     collect(inputs, workers, host, threads);
+    size_t failures = 0;
+    for (const auto& worker : workers.parts) failures += worker.simplification_failures;
+    std::cerr << "POI everything: " << failures << " simplification failures retained original geometry\n";
     std::vector<Ref> order;
     tag_bundles::Store wiki_tags;
     for (size_t w = 0; w < workers.parts.size(); ++w) {
