@@ -43,7 +43,6 @@ struct WayTags {
     const char* natural = nullptr;
     const char* aeroway = nullptr;
     const char* railway = nullptr;
-    const char* ref = nullptr;
     const char* man_made = nullptr;
     const char* building = nullptr;
     const char* craft = nullptr;
@@ -147,10 +146,7 @@ inline WayTags parse_way_tags(const uint32_t* tag_keys, const uint32_t* tag_vals
                 else if (k == "place") t.place = v;
                 else if (k == "power") t.power = v;
                 break;
-            case 'r':
-                if (k == "railway") t.railway = v;
-                else if (k == "ref") t.ref = v;
-                break;
+            case 'r': if (k == "railway") t.railway = v; break;
             case 's': if (k == "shop") t.shop = v; break;
             case 't': if (k == "tourism") t.tourism = v; break;
             case 'I': if (k == "ISO3166-1:alpha2") t.iso = v; break;

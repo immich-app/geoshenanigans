@@ -83,7 +83,7 @@ TEST(capital_importance_survives_a_build_without_a_raster) {
     CHECK(!std::filesystem::exists(full + "admin_raster.host"));
 }
 
-TEST(ref_only_features_supply_numeric_name_frequency) {
+TEST(ref_only_points_supply_numeric_name_frequency_without_unfiled_road_parents) {
     Fixture f;
     f.node(1, 1, {{"emergency", "phone"}, {"ref", "10336"}});
     f.node(1, 2, {{"amenity", "charging_station"}, {"ref", "SGZH2-10336"}});
@@ -99,7 +99,7 @@ TEST(ref_only_features_supply_numeric_name_frequency) {
     REQUIRE(bytes.size() >= sizeof(uint32_t));
     uint32_t count;
     std::memcpy(&count, bytes.data() + bytes.size() - sizeof(count), sizeof(count));
-    CHECK(count == 3);
+    CHECK(count == 2);
 }
 
 TEST(wikimedia_importance_uses_tag_precedence_and_the_linked_place_maximum) {

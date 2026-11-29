@@ -3334,12 +3334,6 @@ static int run(int argc, char* argv[]) {
 
                     const WayTags t = parse_way_tags(tag_keys, tag_vals, ntags, st);
                     const char* t_best_name = t.best_name();
-                    if (host_data && !t_best_name && poi_highway_ranks_street(t.highway) && has_numeric_ref(t.ref)) {
-                        const auto& rules = everything::import_rules().at("highway");
-                        const auto rule = rules.values.find(t.highway);
-                        if ((rule == rules.values.end() ? rules.other : rule->second) == everything::Rule::Always)
-                            local.tags.numeric_refs.emplace_back(t.ref);
-                    }
                     bool has_poi_tags = t.has_poi_tags();
 
                     // Early exit: if no relevant tags, skip expensive node resolution
