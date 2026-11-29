@@ -543,9 +543,9 @@ impl Builder<'_> {
 
         let mut ranking = self.name_ranking(name);
         let last = name.end - 1;
-        if last > name.start
-            && self.g.partial(last).is_some_and(|p| self.g.term(p.term).info == TermInfo::CandidatePrefix)
-        {
+        let deferred_prefix = last > name.start
+            && self.g.partial(last).is_some_and(|p| self.g.term(p.term).info == TermInfo::CandidatePrefix);
+        if deferred_prefix {
             d.data.name_prefix = Some(NamePrefix {
                 token: self.g.nodes[name.start..name.end]
                     .iter()
@@ -567,7 +567,7 @@ impl Builder<'_> {
             d.data.rankings.push(ranking);
         }
         let has_address_terms = !address.is_empty();
-        self.lookups(name, address)
+        self.lookups(name, address, deferred_prefix)
             .into_iter()
             .map(|(extra, expected_count, lookups)| {
                 let data = SearchData { lookups, ..d.data.clone() };
@@ -583,7 +583,7 @@ impl Builder<'_> {
 
     /// The ways to look a name and its address up, each with its extra penalty and expected rows:
     /// the rarest terms drive, the others restrict (:210-297).
-    fn lookups(&self, name: Span, address: &[Span]) -> Vec<(f64, u64, Vec<FieldLookup>)> {
+    fn lookups(&self, name: Span, address: &[Span], deferred_prefix: bool) -> Vec<(f64, u64, Vec<FieldLookup>)> {
         let names = Counted::new(self.g.partials(name), |t| self.g.term(t.term).count);
         let addresses = Counted::new(address.iter().flat_map(|&s| self.g.partials(s)), |t| self.g.term(t.term).addr_count);
         let fulls: Vec<(TermId, u64)> =
@@ -594,7 +594,11 @@ impl Builder<'_> {
         if name.end > name.start + 1 {
             let spellings: Vec<_> = fulls
                 .iter()
-                .filter(|(t, _)| matches!(self.g.term(*t).info, TermInfo::Fuzzy | TermInfo::WholePrefix))
+                .filter(|(t, _)| {
+                    let info = &self.g.term(*t).info;
+                    matches!(info, TermInfo::Fuzzy | TermInfo::WholePrefix)
+                        || (deferred_prefix && *info == TermInfo::None)
+                })
                 .collect();
             if !spellings.is_empty() {
                 let ids = spellings.iter().map(|(t, _)| *t).collect();
@@ -962,7 +966,7 @@ mod tests {
                 &[(Partial, "main", "", count, 1), (Word, "main", "", 49_999, 1), (Word, "main", "maine", 50_000, 1)],
             );
             let builder = Builder { g: &g, details: &details };
-            let list = builder.lookups(Span::new(0, 1), &[]);
+            let list = builder.lookups(Span::new(0, 1), &[], false);
             assert_eq!(list.into_iter().map(|(p, c, l)| (p, c, l[0].kind)).collect::<Vec<_>>(), want);
         }
     }
@@ -987,7 +991,7 @@ mod tests {
                 ],
             );
             let builder = Builder { g: &g, details: &details };
-            let variants = builder.lookups(Span::new(0, 2), &[Span::new(2, 3)]);
+            let variants = builder.lookups(Span::new(0, 2), &[Span::new(2, 3)], false);
             assert_eq!(variants.len(), expected.len());
             for ((p, _, ls), (want, kind)) in variants.into_iter().zip(expected) {
                 assert!((p - want).abs() < 1e-9);
