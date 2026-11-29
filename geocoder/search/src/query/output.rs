@@ -570,6 +570,21 @@ mod tests {
         assert_eq!(results.len(), 1);
     }
     #[test]
+    fn ranges_and_postcodes_bypass_the_object_deduplication() {
+        let req = SearchRequest::new("label", Profile::Full);
+        for kind in [ResultKind::Tiger, ResultKind::Interpolation, ResultKind::Postcode] {
+            let mut results = vec![hit(1, 0., 30, 1.), hit(1, 0., 30, 1.)];
+            for r in &mut results {
+                r.result.kind = kind;
+            }
+            dedupe_and_limit(&req, &mut results);
+            assert_eq!(results.len(), 2, "{kind:?}");
+        }
+        let mut results = vec![hit(1, 0., 30, 1.), hit(1, 0., 30, 1.)];
+        dedupe_and_limit(&req, &mut results);
+        assert_eq!(results.len(), 1);
+    }
+    #[test]
     fn immich_serializes_exactly_the_binding_fields() {
         let r = hit(1, 0., 30, 1.);
         assert_eq!(
