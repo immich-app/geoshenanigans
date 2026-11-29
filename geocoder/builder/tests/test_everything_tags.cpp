@@ -76,3 +76,13 @@ TEST(everything_features_use_the_main_tags_rank_and_names) {
     CHECK(classify({{"waterway", "lock_gate"}, {"name", "Lock"}}, G::Line, true).empty());
     CHECK(classify({{"amenity", "pub"}, {"capital", "yes"}}, G::Point).empty());
 }
+
+TEST(postal_boundaries_leave_main_tag_selection_to_other_tags) {
+    using namespace everything;
+    Tags tags{{"name", "Orchard"}, {"boundary", "postal_code"}};
+    CHECK(classify(tags, Geometry::Area, true).empty());
+    tags.emplace_back("leisure", "park");
+    auto rows = classify(tags, Geometry::Area, true);
+    REQUIRE(rows.size() == 1);
+    CHECK(rows.front().key == "leisure");
+}

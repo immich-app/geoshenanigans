@@ -87,7 +87,7 @@ inline const std::unordered_map<Text, ImportRule> &import_rules() {
         values("water", Rule::Skip,
                {"river", "stream", "canal", "ditch", "drain", "fish_pass", "yes", "intermittent", "tidal"});
         m["boundary"].other = Rule::Area;
-        values("boundary", Rule::Skip, {"place", "land_area"});
+        values("boundary", Rule::Skip, {"place", "land_area", "postal_code"});
         values("boundary", Rule::Admin, {"administrative"});
         values("boundary", Rule::Named, {"protected_area"});
         values("tourism", Rule::Named, {"attraction"});
@@ -161,7 +161,7 @@ inline std::vector<Feature> classify(const Tags &tags, Geometry geometry, bool r
             if (!named) continue;
             break;
         case Rule::Area:
-            if (geometry != Geometry::Area || (!named && v != "postal_code")) continue;
+            if (geometry != Geometry::Area || !named) continue;
             break;
         case Rule::Admin: {
             const auto level = nominatim_admin_level(get(tags, "admin_level").data());
@@ -210,7 +210,7 @@ inline std::vector<Feature> classify(const Tags &tags, Geometry geometry, bool r
             best = {k, v, name};
     }
     auto [k, v, n, rank, part] = best;
-    if (k.empty() || (k == "building" && n.empty()) || (k == "boundary" && v == "postal_code")) return out;
+    if (k.empty() || (k == "building" && n.empty())) return out;
     if (k == "boundary" && v == "administrative" &&
         admin_rank_address(0, nominatim_admin_level(get(tags, "admin_level").data())))
         return out;
