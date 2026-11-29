@@ -369,7 +369,7 @@ impl QueryGraph {
                         }
                     }
                 }
-                return (BTreeMap::from([(last, partials)]), true);
+                return (BTreeMap::from([(last, partials)]), !terms.is_empty());
             }
         }
         for (word, spans) in words {
@@ -436,11 +436,12 @@ impl QueryGraph {
                 union.push(term);
             }
         }
-        if union.is_empty() || (!from_table && union.len() <= 1 && node.partial.is_some()) {
+        let candidate_prefix = from_table && i > 0;
+        // The whole table can fail the digit boundary while another name contains a valid suffix.
+        if (union.is_empty() && !candidate_prefix) || (!from_table && union.len() <= 1 && node.partial.is_some()) {
             return;
         }
 
-        let candidate_prefix = from_table && i > 0;
         // A complete name such as Eji may lie outside the prefix table. Add its
         // exact name posting without driving every partial-word match (e.g. 's).
         let mut postings = if from_table { exact_names.to_vec() } else { Vec::new() };
@@ -457,7 +458,7 @@ impl QueryGraph {
             // No partial is made from an empty word, so the union is no term of the source.
             word: String::new(),
             lookup_word: word,
-            count: union.iter().fold(0u32, |s, t| s.saturating_add(t.count.max(1))),
+            count: union.iter().fold(0u32, |s, t| s.saturating_add(t.count.max(1))).max(1),
             addr_count: union.iter().fold(0u32, |s, t| s.saturating_add(t.addr_count.max(1))),
             info: if candidate_prefix { TermInfo::CandidatePrefix } else { TermInfo::None },
             postings,

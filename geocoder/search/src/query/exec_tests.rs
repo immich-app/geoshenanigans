@@ -545,8 +545,8 @@ fn another_name_word_can_drive_a_completion_outside_the_short_table() {
     let tmp = TempDir::new("local-prefix");
     let set = tmp.0.join("set");
     let mut f = Geo::default();
-    for i in 0..PREFIX_TABLE_TOP * 2 {
-        f.poi(&format!("Town Express {i}"), 1., 1., 0);
+    for _ in 0..PREFIX_TABLE_TOP * 2 {
+        f.poi("Town Express 2045", 1., 1., 0);
     }
     for name in ["Brandenburger Tor", "Holiday Inn Express", "Suite 2045", "Suite 20A"] {
         f.poi(name, 1., 1., 0);
