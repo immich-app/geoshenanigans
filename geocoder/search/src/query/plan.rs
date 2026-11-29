@@ -78,9 +78,19 @@ impl<T: PartialEq> Weighted<T> {
     }
 }
 
+/// A multi-word name ending in a short prefix, scored against a candidate's own W spelling.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NamePrefix {
+    pub token: String,
+    pub lookup: String,
+    pub in_word: f64,
+    pub numeric: bool,
+}
+
 /// What a search looks up and ranks by (SearchData).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SearchData {
+    pub name_prefix: Option<NamePrefix>,
     pub lookups: Vec<FieldLookup>,
     pub rankings: Vec<FieldRanking>,
     /// Canonical house numbers.
@@ -500,8 +510,28 @@ impl Builder<'_> {
         }
 
         let mut ranking = self.name_ranking(name);
-        let name_penalty = ranking.normalize();
-        if !ranking.rankings.is_empty() {
+        let last = name.end - 1;
+        if last > name.start
+            && self.g.partial(last).is_some_and(|p| self.g.term(p.term).info == TermInfo::CandidatePrefix)
+        {
+            d.data.name_prefix = Some(NamePrefix {
+                token: self.g.nodes[name.start..name.end]
+                    .iter()
+                    .map(|n| n.node.token.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                lookup: self.g.span_text(name),
+                in_word: self.g.in_word_penalty(name),
+                numeric: self.g.nodes[last]
+                    .node
+                    .token
+                    .chars()
+                    .all(|c| crate::text::normalize::decimal_digit(c).is_some()),
+            });
+        }
+        // An unlisted candidate can have a closer W spelling than any table row.
+        let name_penalty = if d.data.name_prefix.is_some() { 0.0 } else { ranking.normalize() };
+        if d.data.name_prefix.is_some() || !ranking.rankings.is_empty() {
             d.data.rankings.push(ranking);
         }
         let has_address_terms = !address.is_empty();

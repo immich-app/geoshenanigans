@@ -47,16 +47,22 @@ impl CoreSearch<'_> {
         }
         Some(keys)
     }
-    pub(super) fn candidate_prefix_cost(&self, id: u32, term: &Term) -> Option<f64> {
+    pub(super) fn candidate_prefix_cost(
+        &self,
+        id: u32,
+        token: &str,
+        lookup: &str,
+        numeric: bool,
+        whole: bool,
+    ) -> Option<f64> {
         use crate::query::lookup::{completes, match_penalty};
         let keys = self.prefix_keys(id)?;
-        let numeric = term.token.chars().all(|c| crate::text::normalize::decimal_digit(c).is_some());
         packed_keys(&keys)
-            .filter(|key| matches!(TermKind::from_byte(key[0]), Some(TermKind::Word | TermKind::Partial)))
-            .filter(|key| key[1..].starts_with(term.token.as_bytes()))
+            .filter(|key| key[0] == TermKind::Word as u8 || (!whole && key[0] == TermKind::Partial as u8))
+            .filter(|key| key[1..].starts_with(token.as_bytes()))
             .filter_map(|key| Dictionary::term(key, 1, 0, Vec::new()))
-            .filter(|key| completes(&key.token, &term.token, numeric))
-            .map(|key| match_penalty(&key.lookup_word, &term.lookup_word))
+            .filter(|key| completes(&key.token, token, numeric))
+            .map(|key| match_penalty(&key.lookup_word, lookup))
             .min_by(f64::total_cmp)
     }
 }

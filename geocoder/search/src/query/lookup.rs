@@ -613,7 +613,7 @@ impl QueryGraph {
         }
     }
 
-    fn span_text(&self, span: Span) -> String {
+    pub(super) fn span_text(&self, span: Span) -> String {
         self.nodes[span.start..span.end]
             .iter()
             .map(|n| format!("{}{}", if n.node.btype == Break::Token { "" } else { " " }, n.node.word))

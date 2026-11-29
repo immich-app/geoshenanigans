@@ -438,7 +438,11 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                 members.iter().filter(|m| self.has(id, row, field, m.term)).map(|m| m.penalty).min_by(f64::total_cmp);
             let term = &self.plan.terms[t.0 as usize];
             if field != Field::Address && term.info == TermInfo::CandidatePrefix && stored != Some(0.) {
-                return stored.into_iter().chain(self.engine.candidate_prefix_cost(id, term)).min_by(f64::total_cmp);
+                let numeric = term.token.chars().all(|c| crate::text::normalize::decimal_digit(c).is_some());
+                return stored
+                    .into_iter()
+                    .chain(self.engine.candidate_prefix_cost(id, &term.token, &term.lookup_word, numeric, false))
+                    .min_by(f64::total_cmp);
             }
             return stored;
         }
@@ -447,6 +451,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
 
     fn match_cost<'c>(&self, id: u32, row: &impl Fn() -> Option<&'c Candidate>, data: &SearchData) -> Option<f64> {
         let mut cost = 0.;
+        let mut name_cost = 0.;
         for l in data
             .lookups
             .iter()
@@ -454,17 +459,32 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             .chain(data.lookups.iter().filter(|l| l.field != Field::Name))
         {
             let values = l.terms.iter().map(|&t| self.field_cost(id, row, l.field, t));
-            cost += match l.kind {
+            let extra = match l.kind {
                 LookupKind::Any => values.flatten().min_by(f64::total_cmp)?,
                 LookupKind::All | LookupKind::Restrict => values.sum::<Option<f64>>()?,
             };
+            if l.field == Field::Name && data.name_prefix.is_some() {
+                name_cost += extra;
+            } else {
+                cost += extra;
+            }
         }
         for ranking in &data.rankings {
-            cost += ranking
-                .rankings
-                .iter()
-                .find(|r| r.terms.iter().all(|&t| self.has(id, row, ranking.field, t)))
-                .map_or(ranking.default, |r| r.penalty);
+            let matched =
+                ranking.rankings.iter().find(|r| r.terms.iter().all(|&t| self.has(id, row, ranking.field, t)));
+            if let Some(prefix) = data.name_prefix.as_ref().filter(|_| ranking.field == Field::Name) {
+                // A complete matching spelling replaces the partial-name fallback and all its spelling costs.
+                let known = matched.map_or(ranking.default + name_cost, |r| r.penalty);
+                cost += if known <= prefix.in_word {
+                    known
+                } else {
+                    self.engine
+                        .candidate_prefix_cost(id, &prefix.token, &prefix.lookup, prefix.numeric, true)
+                        .map_or(known, |p| known.min(p + prefix.in_word))
+                };
+            } else {
+                cost += matched.map_or(ranking.default, |r| r.penalty);
+            }
         }
         Some(cost)
     }

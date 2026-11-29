@@ -566,7 +566,8 @@ fn another_name_word_can_drive_a_completion_outside_the_short_table() {
             .iter()
             .all(|&id| (core.entities.get(id).unwrap().record() as usize) < PREFIX_TABLE_TOP * 2));
         let answer = search.search(&SearchRequest::new(q, profile)).unwrap();
-        assert!(answer.results.iter().any(|h| h.immich.name == target), "{q}");
+        let hit = answer.results.iter().find(|h| h.immich.name == target).expect(q);
+        assert_eq!(hit.result.accuracy, super::lookup::match_penalty(&target.to_lowercase(), &q.to_lowercase()), "{q}");
     }
     let hits = search.search(&SearchRequest::new("Suite 20", profile)).unwrap();
     assert!(hits.results.iter().any(|h| h.immich.name == "Suite 20A"));
