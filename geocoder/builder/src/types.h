@@ -24,6 +24,14 @@ constexpr const char* IMPORTANCE_WIKI_LANGUAGES[] = {
     "lt", "hu", "ms", "nl", "ja", "no", "pl", "pt", "kk", "ro", "ru", "sk", "sl", "sr", "fi", "sv", "tr", "uk",
     "vi", "vo", "war", "zh",
 };
+constexpr uint8_t POI_PLACE_MIN_RANK = 16, POI_PLACE_MAX_RANK = 25;
+constexpr double POI_NAMED_ROAD_DEGREES = 0.1;
+constexpr double POI_NEAREST_ROAD_DEGREES = 0.06;
+constexpr double POI_MAX_ROAD_AREA_DEG2 = 0.005;
+constexpr unsigned POI_ROAD_TREE_FANOUT = 16;
+constexpr size_t POI_FILING_BATCH = 256;
+constexpr size_t POI_FILING_CHUNK = 1 << 18;
+constexpr uint64_t OSM_ID_MASK = (uint64_t{1} << 56) - 1;
 constexpr size_t POI_SIMPLIFY_BYTES = 3000000;
 constexpr double POI_SIMPLIFY_DEGREES = 0.0001;
 constexpr size_t POI_GEOMETRY_HEADER_BYTES = 8 + 4 * sizeof(float); // GSERIALIZED header and XY bounds

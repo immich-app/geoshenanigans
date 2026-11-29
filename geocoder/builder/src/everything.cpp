@@ -4,6 +4,7 @@
 #include "node_index.h"
 #include "pbf_reader.h"
 #include "poi_files.h"
+#include "poi_streets.h"
 #include "relation_import.h"
 #include "ring_assembly.h"
 #include "reorder.h"
@@ -27,7 +28,7 @@ using tag_bundles::Use;
 struct Row {
     PoiRecord record{};
     uint64_t id, object;
-    uint32_t name, all, en, address, cls;
+    uint32_t name, all, en, address, cls, street;
     uint32_t outer_count;
     uint8_t rank;
 };
@@ -126,6 +127,7 @@ void add(Worker &w, const Tags &tags, const Feature &f, Geometry geom, uint64_t 
     if (tag_bundles::name_alone(all) && Text(all).substr(all.find(TAG_KEY_SEP) + 1) == f.name) all.clear();
     row.all = intern(all);
     row.en = intern(tag_bundles::without_stored_english(tag_bundles::select(Use::PoiEn, each), f.name));
+    row.street = intern(tag_bundles::poi_street(each));
     row.address = host ? intern(tag_bundles::select(Use::PoiAddress, each)) : NO_DATA;
     row.cls = host ? intern(tag_bundles::poi_categories(tags, f.key, geom == Geometry::Area,
                                       (object >> 56) == uint64_t(ObjectType::OSM_RELATION), f.part != 0)) : NO_DATA;
@@ -509,6 +511,7 @@ void EverythingLayer::extract(const std::vector<std::string> &inputs, const std:
     free_storage(cells);
 
     std::ofstream vertices(dir + "/poi_vertices.bin", std::ios::binary);
+    std::ofstream requests(scratch.path() + "/street-requests", std::ios::binary);
     std::ofstream staged(scratch.path() + "/records", std::ios::binary);
     std::vector<uint8_t> packed, block;
     uint64_t offset = 0, vertex_count = 0;
@@ -520,6 +523,15 @@ void EverythingLayer::extract(const std::vector<std::string> &inputs, const std:
             r = row(order[i]).record;
             r.name_id = names.offsets[i];
             categories.insert(r.category);
+            if (needs_poi_street(r)) {
+                const auto address = value(i, &Row::street);
+                const auto id = row(order[i]).object;
+                const PoiStreetRequest request{
+                    poi_box(r, r.vertex_count ? points(order[i]) : nullptr),
+                    id >> 56 == uint64_t(ObjectType::OSM_NODE) ? int64_t(id & OSM_ID_MASK) : 0,
+                    uint32_t(i), address.empty() ? NO_DATA : street_addresses.add(address.data(), address.size())};
+                requests.write(reinterpret_cast<const char*>(&request), sizeof(request));
+            }
         }
         if (offset > UINT32_MAX) throw std::length_error("POI V2 block offset exceeds four GiB");
         r.vertex_offset = uint32_t(offset);
@@ -540,7 +552,7 @@ void EverythingLayer::extract(const std::vector<std::string> &inputs, const std:
     }
     const char pad[poi_files::VERTEX_PAD]{};
     vertices.write(pad, sizeof(pad));
-    if (!vertices.flush() || !staged.flush()) throw std::runtime_error("cannot write POI geometry");
+    if (!requests.flush() || !vertices.flush() || !staged.flush()) throw std::runtime_error("cannot write POI geometry");
     std::ofstream meta(dir + "/poi_meta.json");
     meta << "{\n";
     for (auto c : categories) {
@@ -557,11 +569,17 @@ void EverythingLayer::extract(const std::vector<std::string> &inputs, const std:
               << logical_bytes << " logical bytes\n";
 }
 
-void EverythingLayer::load_records() {
+void EverythingLayer::load_records(const std::vector<uint32_t>& streets) {
     records.resize(slots);
     std::ifstream in(scratch.path() + "/records", std::ios::binary);
     if (!in.read(reinterpret_cast<char *>(records.data()), slots * sizeof(PoiRecord)))
         throw std::runtime_error("cannot read staged POIs");
+    if (streets.empty()) return;
+    std::ifstream results(scratch.path() + "/street-results", std::ios::binary);
+    uint32_t pair[2];
+    while (results.read(reinterpret_cast<char*>(pair), sizeof(pair)))
+        records.at(pair[0]).parent_street_id = streets.at(pair[1]);
+    if (!results.eof() || results.gcount()) throw std::runtime_error("cannot read staged street parents");
 }
 
 void EverythingLayer::write_records(const std::string &dir, std::array<uint32_t, STR_TIER_COUNT + 1> layout,

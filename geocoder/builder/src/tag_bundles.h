@@ -416,7 +416,7 @@ LaidOutTier lay_out(size_t n, size_t groups, BundleOf&& bundle, HomeOf&& home, u
 
 namespace tag_bundles {
 
-enum class Use { Core, Poi, Wiki, Street, Address, PoiAddress, Interpolation, PoiClass, CoreEn, PoiEn, PoiRank, Count };
+enum class Use { Core, Poi, Wiki, Street, Address, PoiAddress, Interpolation, PoiClass, CoreEn, PoiEn, PoiRank, PoiStreet, RoadAliases, Count };
 
 inline std::string without_stored_english(std::string_view bundle, std::string_view stored) {
     std::string out;
@@ -480,6 +480,20 @@ std::string street_bundle(Each each, const int64_t* refs, size_t count, Contains
 std::string poi_categories(const std::vector<Pair>& tags, std::string_view key, bool area, bool relation, bool separate);
 
 template <class Each>
+std::string poi_street(Each each) {
+    std::string_view street, place, substreet;
+    each([&](std::string_view k, std::string_view v) {
+        if (k == "addr:street") street = v;
+        if (k == "addr:place") place = v;
+        if (k == "addr:substreet") substreet = v;
+    });
+    if (place.empty()) place = substreet;
+    std::string address(street);
+    if (!place.empty()) address.append(1, KEY_SEP).append(place);
+    return address;
+}
+
+template <class Each>
 std::string poi_class(Each each, const char* class_key, bool area = false, bool relation = false) {
     if (!class_key) return {};
     std::vector<Pair> tags;
@@ -501,6 +515,7 @@ struct Collections {
     template <class Each>
     void add_poi(uint64_t id, Each each, const char* class_key, bool area, bool host, bool member = false) {
         add(Use::Poi, id, each);
+        values[size_t(Use::PoiStreet)].add(id, poi_street(each));
         add(Use::Wiki, id, each);
         if (host) {
             add(Use::PoiAddress, id, each, member);

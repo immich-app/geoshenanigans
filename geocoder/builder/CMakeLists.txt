@@ -76,6 +76,7 @@ file(WRITE "${EMBEDDED_POLY_HEADER}" "${_hdr}")
 
 add_executable(build-index
     src/build_index.cpp
+    src/poi_streets.cpp
     src/everything.cpp
     src/everything_geometry.cpp
     src/poi_categories.cpp

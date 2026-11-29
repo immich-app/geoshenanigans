@@ -48,6 +48,8 @@
 #include "id_allocator.h"
 #include "parsed_data.h"
 #include "poi_files.h"
+#include "poi_streets.h"
+#include "everything_tags.h"
 #include "reorder.h"
 
 #include "s2_helpers.h"
@@ -891,66 +893,6 @@ static void rank_admin_polygons(ParsedData& data, const AdminRings& countries, u
     log_phase("Admin ranks", _pt, _cpu);
 }
 
-// POI parent-street precomputation: store each POI's nearest named street name_id
-// (server populates `road` when the POI wins; Nominatim parent_place_id parity).
-// `order` holds the POIs by street cell (items_by_cell).
-static void compute_poi_parent_streets(ParsedData& data, const BuildConfig& cfg,
-                const std::vector<CellItemPair>& order, const std::vector<StreetBox>& street_boxes,
-                std::chrono::steady_clock::time_point& _s2t, CpuTicks& _s2cpu) {
-    unsigned int num_threads = cfg.num_threads;
-    if (!data.poi_records.empty() && !data.ways.empty()) {
-        auto _ps_t = std::chrono::steady_clock::now();
-        std::cerr << "Computing POI parent-street links ("
-                  << data.poi_records.size() << " POIs)..." << std::endl;
-
-        walk_items_by_cell<NearbyStreets>(order, num_threads,
-            [&](S2CellId cell, NearbyStreets& nearby) { gather_nearby_named_streets(data, street_boxes, cell, nearby); },
-            [&](uint32_t i, NearbyStreets& nearby) {
-                auto& pr = data.poi_records[i];
-                pr.parent_street_id = 0xFFFFFFFFu;
-                // One that never takes the primary slot links none.
-                if (pr.tier == POI_EVERYTHING_TIER) {
-                    if ((pr.flags & (POI_FLAG_LINE | POI_FLAG_BELOW_RANK30)) || pr.category == uint8_t(PoiCategory::BUILDING)) return;
-                } else if (pr.flags & POI_FLAG_PLACES_ONLY) return;
-
-                double best_d2 = 1e18;
-                uint32_t best_name = 0xFFFFFFFFu;
-                // Stable tie-break for EXACT-distance ties, mirroring
-                // the addr parent_way_id pick: break exact ties by the
-                // way's osm_id so parent_street_id doesn't flip between
-                // same-PBF builds (~7k POIs of poi_records.bin churn).
-                int64_t best_street_osm = INT64_MAX;
-                // POI centroid: lat/lng for points, already-stored
-                // centroid lat/lng for polygons. The nearest street comes
-                // first.
-                for_each_nearby_named_street(data, nearby, pr.lat, pr.lng,
-                    [&](uint32_t, const WayHeader& w, double d2, int64_t cand_osm) {
-                        if (d2 < best_d2 ||
-                            (d2 == best_d2 && cand_osm < best_street_osm)) {
-                            best_d2 = d2;
-                            best_name = w.name_id;
-                            best_street_osm = cand_osm;
-                        }
-                        return false;
-                    });
-                pr.parent_street_id = best_name;
-            });
-        // Counted afterwards: a shared per-POI counter would bounce one
-        // cache line between every core.
-        size_t linked_count = parallel_count(data.poi_records.size(),
-            [&](size_t i) { return data.poi_records[i].parent_street_id != 0xFFFFFFFFu; }, num_threads);
-
-        double _elapsed = std::chrono::duration<double>(
-            std::chrono::steady_clock::now() - _ps_t).count();
-        std::cerr << "POI parent-street linking: "
-                  << linked_count << "/"
-                  << data.poi_records.size()
-                  << " POIs linked to a named street in "
-                  << _elapsed << "s" << std::endl;
-        log_phase("  POI: parent-street linking", _s2t, _s2cpu);
-    }
-}
-
 // S2 + POI cell computation: builds the street/interp cell index, then the POI
 // parent links (street/postcode/admin) and the POI/place cell index. Owns the
 // section running timer (_s2t); takes the outer _pt/_cpu only for the opening
@@ -1079,6 +1021,7 @@ static void compute_s2_and_poi_cells(ParsedData& data, const BuildConfig& cfg,
         auto _s2t = std::chrono::steady_clock::now();
         auto _s2cpu = CpuTicks::now();
 
+        timed_phase("  POI: parent-street linking", [&] { file_poi_streets(data, cfg.everything, num_threads); });
         compute_s2_cells_ways_interp(data, cfg, _s2t, _s2cpu);
 
         // The POIs by street cell, for both POI passes.
@@ -1089,8 +1032,6 @@ static void compute_s2_and_poi_cells(ParsedData& data, const BuildConfig& cfg,
             });
 
         std::vector<StreetBox> street_boxes = street_boxes_of(data, num_threads);
-
-        compute_poi_parent_streets(data, cfg, poi_order, street_boxes, _s2t, _s2cpu);
 
         compute_poi_parent_polygons(data, num_threads, std::move(poi_order), _s2t, _s2cpu);
 
@@ -1456,12 +1397,12 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
     // points and admin polygons they read: their sums are integers, merged
     // in any order, and a point's country rests on area and code, not slot.
     if (auto* layer = cfg.everything) {
-        layer->load_records();
+        layer->load_records(data.everything_street_names);
+        free_storage(data.everything_street_names);
         data.poi_records.swap(layer->records);
         auto order = items_by_cell(data.poi_records.size(), cfg.num_threads, [&](size_t i) {
             return street_cell_of(data.poi_records[i].lat, data.poi_records[i].lng);
         });
-        compute_poi_parent_streets(data, cfg, order, street_boxes_of(data,cfg.num_threads), _pt, _cpu);
         compute_poi_parent_polygons(data, cfg.num_threads, std::move(order), _pt, _cpu);
         data.poi_records.swap(layer->records);
         layer->admin_ids = data.admin_osm_ids;
@@ -2748,6 +2689,7 @@ static int run(int argc, char* argv[]) {
             std::unordered_set<int64_t> interpolation_refs;
             std::mutex interpolation_refs_mutex;
             std::unordered_map<int64_t, InterpolationMember> interpolation_members;
+            SparseNodeIndex poi_nodes(MAX_NODE_ID_DEFAULT);
             std::unique_ptr<SparseNodeIndex> roads;
             if (host_data) roads = std::make_unique<SparseNodeIndex>(MAX_NODE_ID_DEFAULT);
             {
@@ -2994,6 +2936,14 @@ static int run(int argc, char* argv[]) {
                                 n_wikipedia, n_wikidata,
                                 n_highway, n_shop, n_landuse, n_emergency, /*footway=*/nullptr, /*area=*/false);
                             const char* name = poi_name(n_name_en, n_name);
+                            if (cls && name) poi_nodes.mark(id);
+                            else if (cfg.everything) {
+                                for (size_t i = 0; i < ntags; ++i)
+                                    if (tag_keys[i] < st.size() && everything::import_rules().count(st[tag_keys[i]])) {
+                                        poi_nodes.mark(id);
+                                        break;
+                                    }
+                            }
                             if (cls && name) {
                                 const bool member = host_data && roads->contains(id);
                                 tl_node_data->tags.add_poi(key, each, cls->class_key, false, host_data, member);
@@ -3232,6 +3182,7 @@ static int run(int argc, char* argv[]) {
                 // Thread-local data for parallel way processing
                 struct ThreadLocalData {
                     tag_bundles::Collections tags;
+                    std::vector<std::pair<int64_t, uint32_t>> poi_members;
                     std::vector<WayHeader> ways;
                     std::vector<int64_t> way_osm_ids;  // parallel to ways; stable identity for strategy-2 allocator
                     std::vector<NodeCoord> street_nodes;
@@ -3337,6 +3288,9 @@ static int run(int argc, char* argv[]) {
                             const auto& r = refs.get();
                             return r.size() >= 4 && r.front() == r.back();
                         });
+                    if (!t_best_name && t.highway && is_unnamed_address_road(t.highway) && refs.get().size() >= 2)
+                        for (auto ref : refs.get())
+                            if (poi_nodes.contains(ref)) local.poi_members.emplace_back(ref, NO_DATA);
                     const bool other_layers = way_needs_nodes(t, relation_member);
                     if (!other_layers && !water_wanted) return;
                     const std::vector<int64_t>& ref_list = refs.get();
@@ -3519,11 +3473,19 @@ static int run(int argc, char* argv[]) {
                         WayHeader header{}; header.node_offset = noff;
                         header.node_count = static_cast<uint16_t>(std::min(refs_size, size_t(MAX_NODE_COUNT)));
                         local.ways.push_back(header);
+                        for (size_t j = 0; j < refs_size; ++j)
+                            if (poi_nodes.contains(refs_data[j])) local.poi_members.emplace_back(refs_data[j], wid);
                         local.way_osm_ids.push_back(way_id);
                         const char* orig_name = t.name ? t.name : (t_best_name ? t_best_name : "");
                         local.way_strings.push_back(local.strings.add(t_best_name));
                         local.way_orig_names.push_back(orig_name[0] ? local.strings.add(orig_name) : StringDict::kNone);
                         local.deferred_ways.push_back({wid, noff, header.node_count});
+                        std::vector<tag_bundles::Pair> aliases;
+                        each([&](std::string_view k, std::string_view v) {
+                            if (k != "name" && k != "name:en" && tag_bundles::key_class(k) == tag_bundles::KeyClass::NAME)
+                                aliases.emplace_back(k, v);
+                        });
+                        local.tags.values[size_t(Use::RoadAliases)].add(key, tag_bundles::encode(aliases));
                         if (host_data) {
                             local.tags.add(Use::Wiki, key, each);
                             auto members = [&](int64_t node) { return roads->contains(node); };
@@ -3688,6 +3650,7 @@ static int run(int argc, char* argv[]) {
                     }
                 });
                 roads.reset();
+                poi_nodes.release();
                 for (auto& local : tld) data.search_tags->absorb(local.tags);
                 tl_way_data = nullptr;
                 std::cerr << "  Parallel way processing complete." << std::endl;
@@ -3773,6 +3736,11 @@ static int run(int argc, char* argv[]) {
                 const auto way_at = local_offsets(tld, [](const auto& l) { return l.ways.size(); });
                 const auto node_at = local_offsets(tld, [](const auto& l) { return l.street_nodes.size(); });
                 const size_t way_base = grow_by(data.ways, way_at.back());
+                for (size_t k = 0; k < tld.size(); ++k) {
+                    for (auto [node, way] : tld[k].poi_members)
+                        data.poi_member_ways.emplace_back(node, way == NO_DATA ? NO_DATA : uint32_t(way_base + way_at[k] + way));
+                    free_storage(tld[k].poi_members);
+                }
                 const size_t way_osm_base = grow_by(data.way_osm_ids, way_at.back());
                 const size_t way_orig_base = grow_by(data.way_orig_name_ids, way_at.back());
                 parallel_for_parts(way_at, kMergeGrain, [&](size_t k, size_t begin, size_t end, size_t at) {

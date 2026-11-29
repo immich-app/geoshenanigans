@@ -123,7 +123,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq cmake g++ libz-dev \
-            libdeflate-dev libexpat1-dev libgeos-dev libssl-dev libzstd-dev patch xz-utils \
+            libdeflate-dev libexpat1-dev libgeos-dev libboost-dev libssl-dev libzstd-dev patch xz-utils \
             libprotozero-dev aria2 jq osmium-tool gpg
           curl -sL "https://github.com/peak/s5cmd/releases/download/v2.3.0/s5cmd_2.3.0_Linux-64bit.tar.gz" \
             -o /tmp/s5cmd.tar.gz

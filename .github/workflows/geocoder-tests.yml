@@ -119,7 +119,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential cmake zlib1g-dev libprotozero-dev \
-            libdeflate-dev libexpat1-dev libgeos-dev libssl-dev libzstd-dev patch xz-utils
+            libdeflate-dev libexpat1-dev libgeos-dev libboost-dev libssl-dev libzstd-dev patch xz-utils
       - name: Restore S2
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
