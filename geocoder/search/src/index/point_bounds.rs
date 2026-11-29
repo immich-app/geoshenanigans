@@ -40,3 +40,34 @@ impl PointBounds {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn negative_coordinates_round_outward_and_damaged_bounds_cannot_exclude_points() {
+        let tmp = crate::fixture::TempDir::new("point-bounds");
+        let file = tmp.0.join(POINT_BOUNDS_FILE);
+        let [lat, lon] = coordinates(grid_point(-0.001, -179.999));
+        let write = |rows: u32, coords: &[i16]| {
+            let mut bytes = rows.to_le_bytes().to_vec();
+            bytes.extend(coords.iter().flat_map(|c| c.to_le_bytes()));
+            std::fs::write(&file, bytes).unwrap();
+        };
+        write(1, &[lat, lon, lat, lon]);
+        let table = PointBounds::open(&tmp.0, 1).unwrap();
+        let b = table.get(0).unwrap();
+        assert!(b.min_lat <= -0.001 && b.max_lat >= -0.001);
+        assert!(b.min_lon <= -179.999 && b.max_lon >= -179.999);
+        assert!(table.get(1).is_none());
+        drop(table);
+        write(1, &[1, 0, 0, 0]);
+        assert!(PointBounds::open(&tmp.0, 1).unwrap().get(0).is_none());
+        assert!(PointBounds::open(&tmp.0, 2).is_err());
+        write(1, &[0]);
+        assert!(PointBounds::open(&tmp.0, 1).is_err());
+        write(0, &[]);
+        assert!(PointBounds::open(&tmp.0, 0).unwrap().get(0).is_none());
+    }
+}
