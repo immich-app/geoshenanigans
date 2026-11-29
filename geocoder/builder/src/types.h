@@ -29,6 +29,7 @@ constexpr double POI_NAMED_ROAD_DEGREES = 0.1;
 constexpr double POI_NEAREST_ROAD_DEGREES = 0.06;
 constexpr double POI_MAX_ROAD_AREA_DEG2 = 0.005;
 constexpr unsigned POI_ROAD_TREE_FANOUT = 16;
+constexpr unsigned POI_NODE_BUCKET_BITS = 16;
 constexpr size_t POI_FILING_BATCH = 256;
 constexpr size_t POI_FILING_CHUNK = 1 << 18;
 constexpr uint64_t OSM_ID_MASK = (uint64_t{1} << 56) - 1;

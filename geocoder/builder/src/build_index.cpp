@@ -2726,7 +2726,7 @@ static int run(int argc, char* argv[]) {
             std::unordered_set<int64_t> interpolation_refs;
             std::mutex interpolation_refs_mutex;
             std::unordered_map<int64_t, InterpolationMember> interpolation_members;
-            SparseNodeIndex poi_nodes(MAX_NODE_ID_DEFAULT);
+            std::vector<int64_t> poi_nodes;
             std::unique_ptr<SparseNodeIndex> roads;
             if (host_data) roads = std::make_unique<SparseNodeIndex>(MAX_NODE_ID_DEFAULT);
             {
@@ -2803,6 +2803,7 @@ static int run(int argc, char* argv[]) {
                     // The place nodes a boundary or place area may link.
                     LinkCandidates link_candidates;
                     std::vector<ParsedData::PostcodeNode> postcode_nodes;
+                    std::vector<int64_t> everything_poi_nodes;
                 };
                 // Use thread_local for streaming callback (no thread index available)
                 static thread_local NodeThreadLocal* tl_node_data = nullptr;
@@ -2973,11 +2974,10 @@ static int run(int argc, char* argv[]) {
                                 n_wikipedia, n_wikidata,
                                 n_highway, n_shop, n_landuse, n_emergency, /*footway=*/nullptr, /*area=*/false);
                             const char* name = poi_name(n_name_en, n_name);
-                            if (cls && name) poi_nodes.mark(id);
-                            else if (cfg.everything) {
+                            if ((!cls || !name) && cfg.everything) {
                                 for (size_t i = 0; i < ntags; ++i)
                                     if (tag_keys[i] < st.size() && everything::import_rules().count(st[tag_keys[i]])) {
-                                        poi_nodes.mark(id);
+                                        tl_node_data->everything_poi_nodes.push_back(id);
                                         break;
                                     }
                             }
@@ -3171,8 +3171,17 @@ static int run(int argc, char* argv[]) {
                         poi_qids[poi_qid_base + at] = local.poi_qids[j];
                     }
                 });
-                uint64_t total_poi_nodes = 0;
-                for (const auto& local : ntld) total_poi_nodes += local.poi_count;
+                uint64_t total_poi_nodes = 0, total_member_nodes = 0;
+                for (const auto& local : ntld) {
+                    total_poi_nodes += local.poi_count;
+                    total_member_nodes += local.poi_osm_node_ids.size() + local.everything_poi_nodes.size();
+                }
+                poi_nodes.reserve(total_member_nodes);
+                for (const auto& local : ntld) {
+                    poi_nodes.insert(poi_nodes.end(), local.poi_osm_node_ids.begin(), local.poi_osm_node_ids.end());
+                    poi_nodes.insert(poi_nodes.end(), local.everything_poi_nodes.begin(), local.everything_poi_nodes.end());
+                }
+                parallel_sort(poi_nodes.begin(), poi_nodes.end(), std::less<>(), num_threads);
                 log_phase("      Node merge: POI nodes", _mt, _mc);
 
                 // Merge place nodes
@@ -3212,6 +3221,23 @@ static int run(int argc, char* argv[]) {
                 throw std::runtime_error("node index: " + std::to_string(oc) +
                     " node ids exceed MAX_NODE_ID_DEFAULT capacity — bump MAX_NODE_ID_DEFAULT");
             }
+
+            std::vector<uint32_t> poi_node_buckets;
+            if (!poi_nodes.empty()) {
+                const auto n = uint64_t(poi_nodes.back()) >> POI_NODE_BUCKET_BITS;
+                poi_node_buckets.resize(n + 2);
+                size_t pos = 0;
+                for (uint64_t bucket = 0; bucket <= n + 1; ++bucket) {
+                    while (pos < poi_nodes.size() && poi_nodes[pos] < int64_t(bucket << POI_NODE_BUCKET_BITS)) ++pos;
+                    poi_node_buckets[bucket] = pos;
+                }
+            }
+            auto is_poi_node = [&](int64_t node) {
+                const auto bucket = uint64_t(node) >> POI_NODE_BUCKET_BITS;
+                return bucket + 1 < poi_node_buckets.size() &&
+                       std::binary_search(poi_nodes.begin() + poi_node_buckets[bucket],
+                                          poi_nodes.begin() + poi_node_buckets[bucket + 1], node);
+            };
 
             // --- Pass 2b: Way processing (fully parallel) ---
             std::cerr << "  Processing ways with " << num_threads << " threads..." << std::endl;
@@ -3328,7 +3354,7 @@ static int run(int argc, char* argv[]) {
                         });
                     if (!t_best_name && t.highway && is_unnamed_address_road(t.highway) && refs.get().size() >= 2)
                         for (auto ref : refs.get())
-                            if (poi_nodes.contains(ref)) local.poi_members.emplace_back(ref, NO_DATA);
+                            if (is_poi_node(ref)) local.poi_members.emplace_back(ref, NO_DATA);
                     const bool other_layers = way_needs_nodes(t, relation_member);
                     if (!other_layers && !water_wanted) return;
                     const std::vector<int64_t>& ref_list = refs.get();
@@ -3519,7 +3545,7 @@ static int run(int argc, char* argv[]) {
                         header.node_count = static_cast<uint16_t>(std::min(refs_size, size_t(MAX_NODE_COUNT)));
                         local.ways.push_back(header);
                         for (size_t j = 0; j < refs_size; ++j)
-                            if (poi_nodes.contains(refs_data[j])) local.poi_members.emplace_back(refs_data[j], wid);
+                            if (is_poi_node(refs_data[j])) local.poi_members.emplace_back(refs_data[j], wid);
                         local.way_osm_ids.push_back(way_id);
                         const char* orig_name = t.name ? t.name : (t_best_name ? t_best_name : "");
                         local.way_strings.push_back(local.strings.add(t_best_name));
@@ -3695,7 +3721,8 @@ static int run(int argc, char* argv[]) {
                     }
                 });
                 roads.reset();
-                poi_nodes.release();
+                free_storage(poi_nodes);
+                free_storage(poi_node_buckets);
                 for (auto& local : tld) data.search_tags->absorb(local.tags);
                 tl_way_data = nullptr;
                 std::cerr << "  Parallel way processing complete." << std::endl;
