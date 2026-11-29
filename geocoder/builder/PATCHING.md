@@ -1299,7 +1299,10 @@ records in every selection. A wiki score uses units of 1/655,350,000.
 Zero means the record uses the default rank formula. Bit 30 alone
 represents an actual zero wiki score. Bit 31 marks a fallback rank
 override in the low byte, or a one-rank capital promotion when bit 29
-is also set.
+is also set. When the import matches Wikimedia records, `--host-data`
+also writes `street_imp.host` and, in full mode, `addr_imp.host`. These
+SDB1 columns follow the street and address row order and use the same
+units and zero convention.
 
 `--host-data --secondary-importance FILE` accepts the published
 `wikimedia-secondary-importance.sql.gz` or its decompressed SQL dump.
