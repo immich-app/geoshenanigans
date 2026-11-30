@@ -20,7 +20,7 @@ struct IdUnion<'a> {
 
 struct SpatialSeek<'a> {
     blocks: &'a SpatialBlocks,
-    areas: Rc<FuzzyAreas>,
+    areas: Vec<Rc<FuzzyAreas>>,
     accepted: bool,
     end: u32,
 }
@@ -30,7 +30,8 @@ impl SpatialSeek<'_> {
     // block can advance its driver even when the next block also misses.
     fn seek(&mut self, target: u32) -> Option<u32> {
         if target >= self.end {
-            (self.accepted, self.end) = self.blocks.range_at(target, |b| self.areas.intersects(b))?;
+            (self.accepted, self.end) =
+                self.blocks.range_at(target, |b| self.areas.iter().any(|area| area.intersects(b)))?;
         }
         Some(if self.accepted { target } else { self.end })
     }
@@ -93,6 +94,29 @@ impl<'a> Vectors<'a, '_, '_> {
         m.direct.iter().chain(&m.parent_word).map(|p| p.list()).chain(filed)
     }
 
+    fn address_union(&self, terms: &[TermId], blocks: &'a SpatialBlocks) -> IdUnion<'a> {
+        let mut lists = Vec::new();
+        let mut ranges = Vec::new();
+        let mut areas = Vec::new();
+        for &t in terms {
+            let mut m = self.address_members(t);
+            lists.extend(self.address_lists(t, &m).map(|p| p.cursor()));
+            ranges.extend_from_slice(&m.ranges);
+            if !m.nodes.is_empty() {
+                let members = &mut *m;
+                areas.push(members.fuzzy_areas.get_or_init(|| Rc::new(FuzzyAreas::new(&members.nodes))).clone());
+            }
+        }
+        if terms.len() > 1 {
+            crate::index::areas::merge_ranges(&mut ranges);
+        }
+        let mut union = IdUnion::new(lists, ranges);
+        if !areas.is_empty() {
+            union.spatial = Some(SpatialSeek { blocks, areas, accepted: false, end: 0 });
+        }
+        union
+    }
+
     pub(super) fn candidate_ids(&self, data: &SearchData) -> impl Iterator<Item = u32> + use<'a> {
         let mut constraints = Vec::new();
         let name_indices = |terms: &[TermId], driver: bool| {
@@ -149,24 +173,13 @@ impl<'a> Vectors<'a, '_, '_> {
         if size >= u64::from(SKIP_EVERY) {
             if let Some((full, _)) = self.engine.full.as_ref() {
                 let blocks = if self.sub == Sub::Core { &full.addr.core_blocks } else { &full.addr.blocks };
-                for l in data.lookups.iter().filter(|l| l.field == Field::Address && l.kind != LookupKind::Any) {
-                    for &t in &l.terms {
-                        if Some(t) == address_driver {
-                            continue;
+                for l in data.lookups.iter().filter(|l| l.field == Field::Address) {
+                    if l.kind == LookupKind::Any {
+                        constraints.push(self.address_union(&l.terms, blocks));
+                    } else {
+                        for t in l.terms.iter().filter(|&&t| Some(t) != address_driver) {
+                            constraints.push(self.address_union(std::slice::from_ref(t), blocks));
                         }
-                        let mut m = self.address_members(t);
-                        let ranges = m.ranges.clone();
-                        let spatial = if m.nodes.is_empty() {
-                            None
-                        } else {
-                            let members = &mut *m;
-                            let areas = members.fuzzy_areas.get_or_init(|| Rc::new(FuzzyAreas::new(&members.nodes)));
-                            Some(SpatialSeek { blocks, areas: areas.clone(), accepted: false, end: 0 })
-                        };
-                        let lists = self.address_lists(t, &m).map(|p| p.cursor()).collect();
-                        let mut union = IdUnion::new(lists, ranges);
-                        union.spatial = spatial;
-                        constraints.push(union);
                     }
                 }
             }
@@ -1420,9 +1433,11 @@ mod tests {
         for i in 0..SKIP_EVERY {
             f.address(&(i + 2).to_string(), 1., 0.01, Some("Hill Road"), Some(hill));
         }
-        let rows = (SKIP_EVERY + 1) as usize;
+        let elm = f.street("Elm Way", &[(2., 2.), (2., 2.02)]);
+        let last = f.address("9", 2., 2.01, Some("Elm Way"), Some(elm));
+        let rows = (SKIP_EVERY + 2) as usize;
         let full =
-            filed_fixture(&tmp.0, f, &[&[("highway", "residential")][..]; 2], &vec![&[("name", "Cafe")][..]; rows]);
+            filed_fixture(&tmp.0, f, &[&[("highway", "residential")][..]; 3], &vec![&[("name", "Cafe")][..]; rows]);
         let set = tmp.0.join("data");
         let geo = query_server::Index::load(
             set.to_str().unwrap(),
@@ -1438,6 +1453,7 @@ mod tests {
                 full.exact(TermKind::Word, "park lane").remove(0),
                 full.exact(TermKind::Partial, "park").remove(0),
                 full.exact(TermKind::Partial, "hill").remove(0),
+                full.exact(TermKind::Partial, "elm").remove(0),
             ],
             ..Default::default()
         };
@@ -1464,6 +1480,13 @@ mod tests {
         let ids = v.candidate_ids(&hill).collect::<Vec<_>>();
         assert_eq!(ids.len(), SKIP_EVERY as usize);
         assert!(!ids.contains(&expected[0]));
+        let mut either = hill;
+        either.lookups[1].kind = LookupKind::Any;
+        either.lookups[1].terms = vec![TermId(2), TermId(4)];
+        let ids: Vec<_> = v.candidate_ids(&either).collect();
+        let mut entities: Vec<_> = ids.iter().map(|&id| full.addr.entities.get(id).unwrap().record()).collect();
+        entities.sort_unstable();
+        assert_eq!(entities, [first, last], "unrelated points reached the parent heap");
     }
 
     #[test]

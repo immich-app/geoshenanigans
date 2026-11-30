@@ -150,20 +150,24 @@ impl super::CoreIndex {
                 }
             });
         }
-        ranges.sort_unstable_by_key(|r| r.start);
-        ranges.dedup_by(|next, prev| {
-            if next.start > prev.end {
-                return false;
-            }
-            prev.end = prev.end.max(next.end);
-            true
-        });
+        merge_ranges(&mut ranges);
         ranges
     }
 
     pub fn address_words(&self) -> AddressWords<'_> {
         AddressWords { core: self, members: &self.areas, direct: None, words: Default::default() }
     }
+}
+
+pub(crate) fn merge_ranges(ranges: &mut Vec<Range<u32>>) {
+    ranges.sort_unstable_by_key(|r| r.start);
+    ranges.dedup_by(|next, prev| {
+        if next.start > prev.end {
+            return false;
+        }
+        prev.end = prev.end.max(next.end);
+        true
+    });
 }
 
 impl super::FullIndex {
