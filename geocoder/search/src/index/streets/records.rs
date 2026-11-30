@@ -5,6 +5,9 @@ thread_local! { pub(crate) static WAY_READS: std::cell::Cell<usize> = const { st
 thread_local! { pub(crate) static WAY_NAME_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 /// The builder records behind address postings. Street groups can be expanded
 /// before ranking, preserving each way's OSM identity and extent.
+#[cfg(test)]
+thread_local! { pub(crate) static ADDRESS_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 pub struct AddrRecords<'a> {
     geo: &'a query_server::Index,
     addr: &'a AddrIndex,
@@ -137,6 +140,8 @@ impl<'a> AddrRecords<'a> {
         i: u32,
         country: Option<[u8; 2]>,
     ) -> Option<crate::index::entities::EntityRecord<'_>> {
+        #[cfg(test)]
+        ADDRESS_READS.with(|n| n.set(n.get() + 1));
         let a = self.geo.addrs.as_ref()?.record(i)?;
         let osm = self.addresses.as_ref()?.get(i)?;
         let value = self.address_tags.as_ref()?.get(i)?;

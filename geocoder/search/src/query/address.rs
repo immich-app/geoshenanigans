@@ -381,8 +381,7 @@ pub(super) fn search<'a>(
         }
         by_way
     };
-    let floor = (house
-        && data.name_prefix.is_none()
+    let floor = (data.name_prefix.is_none()
         && req.bias.is_none()
         && core.plan.near.is_none()
         && req.viewbox.is_none()
@@ -396,19 +395,22 @@ pub(super) fn search<'a>(
                 .sum::<f64>()
     });
     let mut groups = HashMap::new();
-    let mut best_points = 0;
+    let mut at_floor = 0;
     let mut candidates = parents(core, addr, reading, |target, accuracy| {
         if Some(accuracy) != floor {
             return false;
         }
-        let Target::Way { street, way } = target else { return false };
-        let group = groups.entry(street).or_insert_with_key(&numbers);
-        if group.get(&way).is_some_and(|rows| rows.iter().any(|m| matches!(m, HouseMatches::Points(_)))) {
-            best_points += 1;
+        if house {
+            let Target::Way { street, way } = target else { return false };
+            let group = groups.entry(street).or_insert_with_key(&numbers);
+            if !group.get(&way).is_some_and(|rows| rows.iter().any(|m| matches!(m, HouseMatches::Points(_)))) {
+                return false;
+            }
         }
-        // At the lowest possible accuracy and first source, only importance breaks
-        // ties. The inner walk already visits those parents in the outer order.
-        best_points == req.fetch_limit()
+        // With the minimum accuracy (and first house source), a later parent
+        // cannot outrank a verified result already visited in importance order.
+        at_floor += 1;
+        at_floor == req.fetch_limit()
     });
     if house {
         candidates.sort_by(|a, b| a.accuracy.total_cmp(&b.accuracy).then(b.importance.total_cmp(&a.importance)));
@@ -1118,8 +1120,9 @@ fn parents<'a>(
             raw
         };
         let order = if req.mode == MatchMode::Photon && req.bias.is_some() { importance } else { raw };
+        let verified = house || record.is_some();
         found.push((order, sequence, Parent { id, target, country: cc, accuracy, importance, record }));
-        if bias.is_none() && compare_bound && (found.len() == cap || outer_limit(target, accuracy)) {
+        if bias.is_none() && compare_bound && (found.len() == cap || verified && outer_limit(target, accuracy)) {
             break;
         }
         if compare_bound {
@@ -1488,6 +1491,18 @@ mod tests {
         let ids = v.candidate_ids(&hill).collect::<Vec<_>>();
         assert_eq!(ids.len(), SKIP_EVERY as usize);
         assert!(!ids.contains(&expected[0]));
+        let req = SearchRequest { limit: 1, ..SearchRequest::new("Cafe Hill", Profile::Full) };
+        let reading =
+            Reading { req: &req, data: &hill, penalty: 0., expected: rows as u64, context: true, country_found: false };
+        crate::index::streets::ADDRESS_READS.with(|n| n.set(0));
+        let hits = search(&Vectors::new(&engine, &plan), &v, reading);
+        assert_eq!(hits.len(), req.fetch_limit());
+        assert!(hits.iter().all(|r| r.name == "Cafe"));
+        assert_eq!(
+            crate::index::streets::ADDRESS_READS.with(|n| n.get()),
+            req.fetch_limit(),
+            "resolved named addresses below the outer limit"
+        );
         let mut either = hill;
         either.lookups[1].kind = LookupKind::Any;
         either.lookups[1].terms = vec![TermId(2), TermId(4)];

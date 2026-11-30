@@ -5,6 +5,8 @@ use crate::index::entities::{BBox, Category, EntityRef};
 use std::borrow::Cow;
 mod ranges;
 mod records;
+#[cfg(test)]
+pub(crate) use records::ADDRESS_READS;
 pub(crate) mod spatial;
 pub use ranges::HouseMatches;
 pub(crate) use ranges::{line_centroid, range_type};
