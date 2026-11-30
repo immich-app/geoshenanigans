@@ -1307,6 +1307,10 @@ fn confirmed_point_parents_bound_the_outer_number_walk() {
     assert_eq!(answer.results[0].result.housenumber.as_deref(), Some("12"));
     assert_eq!(super::streets::NUMBER_LOOKUPS.with(|n| n.get()), req.fetch_limit());
     assert_eq!(crate::query::exec::HOUSE_PARENT_SCORES.with(|n| n.get()), req.fetch_limit());
+    let photon = SearchRequest { mode: MatchMode::Photon, limit: 1, ..SearchRequest::new("12 Mill", Profile::Full) };
+    crate::query::exec::HOUSE_PARENT_SCORES.with(|n| n.set(0));
+    assert_eq!(engine.search(&photon).unwrap().results[0].result.housenumber.as_deref(), Some("12"));
+    assert_eq!(crate::query::exec::HOUSE_PARENT_SCORES.with(|n| n.get()), photon.fetch_limit());
 }
 
 #[test]

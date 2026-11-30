@@ -343,7 +343,7 @@ pub(super) fn search<'a>(
         by_way
     };
     let floor = (house
-        && req.mode == MatchMode::Nominatim
+        && data.name_prefix.is_none()
         && req.bias.is_none()
         && core.plan.near.is_none()
         && req.viewbox.is_none()
