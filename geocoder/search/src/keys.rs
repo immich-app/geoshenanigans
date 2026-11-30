@@ -62,10 +62,9 @@ struct Node {
     inputs_end: usize,
 }
 
-/// A transition: its input, its output and the address of the node it leads to.
+/// A transition's output and destination.
 #[derive(Clone, Copy)]
 struct Trans {
-    input: u8,
     out: u64,
     addr: usize,
 }
@@ -150,25 +149,34 @@ impl Node {
         self.end.checked_sub(usize::try_from(step).ok()?).filter(|&addr| addr >= HEADER_BYTES)
     }
 
+    #[inline]
+    fn input_at(&self, b: &[u8], i: usize) -> u8 {
+        if matches!(self.shape, Shape::Any) {
+            b[self.inputs_end - 1 - i]
+        } else {
+            self.input
+        }
+    }
+
     /// Transition `i` (below `ntrans`) of the node, whose bytes are in `b`; None for one that
     /// leads below the start of the file.
     #[inline(always)]
     fn trans(&self, b: &[u8], i: usize) -> Option<Trans> {
-        let (input, out, step) = match self.shape {
+        let (out, step) = match self.shape {
             Shape::Empty => return None,
-            Shape::Next => return Some(Trans { input: self.input, out: 0, addr: self.end - 1 }),
+            Shape::Next => return Some(Trans { out: 0, addr: self.end - 1 }),
             Shape::One => {
                 let at = self.end + self.osize;
-                (self.input, uint(&b[self.end..at]), uint(&b[at..at + self.tsize]))
+                (uint(&b[self.end..at]), uint(&b[at..at + self.tsize]))
             }
             Shape::Any => {
                 let steps_end = self.inputs_end - self.ntrans;
                 let at = steps_end - (i + 1) * self.tsize;
                 let out_at = steps_end - self.ntrans * self.tsize - (i + 1) * self.osize;
-                (b[self.inputs_end - 1 - i], uint(&b[out_at..out_at + self.osize]), uint(&b[at..at + self.tsize]))
+                (uint(&b[out_at..out_at + self.osize]), uint(&b[at..at + self.tsize]))
             }
         };
-        Some(Trans { input, out, addr: self.below(step)? })
+        Some(Trans { out, addr: self.below(step)? })
     }
 
     /// The transition of input `input`, by its number.
@@ -262,6 +270,12 @@ impl<D: AsRef<[u8]>> Keys<D> {
         self.walk(aut, MAX_KEY_STEPS)
     }
 
+    /// Before the fixed prefix is consumed, a route may end but only its
+    /// literal next byte can reach another match.
+    pub(crate) fn search_anchored<'k, A: Automaton>(&'k self, aut: A, anchor: &'k [u8]) -> Stream<'k, A> {
+        Stream { anchor, ..self.search_with_state(aut) }
+    }
+
     fn walk<A: Automaton>(&self, aut: A, max_steps: usize) -> Stream<'_, A> {
         let b = self.data.as_ref();
         let root = Node::read(b, self.root);
@@ -273,6 +287,7 @@ impl<D: AsRef<[u8]>> Keys<D> {
             aut,
             key: Vec::new(),
             steps_left: max_steps,
+            anchor: &[],
         }
     }
 }
@@ -299,6 +314,7 @@ pub struct Stream<'k, A: Automaton> {
     stack: Vec<Frame<A::State>>,
     /// The transitions the walk may still take.
     steps_left: usize,
+    anchor: &'k [u8],
 }
 
 struct Frame<S> {
@@ -323,7 +339,7 @@ impl<A: Automaton> Stream<'_, A> {
             }
         }
         let b = self.b;
-        while let Some(f) = self.stack.pop() {
+        while let Some(mut f) = self.stack.pop() {
             // A node is done with past its last transition, at the length of the longest key a
             // build writes, or in a state that matches nothing below it. The root's frame adds
             // no byte to the key.
@@ -333,11 +349,33 @@ impl<A: Automaton> Stream<'_, A> {
                 }
                 continue;
             }
+            if let Some(&byte) = self.anchor.get(self.key.len()) {
+                // Charge unvisited siblings against the same transition budget.
+                let next = (f.trans == 0).then(|| f.node.find(b, byte)).flatten().unwrap_or(f.node.ntrans);
+                self.steps_left = self.steps_left.saturating_sub(next - f.trans);
+                if next == f.node.ntrans {
+                    if !self.stack.is_empty() {
+                        self.key.pop();
+                    }
+                    continue;
+                }
+                f.trans = next;
+            }
             if self.steps_left == 0 {
                 self.stack.clear();
                 return None;
             }
             self.steps_left -= 1;
+            let input = f.node.input_at(b, f.trans);
+            let state = self.aut.accept(&f.state, input);
+            // A terminal match can survive even when no continuation can match.
+            if !self.aut.can_match(&state)
+                && !self.aut.is_match(&state)
+                && self.aut.accept_eof(&state).is_none_or(|eof| !self.aut.is_match(&eof))
+            {
+                self.stack.push(Frame { trans: f.trans + 1, ..f });
+                continue;
+            }
             // A transition, or a node it leads to, that does not read is as if it were not there,
             // as is one whose outputs add up past 64 bits (and every key below it).
             let Some(t) = f.node.trans(b, f.trans) else {
@@ -348,11 +386,7 @@ impl<A: Automaton> Stream<'_, A> {
                 self.stack.push(Frame { trans: f.trans + 1, ..f });
                 continue;
             };
-            let state = self.aut.accept(&f.state, t.input);
             self.stack.push(Frame { trans: f.trans + 1, ..f });
-            if !self.aut.can_match(&state) {
-                continue;
-            }
             let Some(next) = Node::read(b, t.addr) else { continue };
             let mut is_match = self.aut.is_match(&state);
             if next.is_final {
@@ -360,7 +394,7 @@ impl<A: Automaton> Stream<'_, A> {
                     is_match = self.aut.is_match(&eof);
                 }
             }
-            self.key.push(t.input);
+            self.key.push(input);
             let found = (next.is_final && is_match).then(|| map(&state));
             self.stack.push(Frame { node: next, trans: 0, out, state });
             // A key whose value is past 64 bits is none, the keys below it still are.
@@ -397,6 +431,38 @@ impl<'a, A: Automaton> Streamer<'a> for Pairs<'_, A> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_literal_anchor_takes_only_its_own_transition_at_a_wide_node() {
+        use std::cell::Cell;
+        struct Literal<'a>(&'a Cell<usize>);
+        impl Automaton for Literal<'_> {
+            type State = Option<usize>;
+            fn start(&self) -> Self::State {
+                Some(0)
+            }
+            fn is_match(&self, s: &Self::State) -> bool {
+                *s == Some(1)
+            }
+            fn can_match(&self, s: &Self::State) -> bool {
+                s.is_some()
+            }
+            fn accept(&self, s: &Self::State, b: u8) -> Self::State {
+                self.0.set(self.0.get() + 1);
+                if *s == Some(0) && b == b'x' {
+                    Some(1)
+                } else {
+                    None
+                }
+            }
+        }
+        let entries = (1..=200u8).map(|b| (vec![b], u64::from(b))).collect::<Vec<_>>();
+        let keys = Keys::new(build(&entries)).unwrap();
+        let count = Cell::new(0);
+        let mut stream = keys.search_anchored(Literal(&count), b"x");
+        assert_eq!(stream.next(), Some((&b"x"[..], u64::from(b'x'), Some(1))));
+        assert!(stream.next().is_none());
+        assert_eq!(count.get(), 1);
+    }
     use fst::automaton::{Str, Subsequence};
     use fst::IntoStreamer;
 
@@ -422,6 +488,35 @@ mod tests {
             }
             out
         }};
+    }
+
+    #[test]
+    fn a_dead_transition_does_not_open_its_destination_node() {
+        struct TwoFinals;
+        impl Automaton for TwoFinals {
+            type State = Option<u8>;
+            fn start(&self) -> Self::State {
+                None
+            }
+            fn can_match(&self, s: &Self::State) -> bool {
+                s.is_none()
+            }
+            fn is_match(&self, s: &Self::State) -> bool {
+                *s == Some(b'x')
+            }
+            fn accept_eof(&self, s: &Self::State) -> Option<Self::State> {
+                (*s == Some(b'y')).then_some(Some(b'x'))
+            }
+            fn accept(&self, _: &Self::State, b: u8) -> Self::State {
+                Some(b)
+            }
+        }
+        let entries =
+            (1..=200u8).flat_map(|b| [(vec![b], u64::from(b)), (vec![b, b'!'], u64::from(b))]).collect::<Vec<_>>();
+        let keys = Keys::new(build(&entries)).unwrap();
+        NODES_READ.with(|n| n.set(0));
+        assert_eq!(pairs!(keys.search(TwoFinals)), [(vec![b'x'], u64::from(b'x')), (vec![b'y'], u64::from(b'y'))]);
+        assert_eq!(NODES_READ.with(|n| n.get()), 3);
     }
 
     /// Splitmix64.

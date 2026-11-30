@@ -297,7 +297,7 @@ pub fn haversine_km(a: (f32, f32), b: (f32, f32)) -> f64 {
     let (la1, lo1, la2, lo2) =
         ((a.0 as f64).to_radians(), (a.1 as f64).to_radians(), (b.0 as f64).to_radians(), (b.1 as f64).to_radians());
     let h = ((la2 - la1) / 2.0).sin().powi(2) + la1.cos() * la2.cos() * ((lo2 - lo1) / 2.0).sin().powi(2);
-    2.0 * 6371.0 * h.sqrt().asin()
+    2.0 * crate::constants::EARTH_RADIUS_KM * h.sqrt().asin()
 }
 
 const PHRASE_BIT: u64 = 1 << 63;

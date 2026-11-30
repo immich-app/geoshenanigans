@@ -1,4 +1,11 @@
 use super::*;
+#[cfg(test)]
+thread_local! { pub(crate) static WAY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+#[cfg(test)]
+thread_local! { pub(crate) static WAY_NAME_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+#[cfg(test)]
+thread_local! { pub(crate) static ADDRESS_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 /// The builder records behind address postings. Street groups can be expanded
 /// before ranking, preserving each way's OSM identity and extent.
 pub struct AddrRecords<'a> {
@@ -54,7 +61,16 @@ impl<'a> AddrRecords<'a> {
         (!value.is_empty()).then_some(value)
     }
     pub(crate) fn way_importance(&self, w: u32, rank: u8) -> f64 {
-        ranked_importance(&self.street_wiki, &self.street_raster, w, rank)
+        f64::from(ranked_importance_units(&self.street_wiki, &self.street_raster, w, rank)) * crate::constants::IMP_UNIT
+    }
+    pub(crate) fn way_point(&self, way: u32) -> Option<(f64, f64)> {
+        let mut nodes = Vec::new();
+        self.geo.streets.as_ref()?.way(way, &mut nodes).then_some(())?;
+        query_server::line_middle(&nodes)
+    }
+    pub(crate) fn address_point(&self, id: u32) -> Option<(f64, f64)> {
+        let a = self.geo.addrs.as_ref()?.record(id)?;
+        Some((a.lat.into(), a.lng.into()))
     }
     pub fn way(&self, w: u32) -> Option<crate::index::entities::EntityRecord<'_>> {
         self.way_with_country(w, None)
@@ -64,6 +80,8 @@ impl<'a> AddrRecords<'a> {
         w: u32,
         country: Option<[u8; 2]>,
     ) -> Option<crate::index::entities::EntityRecord<'_>> {
+        #[cfg(test)]
+        WAY_READS.with(|n| n.set(n.get() + 1));
         let ways = self.geo.streets.as_ref()?;
         let row = ways.row(w)?;
         let mut nodes = Vec::new();
@@ -96,14 +114,34 @@ impl<'a> AddrRecords<'a> {
     }
     /// A group posting can originate from an alias on just one of its ways.
     pub fn way_matches(&self, w: u32, kind: TermKind, word: &str) -> bool {
-        let Some(r) = self.way(w) else { return false };
-        r.tags.as_ref().is_some_and(|b| {
-            crate::build::streets::way_keys(b, &r.name, r.country_code.unwrap_or_default())
-                .iter()
-                .any(|k| k[0] == kind as u8 && crate::build::streets::token(k) == word)
-        })
+        self.way_name_keys(w)
+            .is_some_and(|keys| keys.iter().any(|k| k[0] == kind as u8 && crate::build::streets::token(k) == word))
     }
+    pub(crate) fn way_name_keys(&self, w: u32) -> Option<Vec<Vec<u8>>> {
+        #[cfg(test)]
+        WAY_NAME_BUILDS.with(|n| n.set(n.get() + 1));
+        let r = self.way(w)?;
+        Some(crate::build::streets::way_keys(r.tags.as_ref()?, &r.name, r.country_code.unwrap_or_default()))
+    }
+    pub(crate) fn address_importance(&self, i: u32) -> f64 {
+        f64::from(ranked_importance_units(
+            &self.address_wiki,
+            &self.address_raster,
+            i,
+            crate::constants::POI_SEARCH_RANK,
+        )) * crate::constants::IMP_UNIT
+    }
+
     pub fn address(&self, i: u32) -> Option<crate::index::entities::EntityRecord<'_>> {
+        self.address_with_country(i, None)
+    }
+    pub(crate) fn address_with_country(
+        &self,
+        i: u32,
+        country: Option<[u8; 2]>,
+    ) -> Option<crate::index::entities::EntityRecord<'_>> {
+        #[cfg(test)]
+        ADDRESS_READS.with(|n| n.set(n.get() + 1));
         let a = self.geo.addrs.as_ref()?.record(i)?;
         let osm = self.addresses.as_ref()?.get(i)?;
         let value = self.address_tags.as_ref()?.get(i)?;
@@ -127,15 +165,12 @@ impl<'a> AddrRecords<'a> {
             name,
             tags,
             osm: Some(osm),
-            country_code: self.geo.find_admin(p.0, p.1).country_code.map(|cc| cc.map(|x| x.to_ascii_lowercase())),
+            country_code: country
+                .or_else(|| self.geo.find_admin(p.0, p.1).country_code)
+                .map(|cc| cc.map(|x| x.to_ascii_lowercase())),
             rank_search: crate::constants::POI_SEARCH_RANK,
             rank_address: crate::constants::POI_SEARCH_RANK,
-            importance: ranked_importance(
-                &self.address_wiki,
-                &self.address_raster,
-                i,
-                crate::constants::POI_SEARCH_RANK,
-            ),
+            importance: self.address_importance(i),
             category,
         })
     }
@@ -184,18 +219,17 @@ impl<'a> AddrRecords<'a> {
         })
     }
 }
-fn ranked_importance(
+pub(crate) fn ranked_importance_units(
     wiki: &Option<query_server::SideBlocks>,
     raster: &Option<query_server::SideBlocks>,
     i: u32,
     rank: u8,
-) -> f64 {
-    let units = match wiki.as_ref().and_then(|c| c.get(i)).unwrap_or(0) {
+) -> u32 {
+    match wiki.as_ref().and_then(|c| c.get(i)).unwrap_or(0) {
         0 => crate::model::default_importance_units(rank) + raster.as_ref().and_then(|c| c.get(i)).unwrap_or(0),
         crate::constants::IMPORTANCE_WIKI_ZERO => 0,
         v => v,
-    };
-    f64::from(units) * crate::constants::IMP_UNIT
+    }
 }
 
 fn default_importance(rank: u8) -> f64 {

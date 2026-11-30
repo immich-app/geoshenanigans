@@ -31,9 +31,11 @@ impl Sub {
 mod core_tests;
 
 pub mod areas;
+pub(crate) mod cache;
 pub(crate) mod category_points;
 pub mod chains;
 mod dictionary;
+mod expansions;
 pub(crate) mod point_bounds;
 mod posting;
 pub mod prefix;
@@ -45,8 +47,10 @@ pub use dictionary::Dictionary;
 pub(crate) use dictionary::{BLOCK_READS, HEADER_READS};
 use crate::profile::Paging;
 use memmap2::Mmap;
-pub(crate) use posting::PostingCursor;
 pub use posting::PostingList;
+#[cfg(test)]
+pub(crate) use posting::CURSOR_SEEKS;
+pub(crate) use posting::{PostingCursor, PostingUnion, UnionCache};
 use std::{fs::File, io, path::Path};
 
 pub(crate) fn map(path: &Path) -> io::Result<Mmap> {
@@ -68,11 +72,26 @@ pub(crate) fn number(bytes: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(bytes.get(at..)?.get(..4)?.try_into().ok()?))
 }
 pub(crate) fn small(bytes: &[u8], at: &mut usize) -> Option<u32> {
+    use crate::constants::{VARINT_CONTINUATION, VARINT_PAYLOAD_BITS};
+    let first = *bytes.get(*at)?;
+    if first < VARINT_CONTINUATION {
+        *at += 1;
+        return Some(u32::from(first));
+    }
+    if let Some(&second) = bytes.get(*at + 1).filter(|&&b| b < VARINT_CONTINUATION) {
+        *at += 2;
+        return Some(u32::from(first & !VARINT_CONTINUATION) | (u32::from(second) << VARINT_PAYLOAD_BITS));
+    }
+    #[cfg(test)]
+    WIDE_VARINT_READS.with(|n| n.set(n.get() + 1));
     crate::varint::try_get(bytes, at)?.try_into().ok()
 }
+#[cfg(test)]
+thread_local! { static WIDE_VARINT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
 /// The mapped core of a published index. The directory lock spans every map.
 pub struct CoreIndex {
+    geographic_postings: std::sync::Mutex<areas::GeographicPostings>,
     pub entities: entities::EntityTable,
     pub chains: chains::ChainTable,
     pub areas: areas::AreaRanges,
@@ -100,6 +119,7 @@ impl CoreIndex {
             meta["profile"].as_str().and_then(|s| s.parse().ok()).ok_or_else(|| invalid("unknown core profile"))?;
         let entities = entities::EntityTable::open(dir)?;
         Ok(Self {
+            geographic_postings: Default::default(),
             point_bounds: (profile == crate::profile::Profile::Immich)
                 .then(|| point_bounds::PointBounds::open(dir, entities.len()))
                 .transpose()?,
@@ -221,7 +241,12 @@ impl BlobTable {
 #[cfg(test)]
 pub(crate) mod street_tests;
 
+#[cfg(test)]
+thread_local! { static TERM_MERGES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 pub struct FullIndex {
+    expansions: expansions::Expansions,
+    pub(crate) unions: UnionCache,
     pub core: CoreIndex,
     pub addr: streets::AddrIndex,
 }
@@ -240,7 +265,15 @@ impl FullIndex {
             return Err(invalid("expected a full-profile index"));
         }
         let addr = streets::AddrIndex::open(dir, core.entities.len())?;
-        Ok(Self { core, addr })
+        Ok(Self {
+            core,
+            addr,
+            expansions: Default::default(),
+            unions: UnionCache::new(
+                crate::constants::POSTING_UNION_CACHE_BYTES,
+                crate::constants::POSTING_UNION_CACHE_ENTRIES,
+            ),
+        })
     }
     pub fn posting(&self, r: terms::PostingRef) -> Option<PostingList<'_>> {
         match r.sub {
@@ -250,6 +283,8 @@ impl FullIndex {
         }
     }
     fn terms_from(&self, mut lookup: impl FnMut(&Dictionary) -> Vec<terms::Term>, max: usize) -> Vec<terms::Term> {
+        #[cfg(test)]
+        TERM_MERGES.with(|n| n.set(n.get() + 1));
         let mut terms = std::collections::BTreeMap::new();
         for dictionary in [&self.core.terms, &self.addr.terms, &self.addr.cross] {
             for t in lookup(dictionary) {
@@ -269,15 +304,48 @@ impl FullIndex {
 }
 impl terms::TermSource for FullIndex {
     fn exact(&self, k: terms::TermKind, s: &str) -> Vec<terms::Term> {
-        self.terms_from(|d| d.exact(k, s), usize::MAX)
+        use terms::{Term, TermInfo, TermKind};
+        let mut result = self.terms_from(|d| d.exact(k, s), usize::MAX);
+        if matches!(k, TermKind::Partial | TermKind::Word)
+            && s.len() == crate::constants::US_ZIP_DIGITS
+            && s.bytes().all(|c| c.is_ascii_digit())
+        {
+            let mut key = [0; crate::constants::US_ZIP_DIGITS + 1];
+            key[0] = k as u8;
+            key[1..].copy_from_slice(s.as_bytes());
+            if let Some(count) = self.addr.numeric_refs.get(key).and_then(|n| u32::try_from(n).ok()) {
+                if let Some(term) = result.iter_mut().find(|t| t.word == s) {
+                    term.count = term.count.saturating_add(count);
+                } else {
+                    result.push(Term {
+                        kind: k,
+                        token: s.into(),
+                        word: s.into(),
+                        lookup_word: s.into(),
+                        count,
+                        addr_count: 0,
+                        info: TermInfo::None,
+                        postings: Vec::new(),
+                    });
+                }
+            }
+        }
+        result
     }
     fn prefix(&self, k: terms::TermKind, s: &str, max: usize) -> Vec<terms::Term> {
-        self.terms_from(|d| d.prefix(k, s, max), max)
+        self.expansions
+            .read(expansions::Expansion::Prefix(k, s.into()), max, || self.terms_from(|d| d.prefix(k, s, max), max))
     }
-    fn fuzzy_phrase(&self, words: &[crate::index::terms::FuzzyWord<'_>], max: usize) -> Vec<terms::Term> {
-        self.terms_from(|d| d.fuzzy_phrase(words, max), max)
+    fn fuzzy_phrase(&self, words: &[&terms::FuzzyWord], max: usize) -> Vec<terms::Term> {
+        self.expansions.read(
+            expansions::Expansion::Phrase(words.iter().copied().map(Into::into).collect()),
+            max,
+            || self.terms_from(|d| d.fuzzy_phrase(words, max), max),
+        )
     }
-    fn fuzzy(&self, k: terms::TermKind, s: &str, f: terms::Fuzz, max: usize) -> Vec<terms::Term> {
-        self.terms_from(|d| d.fuzzy(k, s, f, max), max)
+    fn fuzzy_compiled(&self, k: terms::TermKind, word: &terms::FuzzyWord, max: usize) -> Vec<terms::Term> {
+        self.expansions.read(expansions::Expansion::Word(k, word.into()), max, || {
+            self.terms_from(|d| d.fuzzy_compiled(k, word, max), max)
+        })
     }
 }

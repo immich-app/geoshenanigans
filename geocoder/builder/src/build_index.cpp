@@ -60,6 +60,7 @@
 #include "cell_index.h"
 #include "search_files.h"
 #include "everything.h"
+#include "everything_tags.h"
 #include "parent_linking.h"
 #include "polygon_rings.h"
 #include "admin_rank_config.h"
@@ -117,6 +118,16 @@ static bool read_whole_file(const std::string& path, std::string& out) {
     f.read(out.data(), static_cast<std::streamsize>(out.size()));
     out.resize(static_cast<size_t>(f.gcount()));
     return true;
+}
+
+static bool has_numeric_ref(const char* ref) {
+    if (!ref) return false;
+    size_t digits = 0;
+    for (; *ref; ++ref) {
+        digits = *ref >= '0' && *ref <= '9' ? digits + 1 : 0;
+        if (digits == US_ZIP_DIGITS) return true;
+    }
+    return false;
 }
 
 // The TIGER CSVs to load, sorted: those in the directory given, or in the
@@ -2955,6 +2966,12 @@ static int run(int argc, char* argv[]) {
                         }
                         const auto each = tag_bundles::indexed_tags(tag_keys, tag_vals, ntags, st);
                         const auto key = pack_osm_id(gc::id_alloc::ObjectType::OSM_NODE, id);
+                        if (host_data && !n_name && !n_name_en && has_numeric_ref(n_ref)) {
+                            everything::Tags tags;
+                            each([&](const auto& k, const auto& v) { tags.emplace_back(k, v); });
+                            if (!everything::classify(tags, everything::Geometry::Point).empty())
+                                tl_node_data->tags.numeric_refs.emplace_back(n_ref);
+                        }
                         if (n_place) {
                             tl_node_data->tags.add(Use::Core, key, each);
                             tl_node_data->tags.add(Use::Wiki, key, each);

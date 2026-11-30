@@ -208,6 +208,8 @@ inline void write_host_mode(const ParsedData& d, const std::string& dir, IndexMo
         });
     }
     if (mode != IndexMode::Full) return;
+    const auto& refs = d.search_tags->numeric_refs;
+    write_blob(dir + "/numeric_refs.host", refs.size(), [&](size_t i) { return std::string_view(refs[i]); });
     if (importance.has_wiki())
         write_importance_rows(dir, "addr", "_imp.host", d.addr_points.size(), [&](size_t i) {
             return importance.wiki(object(d.addr_osm_ids, i));

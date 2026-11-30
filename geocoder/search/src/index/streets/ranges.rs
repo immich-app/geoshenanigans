@@ -90,12 +90,12 @@ impl AddrIndex {
         if lo == self.ranges.rows || self.ranges.field(lo, 0)? != group {
             return None;
         }
-        let ways = self.read_ways(street)?;
+        let mut ways = self.way_rows(street)?.ordinals()?;
         let bytes = self.ranges.slice(lo)?;
         let mut at = 0;
         let mut result = Vec::new();
         while at < bytes.len() {
-            let way = ways.get(small(bytes, &mut at)? as usize)?.way;
+            let way = ways.get(small(bytes, &mut at)? as usize)?;
             let interpolation = small(bytes, &mut at)?;
             let start = small(bytes, &mut at)?;
             let end = small(bytes, &mut at)?;
@@ -170,37 +170,40 @@ pub enum HouseMatches<'a> {
     Ranges { number: u32, rows: Vec<InterpolationRow> },
 }
 
-pub(super) fn house_matches<'a, I: StreetIndex + ?Sized>(
-    index: &'a I,
-    street: EntityRef,
-    number: &str,
+pub(super) fn query_number(number: &str) -> Option<u32> {
+    (number.len() <= MAX_INTERPOLATION_QUERY_DIGITS && number.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| number.parse().ok())
+        .flatten()
+}
+
+pub(super) fn house_matches<'a>(
+    points: Vec<NumberRow<'a>>,
     accept: impl Fn(NumberTarget) -> bool,
-    allow_ranges: bool,
+    interpolation: Option<u32>,
+    ranges: impl FnOnce() -> Vec<InterpolationRow>,
 ) -> Vec<(u32, HouseMatches<'a>)> {
     use std::collections::btree_map::Entry;
     let mut results = BTreeMap::new();
-    for row in index.numbers(street, number).into_iter().filter(|r| accept(r.target)) {
+    for row in points.into_iter().filter(|r| accept(r.target)) {
         let HouseMatches::Points(points) = results.entry(row.way).or_insert_with(|| HouseMatches::Points(Vec::new()))
         else {
             unreachable!()
         };
         points.push(row);
     }
-    if allow_ranges && number.len() <= MAX_INTERPOLATION_QUERY_DIGITS && number.bytes().all(|b| b.is_ascii_digit()) {
-        if let Ok(number) = number.parse::<u32>() {
-            for row in index.interpolations(street).into_iter().filter(|row| row.contains(number)) {
-                match results.entry(row.way) {
-                    Entry::Vacant(entry) => {
-                        entry.insert(HouseMatches::Ranges { number, rows: vec![row] });
-                    }
-                    Entry::Occupied(mut entry) => {
-                        if let HouseMatches::Ranges { rows, .. } = entry.get_mut() {
-                            if row.source < rows[0].source {
-                                rows.clear();
-                            }
-                            if rows.first().is_none_or(|first| row.source == first.source) {
-                                rows.push(row);
-                            }
+    if let Some(number) = interpolation {
+        for row in ranges().into_iter().filter(|row| row.contains(number)) {
+            match results.entry(row.way) {
+                Entry::Vacant(entry) => {
+                    entry.insert(HouseMatches::Ranges { number, rows: vec![row] });
+                }
+                Entry::Occupied(mut entry) => {
+                    if let HouseMatches::Ranges { rows, .. } = entry.get_mut() {
+                        if row.source < rows[0].source {
+                            rows.clear();
+                        }
+                        if rows.first().is_none_or(|first| row.source == first.source) {
+                            rows.push(row);
                         }
                     }
                 }

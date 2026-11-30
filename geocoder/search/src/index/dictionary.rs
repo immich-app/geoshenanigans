@@ -38,7 +38,7 @@ impl Dictionary {
         if reference.sub != self.sub {
             return None;
         }
-        PostingList::read(&self.post, reference.offset, self.entities, self.sub != Sub::Core)
+        PostingList::read(&self.post, reference, self.entities)
     }
     fn decode(&self, key: &[u8], value: u64) -> Option<Term> {
         let posting = PostingRef { sub: self.sub, offset: value };
@@ -97,7 +97,7 @@ impl Dictionary {
         let start = format!("{}{prefix}", TermKind::Partial as u8 as char);
         let mut lists = Vec::new();
         let mut rows = 0;
-        let complete = self.visit(fst::automaton::Str::new(&start).starts_with(), |_, offset| {
+        let complete = self.visit(Prefix(start.as_bytes()), start.as_bytes(), |_, offset| {
             if lists.len() >= max_keys {
                 return false;
             }
@@ -125,7 +125,7 @@ impl Dictionary {
         Some(ids)
     }
 
-    fn common(&self, aut: impl Automaton, max: usize, scan_limit: usize) -> Vec<Term> {
+    fn common<A: Automaton>(&self, aut: A, anchor: &[u8], max: usize, scan_limit: usize) -> Vec<Term> {
         use std::{cmp::Reverse, collections::BinaryHeap};
         if max == 0 {
             return Vec::new();
@@ -133,7 +133,7 @@ impl Dictionary {
         // The stream is lexical. At equal frequency an earlier key wins the last seat.
         let mut best = BinaryHeap::new();
         let mut scanned = 0;
-        self.visit(aut, |key, value| {
+        self.visit(aut, anchor, |key, value| {
             scanned += 1;
             if let Some(list) = self.posting(PostingRef { sub: self.sub, offset: value }) {
                 if best.len() < max || best.peek().is_some_and(|(Reverse(count), _, _, _)| list.count > *count) {
@@ -154,9 +154,17 @@ impl Dictionary {
             .collect()
     }
 
-    fn visit(&self, aut: impl Automaton, mut visit: impl FnMut(&[u8], u64) -> bool) -> bool {
+    pub(super) fn fuzzy_words(&self, kind: TermKind, words: &[&FuzzyWord], max: usize) -> Vec<Term> {
+        let mut anchor = vec![kind as u8];
+        if let Some(first) = words.first() {
+            anchor.extend_from_slice(&first.anchor);
+        }
+        self.common(Fuzzy { kind: kind as u8, words }, &anchor, max, usize::MAX)
+    }
+
+    fn visit<A: Automaton>(&self, aut: A, anchor: &[u8], mut visit: impl FnMut(&[u8], u64) -> bool) -> bool {
         let mut complete = true;
-        let mut stream = self.fst.search_with_state(Routes(&aut));
+        let mut stream = self.fst.search_anchored(Routes(&aut), anchor);
         let mut key = Vec::new();
         while let Some((route, value, state)) = stream.next_ref() {
             if value & TERM_BLOCK == 0 {
@@ -209,6 +217,31 @@ impl Dictionary {
     }
 }
 
+struct Prefix<'a>(&'a [u8]);
+
+impl Automaton for Prefix<'_> {
+    type State = Option<usize>;
+    fn start(&self) -> Self::State {
+        Some(0)
+    }
+    fn is_match(&self, state: &Self::State) -> bool {
+        *state == Some(self.0.len())
+    }
+    fn can_match(&self, state: &Self::State) -> bool {
+        state.is_some()
+    }
+    fn will_always_match(&self, state: &Self::State) -> bool {
+        self.is_match(state)
+    }
+    fn accept(&self, state: &Self::State, byte: u8) -> Self::State {
+        let pos = (*state)?;
+        match self.0.get(pos) {
+            Some(&expected) => (expected == byte).then_some(pos + 1),
+            None => Some(pos),
+        }
+    }
+}
+
 // A route may end before the automaton has consumed the query. Its block
 // supplies the rest of each key, including its source-word identity.
 struct Routes<'a, A>(&'a A);
@@ -248,7 +281,7 @@ fn accepts<A: Automaton>(aut: &A, route: &A::State, suffix: &[u8]) -> bool {
 // The matcher consumes only the token. A successful token then accepts its identity suffix.
 struct Fuzzy<'a> {
     kind: u8,
-    words: &'a [FuzzyWord<'a>],
+    words: &'a [&'a FuzzyWord],
 }
 #[derive(Clone, Copy)]
 enum State {
@@ -315,7 +348,7 @@ impl TermSource for Dictionary {
         }
         let key = format!("{}{token}\0", kind as u8 as char);
         let mut terms = Vec::new();
-        self.visit(fst::automaton::Str::new(&key).starts_with(), |key, value| {
+        self.visit(Prefix(key.as_bytes()), key.as_bytes(), |key, value| {
             terms.extend(self.decode(key, value));
             true
         });
@@ -326,24 +359,56 @@ impl TermSource for Dictionary {
             return Vec::new();
         }
         let key = format!("{}{prefix}", kind as u8 as char);
-        self.common(fst::automaton::Str::new(&key).starts_with(), max, crate::constants::PREFIX_SCAN_KEYS)
+        self.common(Prefix(key.as_bytes()), key.as_bytes(), max, crate::constants::PREFIX_SCAN_KEYS)
     }
-    fn fuzzy(&self, kind: TermKind, word: &str, fuzz: Fuzz, max: usize) -> Vec<Term> {
-        if max == 0 {
-            return Vec::new();
-        }
-        let Some(word) = FuzzyWord::new(word, fuzz) else { return Vec::new() };
-        self.common(Fuzzy { kind: kind as u8, words: std::slice::from_ref(&word) }, max, usize::MAX)
+    fn fuzzy_compiled(&self, kind: TermKind, word: &FuzzyWord, max: usize) -> Vec<Term> {
+        self.fuzzy_words(kind, &[word], max)
     }
 
-    fn fuzzy_phrase(&self, words: &[FuzzyWord<'_>], max: usize) -> Vec<Term> {
-        self.common(Fuzzy { kind: TermKind::Word as u8, words }, max, usize::MAX)
+    fn fuzzy_phrase(&self, words: &[&FuzzyWord], max: usize) -> Vec<Term> {
+        self.fuzzy_words(TermKind::Word, words, max)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_term_block_continues_its_automaton_from_the_shared_route() {
+        use std::cell::Cell;
+        struct Count(Cell<usize>);
+        impl Automaton for Count {
+            type State = bool;
+            fn start(&self) -> bool {
+                false
+            }
+            fn is_match(&self, state: &bool) -> bool {
+                *state
+            }
+            fn accept(&self, state: &bool, byte: u8) -> bool {
+                if byte == b'@' {
+                    self.0.set(self.0.get() + 1);
+                }
+                *state || byte == b'@'
+            }
+        }
+        let dir = crate::fixture::TempDir::new("dictionary-shared-route");
+        let route = b"@name";
+        let mut fst = fst::MapBuilder::memory();
+        fst.insert(route, TERM_BLOCK).unwrap();
+        std::fs::write(dir.0.join("core.fst"), fst.into_inner().unwrap()).unwrap();
+        std::fs::write(dir.0.join("core.post"), [2, 0, 2, b'x', 0, 1, 0, 2, b'y', 0, 1]).unwrap();
+        let dictionary = Dictionary::open(&dir.0, 1, Paging::Ahead).unwrap();
+        let count = Count(Cell::new(0));
+        let mut keys = Vec::new();
+        assert!(dictionary.visit(&count, b"@", |key, _| {
+            keys.push(key.to_vec());
+            true
+        }));
+        assert_eq!(keys, [b"@namex\0", b"@namey\0"]);
+        assert_eq!(count.0.get(), 1, "the route was replayed for block entries");
+    }
+
     #[test]
     fn invalid_block_entries_do_not_hide_the_next_route() {
         let dir = crate::fixture::TempDir::new("dictionary-damage");
@@ -425,7 +490,7 @@ fn term_blocks_consume_their_shared_route_once() {
     let dict = Dictionary::open(&dir.0, 1, Paging::Ahead).unwrap();
     let bytes = std::cell::Cell::new(0);
     let mut seen = Vec::new();
-    assert!(dict.visit(Count(&bytes), |key, _| {
+    assert!(dict.visit(Count(&bytes), b"", |key, _| {
         seen.push(*key.last().unwrap());
         true
     }));

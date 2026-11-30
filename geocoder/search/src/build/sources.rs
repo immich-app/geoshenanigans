@@ -193,7 +193,13 @@ impl Candidate {
 
 type CachedArea = Option<(u32, AreaLabel)>;
 
+#[derive(Default)]
+struct AreaTags {
+    entries: std::collections::HashMap<u32, TagBundle<'static>>,
+    bytes: usize,
+}
 pub struct CoreRecords<'a> {
+    area_tags: std::sync::Mutex<AreaTags>,
     area_centres: std::sync::Mutex<Vec<CachedArea>>,
     indexed_centres: bool,
     pub(crate) geo: &'a Index,
@@ -292,6 +298,7 @@ impl<'a> CoreRecords<'a> {
             None
         };
         Ok(Self {
+            area_tags: Default::default(),
             area_centres: Default::default(),
             indexed_centres: false,
             geo,
@@ -350,7 +357,28 @@ impl<'a> CoreRecords<'a> {
     pub(crate) fn tags(&self, e: EntityRef) -> Option<TagBundle<'_>> {
         #[cfg(test)]
         TAG_READS.with(|n| n.set(n.get() + 1));
-        self.files.bundle(Self::kind(e), e.record())
+        let full = self.areas.is_some_and(|a| a.profile == crate::profile::Profile::Full);
+        if e.kind() != EntityKind::Area || !self.indexed_centres || !full {
+            return self.files.bundle(Self::kind(e), e.record());
+        }
+        let id = self.bundle_id(e)?;
+        if let Some(tags) = self.area_tags.lock().unwrap().entries.get(&id) {
+            return Some(tags.clone());
+        }
+        let tags = self.files.bundle_at(false, id)?.shared();
+        let bytes = tags.bytes();
+        if bytes <= AREA_TAG_CACHE_BYTES {
+            let mut cache = self.area_tags.lock().unwrap();
+            if cache.bytes + bytes > AREA_TAG_CACHE_BYTES || cache.entries.len() >= AREA_TAG_CACHE_ENTRIES {
+                cache.entries.clear();
+                cache.bytes = 0;
+            }
+            if let std::collections::hash_map::Entry::Vacant(slot) = cache.entries.entry(id) {
+                slot.insert(tags.clone());
+                cache.bytes += bytes;
+            }
+        }
+        Some(tags)
     }
     pub(crate) fn poi_address(&self, e: EntityRef) -> Option<TagBundle<'_>> {
         if e.kind() != EntityKind::Poi {
@@ -535,29 +563,10 @@ impl<'a> CoreRecords<'a> {
             None
         }
     }
-}
-#[cfg(test)]
-thread_local! { pub(crate) static TAG_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
-
-impl Entities for CoreRecords<'_> {
-    fn read(&self, e: EntityRef) -> Option<EntityRecord<'_>> {
-        self.read_in_chain(e, None)
-    }
-    fn read_in_chain(&self, e: EntityRef, outer_slot: Option<u32>) -> Option<EntityRecord<'_>> {
-        self.display_record(e, outer_slot, true)
-    }
-}
-
-impl CoreRecords<'_> {
-    pub(crate) fn display_record(
-        &self,
-        e: EntityRef,
-        outer_slot: Option<u32>,
-        with_tags: bool,
-    ) -> Option<EntityRecord<'_>> {
+    pub(crate) fn read_candidate(&self, candidate: &Candidate, with_tags: bool) -> Option<EntityRecord<'_>> {
         #[cfg(test)]
         FULL_READS.with(|n| n.set(n.get() + 1));
-        let candidate = self.candidate(e, outer_slot)?;
+        let e = candidate.entity;
         let row = candidate.row;
         let name = self.name(row);
         if name.is_empty() && !row.is_unnamed_poi() {
@@ -581,6 +590,25 @@ impl CoreRecords<'_> {
             osm,
         })
     }
+    pub(crate) fn display_record(
+        &self,
+        e: EntityRef,
+        outer_slot: Option<u32>,
+        with_tags: bool,
+    ) -> Option<EntityRecord<'_>> {
+        self.read_candidate(&self.candidate(e, outer_slot)?, with_tags)
+    }
+}
+#[cfg(test)]
+thread_local! { pub(crate) static TAG_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
+impl Entities for CoreRecords<'_> {
+    fn read(&self, e: EntityRef) -> Option<EntityRecord<'_>> {
+        self.read_in_chain(e, None)
+    }
+    fn read_in_chain(&self, e: EntityRef, outer_slot: Option<u32>) -> Option<EntityRecord<'_>> {
+        self.display_record(e, outer_slot, true)
+    }
 }
 
 #[cfg(test)]
@@ -600,5 +628,31 @@ mod tests {
         assert!(records.display_labels.get().is_none());
         assert_eq!(records.label(area).unwrap().parent_poly_id, area);
         assert_eq!(records.display_labels.get().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn only_the_full_profile_keeps_area_tags_across_reads() {
+        use crate::{
+            build::{build_core, BuildOpts},
+            index::CoreIndex,
+            profile::Profile,
+        };
+        for (profile, cached) in [(Profile::Immich, 0), (Profile::Full, 1)] {
+            let tmp = TempDir::new("area-tag-cache");
+            let mut f = Geo::default();
+            let area = f.boundary("County", 6, [0., 0., 1., 1.]);
+            f.area_tags(area, &[("name", "County")]);
+            let geo = f.load(&tmp.0);
+            let out = tmp.0.join("index");
+            let stamps = crate::dataset::load(&tmp.0, || Ok(())).unwrap().1;
+            build_core(&geo, &stamps, &tmp.0, &out, profile, &BuildOpts::new(out.join("tmp"))).unwrap();
+            let core = CoreIndex::open(&out).unwrap();
+            let records = CoreRecords::for_index(&geo, &tmp.0, &core).unwrap();
+            assert_eq!(
+                records.tags(EntityRef::new(EntityKind::Area, area).unwrap()).unwrap().get("name"),
+                Some("County")
+            );
+            assert_eq!(records.area_tags.lock().unwrap().entries.len(), cached, "{profile:?}");
+        }
     }
 }

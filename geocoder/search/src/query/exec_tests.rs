@@ -654,6 +654,7 @@ fn a_long_lenient_query_reads_a_bounded_number_of_subsets_even_without_matches()
     let core = CoreIndex::open(&tmp.0).unwrap();
     let search = CoreSearch::new(&core, &geo, &set).unwrap();
     let query = "red blue grey pink rose lime teal gold jade green silk dale fern palm twig pine plum sand ash mint";
+    super::lookup::SPELLING_LOOKUPS.with(|n| n.set(0));
     super::lookup::PHRASE_LOOKUPS.with(|n| n.set(0));
     SUBSETS_READ.with(|n| n.set(0));
     assert!(search.search(&SearchRequest::new(query, profile)).unwrap().results.is_empty());
@@ -664,6 +665,8 @@ fn a_long_lenient_query_reads_a_bounded_number_of_subsets_even_without_matches()
         "{} subsets",
         SUBSETS_READ.with(|n| n.get())
     );
+    let lookups = super::lookup::SPELLING_LOOKUPS.with(|n| n.get());
+    assert!(lookups <= query.split_whitespace().count(), "{lookups} spelling searches");
 }
 
 #[test]

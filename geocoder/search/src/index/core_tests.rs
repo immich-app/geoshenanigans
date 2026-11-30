@@ -7,6 +7,35 @@ use crate::profile::Profile;
 use std::{collections::BTreeSet, fs};
 
 #[test]
+fn short_index_deltas_decode_directly_and_keep_the_varint_cursor() {
+    let values = [0u32, 1, 127, 128, 254, 16383];
+    let mut bytes = Vec::new();
+    for v in values {
+        crate::varint::put(&mut bytes, v.into());
+    }
+    let mut offset = 0;
+    super::WIDE_VARINT_READS.with(|n| n.set(0));
+    for v in values {
+        assert_eq!(super::small(&bytes, &mut offset), Some(v));
+    }
+    assert_eq!(offset, bytes.len());
+    assert_eq!(super::WIDE_VARINT_READS.with(|n| n.get()), 0);
+
+    for value in [16384, u64::from(u32::MAX), u64::from(u32::MAX) + 1, u64::MAX] {
+        let mut wide = Vec::new();
+        crate::varint::put(&mut wide, value);
+        for len in 0..=wide.len() {
+            let (mut small, mut general) = (0, 0);
+            assert_eq!(
+                super::small(&wide[..len], &mut small),
+                crate::varint::try_get(&wide[..len], &mut general).and_then(|v| u32::try_from(v).ok())
+            );
+            assert_eq!(small, general);
+        }
+    }
+}
+
+#[test]
 fn core_membership_counts_and_names_follow_the_dataset() {
     let tmp = TempDir::new("core");
     let set = tmp.0.join("set");
@@ -1351,6 +1380,35 @@ fn only_full_search_indexes_localities_dwellings_farms_squares_and_boroughs() {
     for name in ["Meadow", "Cottage", "Farm", "Square", "Borough"] {
         assert!(search.search(name, 5).0.is_empty(), "{name}");
     }
+}
+
+#[test]
+fn both_address_vectors_reuse_geographic_rows_of_a_frequent_name() {
+    let tmp = TempDir::new("geographic-postings");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    f.boundary("Maple", 8, [0., 0., 1., 1.]);
+    for i in 0..crate::constants::SKIP_EVERY {
+        f.poi("Maple", 0.5, (i as f32) / 1000., 0);
+    }
+    let geo = f.load(&set);
+    let index = tmp.0.join("index");
+    build_core(
+        &geo,
+        &crate::dataset::core_stamps(&set).unwrap(),
+        &set,
+        &index,
+        Profile::Full,
+        &BuildOpts::new(tmp.0.join("tmp")),
+    )
+    .unwrap();
+    let core = CoreIndex::open(&index).unwrap();
+    let ranges = || core.address_words().ranges("maple").to_vec();
+    let first = ranges();
+    assert!(!first.is_empty());
+    super::entities::ROW_LOOKUPS.with(|n| n.set(0));
+    assert_eq!(ranges(), first);
+    assert_eq!(super::entities::ROW_LOOKUPS.with(|n| n.get()), 0);
 }
 
 #[cfg(target_os = "linux")]

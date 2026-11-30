@@ -152,6 +152,9 @@ pub trait Entities {
 #[cfg(test)]
 thread_local! { pub(crate) static ROW_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
+#[cfg(test)]
+thread_local! { pub(crate) static ROW_DELTAS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 /// Chain-sorted records in restartable delta blocks, with two kind bits per entity.
 pub struct EntityTable {
     bytes: memmap2::Mmap,
@@ -200,20 +203,48 @@ impl EntityTable {
         (self.first_kind != 0 || k < CORE_KINDS.len()).then(|| EntityKind::ALL[self.first_kind + k])
     }
     pub fn get(&self, id: u32) -> Option<EntityRef> {
-        #[cfg(test)]
-        ROW_LOOKUPS.with(|n| n.set(n.get() + 1));
-        let kind = self.kind(id)?;
+        self.cursor().get(id)
+    }
+    pub(crate) fn cursor(&self) -> EntityCursor<'_> {
+        EntityCursor { table: self, last: None }
+    }
+    fn block(&self, id: u32) -> Option<&[u8]> {
         let off = self.offsets + (id / ENTITY_BLOCK_ROWS) as usize * size_of::<u32>();
         let start = super::number(&self.bytes, off)? as usize;
         let end = super::number(&self.bytes, off + size_of::<u32>())? as usize;
-        let data = self.bytes[ENTITY_HEADER_BYTES..self.kinds].get(start..end)?;
+        self.bytes[ENTITY_HEADER_BYTES..self.kinds].get(start..end)
+    }
+}
+
+pub(crate) struct EntityCursor<'a> {
+    table: &'a EntityTable,
+    last: Option<(u32, u32, &'a [u8])>,
+}
+impl EntityCursor<'_> {
+    pub(crate) fn get(&mut self, id: u32) -> Option<EntityRef> {
+        #[cfg(test)]
+        ROW_LOOKUPS.with(|n| n.set(n.get() + 1));
+        let kind = self.table.kind(id)?;
+        let first = id - id % ENTITY_BLOCK_ROWS;
+        let (start, mut record, data) = match self.last {
+            Some(last) if (first..=id).contains(&last.0) => last,
+            _ => {
+                let data = self.table.block(id)?;
+                let mut at = 0;
+                let record = super::small(data, &mut at)?;
+                (first, record, &data[at..])
+            }
+        };
+        #[cfg(test)]
+        ROW_DELTAS.with(|n| n.set(n.get() + (id - start) as usize));
         let mut at = 0;
-        let mut record = super::small(data, &mut at)?;
-        for _ in 0..id % ENTITY_BLOCK_ROWS {
-            let d = super::small(data, &mut at)?;
-            record = if d == 0 { super::small(data, &mut at)? } else { record.checked_add(d)? };
+        for _ in start..id {
+            let delta = super::small(data, &mut at)?;
+            record = if delta == 0 { super::small(data, &mut at)? } else { record.checked_add(delta)? };
         }
-        EntityRef::new(kind, record)
+        let entity = EntityRef::new(kind, record)?;
+        self.last = Some((id, record, &data[at..]));
+        Some(entity)
     }
 }
 

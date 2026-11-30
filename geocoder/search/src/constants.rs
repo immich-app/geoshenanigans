@@ -438,6 +438,19 @@ pub const SCORE_BATCH_ROWS: usize = 1024;
 pub const SCORE_MIN_ROWS_PER_READER: usize = 64;
 pub const SCORE_READERS: usize = 4;
 pub const SKIP_EVERY: u32 = 128;
+pub const VARINT_PAYLOAD_BITS: u32 = u8::BITS - 1;
+pub const VARINT_CONTINUATION: u8 = 1 << VARINT_PAYLOAD_BITS;
+/// Above a handful of alternative spellings, retain their ordered posting successors.
+pub const POSTING_UNION_CACHE_BYTES: usize = 48 << 20;
+pub const POSTING_UNION_CACHE_ENTRIES: usize = 512;
+pub const POSTING_UNION_MAX_ROWS: usize = 1 << 20;
+pub const POSTING_HEAP_MIN_LISTS: usize = 8;
+pub const GEO_POSTING_CACHE_BYTES: usize = 4 << 20;
+pub const SPELLING_CACHE_BYTES: usize = 16 << 20;
+pub const SPELLING_CACHE_ENTRIES: usize = 2048;
+pub const ADDRESS_GEOGRAPHY_CACHE_BYTES: usize = 96 << 20;
+pub const PLACE_ENVELOPES_PER_BAND: usize = 128;
+pub const GEO_POSTING_CACHE_ENTRIES: usize = 2048;
 pub const TOPK_MIN_DF: u32 = 1024;
 pub const TOPK_PER_TERM: usize = 256;
 pub const IMP_UNIT: f64 = 1.0 / 655_350_000.0;
@@ -549,6 +562,9 @@ pub const VIEWBOX_OUTSIDE_PENALTY: f64 = 1.0;
 pub const VIEWBOX_EXTENSION: f64 = 0.5;
 pub const VIEWBOX_EXTENDED_PENALTY: f64 = 0.5;
 /// Photon SearchRequestBase.java:11-62 and OpenSearchResult.java:66-86 define the bias radius and distance decay.
+pub const EARTH_RADIUS_KM: f64 = 6371.;
+pub const AREA_TAG_CACHE_BYTES: usize = 4 << 20;
+pub const AREA_TAG_CACHE_ENTRIES: usize = 2048;
 pub const BIAS_MIN_ZOOM: u8 = 5;
 pub const BIAS_ZOOM_BASE: f64 = 2.2;
 pub const BIAS_RADIUS_KM: f64 = 0.1;
@@ -657,6 +673,18 @@ pub const PARTIAL_NUMBER_PENALTY: f64 = 0.6;
 pub const NUMBER_BLOCK_ROWS: usize = 64;
 pub const POSTCODE_RANK_EXTENTS: [(f64, u8); 3] = [(100., 25), (3000., 23), (f64::INFINITY, 21)];
 pub const NUMBER_OF_ADDR_SORTS: usize = 6;
+pub const US_ZIP_DIGITS: usize = 5;
+pub const NUMERIC_REF_COUNTS: &str = "addr.refcounts";
+pub const NUMERIC_REFS: &str = "numeric_refs.host";
+pub const SPATIAL_BLOCK_ROWS: u32 = 64;
+pub const SPATIAL_BLOCK_FANOUT: usize = 16;
+pub const CORE_SPATIAL_BLOCKS: &str = "addr.x.blocks";
+pub const ADDR_SPATIAL_BLOCKS: &str = "addr.blocks";
+pub const STREET_ALIAS_TERMS: &str = "addr.alias.fst";
+pub const STREET_HEADS: &str = "addr.head";
+pub const STREET_HEAD_WORDS: &str = "addr.head.fst";
+pub const STREET_ALIAS_WAYS: &str = "addr.alias.ways";
+pub const STREET_ALIASES: &str = "addr.aliases";
 pub const ADDR_FILES: &[&str] = &[
     CATEGORY_DIRECTORY,
     CATEGORY_POINTS,
@@ -673,6 +701,14 @@ pub const ADDR_FILES: &[&str] = &[
     "addr.hn",
     "addr.str",
     "addr.ways",
+    NUMERIC_REF_COUNTS,
+    STREET_ALIASES,
+    STREET_ALIAS_TERMS,
+    STREET_ALIAS_WAYS,
+    STREET_HEADS,
+    STREET_HEAD_WORDS,
+    ADDR_SPATIAL_BLOCKS,
+    CORE_SPATIAL_BLOCKS,
     "addr.parents",
     "addr.ip",
 ];
@@ -681,6 +717,7 @@ pub const ADDR_INPUTS: &[&str] = &[
     "street_nodes.bin",
     "way_postcodes.bin",
     "street_tags.host",
+    NUMERIC_REFS,
     "street_imp.host",
     "addr_imp.host",
     "street_raster.host",
@@ -744,7 +781,6 @@ pub const HIGHWAY_TYPES: &[&str] = &[
     "bridleway",
 ];
 
-pub const STREET_SPELLINGS_CACHE: usize = 4096;
 pub const ADDRESS_CANDIDATES: usize = 10_000;
 pub const ADDRESS_PARENT_MIN_RANK: u8 = 16;
 pub const MISSING_NUMBER_PENALTY: f64 = 1.0;

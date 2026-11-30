@@ -2,7 +2,9 @@
 //! the group chain, while every vertex can add lower-ranked parents to that way.
 mod chains;
 mod filing;
+mod heads;
 mod ways;
+use crate::index::streets::spatial::BlockBounds;
 use chains::AddrChains;
 pub(crate) use ways::bounds;
 use ways::{Road, Roads};
@@ -255,6 +257,7 @@ pub(super) fn build(
 ) -> io::Result<serde_json::Value> {
     let start = std::time::Instant::now();
     let budget = (opts.mem_mb << 20) / NUMBER_OF_ADDR_SORTS;
+    write_numeric_refs(set, out)?;
     let mut points = AddrChains::new(geo);
     let mut roads = Roads::make(geo, set, out, tmp, budget, opts.threads)?;
     let road_s = start.elapsed().as_secs_f64();
@@ -332,6 +335,7 @@ pub(super) fn build(
             emit.counts.entry((Sub::Addr, k)).or_default()[0] += count;
         }
     }
+    let heads = heads::Heads::new(&roads, &emit.counts);
     let mut numbers = Numbers::new(tmp, budget)?;
     let core_chains = crate::index::chains::ChainTable::open(out, core_n)?;
     let mut joined = vec![NO_DATA; poi_count as usize];
@@ -448,7 +452,7 @@ pub(super) fn build(
     drop(std::mem::take(&mut roads.gazetteer));
     drop(std::mem::take(&mut roads.terms));
     let name_analyses = roads.names.len();
-    drop(std::mem::take(&mut roads.names));
+    heads.keep(&mut roads.names);
     drop(std::mem::take(&mut roads.chains));
     let file_s = filing_start.elapsed().as_secs_f64();
     eprintln!("address and POI filing: {file_s:.2}s");
@@ -458,7 +462,26 @@ pub(super) fn build(
             return Ok(());
         };
         let tuple = points.get(p.0, p.1);
-        emit.cover(ranked(geo, &tuple, rank));
+        let areas = ranked(geo, &tuple, rank);
+        let parent = areas
+            .iter()
+            .filter_map(|&slot| {
+                let id = core_ids[K::Area as usize][slot as usize];
+                let poly = geo.admin_polygon(slot)?;
+                let centre = names.labels.label(slot)?;
+                if id == NO_DATA
+                    || poly.rank_address <= COUNTRY_ADDRESS_RANK
+                    || !centre.country.is_some_and(|code| code.eq_ignore_ascii_case(&cc))
+                {
+                    return None;
+                }
+                Some((poly.rank_address, (p.0 - centre.point.0).hypot(p.1 - centre.point.1), id))
+            })
+            .min_by(|a, b| b.0.cmp(&a.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
+        if let Some((_, _, id)) = parent {
+            emit.parents.push(&[], [e.packed(), id, NO_DATA])?;
+        }
+        emit.cover(areas);
         emit.add(e, &tuple)?;
         let key = terms::key(T::Postcode, &code, &code, &code, Some(&country));
         emit.term(e, key.clone(), default_importance_units(rank), false)?;
@@ -561,6 +584,30 @@ pub(super) fn build(
         n += 1;
     }
     super::chains::transition(&mut parents, 0, n, &mut ranges)?;
+    heads.write(set, out, tmp, &roads, &ids)?;
+    let mut blocks = BlockBounds::new(n);
+    let addr_wiki = super::sources::side(&set.join("addr_imp.host"), addr_count)?;
+    let addr_raster = super::sources::side(&set.join("addr_raster.host"), addr_count)?;
+    let way_count = roads.rows.len() as u32;
+    let way_wiki = super::sources::side(&set.join("street_imp.host"), way_count)?;
+    let way_raster = super::sources::side(&set.join("street_raster.host"), way_count)?;
+    for (&e, &id) in &ids {
+        if e.kind() == K::Address {
+            let a = geo
+                .addrs
+                .as_ref()
+                .and_then(|a| a.record(e.record()))
+                .ok_or_else(|| invalid("missing address point"))?;
+            let units =
+                crate::index::streets::ranked_importance_units(&addr_wiki, &addr_raster, e.record(), POI_SEARCH_RANK);
+            blocks.add_ranked(id, Envelope::point((a.lat.into(), a.lng.into())).0, units);
+        }
+    }
+    for (w, road) in roads.rows.iter().enumerate().filter(|(_, r)| r.group != NO_DATA) {
+        let units = crate::index::streets::ranked_importance_units(&way_wiki, &way_raster, w as u32, road.rank);
+        blocks.add_ranked(ids[&entity(K::Street, road.group)?], road.bounds.map(f64::from), units);
+    }
+    blocks.write(&out.join(ADDR_SPATIAL_BLOCKS))?;
     let mut ex_count = 0u64;
     let mut ex_bytes = 0u64;
     for (w, ex) in &roads.exceptions {
@@ -612,6 +659,30 @@ pub(super) fn build(
     )
 }
 
+fn write_numeric_refs(set: &Path, out: &Path) -> io::Result<()> {
+    use std::{collections::BTreeMap, io::Write};
+    let mut counts = BTreeMap::<Vec<u8>, u32>::new();
+    let path = set.join(NUMERIC_REFS);
+    if path.try_exists()? {
+        let refs = host_tags(&path).map_err(invalid)?;
+        for i in 0..refs.count() {
+            let value = refs.get(i).ok_or_else(|| invalid("invalid numeric reference"))?;
+            let name = Place::from_tags([("ref", value)]).sanitized("");
+            for key in name_keys(&name) {
+                let word = token(&key);
+                if word.len() == US_ZIP_DIGITS && word.bytes().all(|c| c.is_ascii_digit()) {
+                    *counts.entry(key[..1 + US_ZIP_DIGITS].to_vec()).or_default() += 1;
+                }
+            }
+        }
+    }
+    let mut dict = super::fst_writer::FstWriter::new(super::write::writer(&out.join(NUMERIC_REF_COUNTS))?)?;
+    for (word, count) in counts {
+        dict.insert(&word, count.into())?;
+    }
+    dict.finish()?.flush()
+}
+
 fn write_categories(
     geo: &Index,
     set: &Path,
@@ -631,19 +702,21 @@ fn write_categories(
     let mut points = ExternalSort::<[u32; 4]>::new(budget, tmp, "category-points".into())?;
     let mut keys = HashMap::new();
     let mut count = 0;
+    let mut blocks = BlockBounds::new((rows.len() / CORE_RECORD_BYTES) as u32);
     for b in rows.chunks_exact(CORE_RECORD_BYTES) {
         let entity = E::unpack(number(b, 0).unwrap()).unwrap();
         let Some(row) = records.row(entity) else { continue };
         let id = number(b, 4).unwrap();
-        let cc = row.country().or_else(|| query_server::country_code_bytes(number(b, 8).unwrap() as u16));
-        let cc = cc.unwrap_or_default().map(|v| v.to_ascii_uppercase());
-        let imp = records.importance(entity, row, std::str::from_utf8(&cc).unwrap_or(""));
         let point = if entity.kind() == K::Area {
             areas.label(entity.record()).map(|label| label.point).or_else(|| row.point(geo))
         } else {
             row.point(geo)
         };
         let (lat, lon) = point.ok_or_else(|| invalid("missing indexed category point"))?;
+        blocks.add(id, Envelope::point((lat, lon)).0);
+        let cc = row.country().or_else(|| query_server::country_code_bytes(number(b, 8).unwrap() as u16));
+        let cc = cc.unwrap_or_default().map(|v| v.to_ascii_uppercase());
+        let imp = records.importance(entity, row, std::str::from_utf8(&cc).unwrap_or(""));
         let (lat, lon) = (lat as f32, lon as f32);
         for category in records.categories(entity, row) {
             if category.class.is_empty() || category.typ.is_empty() {
@@ -663,6 +736,7 @@ fn write_categories(
             count += 1;
         }
     }
+    blocks.write(&out.join(CORE_SPATIAL_BLOCKS))?;
     for (_, key, n) in keys.into_values() {
         cross.push(&key, terms::statistic(NAME_COUNT_EVENT, n))?;
     }
@@ -704,17 +778,21 @@ fn write_parents(sort: ExternalSort<[u32; 3]>, out: &Path, tmp: &Path) -> io::Re
         }
         buf.clear();
         varint::put(&mut buf, (packed - previous).into());
-        let parent = match E::unpack(parent) {
-            Some(e) => {
-                u64::from(e.record()) * FILING_PARENT_TYPES
-                    + match e.kind() {
-                        K::Area => 1,
-                        K::Place => 2,
-                        K::Street => 3,
-                        _ => return Err(invalid("unknown parent kind")),
-                    }
+        let parent = if E::unpack(packed).is_some_and(|e| matches!(e.kind(), K::Postcode | K::PostalArea)) {
+            u64::from(parent)
+        } else {
+            match E::unpack(parent) {
+                Some(e) => {
+                    u64::from(e.record()) * FILING_PARENT_TYPES
+                        + match e.kind() {
+                            K::Area => 1,
+                            K::Place => 2,
+                            K::Street => 3,
+                            _ => return Err(invalid("unknown parent kind")),
+                        }
+                }
+                None => 0,
             }
-            None => 0,
         };
         varint::put(&mut buf, parent);
         if E::unpack(packed).is_some_and(|e| e.kind() == K::Poi) {

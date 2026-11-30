@@ -3,7 +3,7 @@ use super::CoreSearch;
 use crate::{
     constants::{INLINE_POSTING, PREFIX_KEY_CACHE_BYTES},
     index::{
-        terms::{Fuzz, PostingRef, Term, TermInfo, TermKind, TermSource},
+        terms::{FuzzyWord, PostingRef, Term, TermInfo, TermKind, TermSource},
         Dictionary, Sub,
     },
 };
@@ -18,28 +18,34 @@ thread_local! { pub(crate) static KEY_BUILDS: std::cell::Cell<usize> = const { s
 #[cfg(test)]
 thread_local! { pub(crate) static KEY_CACHE_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(PREFIX_KEY_CACHE_BYTES) }; }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum NameRow {
+    Core(u32),
+    Way(u32),
+}
+
 struct Entry {
     keys: Arc<[u8]>,
-    age: (bool, u64, u32),
+    age: (bool, u64, NameRow),
 }
 
 impl Entry {
     fn bytes(keys: &[u8]) -> usize {
-        keys.len() + size_of::<(u32, Self)>() + size_of::<(bool, u64, u32)>()
+        keys.len() + size_of::<(NameRow, Self)>() + size_of::<(bool, u64, NameRow)>()
     }
 }
 
 #[derive(Default)]
 pub(super) struct PrefixKeys {
     // Non-table keys sort first, then keys least recently used within each class.
-    order: BTreeSet<(bool, u64, u32)>,
-    entities: HashMap<u32, Entry>,
+    order: BTreeSet<(bool, u64, NameRow)>,
+    entities: HashMap<NameRow, Entry>,
     bytes: usize,
     clock: u64,
 }
 
 impl PrefixKeys {
-    fn get(&mut self, id: u32, table: bool) -> Option<Arc<[u8]>> {
+    fn get(&mut self, id: NameRow, table: bool) -> Option<Arc<[u8]>> {
         let entry = self.entities.get_mut(&id)?;
         self.order.remove(&entry.age);
         self.clock += 1;
@@ -48,7 +54,7 @@ impl PrefixKeys {
         Some(entry.keys.clone())
     }
 
-    fn insert(&mut self, id: u32, keys: Arc<[u8]>, table: bool) {
+    fn insert(&mut self, id: NameRow, keys: Arc<[u8]>, table: bool) {
         #[cfg(test)]
         let capacity = KEY_CACHE_LIMIT.with(std::cell::Cell::get);
         #[cfg(not(test))]
@@ -76,19 +82,34 @@ impl PrefixKeys {
 
 impl CoreSearch<'_> {
     pub(super) fn prefix_keys(&self, id: u32, table: bool) -> Option<Arc<[u8]>> {
-        if let Some(keys) = self.prefix_keys.lock().unwrap().get(id, table) {
+        self.cached_keys(NameRow::Core(id), table)
+    }
+
+    pub(super) fn filed_way_matches(&self, way: u32, kind: TermKind, word: &str) -> bool {
+        self.cached_keys(NameRow::Way(way), false).is_some_and(|keys| {
+            packed_keys(&keys).any(|k| k[0] == kind as u8 && crate::build::streets::token(k) == word)
+        })
+    }
+
+    fn cached_keys(&self, row: NameRow, table: bool) -> Option<Arc<[u8]>> {
+        if let Some(keys) = self.prefix_keys.lock().unwrap().get(row, table) {
             return Some(keys);
         }
-        #[cfg(test)]
-        KEY_BUILDS.with(|n| n.set(n.get() + 1));
-        let entity = self.core.entities.get(id)?;
+        let names = match row {
+            NameRow::Core(id) => {
+                #[cfg(test)]
+                KEY_BUILDS.with(|n| n.set(n.get() + 1));
+                self.records.entity_keys(self.core.entities.get(id)?, self.core.chains.outer_slot(id))
+            }
+            NameRow::Way(way) => self.full.as_ref()?.1.way_name_keys(way)?,
+        };
         let mut bytes = Vec::new();
-        for key in self.records.entity_keys(entity, self.core.chains.outer_slot(id)) {
+        for key in names {
             crate::varint::put(&mut bytes, key.len() as u64);
             bytes.extend_from_slice(&key);
         }
         let keys: Arc<[u8]> = bytes.into();
-        self.prefix_keys.lock().unwrap().insert(id, keys.clone(), table);
+        self.prefix_keys.lock().unwrap().insert(row, keys.clone(), table);
         Some(keys)
     }
     pub(super) fn candidate_prefix_cost(
@@ -161,12 +182,13 @@ impl TermSource for CoreSearch<'_> {
     fn prefix(&self, kind: TermKind, prefix: &str, max: usize) -> Vec<Term> {
         self.cached_terms(Lookup::Prefix(max), kind, prefix, || self.core.terms.prefix(kind, prefix, max))
     }
-    fn fuzzy_phrase(&self, words: &[crate::index::terms::FuzzyWord<'_>], max: usize) -> Vec<Term> {
+    fn fuzzy_phrase(&self, words: &[&FuzzyWord], max: usize) -> Vec<Term> {
         self.core.terms.fuzzy_phrase(words, max)
     }
-    fn fuzzy(&self, kind: TermKind, word: &str, fuzz: Fuzz, max: usize) -> Vec<Term> {
-        self.cached_terms(Lookup::Fuzzy(fuzz.edits, fuzz.anchor, max), kind, word, || {
-            self.core.terms.fuzzy(kind, word, fuzz, max)
+    fn fuzzy_compiled(&self, kind: TermKind, word: &FuzzyWord, max: usize) -> Vec<Term> {
+        // The anchor is a prefix of the word, so its byte length identifies it.
+        self.cached_terms(Lookup::Fuzzy(word.edits, word.anchor.len(), max), kind, &word.text, || {
+            self.core.terms.fuzzy_compiled(kind, word, max)
         })
     }
     fn short_prefix(&self, prefix: &str, ngrams: &[&str]) -> Option<Vec<Term>> {
@@ -212,13 +234,13 @@ mod tests {
         let mut cache = PrefixKeys::default();
         let keys: Arc<[u8]> = Arc::from([1, 2, 3]);
         let before = KEY_CACHE_LIMIT.with(|limit| limit.replace(2 * Entry::bytes(&keys)));
-        cache.insert(1, keys.clone(), true);
-        cache.insert(2, keys.clone(), true);
-        assert!(cache.get(1, true).is_some());
-        cache.insert(3, keys, true);
-        assert!(cache.get(2, true).is_none());
-        assert!(cache.get(1, true).is_some());
-        assert!(cache.get(3, true).is_some());
+        cache.insert(NameRow::Core(1), keys.clone(), true);
+        cache.insert(NameRow::Core(2), keys.clone(), true);
+        assert!(cache.get(NameRow::Core(1), true).is_some());
+        cache.insert(NameRow::Core(3), keys, true);
+        assert!(cache.get(NameRow::Core(2), true).is_none());
+        assert!(cache.get(NameRow::Core(1), true).is_some());
+        assert!(cache.get(NameRow::Core(3), true).is_some());
         KEY_CACHE_LIMIT.with(|limit| limit.set(before));
     }
 }

@@ -4,6 +4,7 @@ use super::lookup::PhraseLookups;
 
 pub(super) mod cache;
 mod prefix;
+mod geography;
 mod category;
 #[path = "address.rs"]
 mod address;
@@ -15,6 +16,16 @@ pub(super) use prefix::{KEY_BUILDS, KEY_CACHE_LIMIT};
 
 #[cfg(test)]
 thread_local! { pub(super) static SUBSETS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+#[cfg(test)]
+thread_local! { pub(crate) static WAY_ADDRESS_SEEKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+#[cfg(test)]
+thread_local! { pub(crate) static HOUSE_PARENT_SCORES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
+#[cfg(test)]
+thread_local! { static CONTEXT_NODE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
+#[cfg(test)]
+thread_local! { pub(crate) static PLACE_WAY_SCORES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
 struct Rounds {
     available: usize,
@@ -77,9 +88,10 @@ pub struct CoreSearch<'a> {
     records: CoreRecords<'a>,
     boxes: output::AreaBoxes,
     descriptions: output::Descriptions,
-    geography: cache::Cache<Vec<PostingRef>, Geography, DEVICE_GEOGRAPHY_CACHE_SLOTS>,
+    device_geography: cache::Cache<Vec<PostingRef>, geography::Geography, DEVICE_GEOGRAPHY_CACHE_SLOTS>,
     dictionary: prefix::DeviceTerms,
     prefix_keys: std::sync::Mutex<prefix::PrefixKeys>,
+    geography: geography::Cache,
 }
 
 pub struct Answer<'a> {
@@ -97,9 +109,10 @@ impl<'a> CoreSearch<'a> {
             records: CoreRecords::for_index(geo, set, core)?,
             boxes: Default::default(),
             descriptions: Default::default(),
-            geography: Default::default(),
+            device_geography: Default::default(),
             dictionary: Default::default(),
             prefix_keys: Default::default(),
+            geography: Default::default(),
         })
     }
 
@@ -179,9 +192,9 @@ impl<'a> CoreSearch<'a> {
     }
 
     fn execute(&self, req: &SearchRequest, plans: &[SearchPlan], spent: usize) -> (Vec<PlaceMatch<'_>>, usize, usize) {
-        let vectors: Vec<_> = plans.iter().map(|plan| Vectors::new(self, plan)).collect();
-        let addresses: Vec<_> =
-            plans.iter().map(|p| self.full.as_ref().map(|_| Vectors::for_sub(self, p, Sub::Addr))).collect();
+        let vectors: Vec<_> = plans.iter().map(|_| std::cell::OnceCell::new()).collect();
+        let addresses: Vec<_> = plans.iter().map(|_| std::cell::OnceCell::new()).collect();
+        let address = |i: usize| addresses[i].get_or_init(|| Vectors::for_sub(self, &plans[i], Sub::Addr));
         let mut searches: Vec<_> =
             plans.iter().enumerate().flat_map(|(i, p)| p.searches.iter().map(move |s| (i, s))).collect();
         if plans.len() > 1 {
@@ -189,26 +202,31 @@ impl<'a> CoreSearch<'a> {
         }
         let mut rounds = Rounds::after(searches.first().map_or(0., |(_, s)| s.penalty()), spent);
         let count = searches.len();
-        if let Some(v) = vectors.first().filter(|v| v.plan.reverse) {
-            let results = v.reverse(req).map(|r| self.describe(req, r)).into_iter().collect();
+        if let Some(plan) = plans.first().filter(|p| p.reverse) {
+            let results = Vectors::new(self, plan).reverse(req).map(|r| self.describe(req, r)).into_iter().collect();
             return (results, 0, 0);
         }
         let mut merged = Vec::<SearchResult>::new();
         let mut positions = HashMap::<_, usize>::new();
         let mut country_found = false;
         for (i, search) in searches {
-            let vectors = &vectors[i];
             if !rounds.start(search.penalty()) {
                 break;
             }
+            let vectors = vectors[i].get_or_init(|| Vectors::new(self, &plans[i]));
             let found = match search {
+                Search::Place { data, .. } | Search::Address { data, .. }
+                    if data.lookups.iter().any(|l| l.kind == LookupKind::Any && l.terms.is_empty()) =>
+                {
+                    continue;
+                }
                 Search::Address { data, expected_count, has_address_terms, .. }
                 | Search::Place { data, expected_count, has_address_terms, .. }
-                    if addresses[i].is_some() =>
+                    if self.full.is_some() =>
                 {
                     address::search(
                         vectors,
-                        addresses[i].as_ref().unwrap(),
+                        address(i),
                         address::Reading {
                             req,
                             data,
@@ -219,8 +237,8 @@ impl<'a> CoreSearch<'a> {
                         },
                     )
                 }
-                Search::Postcode { data, penalty } if addresses[i].is_some() => {
-                    addresses[i].as_ref().unwrap().postcodes(req, data, *penalty)
+                Search::Postcode { data, penalty } if self.full.is_some() => {
+                    address(i).postcodes(vectors, req, data, *penalty)
                 }
                 Search::Place { data, .. } => vectors.places(req, search.penalty(), data, country_found),
                 Search::Country { countries, penalty } => {
@@ -229,10 +247,10 @@ impl<'a> CoreSearch<'a> {
                     found
                 }
                 Search::Poi { qualifiers, countries, penalty } => vectors.poi(req, qualifiers, countries, *penalty),
-                Search::Near { categories, base, penalty } => addresses[i]
-                    .as_ref()
-                    .map_or_else(Vec::new, |addr| vectors.near(addr, req, categories, base, *penalty)),
-                Search::Address { .. } | Search::Postcode { .. } => Vec::new(),
+                Search::Near { categories, base, penalty } if self.full.is_some() => {
+                    vectors.near(address(i), req, categories, base, *penalty)
+                }
+                Search::Near { .. } | Search::Address { .. } | Search::Postcode { .. } => Vec::new(),
             };
             for r in found {
                 rounds.found(r.accuracy);
@@ -349,26 +367,17 @@ impl<'a> CoreSearch<'a> {
 
 #[derive(Default)]
 struct Members<'a> {
-    areas: std::collections::HashSet<u32>,
-    parents: std::collections::HashSet<crate::index::entities::EntityRef>,
+    geography: std::sync::Arc<geography::Geography>,
     parent_word: Option<PostingCursor<'a>>,
     way_matches: HashMap<u32, bool>,
     direct: Vec<PostingCursor<'a>>,
-    geography: std::sync::Arc<Geography>,
     last_block: Option<(u32, bool)>,
 }
 
-#[derive(Default)]
-struct Geography {
-    ranges: Vec<Range<u32>>,
-    nodes: Vec<PlaceNode>,
-}
-
-impl std::ops::Deref for Members<'_> {
-    type Target = Geography;
-
-    fn deref(&self) -> &Geography {
-        &self.geography
+impl Members<'_> {
+    fn within_area(&self, id: u32) -> bool {
+        let i = self.geography.ranges.partition_point(|r| r.end <= id);
+        self.geography.ranges.get(i).is_some_and(|r| r.contains(&id))
     }
 }
 
@@ -390,12 +399,16 @@ struct Vectors<'a, 'g, 'p> {
     engine: &'a CoreSearch<'g>,
     sub: Sub,
     plan: &'p SearchPlan,
-    address: RefCell<HashMap<TermId, Members<'a>>>,
+    address: Vec<std::cell::OnceCell<RefCell<Members<'a>>>>,
+    empty_street_terms: std::cell::Cell<usize>,
+    street_spellings: Vec<std::cell::OnceCell<Vec<super::lookup::Token>>>,
     lists: Vec<PostingList<'a>>,
     by_term: Vec<Vec<usize>>,
     prefix_members: std::cell::OnceCell<Option<Vec<u32>>>,
     cursors: RefCell<Vec<PostingCursor<'a>>>,
 }
+#[cfg(test)]
+thread_local! { static VECTOR_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
 impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
     fn new(engine: &'a CoreSearch<'g>, plan: &'p SearchPlan) -> Self {
@@ -403,6 +416,8 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
     }
 
     fn for_sub(engine: &'a CoreSearch<'g>, plan: &'p SearchPlan, sub: Sub) -> Self {
+        #[cfg(test)]
+        VECTOR_BUILDS.with(|n| n.set(n.get() + 1));
         let core = engine.core;
         let mut lists = Vec::new();
         let mut indices = HashMap::<PostingRef, Option<usize>>::new();
@@ -433,7 +448,13 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             engine,
             sub,
             plan,
-            address: Default::default(),
+            address: (0..plan.terms.len()).map(|_| Default::default()).collect(),
+            empty_street_terms: Default::default(),
+            street_spellings: if sub == Sub::Addr && !plan.partial_matches.is_empty() {
+                (0..plan.terms.len()).map(|_| Default::default()).collect()
+            } else {
+                Vec::new()
+            },
             lists,
             by_term,
             cursors,
@@ -443,6 +464,10 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
 
     fn postings(&self, t: TermId) -> impl Iterator<Item = PostingList<'a>> + '_ {
         self.by_term[t.0 as usize].iter().map(|&i| self.lists[i])
+    }
+
+    fn address_members(&self, term: TermId) -> std::cell::RefMut<'_, Members<'a>> {
+        self.address[term.0 as usize].get_or_init(|| RefCell::new(self.members(term))).borrow_mut()
     }
 
     fn members(&self, t: TermId) -> Members<'a> {
@@ -485,52 +510,85 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         } else {
             &self.engine.core.areas
         };
-        let postings = || terms.iter().flat_map(|t| self.plan.terms[t.0 as usize].postings.iter().copied());
-        let cache_key = self.engine.full.is_none().then(|| postings().collect::<Vec<_>>());
-        if let Some(hit) = cache_key.as_ref().and_then(|k| self.engine.geography.get(k)) {
-            m.geography = hit;
-            return m;
-        }
-        let lists = postings().filter_map(|p| self.engine.core.terms.posting(p));
-        let mut nodes = Vec::new();
-        let ranges = self.engine.core.address_ranges(areas, lists, Vec::new(), |e| {
-            if m.parent_word.is_some() {
-                m.parents.insert(e);
-            }
-            if e.kind() == EntityKind::Area {
-                if self.sub == Sub::Addr {
-                    m.areas.insert(e.record());
+        let mut offsets: Vec<_> = terms
+            .iter()
+            .flat_map(|t| &self.plan.terms[t.0 as usize].postings)
+            .filter(|p| p.sub == Sub::Core)
+            .map(|p| p.offset)
+            .collect();
+        offsets.sort_unstable();
+        offsets.dedup();
+        let filed = m.parent_word.is_some();
+        let read = |offsets: &[u64]| {
+            let mut geography = geography::Geography::default();
+            let lists = offsets.iter().map(|&offset| PostingRef { sub: Sub::Core, offset });
+            geography.ranges = self.engine.core.address_ranges(areas, lists, Vec::new(), |e| {
+                if filed {
+                    geography.parents.insert(e);
                 }
-            } else if let Some(n) = self.engine.records.geo.place_node_record(e.record()).filter(|n| n.is_visible()) {
-                nodes.push(n);
-            }
-        });
-        nodes.sort_unstable_by(|a, b| a.lat.total_cmp(&b.lat));
-        let bytes = ranges.capacity() * size_of::<Range<u32>>() + nodes.capacity() * size_of::<PlaceNode>();
-        let geography = Geography { ranges, nodes };
-        m.geography = if let Some(key) =
-            cache_key.filter(|k| bytes + k.capacity() * size_of::<PostingRef>() <= DEVICE_GEOGRAPHY_ENTRY_BYTES)
-        {
-            self.engine.geography.put(key, geography)
-        } else {
-            std::sync::Arc::new(geography)
+                if e.kind() == EntityKind::Area {
+                    if self.sub == Sub::Addr {
+                        geography.areas.insert(e.record());
+                    }
+                } else {
+                    #[cfg(test)]
+                    CONTEXT_NODE_READS.with(|n| n.set(n.get() + 1));
+                    if let Some(n) = self.engine.records.geo.place_node_record(e.record()).filter(|n| n.is_visible()) {
+                        geography.nodes.push(n);
+                    }
+                }
+            });
+            geography.nodes.sort_unstable_by(|a, b| a.lat.total_cmp(&b.lat));
+            geography
         };
+        m.geography = if self.engine.full.is_some() {
+            self.engine.geography.get((self.sub, filed, offsets), read)
+        } else {
+            let key: Vec<_> = offsets.iter().map(|&offset| PostingRef { sub: Sub::Core, offset }).collect();
+            if let Some(hit) = self.engine.device_geography.get(&key) {
+                hit
+            } else {
+                let geography = read(&offsets);
+                let bytes = geography.ranges.capacity() * size_of::<Range<u32>>()
+                    + geography.nodes.capacity() * size_of::<PlaceNode>()
+                    + key.capacity() * size_of::<PostingRef>();
+                if bytes <= DEVICE_GEOGRAPHY_ENTRY_BYTES {
+                    self.engine.device_geography.put(key, geography)
+                } else {
+                    std::sync::Arc::new(geography)
+                }
+            }
+        };
+        if self.sub == Sub::Addr && m.geography.ranges.is_empty() && m.geography.nodes.is_empty() {
+            self.empty_street_terms.set(self.empty_street_terms.get() + 1);
+        }
         m
+    }
+
+    fn explicit_has(&self, id: u32, term: TermId, m: &mut Members) -> bool {
+        #[cfg(test)]
+        if self.sub == Sub::Addr
+            && (!m.direct.is_empty() || m.parent_word.is_some())
+            && self.engine.full.as_ref().is_some_and(|(f, _)| f.addr.entities.kind(id) == Some(EntityKind::Street))
+        {
+            WAY_ADDRESS_SEEKS.with(|n| n.set(n.get() + 1));
+        }
+        m.direct.iter_mut().any(|p| p.advance_to(id) == Some(id)) || self.filed_has(id, term, m)
     }
 
     fn filed_has(&self, id: u32, term: TermId, m: &mut Members) -> bool {
         if m.parent_word.as_mut().is_none_or(|p| p.advance_to(id) != Some(id)) {
             return false;
         }
-        let Some((full, records)) = &self.engine.full else { return false };
+        let Some((full, _)) = &self.engine.full else { return false };
         let entities = if self.sub == Sub::Core { &full.core.entities } else { &full.addr.entities };
         let parent = entities.get(id).and_then(|e| full.addr.filing(e)?.parent);
         match parent {
             Some(crate::index::streets::FiledParent::Way(way)) => *m.way_matches.entry(way).or_insert_with(|| {
                 let t = &self.plan.terms[term.0 as usize];
-                records.way_matches(way, t.kind, &t.token)
+                self.engine.filed_way_matches(way, t.kind, &t.token)
             }),
-            Some(crate::index::streets::FiledParent::Place(e)) => m.parents.contains(&e),
+            Some(crate::index::streets::FiledParent::Place(e)) => m.geography.parents.contains(&e),
             None => false,
         }
     }
@@ -545,22 +603,20 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         if field == Field::Name {
             return false;
         }
-        let mut cache = self.address.borrow_mut();
-        let m = cache.entry(term).or_insert_with(|| self.members(term));
-        let idx = m.ranges.partition_point(|r| r.end <= id);
-        if m.ranges.get(idx).is_some_and(|r| r.contains(&id)) {
+        let mut m = self.address_members(term);
+        if m.within_area(id) {
             return true;
         }
-        if m.direct.iter_mut().any(|p| p.advance_to(id) == Some(id)) || self.filed_has(id, term, m) {
+        if self.explicit_has(id, term, &mut m) {
             return true;
         }
-        if m.nodes.is_empty() {
+        if m.geography.nodes.is_empty() {
             return false;
         }
         if let Some(bounds) = &self.engine.core.point_bounds {
             let block = id / POINT_BLOCK_ROWS;
             if m.last_block.is_none_or(|(last, _)| last != block) {
-                let possible = bounds.get(block).is_none_or(|b| node_can_reach(&m.nodes, b));
+                let possible = bounds.get(block).is_none_or(|b| node_can_reach(&m.geography.nodes, b));
                 m.last_block = Some((block, possible));
             }
             if m.last_block == Some((block, false)) {
@@ -570,7 +626,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         let Some(row) = candidate() else { return false };
         let Some((lat, lon)) = row.point(&self.engine.records) else { return false };
         self.near_node(
-            &m.nodes,
+            &m.geography.nodes,
             (lat, lon),
             if row.rank_address == 0 { row.rank_search } else { row.rank_address },
             || row.country(&self.engine.records),
@@ -617,12 +673,11 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                 continue;
             }
             for &t in &lookup.terms {
-                let mut cache = self.address.borrow_mut();
-                let m = cache.entry(t).or_insert_with(|| self.members(t));
-                if m.nodes.is_empty() && m.direct.is_empty() && m.parent_word.is_none() {
-                    let n = m.ranges.iter().map(|r| r.end - r.start).sum();
+                let m = self.address_members(t);
+                if m.geography.nodes.is_empty() && m.direct.is_empty() && m.parent_word.is_none() {
+                    let n = m.geography.ranges.iter().map(|r| r.end - r.start).sum();
                     if n < size {
-                        best.clone_from(&m.ranges);
+                        best.clone_from(&m.geography.ranges);
                         size = n;
                     }
                 }
@@ -631,17 +686,35 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         best
     }
 
+    fn possible_street_address(&self, term: TermId) -> bool {
+        self.address[term.0 as usize].get().is_none_or(|known| {
+            let m = known.borrow();
+            !m.geography.ranges.is_empty() || !m.geography.nodes.is_empty()
+        })
+    }
+
     fn field_cost(
         &self,
         has: &impl Fn(Field, TermId) -> bool,
         prefix_cost: &impl Fn(&str, &str, bool, bool) -> Option<f64>,
         field: Field,
         t: TermId,
+        street: bool,
     ) -> Option<f64> {
         if let Some(members) = self.plan.partial_matches.get(&t) {
-            let stored = members.iter().filter(|m| has(field, m.term)).map(|m| m.penalty).min_by(f64::total_cmp);
+            let cache = (street && field == Field::Address).then(|| &self.street_spellings[t.0 as usize]);
+            let stored =
+                cache.and_then(|c| c.get()).unwrap_or(members).iter().find(|m| has(field, m.term)).map(|m| m.penalty);
+            if stored == Some(0.) {
+                return stored;
+            }
+            if let Some(cache) = cache {
+                // Untested geographic alternatives stay eligible on later ways.
+                cache
+                    .get_or_init(|| members.iter().copied().filter(|m| self.possible_street_address(m.term)).collect());
+            }
             let term = &self.plan.terms[t.0 as usize];
-            if field != Field::Address && term.info == TermInfo::CandidatePrefix && stored != Some(0.) {
+            if field != Field::Address && term.info == TermInfo::CandidatePrefix {
                 let numeric = term.token.chars().all(|c| crate::text::normalize::decimal_digit(c).is_some());
                 return stored
                     .into_iter()
@@ -660,15 +733,37 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         data: &SearchData,
         prefix_cost: &impl Fn(&str, &str, bool, bool) -> Option<f64>,
     ) -> Option<f64> {
-        self.cost_by(data, &|field, t| self.has(id, row, field, t), prefix_cost)
+        self.cost_by(data, &data.rankings, false, &|field, t| self.has(id, row, field, t), prefix_cost)
     }
 
     fn cost_by(
         &self,
         data: &SearchData,
+        rankings: &[plan::FieldRanking],
+        street: bool,
         has: &impl Fn(Field, TermId) -> bool,
         prefix_cost: &impl Fn(&str, &str, bool, bool) -> Option<f64>,
     ) -> Option<f64> {
+        let lookup_cost = |l: &plan::FieldLookup| {
+            let values = l.terms.iter().map(|&t| self.field_cost(has, prefix_cost, l.field, t, street));
+            match l.kind {
+                LookupKind::Any => values.flatten().min_by(f64::total_cmp),
+                LookupKind::All | LookupKind::Restrict => values.sum::<Option<f64>>(),
+            }
+        };
+        // A selective address driver can reject the row before expanding a restricted name.
+        let mut address_cost = None;
+        if !self.plan.partial_matches.is_empty() {
+            if let Some(first) = data.lookups.first().filter(|l| l.field == Field::Address) {
+                if data.lookups.iter().any(|l| {
+                    l.field == Field::Name
+                        && l.kind == LookupKind::Restrict
+                        && l.terms.iter().any(|t| self.plan.partial_matches.contains_key(t))
+                }) {
+                    address_cost = Some(lookup_cost(first)?);
+                }
+            }
+        }
         let mut cost = 0.;
         let mut name_cost = 0.;
         for l in data
@@ -677,10 +772,10 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             .filter(|l| l.field == Field::Name)
             .chain(data.lookups.iter().filter(|l| l.field != Field::Name))
         {
-            let values = l.terms.iter().map(|&t| self.field_cost(has, prefix_cost, l.field, t));
-            let extra = match l.kind {
-                LookupKind::Any => values.flatten().min_by(f64::total_cmp)?,
-                LookupKind::All | LookupKind::Restrict => values.sum::<Option<f64>>()?,
+            let extra = if l.field == Field::Name {
+                lookup_cost(l)?
+            } else {
+                address_cost.take().or_else(|| lookup_cost(l))?
             };
             if l.field == Field::Name && data.name_prefix.is_some() {
                 name_cost += extra;
@@ -688,7 +783,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                 cost += extra;
             }
         }
-        for ranking in &data.rankings {
+        for ranking in rankings {
             let matched = ranking.rankings.iter().find(|r| r.terms.iter().all(|&t| has(ranking.field, t)));
             if let Some(prefix) = data.name_prefix.as_ref().filter(|_| ranking.field == Field::Name) {
                 // A complete matching spelling replaces the partial-name fallback and all its spelling costs.
@@ -740,155 +835,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         data: &SearchData,
         country_found: bool,
     ) -> Vec<SearchResult<'a>> {
-        if !data.postcodes.0.is_empty() || (req.profile == Profile::Immich && !data.qualifiers.0.is_empty()) {
-            return vec![];
-        }
-        // Every place reading has a name constraint, also when the address was estimated cheaper.
-        let drivers = self.drivers(data);
-        let Some(drivers) = drivers else {
-            return vec![];
-        };
-        let cap = if data.qualifiers.0.is_empty() { PLACE_CANDIDATES } else { QUALIFIED_CANDIDATES };
-        let ranges = self.ranges(data);
-        let bias = req.bias.filter(|b| req.mode == MatchMode::Photon && b.zoom >= BIAS_MIN_ZOOM);
-        let request_filters = req.layers.is_some()
-            || !req.categories.is_empty()
-            || !req.countries.is_empty()
-            || req.viewbox.is_some()
-            || self.plan.near.is_some();
-        let walk = bias.map(|b| {
-            let mut ranked = self.engine.records.geo.find_admin(b.lat, b.lon).ranked;
-            ranked.sort_by_key(|p| std::cmp::Reverse(p.rank_address));
-            bias_order(ranges.clone(), ranked.iter().map(|p| self.engine.core.areas.ranges(p.slot).collect()))
-        });
-        let prefix = data
-            .lookups
-            .iter()
-            .filter(|l| l.field == Field::Name)
-            .flat_map(|l| &l.terms)
-            .map(|t| &self.plan.terms[t.0 as usize])
-            .find(|t| t.info == TermInfo::CandidatePrefix);
-        let single = drivers.len() == 1 && self.by_term[drivers[0].0 as usize].len() == 1;
-        let ordered_head = req.profile == Profile::Immich && single && bias.is_none() && self.plan.near.is_none();
-        let mut selected = BTreeMap::new();
-        for t in drivers {
-            for list in self.postings(t) {
-                let members = prefix
-                    .filter(|_| {
-                        list.df >= PREFIX_FILTER_DRIVER_MIN
-                            && self.plan.terms[t.0 as usize].info != TermInfo::CandidatePrefix
-                    })
-                    .and_then(|term| {
-                        self.prefix_members
-                            .get_or_init(|| {
-                                self.engine.core.terms.prefix_members(
-                                    &term.token,
-                                    PREFIX_FILTER_KEYS.min(list.df as usize / PREFIX_FILTER_DRIVER_PER_KEY),
-                                    PREFIX_FILTER_ROWS,
-                                )
-                            })
-                            .as_deref()
-                    });
-                let tail_ceiling = bias.and_then(|b| {
-                    // An entity outside a rank's membership can still be at the bias
-                    // point. Its locality is at most one and its raw importance is
-                    // bounded by the last stored head entry.
-                    let last = list.head().last()?;
-                    let raw = f64::from(self.engine.core.candidate_importance(last, &self.engine.records)?) * IMP_UNIT;
-                    Some(rank::biased_importance(raw, (b.lat, b.lon), Some(b)).to_bits())
-                });
-                // No tail row can have lower accuracy than the reading penalty.
-                // At that floor, the stored importance and ID order breaks every tie.
-                let mut proven = std::collections::HashSet::new();
-                let complete = |id: u32, &(_, accuracy, _, deferred): &(u64, u64, u64, Option<u64>)| {
-                    ordered_head
-                        && accuracy == penalty.to_bits()
-                        && deferred.is_none()
-                        && self.engine.core.candidate_importance(id, &self.engine.records).is_some()
-                        && proven.insert(id)
-                        && proven.len() == req.fetch_limit()
-                };
-                let ids = list.select(cap, &ranges, walk.as_deref(), tail_ceiling, complete, |id| {
-                    let projection = std::cell::OnceCell::new();
-                    let candidate =
-                        || projection.get_or_init(|| self.engine.core.candidate(id, &self.engine.records)).as_ref();
-                    let prefix_possible = members.is_none_or(|ids| ids.binary_search(&id).is_ok());
-                    let deferred = std::cell::Cell::new(false);
-                    let cost = self.match_cost(id, &candidate, data, &|_, _, _, _| {
-                        if prefix_possible {
-                            deferred.set(true);
-                            Some(0.)
-                        } else {
-                            None
-                        }
-                    })?;
-                    if country_found {
-                        let row = candidate()?;
-                        if row.rank_address.min(row.rank_search) > MAX_ADDRESS_RANK
-                            || row.rank_address.max(row.rank_search) <= COUNTRY_ADDRESS_RANK
-                        {
-                            return None;
-                        }
-                    }
-                    if !data.countries.0.is_empty() {
-                        let row = candidate()?;
-                        if row.rank_address == COUNTRY_ADDRESS_RANK
-                            || !data.countries.0.iter().any(|(cc, _)| Some(*cc) == row.country(&self.engine.records))
-                        {
-                            return None;
-                        }
-                    }
-                    if !data.qualifiers.0.is_empty() {
-                        let row = candidate()?;
-                        if !row.categories(&self.engine.records)
-                            .any(|c| data.qualifiers.0.iter().any(|(wanted, _)| *wanted == c)) {
-                            return None;
-                        }
-                    }
-                    let base = if request_filters { penalty + self.filter(req, candidate()?)? } else { penalty };
-                    let accuracy = base + cost;
-                    let units =
-                        if projection.get().is_none() && self.engine.core.entities.kind(id) == Some(EntityKind::Poi) {
-                            self.engine.records.poi_posting_importance(self.engine.core.entities.get(id)?)?
-                        } else {
-                            candidate()?.importance
-                        };
-                    let raw = f64::from(units) * IMP_UNIT;
-                    let importance = match bias {
-                        Some(b) => rank::biased_importance(raw, candidate()?.point(&self.engine.records)?, Some(b)),
-                        None => raw,
-                    };
-                    let result_imp = match self.plan.near {
-                        Some(n) => {
-                            let (lat, lon) = candidate()?.point(&self.engine.records)?;
-                            -(lat - n.lat).hypot(lon - n.lon)
-                        }
-                        None => importance,
-                    };
-                    Some((
-                        importance.to_bits(),
-                        (
-                            importance.to_bits(),
-                            accuracy.to_bits(),
-                            result_imp.to_bits(),
-                            deferred.get().then(|| base.to_bits()),
-                        ),
-                    ))
-                });
-                for (id, (importance, accuracy, result_imp, deferred_base)) in ids {
-                    selected.entry(id).or_insert(PlaceScore {
-                        id,
-                        walk_importance: f64::from_bits(importance),
-                        deferred_base: deferred_base.map(f64::from_bits),
-                        accuracy: f64::from_bits(accuracy),
-                        importance: f64::from_bits(result_imp),
-                    });
-                }
-            }
-        }
-        let mut selected: Vec<_> = selected.into_values().collect();
-        selected.sort_by(|a, b| b.walk_importance.total_cmp(&a.walk_importance));
-        selected.truncate(cap);
+        let mut selected = self.place_scores(req, penalty, data, country_found, false);
         let window = matches!(req.viewbox, None | Some(Viewbox::Preferred(_)))
             && self.plan.near.is_none()
             && data.qualifiers.0.is_empty();
@@ -943,6 +890,209 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             }
         }
         confirmed.into_iter().map(|(r, record)| self.result(req, r.id, record, r.accuracy)).collect()
+    }
+
+    fn place_scores(
+        &self,
+        req: &SearchRequest,
+        penalty: f64,
+        data: &SearchData,
+        country_found: bool,
+        joined: bool,
+    ) -> Vec<PlaceScore> {
+        if !data.postcodes.0.is_empty() || (req.profile == Profile::Immich && !data.qualifiers.0.is_empty()) {
+            return vec![];
+        }
+        // Every place reading has a name constraint, also when the address was estimated cheaper.
+        let drivers = self.drivers(data);
+        let Some(drivers) = drivers else {
+            return vec![];
+        };
+        let cap = if data.qualifiers.0.is_empty() { PLACE_CANDIDATES } else { QUALIFIED_CANDIDATES };
+        let bias = req.bias.filter(|b| req.mode == MatchMode::Photon && b.zoom >= BIAS_MIN_ZOOM);
+        let request_filters = req.layers.is_some()
+            || !req.categories.is_empty()
+            || !req.countries.is_empty()
+            || req.viewbox.is_some()
+            || self.plan.near.is_some();
+        let prefix = data
+            .lookups
+            .iter()
+            .filter(|l| l.field == Field::Name)
+            .flat_map(|l| &l.terms)
+            .map(|t| &self.plan.terms[t.0 as usize])
+            .find(|t| t.info == TermInfo::CandidatePrefix);
+        let score = |id, members: Option<&[u32]>, confirm: bool| {
+            let projection = std::cell::OnceCell::new();
+            let candidate = || projection.get_or_init(|| self.engine.core.candidate(id, &self.engine.records)).as_ref();
+            let prefix_possible = members.is_none_or(|ids| ids.binary_search(&id).is_ok());
+            let deferred = std::cell::Cell::new(false);
+            let cost = self.match_cost(id, &candidate, data, &|_, _, _, _| {
+                if confirm && prefix_possible {
+                    deferred.set(true);
+                    Some(0.)
+                } else {
+                    None
+                }
+            })?;
+            if country_found {
+                let row = candidate()?;
+                if row.rank_address.min(row.rank_search) > MAX_ADDRESS_RANK
+                    || row.rank_address.max(row.rank_search) <= COUNTRY_ADDRESS_RANK
+                {
+                    return None;
+                }
+            }
+            if !data.countries.0.is_empty() {
+                let row = candidate()?;
+                if row.rank_address == COUNTRY_ADDRESS_RANK
+                    || !data.countries.0.iter().any(|(cc, _)| Some(*cc) == row.country(&self.engine.records))
+                {
+                    return None;
+                }
+            }
+            if !data.qualifiers.0.is_empty() {
+                let row = candidate()?;
+                if !row
+                    .categories(&self.engine.records)
+                    .any(|c| data.qualifiers.0.iter().any(|(wanted, _)| *wanted == c))
+                {
+                    return None;
+                }
+            }
+            let base = if request_filters { penalty + self.filter(req, candidate()?)? } else { penalty };
+            let accuracy = base + cost;
+            let units = if projection.get().is_none() && self.engine.core.entities.kind(id) == Some(EntityKind::Poi) {
+                self.engine.records.poi_posting_importance(self.engine.core.entities.get(id)?)?
+            } else {
+                candidate()?.importance
+            };
+            let raw = f64::from(units) * IMP_UNIT;
+            let importance = match bias {
+                Some(b) => rank::biased_importance(raw, candidate()?.point(&self.engine.records)?, Some(b)),
+                None => raw,
+            };
+            let result_imp = match self.plan.near {
+                Some(n) => {
+                    let (lat, lon) = candidate()?.point(&self.engine.records)?;
+                    -(lat - n.lat).hypot(lon - n.lon)
+                }
+                None => importance,
+            };
+            Some((
+                importance.to_bits(),
+                (
+                    importance.to_bits(),
+                    accuracy.to_bits(),
+                    result_imp.to_bits(),
+                    deferred.get().then(|| base.to_bits()),
+                ),
+            ))
+        };
+        let single_name = matches!(data.lookups.as_slice(), [lookup]
+            if lookup.field == Field::Name && (lookup.terms.len() == 1 || lookup.kind == LookupKind::Any));
+        if joined && !single_name {
+            let ids: Vec<_> = self.candidate_ids(data).collect();
+            let mut scored = Vec::new();
+            let mut admit = |id| {
+                if let Some((_, (walk, accuracy, importance, _))) = score(id, None, false) {
+                    scored.push(PlaceScore {
+                        id,
+                        walk_importance: f64::from_bits(walk),
+                        accuracy: f64::from_bits(accuracy),
+                        importance: f64::from_bits(importance),
+                        deferred_base: None,
+                    });
+                }
+                scored.len()
+            };
+            if bias.is_none() && ids.len() > cap {
+                let mut ranked = Vec::with_capacity(ids.len());
+                self.engine.core.rank_candidates(&ids, &self.engine.records, |id, units| {
+                    ranked.push((std::cmp::Reverse(units), id))
+                });
+                ranked.sort_unstable();
+                for (_, id) in ranked {
+                    if admit(id) == cap {
+                        break;
+                    }
+                }
+            } else {
+                for id in ids {
+                    admit(id);
+                }
+                if scored.len() > cap {
+                    scored.select_nth_unstable_by(cap, |a, b| {
+                        b.walk_importance.total_cmp(&a.walk_importance).then(a.id.cmp(&b.id))
+                    });
+                    scored.truncate(cap);
+                }
+            }
+            return scored;
+        }
+        let ranges = self.ranges(data);
+        let walk = bias.map(|b| {
+            let mut ranked = self.engine.records.geo.find_admin(b.lat, b.lon).ranked;
+            ranked.sort_by_key(|p| std::cmp::Reverse(p.rank_address));
+            bias_order(ranges.clone(), ranked.iter().map(|p| self.engine.core.areas.ranges(p.slot).collect()))
+        });
+        let single = drivers.len() == 1 && self.by_term[drivers[0].0 as usize].len() == 1;
+        let ordered_head = req.profile == Profile::Immich && single && bias.is_none() && self.plan.near.is_none();
+        let mut selected = BTreeMap::new();
+        for t in drivers {
+            for list in self.postings(t) {
+                let members = prefix
+                    .filter(|_| {
+                        list.df >= PREFIX_FILTER_DRIVER_MIN
+                            && self.plan.terms[t.0 as usize].info != TermInfo::CandidatePrefix
+                    })
+                    .and_then(|term| {
+                        self.prefix_members
+                            .get_or_init(|| {
+                                self.engine.core.terms.prefix_members(
+                                    &term.token,
+                                    PREFIX_FILTER_KEYS.min(list.df as usize / PREFIX_FILTER_DRIVER_PER_KEY),
+                                    PREFIX_FILTER_ROWS,
+                                )
+                            })
+                            .as_deref()
+                    });
+                let tail_ceiling = bias.and_then(|b| {
+                    // An entity outside a rank's membership can still be at the bias
+                    // point. Its locality is at most one and its raw importance is
+                    // bounded by the last stored head entry.
+                    let last = list.head().last()?;
+                    let raw = f64::from(self.engine.core.candidate_importance(last, &self.engine.records)?) * IMP_UNIT;
+                    Some(rank::biased_importance(raw, (b.lat, b.lon), Some(b)).to_bits())
+                });
+                // No tail row can have lower accuracy than the reading penalty.
+                // At that floor, the stored importance and ID order breaks every tie.
+                let mut proven = std::collections::HashSet::new();
+                let complete = |id: u32, &(_, accuracy, _, deferred): &(u64, u64, u64, Option<u64>)| {
+                    ordered_head
+                        && accuracy == penalty.to_bits()
+                        && deferred.is_none()
+                        && self.engine.core.candidate_importance(id, &self.engine.records).is_some()
+                        && proven.insert(id)
+                        && proven.len() == req.fetch_limit()
+                };
+                let ids = list
+                    .select(cap, &ranges, walk.as_deref(), tail_ceiling, complete, |id| score(id, members, !joined));
+                for (id, (importance, accuracy, result_imp, deferred_base)) in ids {
+                    selected.entry(id).or_insert(PlaceScore {
+                        id,
+                        walk_importance: f64::from_bits(importance),
+                        deferred_base: deferred_base.map(f64::from_bits),
+                        accuracy: f64::from_bits(accuracy),
+                        importance: f64::from_bits(result_imp),
+                    });
+                }
+            }
+        }
+        let mut selected: Vec<_> = selected.into_values().collect();
+        selected.sort_by(|a, b| b.walk_importance.total_cmp(&a.walk_importance));
+        selected.truncate(cap);
+        selected
     }
 
     fn filter(&self, req: &SearchRequest, row: &Candidate) -> Option<f64> {
@@ -1095,15 +1245,19 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             let Some(extra) = countries.penalty_of(&cc) else { continue };
             for list in self.postings(TermId(i as u32)) {
                 for id in list.ids() {
-                    let Some(row) = self.engine.core.candidate(id, &self.engine.records) else { continue };
-                    if row.rank_address == COUNTRY_ADDRESS_RANK && self.filter(req, &row).is_some() {
-                        let Some(row) = self.result_record(req, id) else { continue };
-                        rows.insert(id, self.result(req, id, row, cost + extra));
-                    }
+                    rows.insert(id, cost + extra);
                 }
             }
         }
-        rows.into_values().collect()
+        rows.into_iter()
+            .filter_map(|(id, cost)| {
+                let c = self.engine.core.candidate(id, &self.engine.records)?;
+                if c.rank_address != COUNTRY_ADDRESS_RANK || self.filter(req, &c).is_none() {
+                    return None;
+                }
+                Some(self.result(req, id, self.result_record(req, id)?, cost))
+            })
+            .collect()
     }
 }
 
@@ -1193,11 +1347,16 @@ mod tests {
         )
         .unwrap();
         let id = p.terms.iter().position(|t| t.kind == TermKind::Partial && t.token == "maple").unwrap();
+        let req = SearchRequest::new("Maple", profile);
+        VECTOR_BUILDS.with(|n| n.set(0));
+        let (hits, rounds, count) = s.execute(&req, std::slice::from_ref(&p), SEARCHES_MAX);
+        assert!(hits.is_empty() && rounds == 0 && count > 0);
+        assert_eq!(VECTOR_BUILDS.with(|n| n.get()), 0);
         let v = Vectors::new(&s, &p);
         ROW_LOOKUPS.with(|v| v.set(0));
         let m = v.members(TermId(id as u32));
-        assert_eq!(m.nodes.len(), 1);
-        assert!(!m.ranges.is_empty());
+        assert_eq!(m.geography.nodes.len(), 1);
+        assert!(!m.geography.ranges.is_empty());
         assert_eq!(ROW_LOOKUPS.with(|v| v.get()), 2);
     }
 
