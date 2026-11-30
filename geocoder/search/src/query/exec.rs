@@ -229,7 +229,9 @@ impl<'a> CoreSearch<'a> {
                     found
                 }
                 Search::Poi { qualifiers, countries, penalty } => vectors.poi(req, qualifiers, countries, *penalty),
-                Search::Near { categories, base, penalty } => vectors.near(req, categories, base, *penalty),
+                Search::Near { categories, base, penalty } => addresses[i]
+                    .as_ref()
+                    .map_or_else(Vec::new, |addr| vectors.near(addr, req, categories, base, *penalty)),
                 Search::Address { .. } | Search::Postcode { .. } => Vec::new(),
             };
             for r in found {
