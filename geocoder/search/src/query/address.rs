@@ -625,6 +625,9 @@ pub(super) fn street_bases<'a>(addr: &Vectors<'a, '_, '_>, reading: Reading) -> 
     let (full, _) = addr.engine.full.as_ref().unwrap();
     let matcher = ParentMatcher::new(addr, reading);
     let mut found = Vec::new();
+    // Nominatim fills this LIMIT in importance order. Without a wiki value a
+    // way scores its rank's default plus at most 1e-4 of raster, so every
+    // ordinary road comes before any minor way. Within a rank, ids decide.
     for rank in [STREET_RANK, MINOR_STREET_RANK] {
         let mut next = 0;
         while let Some(id) = addr.next_street_group(reading.data, next).filter(|&id| id < full.addr.entities.len()) {
