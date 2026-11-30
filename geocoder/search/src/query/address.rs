@@ -101,10 +101,12 @@ impl<'a> Vectors<'a, '_, '_> {
         for &t in terms {
             let mut m = self.address_members(t);
             lists.extend(self.address_lists(t, &m).map(|p| p.cursor()));
-            ranges.extend_from_slice(&m.ranges);
-            if !m.nodes.is_empty() {
+            ranges.extend_from_slice(&m.geography.ranges);
+            if !m.geography.nodes.is_empty() {
                 let members = &mut *m;
-                areas.push(members.fuzzy_areas.get_or_init(|| Rc::new(FuzzyAreas::new(&members.nodes))).clone());
+                areas.push(
+                    members.fuzzy_areas.get_or_init(|| Rc::new(FuzzyAreas::new(&members.geography.nodes))).clone(),
+                );
             }
         }
         if terms.len() > 1 {
@@ -145,8 +147,8 @@ impl<'a> Vectors<'a, '_, '_> {
                     break;
                 }
                 let m = self.address_members(t);
-                if m.nodes.is_empty() {
-                    let count = m.ranges.iter().map(|r| u64::from(r.end - r.start)).sum::<u64>()
+                if m.geography.nodes.is_empty() {
+                    let count = m.geography.ranges.iter().map(|r| u64::from(r.end - r.start)).sum::<u64>()
                         + self.address_lists(t, &m).map(|p| u64::from(p.df)).sum::<u64>();
                     if count < size {
                         address_driver = Some(t);
@@ -186,7 +188,7 @@ impl<'a> Vectors<'a, '_, '_> {
         }
         constraints.push(if let Some(t) = address_driver {
             let m = self.address_members(t);
-            IdUnion::new(self.address_lists(t, &m).map(|p| p.cursor()).collect(), m.ranges.clone())
+            IdUnion::new(self.address_lists(t, &m).map(|p| p.cursor()).collect(), m.geography.ranges.clone())
         } else {
             name_union(&names)
         });
@@ -231,12 +233,12 @@ impl<'a> Vectors<'a, '_, '_> {
         }
         let mut m = self.address_members(term);
         #[cfg(test)]
-        if way.is_some() && m.ranges.is_empty() && m.nodes.is_empty() {
+        if way.is_some() && m.geography.ranges.is_empty() && m.geography.nodes.is_empty() {
             EMPTY_WAY_RANKINGS.with(|n| n.set(n.get() + 1));
         }
         if m.within_area(id) {
             if let Some((way, chain)) = way {
-                if chain.iter().chain(&way.exceptions).any(|s| m.areas.contains(s)) {
+                if chain.iter().chain(&way.exceptions).any(|s| m.geography.areas.contains(s)) {
                     return true;
                 }
             } else {
@@ -247,7 +249,7 @@ impl<'a> Vectors<'a, '_, '_> {
         if way.is_none() && self.explicit_has(id, term, &mut m) {
             return true;
         }
-        !m.nodes.is_empty() && near(&m.nodes)
+        !m.geography.nodes.is_empty() && near(&m.geography.nodes)
     }
 
     fn prune_street_rankings(&self, rankings: &mut [plan::FieldRanking]) {
@@ -740,7 +742,7 @@ fn expand_parent<'a>(
                 if m.within_area(id) {
                     continue;
                 }
-                if m.nodes.is_empty() {
+                if m.geography.nodes.is_empty() {
                     return;
                 }
                 if let Some(cover) = m.fuzzy_areas.get() {
@@ -1299,6 +1301,12 @@ mod tests {
             ],
             ..Default::default()
         };
+        CONTEXT_NODE_READS.with(|n| n.set(0));
+        for _ in 0..2 {
+            let v = Vectors::for_sub(&engine, &plan, Sub::Addr);
+            assert_eq!(v.address_members(TermId(1)).geography.nodes.len(), 1);
+        }
+        assert_eq!(CONTEXT_NODE_READS.with(|n| n.get()), 1, "decoded a shared geographic posting twice");
         let req = SearchRequest::new("1 Lane Harbor", Profile::Full);
         let data = SearchData {
             lookups: vec![
