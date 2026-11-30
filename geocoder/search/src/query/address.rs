@@ -201,8 +201,7 @@ impl<'a> Vectors<'a, '_, '_> {
         if way.is_some() && m.ranges.is_empty() && m.nodes.is_empty() {
             EMPTY_WAY_RANKINGS.with(|n| n.set(n.get() + 1));
         }
-        let idx = m.ranges.partition_point(|r| r.end <= id);
-        if m.ranges.get(idx).is_some_and(|r| r.contains(&id)) {
+        if m.within_area(id) {
             if let Some((way, chain)) = way {
                 if chain.iter().chain(&way.exceptions).any(|s| m.areas.contains(s)) {
                     return true;
@@ -690,11 +689,38 @@ fn expand_parent<'a>(
     match e.kind() {
         EntityKind::Postcode | EntityKind::PostalArea => {}
         EntityKind::Street => {
+            // A group or posting block can span a place node while a sibling way misses it entirely.
+            let mut required = Vec::new();
+            for &t in reading
+                .data
+                .lookups
+                .iter()
+                .filter(|l| l.field == Field::Address && l.kind != LookupKind::Any)
+                .flat_map(|l| &l.terms)
+            {
+                let Some(m) = v.address[t.0 as usize].get() else { continue };
+                let m = m.borrow();
+                if m.within_area(id) {
+                    continue;
+                }
+                if m.nodes.is_empty() {
+                    return;
+                }
+                if let Some(cover) = m.fuzzy_areas.get() {
+                    required.push(cover.clone());
+                }
+            }
             let chain = if need_chain { full.addr.chains.of_entity(id).unwrap_or_default() } else { Vec::new() };
             let country =
                 v.engine.records.chain_country(chain.first().copied()).map(|cc| cc.map(|c| c.to_ascii_lowercase()));
             let group = std::rc::Rc::new(WayGroup { chain, country, name_cost: OnceCell::new() });
             for w in full.addr.ways(e) {
+                if w.bbox.min_lat <= w.bbox.max_lat
+                    && w.bbox.min_lon <= w.bbox.max_lon
+                    && required.iter().any(|cover| !cover.intersects(w.bbox))
+                {
+                    continue;
+                }
                 let raw = records.way_importance(w.way, w.rank_search);
                 emit(ParentWalk {
                     id,
@@ -1153,6 +1179,67 @@ mod tests {
             "{} empty address lookup probes",
             EMPTY_WAY_RANKINGS.with(|n| n.get())
         );
+    }
+
+    #[test]
+    fn a_required_place_node_rejects_distant_sibling_ways_before_the_parent_walk() {
+        use crate::{
+            fixture::{Geo, TempDir},
+            index::street_tests::filed_fixture,
+        };
+        let tmp = TempDir::new("street-way-cover");
+        let mut f = Geo::default();
+        f.place("Harbor", 1, 0.11, 0.11);
+        let groups = SKIP_EVERY as usize + 1;
+        for i in 0..groups {
+            let name = format!("Lane {i}");
+            for x in [0.11, 1.11] {
+                f.street(&name, &[(x, x), (x, x + 0.001)]);
+            }
+        }
+        let full = filed_fixture(&tmp.0, f, &vec![&[("highway", "residential")][..]; 2 * groups], &[]);
+        let set = tmp.0.join("data");
+        let geo = query_server::Index::load(
+            set.to_str().unwrap(),
+            query_server::DEFAULT_STREET_CELL_LEVEL,
+            query_server::DEFAULT_ADMIN_CELL_LEVEL,
+            query_server::DEFAULT_SEARCH_DISTANCE,
+        )
+        .unwrap();
+        let engine = CoreSearch::full(&full, &geo, &set).unwrap();
+        let plan = SearchPlan {
+            terms: vec![
+                full.exact(TermKind::Partial, "lane").remove(0),
+                full.exact(TermKind::Word, "harbor").remove(0),
+            ],
+            ..Default::default()
+        };
+        let req = SearchRequest::new("1 Lane Harbor", Profile::Full);
+        let data = SearchData {
+            lookups: vec![
+                plan::FieldLookup { field: Field::Name, kind: LookupKind::All, terms: vec![TermId(0)] },
+                plan::FieldLookup { field: Field::Address, kind: LookupKind::Restrict, terms: vec![TermId(1)] },
+            ],
+            housenumbers: plan::Weighted(vec![("1".into(), 0.)]),
+            ..Default::default()
+        };
+        HOUSE_PARENT_SCORES.with(|n| n.set(0));
+        let found = parents(
+            &Vectors::new(&engine, &plan),
+            &Vectors::for_sub(&engine, &plan, Sub::Addr),
+            Reading {
+                req: &req,
+                data: &data,
+                penalty: 0.,
+                expected: groups as u64,
+                context: true,
+                country_found: false,
+            },
+            |_, _| false,
+        );
+        assert_eq!(found.len(), groups);
+        assert!(found.iter().all(|p| p.target.way().is_some_and(|w| w % 2 == 0)));
+        assert_eq!(HOUSE_PARENT_SCORES.with(|n| n.get()), groups, "scored distant sibling ways");
     }
 
     #[test]

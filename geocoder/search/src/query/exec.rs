@@ -354,6 +354,13 @@ struct Members<'a> {
     fuzzy_areas: std::cell::OnceCell<std::rc::Rc<address::FuzzyAreas>>,
 }
 
+impl Members<'_> {
+    fn within_area(&self, id: u32) -> bool {
+        let i = self.ranges.partition_point(|r| r.end <= id);
+        self.ranges.get(i).is_some_and(|r| r.contains(&id))
+    }
+}
+
 struct PlaceScore {
     id: u32,
     walk_importance: f64,
@@ -538,8 +545,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             return false;
         }
         let mut m = self.address_members(term);
-        let idx = m.ranges.partition_point(|r| r.end <= id);
-        if m.ranges.get(idx).is_some_and(|r| r.contains(&id)) {
+        if m.within_area(id) {
             return true;
         }
         if self.explicit_has(id, term, &mut m) {
