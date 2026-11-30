@@ -90,12 +90,12 @@ impl AddrIndex {
         if lo == self.ranges.rows || self.ranges.field(lo, 0)? != group {
             return None;
         }
-        let ways = self.read_ways(street)?;
+        let mut ways = self.way_rows(street)?.ordinals()?;
         let bytes = self.ranges.slice(lo)?;
         let mut at = 0;
         let mut result = Vec::new();
         while at < bytes.len() {
-            let way = ways.get(small(bytes, &mut at)? as usize)?.way;
+            let way = ways.get(small(bytes, &mut at)? as usize)?;
             let interpolation = small(bytes, &mut at)?;
             let start = small(bytes, &mut at)?;
             let end = small(bytes, &mut at)?;

@@ -405,7 +405,14 @@ fn full_streets_keep_their_ways_numbers_and_filed_address_words() {
     assert!(ways[1].exceptions.is_empty());
     let access = ids.iter().map(|&id| addr.entities.get(id).unwrap()).find(|&e| e != group).unwrap();
     assert_eq!((addr.ways(access)[0].way, addr.ways(access)[0].rank_search), (service, 27));
+    super::streets::GROUP_WAY_ROWS.with(|n| n.set(0));
+    assert!(addr.numbers(group, "8").is_empty());
+    assert!(super::streets::GROUP_WAY_ROWS.with(|n| n.get()) <= 1);
+    super::streets::GROUP_WAY_ROWS.with(|n| n.set(0));
+    assert!(addr.numbers(access, "1044").is_empty());
+    assert_eq!(super::streets::GROUP_WAY_ROWS.with(|n| n.get()), 0);
     let n = addr.numbers(group, "1044");
+    assert_eq!(super::streets::GROUP_WAY_ROWS.with(|n| n.get()), 1);
     assert_eq!(n.len(), 1);
     assert_eq!(
         (n[0].way, n[0].target, n[0].partial),

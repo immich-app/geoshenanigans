@@ -16,6 +16,8 @@ pub(crate) use records::{WAY_NAME_BUILDS, WAY_READS};
 thread_local! {pub(crate) static NUMBER_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };}
 #[cfg(test)]
 thread_local! {pub(crate) static NUMBER_KEY_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };}
+#[cfg(test)]
+thread_local! {pub(crate) static GROUP_WAY_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };}
 
 /// A way of a street.
 #[derive(Clone, Debug, PartialEq)]
@@ -257,7 +259,7 @@ impl AddrIndex {
         }
         number(list, lo * width) == Some(way)
     }
-    fn read_ways(&self, street: EntityRef) -> Option<Vec<StreetWay<'_>>> {
+    fn way_rows(&self, street: EntityRef) -> Option<WayRows<'_>> {
         if street.kind() != EntityKind::Street {
             return None;
         }
@@ -273,40 +275,13 @@ impl AddrIndex {
             name
         };
         let rank_search = crate::build::streets::street_rank(typ);
+        Some(WayRows { bytes, at, typ, rank_search, way: 0, origin: [0; 2], first: true })
+    }
+    fn read_ways(&self, street: EntityRef) -> Option<Vec<StreetWay<'_>>> {
+        let mut rows = self.way_rows(street)?;
         let mut result = Vec::new();
-        let mut way = 0u32;
-        let mut origin = [0u32; 2];
-        while at < bytes.len() {
-            way = way.checked_add(small(bytes, &mut at)?)?;
-            let mut coords = [0.; 4];
-            for (i, dst) in coords.iter_mut().enumerate() {
-                let axis = i % origin.len();
-                let bits = if result.is_empty() && i < origin.len() {
-                    let bits = number(bytes, at)?;
-                    at += size_of::<u32>();
-                    bits
-                } else {
-                    let z = small(bytes, &mut at)?;
-                    origin[axis].wrapping_add((z >> 1) ^ 0u32.wrapping_sub(z & 1))
-                };
-                *dst = f32::from_bits(bits).into();
-                if i < origin.len() {
-                    origin[axis] = bits;
-                }
-            }
-            let bbox = from_bounds(coords);
-            let n = small(bytes, &mut at)? as usize;
-            if n > bytes.len() - at {
-                return None;
-            }
-            let exceptions = (0..n).map(|_| small(bytes, &mut at)).collect::<Option<_>>()?;
-            result.push(StreetWay {
-                way,
-                category: Category { class: "highway".into(), typ: typ.into() },
-                rank_search,
-                bbox,
-                exceptions,
-            });
+        while rows.has_next() {
+            result.push(rows.next()?);
         }
         Some(result)
     }
@@ -326,6 +301,9 @@ impl AddrIndex {
         let blocks = rows.div_ceil(NUMBER_BLOCK_ROWS);
         let (dir, data) = bytes.get(4..)?.split_at_checked(blocks.checked_mul(2 * size_of::<u32>())?)?;
         let first = |i: usize| number(dir, i * 8);
+        if blocks == 0 || first(0)? > want {
+            return Some(Vec::new());
+        }
         let (mut lo, mut hi) = (0, blocks);
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
@@ -335,7 +313,8 @@ impl AddrIndex {
                 hi = mid
             }
         }
-        let ways = self.read_ways(street)?;
+        let mut ways = self.way_rows(street)?.ordinals()?;
+        let multiple = ways.rows.has_next();
         let mut result = Vec::new();
         for block in lo.saturating_sub(1)..blocks {
             if first(block)? > want {
@@ -352,13 +331,13 @@ impl AddrIndex {
                 }
                 let partial = entry & 1 != 0;
                 let whole = if partial { small(data, &mut at)? } else { id };
-                let ordinal = if ways.len() > 1 { small(data, &mut at)? as usize } else { 0 };
-                let way = ways.get(ordinal)?.way;
+                let ordinal = if multiple { small(data, &mut at)? as usize } else { 0 };
                 let encoded = varint::try_get(data, &mut at)?;
                 let delta = i64::try_from(encoded >> 3).ok()?;
                 target = target.checked_add(if encoded & 4 != 0 { -delta } else { delta })?;
                 let record = u32::try_from(target).ok()?;
                 if id == want {
+                    let way = ways.get(ordinal)?;
                     let full = std::str::from_utf8(self.forms.slice(whole as usize)?).ok()?;
                     let target = match encoded & 3 {
                         0 => NumberTarget::Address(record),
@@ -376,6 +355,74 @@ impl AddrIndex {
             }
         }
         Some(result)
+    }
+}
+struct WayRows<'a> {
+    bytes: &'a [u8],
+    at: usize,
+    typ: &'a str,
+    rank_search: u8,
+    way: u32,
+    origin: [u32; 2],
+    first: bool,
+}
+impl<'a> WayRows<'a> {
+    fn has_next(&self) -> bool {
+        self.at < self.bytes.len()
+    }
+    fn next(&mut self) -> Option<StreetWay<'a>> {
+        #[cfg(test)]
+        GROUP_WAY_ROWS.with(|n| n.set(n.get() + 1));
+        self.way = self.way.checked_add(small(self.bytes, &mut self.at)?)?;
+        let mut coords = [0.; 4];
+        for (i, dst) in coords.iter_mut().enumerate() {
+            let axis = i % self.origin.len();
+            let bits = if self.first && i < self.origin.len() {
+                let bits = number(self.bytes, self.at)?;
+                self.at += size_of::<u32>();
+                bits
+            } else {
+                let z = small(self.bytes, &mut self.at)?;
+                self.origin[axis].wrapping_add((z >> 1) ^ 0u32.wrapping_sub(z & 1))
+            };
+            *dst = f32::from_bits(bits).into();
+            if i < self.origin.len() {
+                self.origin[axis] = bits;
+            }
+        }
+        self.first = false;
+        let n = small(self.bytes, &mut self.at)? as usize;
+        if n > self.bytes.len() - self.at {
+            return None;
+        }
+        let exceptions = (0..n).map(|_| small(self.bytes, &mut self.at)).collect::<Option<_>>()?;
+        Some(StreetWay {
+            way: self.way,
+            category: Category { class: "highway".into(), typ: self.typ.into() },
+            rank_search: self.rank_search,
+            bbox: from_bounds(coords),
+            exceptions,
+        })
+    }
+    fn ordinals(mut self) -> Option<WayOrdinals<'a>> {
+        let first = self.next()?.way;
+        Some(WayOrdinals { first, siblings: Vec::new(), rows: self })
+    }
+}
+struct WayOrdinals<'a> {
+    first: u32,
+    siblings: Vec<u32>,
+    rows: WayRows<'a>,
+}
+impl WayOrdinals<'_> {
+    fn get(&mut self, ordinal: usize) -> Option<u32> {
+        if ordinal == 0 {
+            return Some(self.first);
+        }
+        while self.siblings.len() < ordinal {
+            self.siblings.push(self.rows.next()?.way);
+        }
+        Some(self.siblings[ordinal - 1])
     }
 }
 #[derive(Clone, Copy)]
