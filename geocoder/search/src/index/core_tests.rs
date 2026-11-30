@@ -1437,3 +1437,39 @@ fn only_the_device_profile_turns_off_dictionary_read_ahead() {
         }
     }
 }
+
+fn maple_posting(core: &CoreIndex) -> super::PostingList<'_> {
+    let term = core.terms.exact(TermKind::Partial, "maple").remove(0);
+    core.terms.posting(term.postings[0]).unwrap()
+}
+
+#[test]
+fn a_geographic_walk_decodes_each_entity_block_once() {
+    let tmp = TempDir::new("geographic-walk-rows");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    let n = 3 * crate::constants::ENTITY_BLOCK_ROWS;
+    for i in 0..n {
+        f.place("Maple", 4, 0.5, i as f32 / 1000.);
+    }
+    let geo = f.load(&set);
+    let index = tmp.0.join("index");
+    build_core(
+        &geo,
+        &crate::dataset::core_stamps(&set).unwrap(),
+        &set,
+        &index,
+        Profile::Full,
+        &BuildOpts::new(tmp.0.join("tmp")),
+    )
+    .unwrap();
+    let core = CoreIndex::open(&index).unwrap();
+    let list = maple_posting(&core);
+    let expected: Vec<_> = list.ids().filter_map(|id| core.entities.get(id)).collect();
+    assert_eq!(expected.len(), n as usize);
+    super::entities::ROW_DELTAS.with(|d| d.set(0));
+    assert_eq!(core.geographic_entities(list).collect::<Vec<_>>(), expected);
+    let deltas = super::entities::ROW_DELTAS.with(|d| d.get());
+    assert!(deltas < n as usize, "decoded {deltas} entity deltas for {n} rows");
+}
+

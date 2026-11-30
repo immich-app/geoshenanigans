@@ -92,13 +92,14 @@ impl super::CoreIndex {
         #[cfg(test)]
         GEOGRAPHIC_LISTS.with(|n| n.set(n.get() + 1));
         let mut cursor = list.cursor();
+        let mut rows = self.entities.cursor();
         let mut target = 0;
         std::iter::from_fn(move || loop {
             let id = cursor.advance_to(target)?;
             target = id + 1;
             match self.entities.kind(id) {
                 Some(EntityKind::Place | EntityKind::Area) => {
-                    if let Some(e) = self.entities.get(id) {
+                    if let Some(e) = rows.get(id) {
                         return Some(e);
                     }
                 }
