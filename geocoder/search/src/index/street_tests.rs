@@ -62,13 +62,28 @@ pub(crate) mod category_tests {
         outside: usize,
         check: impl FnOnce(&Path, &super::super::FullIndex, &dataset::FullPlaceSearch),
     ) {
-        check_dataset_with_bases(everything, outside, false, check);
+        check_dataset_with_bases(everything, outside, false, &[], check);
+    }
+
+    #[derive(Clone, Copy)]
+    pub(crate) struct Way<'a> {
+        pub name: &'a str,
+        pub points: &'a [(f32, f32)],
+        pub tags: &'a [(&'a str, &'a str)],
+    }
+
+    pub(crate) fn check_dataset_with_ways(
+        ways: &[Way<'_>],
+        check: impl FnOnce(&Path, &super::super::FullIndex, &dataset::FullPlaceSearch),
+    ) {
+        check_dataset_with_bases(false, 0, false, ways, check);
     }
 
     fn check_dataset_with_bases(
         everything: bool,
         outside: usize,
         additional_bases: bool,
+        ways: &[Way<'_>],
         check: impl FnOnce(&Path, &super::super::FullIndex, &dataset::FullPlaceSearch),
     ) {
         let tmp = TempDir::new("category-search");
@@ -94,6 +109,9 @@ pub(crate) mod category_tests {
             .collect();
         f.place("Houston", 0, 3., 3.);
         f.street("Liberty Park Drive", &[(0.4, 0.3), (0.4, 0.5)]);
+        for way in ways {
+            f.street(way.name, way.points);
+        }
         let mut classes = vec![];
         let mut poi = |name, lat, lon, class| {
             classes.push(class);
@@ -132,8 +150,10 @@ pub(crate) mod category_tests {
         string_blob(&set.join("poi_class_names.host"), &["amenity=cafe", "amenity=parking", "shop=coffee\x1famenity=bar\x1eshop=coffee"]);
         fs::write(set.join("poi_classes.host"), query_server::side_blocks::encode(&classes)).unwrap();
         string_blob(&set.join("poi_addr.host"), &vec![""; classes.len()]);
-        street_map(&set, 1);
-        blob(&set.join("street_tags.host"), &[&[("highway", "residential")]]);
+        let tags: Vec<_> =
+            std::iter::once(&[("highway", "residential")][..]).chain(ways.iter().map(|w| w.tags)).collect();
+        street_map(&set, tags.len() as u64);
+        blob(&set.join("street_tags.host"), &tags);
         let geo = std::sync::Arc::new(f.load(&set));
         let importance: Vec<_> =
             (0..geo.admin_polygon_count()).map(|i| if annexes.contains(&i) { 400_000_000 } else { 0 }).collect();
@@ -236,7 +256,7 @@ pub(crate) mod category_tests {
 
     #[test]
     fn categories_expand_country_and_poi_bases_and_cover_the_outline_of_a_poi() {
-        check_dataset_with_bases(false, 0, true, |_, _, search| {
+        check_dataset_with_bases(false, 0, true, &[], |_, _, search| {
             for (q, expected) in [
                 ("[amenity=cafe] US", &["National Coffee"][..]),
                 ("[amenity=parking] cafes 0.4 0.38", &["Street Lot"]),
