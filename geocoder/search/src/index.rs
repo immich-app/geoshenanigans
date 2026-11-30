@@ -31,6 +31,8 @@ impl Sub {
 mod core_tests;
 
 pub mod areas;
+pub(crate) mod cache;
+mod expansions;
 pub(crate) mod category_points;
 pub mod chains;
 mod dictionary;
@@ -225,7 +227,11 @@ impl BlobTable {
 #[cfg(test)]
 pub(crate) mod street_tests;
 
+#[cfg(test)]
+thread_local! { static TERM_MERGES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 pub struct FullIndex {
+    expansions: expansions::Expansions,
     pub core: CoreIndex,
     pub addr: streets::AddrIndex,
 }
@@ -244,7 +250,7 @@ impl FullIndex {
             return Err(invalid("expected a full-profile index"));
         }
         let addr = streets::AddrIndex::open(dir, core.entities.len())?;
-        Ok(Self { core, addr })
+        Ok(Self { core, addr, expansions: Default::default() })
     }
     pub fn posting(&self, r: terms::PostingRef) -> Option<PostingList<'_>> {
         match r.sub {
@@ -254,6 +260,8 @@ impl FullIndex {
         }
     }
     fn terms_from(&self, mut lookup: impl FnMut(&Dictionary) -> Vec<terms::Term>, max: usize) -> Vec<terms::Term> {
+        #[cfg(test)]
+        TERM_MERGES.with(|n| n.set(n.get() + 1));
         let mut terms = std::collections::BTreeMap::new();
         for dictionary in [&self.core.terms, &self.addr.terms, &self.addr.cross] {
             for t in lookup(dictionary) {
@@ -302,12 +310,19 @@ impl terms::TermSource for FullIndex {
         result
     }
     fn prefix(&self, k: terms::TermKind, s: &str, max: usize) -> Vec<terms::Term> {
-        self.terms_from(|d| d.prefix(k, s, max), max)
+        self.expansions
+            .read(expansions::Expansion::Prefix(k, s.into()), max, || self.terms_from(|d| d.prefix(k, s, max), max))
     }
     fn fuzzy_phrase(&self, words: &[&terms::FuzzyWord], max: usize) -> Vec<terms::Term> {
-        self.terms_from(|d| d.fuzzy_phrase(words, max), max)
+        self.expansions.read(
+            expansions::Expansion::Phrase(words.iter().copied().map(Into::into).collect()),
+            max,
+            || self.terms_from(|d| d.fuzzy_phrase(words, max), max),
+        )
     }
     fn fuzzy_compiled(&self, k: terms::TermKind, word: &terms::FuzzyWord, max: usize) -> Vec<terms::Term> {
-        self.terms_from(|d| d.fuzzy_compiled(k, word, max), max)
+        self.expansions.read(expansions::Expansion::Word(k, word.into()), max, || {
+            self.terms_from(|d| d.fuzzy_compiled(k, word, max), max)
+        })
     }
 }

@@ -114,6 +114,8 @@ pub struct Fuzz {
 
 /// Compiled once per typed word, shared by overlapping phrase lookups.
 pub struct FuzzyWord {
+    pub(crate) text: Box<str>,
+    pub(crate) edits: u8,
     pub(crate) dfa: levenshtein_automata::DFA,
     pub(crate) anchor: Box<[u8]>,
 }
@@ -127,7 +129,7 @@ impl FuzzyWord {
         COMPILED_WORDS.with(|n| n.set(n.get() + 1));
         let dfa = super::dictionary::edit_builder(fuzz.edits)?.build_dfa(word);
         let end = word.char_indices().nth(fuzz.anchor).map_or(word.len(), |(i, _)| i);
-        Some(Self { dfa, anchor: word.as_bytes()[..end].into() })
+        Some(Self { dfa, text: word.into(), edits: fuzz.edits, anchor: word.as_bytes()[..end].into() })
     }
 }
 

@@ -395,6 +395,24 @@ fn full_streets_keep_their_ways_numbers_and_filed_address_words() {
     assert_eq!(super::terms::COMPILED_WORDS.with(|n| n.get()), 1);
     assert!(full.fuzzy(TermKind::Partial, "libery", fuzz, 0).is_empty());
     assert_eq!(super::terms::COMPILED_WORDS.with(|n| n.get()), 1);
+    let word = super::terms::FuzzyWord::new("libery", fuzz).unwrap();
+    let changed_anchor = super::terms::FuzzyWord::new("libery", super::terms::Fuzz { edits: 1, anchor: 3 }).unwrap();
+    let other = super::terms::FuzzyWord::new("parc", fuzz).unwrap();
+    super::TERM_MERGES.with(|n| n.set(0));
+    let read = || {
+        [
+            full.prefix(TermKind::Partial, "li", 2),
+            full.prefix(TermKind::Partial, "li", 5),
+            full.fuzzy_compiled(TermKind::Word, &word, 10),
+            full.fuzzy_compiled(TermKind::Word, &changed_anchor, 10),
+            full.fuzzy_phrase(&[&word, &other], 10),
+            full.fuzzy_phrase(&[&other, &word], 10),
+        ]
+    };
+    let first = read();
+    assert_eq!(super::TERM_MERGES.with(|n| n.get()), 6);
+    assert_eq!(read(), first);
+    assert_eq!(super::TERM_MERGES.with(|n| n.get()), 6, "rescanned unchanged spelling expansions");
     assert_eq!(names.iter().map(|n| n.count).max(), Some(3));
     let ids: Vec<_> = addr.terms.posting(names[0].postings[0]).unwrap().ids().collect();
     assert_eq!(ids.len(), 2);
