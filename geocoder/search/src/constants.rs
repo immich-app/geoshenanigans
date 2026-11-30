@@ -301,6 +301,10 @@ pub const MATCH_PENALTY_FACTOR_OTHER: f64 = 2.0;
 pub const PREFIX_TERMS_MAX: usize = 64;
 /// Maximum dictionary keys inspected for a longer completion before ranking by frequency.
 pub const PREFIX_SCAN_KEYS: usize = 256;
+/// Maximum dictionary keys inspected for a last word of at most PREFIX_TABLE_MAX_CHARS that another
+/// word of the query drives: the whole prefix range but for the heaviest prefixes, as Photon
+/// matches every word against the edge n-grams of names without a cap.
+pub const PREFIX_RANGE_SCAN_KEYS: usize = 50_000;
 /// Extra candidates beyond the fetch limit that may need their own spelling checked.
 pub const PREFIX_CHECK_MARGIN: usize = 4;
 /// Maximum total postings decoded for a complete prefix union.

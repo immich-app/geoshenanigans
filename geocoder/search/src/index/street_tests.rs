@@ -1273,6 +1273,53 @@ fn a_postcode_completes_its_parent_outside_the_global_spelling_limit() {
 }
 
 #[test]
+fn a_short_last_word_another_word_drives_reads_the_whole_prefix_range() {
+    use crate::{
+        constants::PREFIX_SCAN_KEYS,
+        profile::{MatchMode, Profile, SearchRequest},
+        query::exec::CoreSearch,
+        result::ResultKind,
+    };
+    let tmp = TempDir::new("short-last-word");
+    let set = tmp.0.join("data");
+    let mut f = Geo::default();
+    let country = f.boundary("United States", 2, [0., 0., 1., 1.]);
+    f.country(country, *b"US");
+    f.place_area("Houston", 1, [0.01, 0.01, 0.08, 0.08]);
+    // Houston is a name once and the address of three streets: the range keeps the completions
+    // most frequent as a name or as an address word.
+    for name in ["Lambright Road", "Elm Street", "Oak Street"] {
+        f.street(name, &[(0.05, 0.04), (0.05, 0.06)]);
+    }
+    for i in 0..=PREFIX_SCAN_KEYS {
+        f.place(&format!("Housa{i:04}"), 1, 0.8, 0.8);
+    }
+    let full = filed_fixture(&tmp.0, f, &[&[("highway", "residential")][..]; 3], &[]);
+    let geo = query_server::Index::load(
+        set.to_str().unwrap(),
+        query_server::DEFAULT_STREET_CELL_LEVEL,
+        query_server::DEFAULT_ADMIN_CELL_LEVEL,
+        query_server::DEFAULT_SEARCH_DISTANCE,
+    )
+    .unwrap();
+    let engine = CoreSearch::full(&full, &geo, &set).unwrap();
+    let ask = |q: &str| {
+        let req = SearchRequest { mode: MatchMode::Photon, ..SearchRequest::new(q, Profile::Full) };
+        engine.search(&req).unwrap().results
+    };
+    for q in ["Lambright Road, Hous", "Lambright Road Hou"] {
+        let hits = ask(q);
+        assert_eq!(
+            hits.first().map(|h| (h.result.kind, h.result.name.as_ref())),
+            Some((ResultKind::Street, "Lambright Road")),
+            "{q}"
+        );
+    }
+    // A prefix alone keeps the bounded scan.
+    assert!(ask("Hous").iter().all(|h| h.result.name != "Houston"));
+}
+
+#[test]
 fn a_zip_shaped_house_number_resolves_on_its_street_after_a_postcode_mismatch() {
     use crate::{
         profile::{MatchMode, Profile, SearchRequest},

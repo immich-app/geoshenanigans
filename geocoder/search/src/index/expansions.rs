@@ -4,6 +4,7 @@ use crate::constants::{SPELLING_CACHE_BYTES, SPELLING_CACHE_ENTRIES};
 #[derive(Hash, PartialEq, Eq)]
 pub(super) enum Expansion {
     Prefix(TermKind, Box<str>),
+    Range(TermKind, Box<str>),
     Word(TermKind, Spelling),
     Phrase(Box<[Spelling]>),
 }
@@ -33,7 +34,7 @@ impl Expansions {
             |_| read(),
             |(key, _), terms| {
                 let key_bytes = match key {
-                    Expansion::Prefix(_, s) => s.len(),
+                    Expansion::Prefix(_, s) | Expansion::Range(_, s) => s.len(),
                     Expansion::Word(_, w) => w.text.len(),
                     Expansion::Phrase(words) => {
                         size_of_val(words.as_ref()) + words.iter().map(|w| w.text.len()).sum::<usize>()

@@ -146,6 +146,11 @@ pub trait TermSource {
     }
     /// The terms of `kind` whose token starts with `prefix`.
     fn prefix(&self, kind: TermKind, prefix: &str, max: usize) -> Vec<Term>;
+    /// `prefix` over the whole prefix range (PREFIX_RANGE_SCAN_KEYS) where a source bounds its
+    /// scan of a prefix.
+    fn prefix_range(&self, kind: TermKind, prefix: &str, max: usize) -> Vec<Term> {
+        self.prefix(kind, prefix, max)
+    }
     /// Complete names with one independently anchored edit budget per word.
     fn fuzzy_phrase(&self, words: &[&FuzzyWord], max: usize) -> Vec<Term>;
     fn fuzzy_compiled(&self, kind: TermKind, word: &FuzzyWord, max: usize) -> Vec<Term>;
