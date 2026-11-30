@@ -452,7 +452,11 @@ pub const POSTING_HEAP_MIN_LISTS: usize = 8;
 pub const GEO_POSTING_CACHE_BYTES: usize = 4 << 20;
 pub const SPELLING_CACHE_BYTES: usize = 16 << 20;
 pub const SPELLING_CACHE_ENTRIES: usize = 2048;
+/// Geographic members of single posting lists: frequent words' lists stay while they are used.
 pub const ADDRESS_GEOGRAPHY_CACHE_BYTES: usize = 96 << 20;
+pub const ADDRESS_GEOGRAPHY_CACHE_ENTRIES: usize = 16_384;
+/// A spelling union shares a list's place nodes from this many on; it merges smaller lists.
+pub const SHARED_PLACE_NODES: usize = 1024;
 pub const PLACE_ENVELOPES_PER_BAND: usize = 128;
 pub const GEO_POSTING_CACHE_ENTRIES: usize = 2048;
 pub const TOPK_MIN_DF: u32 = 1024;

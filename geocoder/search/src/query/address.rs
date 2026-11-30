@@ -110,10 +110,7 @@ impl<'a> Vectors<'a, '_, '_> {
             let m = self.address_members(t);
             lists.extend(self.address_lists(t, &m).map(|p| p.cursor()));
             ranges.extend_from_slice(&m.geography.ranges);
-            if !m.geography.nodes.is_empty() {
-                let g = &m.geography;
-                areas.push(g.fuzzy_areas.get_or_init(|| Arc::new(FuzzyAreas::new(&g.nodes))).clone());
-            }
+            areas.extend(m.geography.covers());
         }
         if terms.len() > 1 {
             crate::index::areas::merge_ranges(&mut ranges);
@@ -155,7 +152,7 @@ impl<'a> Vectors<'a, '_, '_> {
                     break;
                 }
                 let m = self.address_members(t);
-                if m.geography.nodes.is_empty() {
+                if !m.geography.has_nodes() {
                     let count = m.geography.ranges.iter().map(|r| u64::from(r.end - r.start)).sum::<u64>()
                         + self.address_lists(t, &m).map(|p| u64::from(p.df)).sum::<u64>();
                     if count < size {
@@ -228,7 +225,7 @@ impl<'a> Vectors<'a, '_, '_> {
         id: u32,
         field: Field,
         term: TermId,
-        near: &impl Fn(&[PlaceNode]) -> bool,
+        near: &impl Fn(geography::NodeSets) -> bool,
         way: Option<(&StreetWay, &[u32])>,
         name_matches: &impl Fn(TermKind, &str) -> bool,
     ) -> bool {
@@ -241,12 +238,12 @@ impl<'a> Vectors<'a, '_, '_> {
         }
         let mut m = self.address_members(term);
         #[cfg(test)]
-        if way.is_some() && m.geography.ranges.is_empty() && m.geography.nodes.is_empty() {
+        if way.is_some() && m.geography.ranges.is_empty() && !m.geography.has_nodes() {
             EMPTY_WAY_RANKINGS.with(|n| n.set(n.get() + 1));
         }
         if m.within_area(id) {
             if let Some((way, chain)) = way {
-                if chain.iter().chain(&way.exceptions).any(|s| m.geography.areas.contains(s)) {
+                if chain.iter().chain(&way.exceptions).any(|&s| m.geography.holds_area(s)) {
                     return true;
                 }
             } else {
@@ -257,7 +254,7 @@ impl<'a> Vectors<'a, '_, '_> {
         if way.is_none() && self.explicit_has(id, term, &mut m) {
             return true;
         }
-        !m.geography.nodes.is_empty() && near(&m.geography.nodes)
+        m.geography.has_nodes() && near(m.geography.node_sets())
     }
 
     fn prune_street_rankings(&self, rankings: &mut [plan::FieldRanking]) {
@@ -592,7 +589,7 @@ impl FuzzyAreas {
         nodes * size_of::<BBox>() + nodes.div_ceil(PLACE_ENVELOPES_PER_BAND) * size_of::<LatitudeBand>()
     }
 
-    fn new(nodes: &[PlaceNode]) -> Self {
+    pub(super) fn new(nodes: &[PlaceNode]) -> Self {
         #[cfg(test)]
         COVER_BUILDS.with(|n| n.set(n.get() + 1));
         let mut bands = Vec::with_capacity(nodes.len().div_ceil(PLACE_ENVELOPES_PER_BAND));
@@ -801,11 +798,11 @@ fn expand_parent<'a>(
                 if m.within_area(id) {
                     continue;
                 }
-                if m.geography.nodes.is_empty() {
+                if !m.geography.has_nodes() {
                     return;
                 }
-                if let Some(cover) = m.geography.fuzzy_areas.get() {
-                    required.push(cover.clone());
+                if let Some(covers) = m.geography.built_covers() {
+                    required.push(covers);
                 }
             }
             let chain = if need_chain { full.addr.chains.of_entity(id).unwrap_or_default() } else { Vec::new() };
@@ -815,7 +812,7 @@ fn expand_parent<'a>(
             for w in full.addr.ways(e) {
                 if w.bbox.min_lat <= w.bbox.max_lat
                     && w.bbox.min_lon <= w.bbox.max_lon
-                    && required.iter().any(|cover| !cover.intersects(w.bbox))
+                    && required.iter().any(|covers| !covers.iter().any(|cover| cover.intersects(w.bbox)))
                 {
                     continue;
                 }
@@ -929,9 +926,9 @@ fn street_base<'a>(
     {
         return None;
     }
-    let near = |nodes: &[PlaceNode]| {
-        node_near_box(nodes, way.bbox, way.rank_search)
-            && v.near_node(nodes, row.point, way.rank_search, || row.country_code)
+    let near = |sets: geography::NodeSets| {
+        sets.iter().any(|nodes| node_near_box(nodes, way.bbox, way.rank_search))
+            && v.near_node(sets, row.point, way.rank_search, || row.country_code)
     };
     let matches = |k, t: &str| full.addr.way_has_group_word(entity, way.way, k, t);
     let has = |field, t| v.full_has(id, field, t, &near, Some((way, chain)), &matches);
@@ -1197,12 +1194,11 @@ fn parents<'a>(
         {
             continue;
         }
-        let near = |nodes: &[PlaceNode]| {
-            if way.is_some_and(|(w, _)| !node_near_box(nodes, w.bbox, rs)) {
+        let near = |sets: geography::NodeSets| {
+            if way.is_some_and(|(w, _)| !sets.iter().any(|nodes| node_near_box(nodes, w.bbox, rs))) {
                 return false;
             }
-            position()
-                .is_some_and(|p| v.near_node(nodes, p, if ra == 0 { rs } else { ra }, || cc.or_else(country_code)))
+            position().is_some_and(|p| v.near_node(sets, p, if ra == 0 { rs } else { ra }, || cc.or_else(country_code)))
         };
         let matches = |k, t: &str| way.is_none_or(|(w, _)| full.addr.way_has_group_word(entity, w.way, k, t));
         let has = |field, t| v.full_has(id, field, t, &near, way.map(|(w, g)| (w, g.chain.as_slice())), &matches);
@@ -1416,6 +1412,59 @@ mod tests {
         assert_eq!(ROW_LOOKUPS.with(|n| n.get()), 0);
     }
 
+    fn two_places_engine(tmp: &std::path::Path) -> (crate::index::FullIndex, query_server::Index) {
+        use crate::{fixture::Geo, index::street_tests::filed_fixture};
+        let mut f = Geo::default();
+        f.place("Kinder", 1, 0.11, 0.11);
+        f.place("Kender", 1, 0.51, 0.51);
+        f.street("Quay Lane", &[(0.11, 0.11), (0.11, 0.111)]);
+        let full = filed_fixture(tmp, f, &[&[("highway", "residential")][..]], &[]);
+        let set = tmp.join("data");
+        let geo = query_server::Index::load(
+            set.to_str().unwrap(),
+            query_server::DEFAULT_STREET_CELL_LEVEL,
+            query_server::DEFAULT_ADMIN_CELL_LEVEL,
+            query_server::DEFAULT_SEARCH_DISTANCE,
+        )
+        .unwrap();
+        (full, geo)
+    }
+
+    #[test]
+    fn both_entity_spaces_and_later_readings_share_a_words_place_nodes() {
+        let tmp = crate::fixture::TempDir::new("shared-places");
+        let (full, geo) = two_places_engine(&tmp.0);
+        let engine = CoreSearch::full(&full, &geo, &tmp.0.join("data")).unwrap();
+        let plan = SearchPlan { terms: vec![full.exact(TermKind::Partial, "kinder").remove(0)], ..Default::default() };
+        CONTEXT_NODE_READS.with(|n| n.set(0));
+        for sub in [Sub::Core, Sub::Addr, Sub::Core] {
+            let v = Vectors::for_sub(&engine, &plan, sub);
+            assert_eq!(v.address_members(TermId(0)).geography.node_count(), 1);
+        }
+        assert_eq!(CONTEXT_NODE_READS.with(|n| n.get()), 1, "read the same posting again for another entity space");
+    }
+
+    #[test]
+    fn a_spelling_union_reuses_the_place_nodes_of_each_spelling() {
+        let tmp = crate::fixture::TempDir::new("union-places");
+        let (full, geo) = two_places_engine(&tmp.0);
+        let engine = CoreSearch::full(&full, &geo, &tmp.0.join("data")).unwrap();
+        let mut plan = SearchPlan {
+            terms: vec![
+                full.exact(TermKind::Partial, "kinder").remove(0),
+                full.exact(TermKind::Partial, "kender").remove(0),
+            ],
+            ..Default::default()
+        };
+        plan.partial_matches
+            .insert(TermId(0), (0..2).map(|t| crate::query::lookup::Token { term: TermId(t), penalty: 0. }).collect());
+        CONTEXT_NODE_READS.with(|n| n.set(0));
+        let v = Vectors::for_sub(&engine, &plan, Sub::Core);
+        assert_eq!(v.address_members(TermId(0)).geography.node_count(), 2);
+        assert_eq!(v.address_members(TermId(1)).geography.node_count(), 1);
+        assert_eq!(CONTEXT_NODE_READS.with(|n| n.get()), 2, "read a spelling's posting again outside its union");
+    }
+
     #[test]
     fn a_required_place_node_rejects_distant_sibling_ways_before_the_parent_walk() {
         use crate::{
@@ -1453,7 +1502,7 @@ mod tests {
         COVER_BUILDS.with(|n| n.set(0));
         for _ in 0..2 {
             let v = Vectors::for_sub(&engine, &plan, Sub::Addr);
-            assert_eq!(v.address_members(TermId(1)).geography.nodes.len(), 1);
+            assert_eq!(v.address_members(TermId(1)).geography.node_count(), 1);
             assert!(v.address_union(&[TermId(1)], &full.addr.blocks).spatial.is_some());
         }
         assert_eq!(CONTEXT_NODE_READS.with(|n| n.get()), 1, "decoded a shared geographic posting twice");
