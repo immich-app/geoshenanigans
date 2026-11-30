@@ -32,10 +32,10 @@ mod core_tests;
 
 pub mod areas;
 pub(crate) mod cache;
-mod expansions;
 pub(crate) mod category_points;
 pub mod chains;
 mod dictionary;
+mod expansions;
 mod posting;
 pub mod prefix;
 pub use crate::build::sources::CoreRecords;
