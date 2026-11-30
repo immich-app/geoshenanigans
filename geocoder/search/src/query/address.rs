@@ -606,7 +606,7 @@ impl<'a> Parent<'a> {
         }
         let (_, records) = addr.engine.full.as_ref()?;
         if let Target::Entity(e) = self.target {
-            let row = addr.engine.core.record(self.id, &addr.engine.records)?;
+            let row = addr.engine.records.read_in_chain(e, addr.engine.core.chains.outer_slot(self.id))?;
             let mut hit = addr.resolved(req, row, self.target, kind(e), self.accuracy);
             addr.housenumber(&mut hit);
             return Some(hit);
@@ -734,16 +734,15 @@ fn expand_parent<'a>(
             }
         }
         EntityKind::Address if house && !context => {}
-        EntityKind::Poi
-            if house
-                && !context
-                && full.core.candidate(id, &v.engine.records).is_none_or(|c| c.rank_address > MINOR_STREET_RANK) => {}
         _ => {
             let raw = if v.sub == Sub::Core {
-                let Some(i) = full.core.candidate(id, &v.engine.records).map(|c| c.importance) else {
+                let Some(candidate) = v.engine.records.candidate(e, full.core.chains.outer_slot(id)) else {
                     return;
                 };
-                f64::from(i) * IMP_UNIT
+                if house && !context && e.kind() == EntityKind::Poi && candidate.rank_address > MINOR_STREET_RANK {
+                    return;
+                }
+                f64::from(candidate.importance) * IMP_UNIT
             } else {
                 records.address_importance(e.record())
             };
@@ -967,7 +966,9 @@ fn parents<'a>(
             full_row
                 .get_or_init(|| match &row {
                     CandidateRow::Way(w, g) => records.way_with_country(w.way, g.country),
-                    CandidateRow::Entity if v.sub == Sub::Core => full.core.record(id, &v.engine.records),
+                    CandidateRow::Entity if v.sub == Sub::Core => {
+                        v.engine.records.read_in_chain(entity, full.core.chains.outer_slot(id))
+                    }
                     CandidateRow::Entity => {
                         let country = core.engine.records.chain_country(full.addr.chains.outer_slot(id));
                         records.address_with_country(entity.record(), country)
@@ -1317,6 +1318,52 @@ mod tests {
                 let b = BBox { min_lat: lat, max_lat: lat, min_lon: lon, max_lon: lon };
                 assert_eq!(covers.intersects(b), node_near_box(&[node], b, u8::MAX));
             }
+        }
+    }
+
+    #[test]
+    fn ranked_point_parents_decode_each_entity_id_once() {
+        use crate::{
+            fixture::{Geo, TempDir},
+            index::{entities::ROW_LOOKUPS, street_tests::filed_fixture},
+        };
+        let tmp = TempDir::new("ranked-point-rows");
+        let mut f = Geo::default();
+        for i in 0..16 {
+            f.poi("Cafe", 0.10, 0.01 * i as f32, 0);
+        }
+        let set = tmp.0.join("data");
+        std::fs::create_dir_all(&set).unwrap();
+        crate::index::street_tests::string_blob(&set.join("poi_addr.host"), &[""; 16]);
+        crate::index::street_tests::osm(&set.join("poi_rows.osm_ids"), &(1..=16).map(|i| (1, i)).collect::<Vec<_>>());
+        let full = filed_fixture(&tmp.0, f, &[], &[]);
+        let geo = query_server::Index::load(
+            set.to_str().unwrap(),
+            query_server::DEFAULT_STREET_CELL_LEVEL,
+            query_server::DEFAULT_ADMIN_CELL_LEVEL,
+            query_server::DEFAULT_SEARCH_DISTANCE,
+        )
+        .unwrap();
+        let engine = CoreSearch::full(&full, &geo, &set).unwrap();
+        let plan = SearchPlan { terms: full.exact(TermKind::Word, "cafe"), ..Default::default() };
+        let data = SearchData {
+            lookups: vec![plan::FieldLookup { field: Field::Name, kind: LookupKind::All, terms: vec![TermId(0)] }],
+            housenumbers: plan::Weighted(vec![("1".into(), 0.)]),
+            ..Default::default()
+        };
+        let req = SearchRequest::new("Cafe 1", Profile::Full);
+        let core = Vectors::new(&engine, &plan);
+        let addr = Vectors::for_sub(&engine, &plan, Sub::Addr);
+        for context in [true, false] {
+            ROW_LOOKUPS.with(|n| n.set(0));
+            let hits = parents(
+                &core,
+                &addr,
+                Reading { req: &req, data: &data, penalty: 0., expected: 16, context, country_found: false },
+                |_, _| false,
+            );
+            assert_eq!(hits.len(), if context { 16 } else { 0 });
+            assert_eq!(ROW_LOOKUPS.with(|n| n.get()), 16);
         }
     }
 

@@ -15,7 +15,7 @@ fn blob(path: &Path, rows: &[&[(&str, &str)]]) {
     string_blob(path, &data);
 }
 
-fn string_blob(path: &Path, rows: &[impl AsRef<str>]) {
+pub(crate) fn string_blob(path: &Path, rows: &[impl AsRef<str>]) {
     let mut bytes = Vec::new();
     let mut starts = Vec::new();
     for block in rows.chunks(crate::constants::TAG_BLOB_BLOCK_ROWS) {
@@ -34,7 +34,7 @@ fn string_blob(path: &Path, rows: &[impl AsRef<str>]) {
     fs::write(path, bytes).unwrap();
 }
 
-fn osm(path: &Path, rows: &[(u8, u64)]) {
+pub(crate) fn osm(path: &Path, rows: &[(u8, u64)]) {
     let mut bytes = Vec::new();
     for word in [crate::constants::OSM_SLOT_MAGIC, 1, rows.len() as u32] {
         bytes.extend(word.to_le_bytes());
