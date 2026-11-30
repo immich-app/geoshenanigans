@@ -1047,14 +1047,18 @@ fn parents<'a>(
             }
             continue;
         }
+        let core_candidate = OnceCell::new();
+        let projection = || {
+            core_candidate
+                .get_or_init(|| core.engine.records.candidate(entity, full.core.chains.outer_slot(id)))
+                .as_ref()
+        };
         let full_row = OnceCell::new();
         let row_record = || {
             full_row
                 .get_or_init(|| match &row {
                     CandidateRow::Way(w, g) => records.way_with_country(w.way, g.country),
-                    CandidateRow::Entity { .. } if v.sub == Sub::Core => {
-                        v.engine.records.read_in_chain(entity, full.core.chains.outer_slot(id))
-                    }
+                    CandidateRow::Entity { .. } if v.sub == Sub::Core => v.engine.records.read_candidate(projection()?),
                     CandidateRow::Entity { .. } => {
                         let country = core.engine.records.chain_country(full.addr.chains.outer_slot(id));
                         records.address_with_country(entity.record(), country)
@@ -1074,7 +1078,8 @@ fn parents<'a>(
                 CandidateRow::Entity { .. } if entity.kind() == EntityKind::Address => {
                     records.address_point(entity.record())
                 }
-                _ => Some(row_record()?.point),
+                CandidateRow::Entity { .. } => projection()?.point(&core.engine.records),
+                CandidateRow::Place(_) | CandidateRow::RankedWay(_) => unreachable!(),
             })
         };
         let needs_country = !req.countries.is_empty() || !data.countries.0.is_empty();
@@ -1083,7 +1088,16 @@ fn parents<'a>(
             CandidateRow::Entity { rank_address, rank_search } => (*rank_address, *rank_search, None),
             CandidateRow::Place(_) | CandidateRow::RankedWay(_) => unreachable!(),
         };
-        let cc = country.or_else(|| if needs_country { row_record()?.country_code } else { None });
+        let country_code = || {
+            country.or_else(|| {
+                if v.sub == Sub::Core {
+                    projection()?.country(&core.engine.records)
+                } else {
+                    row_record()?.country_code
+                }
+            })
+        };
+        let cc = if needs_country { country_code() } else { country };
         if !reading.allows_rank_and_country(ra, rs, cc)
             || !req.countries.is_empty() && !cc.is_some_and(|cc| req.countries.contains(&cc))
         {
@@ -1093,9 +1107,8 @@ fn parents<'a>(
             if way.is_some_and(|(w, _)| !node_near_box(nodes, w.bbox, rs)) {
                 return false;
             }
-            position().is_some_and(|p| {
-                v.near_node(nodes, p, if ra == 0 { rs } else { ra }, || cc.or_else(|| row_record()?.country_code))
-            })
+            position()
+                .is_some_and(|p| v.near_node(nodes, p, if ra == 0 { rs } else { ra }, || cc.or_else(country_code)))
         };
         let matches = |k, t: &str| way.is_none_or(|(w, _)| full.addr.way_has_group_word(entity, w.way, k, t));
         let has = |field, t| v.full_has(id, field, t, &near, way.map(|(w, g)| (w, g.chain.as_slice())), &matches);
@@ -1461,6 +1474,7 @@ mod tests {
         };
         let tmp = TempDir::new("ranked-point-rows");
         let mut f = Geo::default();
+        f.place("Harbor", 1, 2., 2.);
         for i in 0..16 {
             f.poi("Cafe", 0.10, 0.01 * i as f32, 0);
         }
@@ -1477,7 +1491,9 @@ mod tests {
         )
         .unwrap();
         let engine = CoreSearch::full(&full, &geo, &set).unwrap();
-        let plan = SearchPlan { terms: full.exact(TermKind::Word, "cafe"), ..Default::default() };
+        let mut terms = full.exact(TermKind::Word, "cafe");
+        terms.extend(full.exact(TermKind::Word, "harbor"));
+        let plan = SearchPlan { terms, ..Default::default() };
         let data = SearchData {
             lookups: vec![plan::FieldLookup { field: Field::Name, kind: LookupKind::All, terms: vec![TermId(0)] }],
             housenumbers: plan::Weighted(vec![("1".into(), 0.)]),
@@ -1512,6 +1528,16 @@ mod tests {
         );
         assert!(hits.is_empty());
         assert_eq!(crate::index::FULL_READS.with(|n| n.get()), 0, "read display records for rejected points");
+        rejected.lookups[1].terms = vec![TermId(1)];
+        crate::index::FULL_READS.with(|n| n.set(0));
+        let hits = parents(
+            &core,
+            &addr,
+            Reading { req: &req, data: &rejected, penalty: 0., expected: 16, context: true, country_found: false },
+            |_, _| false,
+        );
+        assert!(hits.is_empty());
+        assert_eq!(crate::index::FULL_READS.with(|n| n.get()), 0, "read display records just to locate distant points");
     }
 
     #[test]

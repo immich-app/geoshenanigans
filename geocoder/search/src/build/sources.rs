@@ -542,15 +542,10 @@ impl<'a> CoreRecords<'a> {
             None
         }
     }
-}
-impl Entities for CoreRecords<'_> {
-    fn read(&self, e: EntityRef) -> Option<EntityRecord<'_>> {
-        self.read_in_chain(e, None)
-    }
-    fn read_in_chain(&self, e: EntityRef, outer_slot: Option<u32>) -> Option<EntityRecord<'_>> {
+    pub(crate) fn read_candidate(&self, candidate: &Candidate) -> Option<EntityRecord<'_>> {
         #[cfg(test)]
         FULL_READS.with(|n| n.set(n.get() + 1));
-        let candidate = self.candidate(e, outer_slot)?;
+        let e = candidate.entity;
         let row = candidate.row;
         let name = self.name(row);
         if name.is_empty() && !row.is_unnamed_poi() {
@@ -573,6 +568,14 @@ impl Entities for CoreRecords<'_> {
             tags: self.tags(e),
             osm,
         })
+    }
+}
+impl Entities for CoreRecords<'_> {
+    fn read(&self, e: EntityRef) -> Option<EntityRecord<'_>> {
+        self.read_in_chain(e, None)
+    }
+    fn read_in_chain(&self, e: EntityRef, outer_slot: Option<u32>) -> Option<EntityRecord<'_>> {
+        self.read_candidate(&self.candidate(e, outer_slot)?)
     }
 }
 
