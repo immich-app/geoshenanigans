@@ -1091,3 +1091,44 @@ fn a_typo_does_not_open_blocks_of_impossible_spellings() {
     });
 }
 
+#[test]
+fn a_name_counts_as_the_name_in_its_countrys_language() {
+    // Nominatim gives a named object without a name in its country's language its name there
+    // (add_default_place_name), which an English answer shows before a linked node's English
+    // name: "Bowie County" over the county node's "Bowie" in the United States, not in Germany.
+    let tmp = TempDir::new("default-language-name");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    for (country, code, west) in [("United States", *b"US", 0.), ("Deutschland", *b"DE", 2.)] {
+        let c = f.boundary(country, 2, [0., west, 1., west + 1.]);
+        f.country(c, code);
+        let county = f.boundary("Bowie County", 6, [0.1, west + 0.1, 0.9, west + 0.9]);
+        f.area_tags(county, &[("name", "Bowie County"), ("_place_name", "Bowie"), ("_place_name:en", "Bowie")]);
+        f.poi("Bakery", 0.5, west + 0.5, 0);
+    }
+    let geo = f.load(&set);
+    let profile = Profile::Full;
+    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    let core = CoreIndex::open(&tmp.0).unwrap();
+    let engine = CoreSearch::new(&core, &geo, &set).unwrap();
+    let req = SearchRequest { langs: vec!["en".into()], dedupe: false, ..SearchRequest::new("Bowie County", profile) };
+    let mut names: Vec<_> = engine
+        .search(&req)
+        .unwrap()
+        .results
+        .iter()
+        .map(|r| (r.result.country_code, r.result.name.to_string()))
+        .collect();
+    names.sort();
+    assert_eq!(names, [(Some(*b"de"), "Bowie".to_string()), (Some(*b"us"), "Bowie County".to_string())]);
+    let req = SearchRequest { langs: vec!["en".into()], dedupe: false, ..SearchRequest::new("Bakery", profile) };
+    let mut shown: Vec<_> = engine
+        .search(&req)
+        .unwrap()
+        .results
+        .iter()
+        .map(|r| (r.result.country_code, r.full.address["county"].as_str().unwrap_or("").to_string()))
+        .collect();
+    shown.sort();
+    assert_eq!(shown, [(Some(*b"de"), "Bowie".to_string()), (Some(*b"us"), "Bowie County".to_string())]);
+}

@@ -4,7 +4,7 @@ use super::*;
 use crate::index::streets::spatial::SpatialBlocks;
 use crate::index::{
     entities::{Entities, EntityCursor, EntityRef},
-    streets::{HouseMatches, NumberTarget, RangeSource, StreetIndex, StreetWay},
+    streets::{HouseMatches, InterpolationRow, NumberTarget, RangeSource, StreetIndex, StreetWay},
 };
 use std::{cell::OnceCell, sync::Arc};
 
@@ -522,19 +522,10 @@ fn children<'a>(
         }
         HouseMatches::Ranges { number, rows } => {
             for r in rows {
-                let Some(point) = r.position(v.engine.records.geo, number) else { continue };
                 let tiger = r.source == RangeSource::Tiger;
-                let row = EntityRecord {
-                    point,
-                    country_code: parent.country_code,
-                    bbox: None,
-                    tags: None,
-                    name: "".into(),
-                    rank_address: POI_SEARCH_RANK,
-                    rank_search: POI_SEARCH_RANK,
-                    osm: if tiger { parent.osm } else { records.interpolation_osm(r) },
-                    importance: f64::from(crate::model::default_importance_units(POI_SEARCH_RANK)) * IMP_UNIT,
-                    category: crate::index::entities::Category { class: "place".into(), typ: "house".into() },
+                let Some(row) = range_record(v.engine.records.geo, records, r, number, parent.country_code, parent.osm)
+                else {
+                    continue;
                 };
                 let mut hit = v.resolved(
                     req,
@@ -550,6 +541,30 @@ fn children<'a>(
             }
         }
     }
+}
+
+/// The record of number `number` of range `r` on a street way of `country` whose OSM object is
+/// `way_osm`: a TIGER number is a house of the street's object, an OSM line's one of the line's.
+pub(super) fn range_record<'a>(
+    geo: &query_server::Index,
+    records: &AddrRecords,
+    r: InterpolationRow,
+    number: u32,
+    country: Option<[u8; 2]>,
+    way_osm: Option<crate::index::entities::OsmRef>,
+) -> Option<EntityRecord<'a>> {
+    Some(EntityRecord {
+        point: r.position(geo, number)?,
+        country_code: country,
+        bbox: None,
+        tags: None,
+        name: "".into(),
+        rank_address: POI_SEARCH_RANK,
+        rank_search: POI_SEARCH_RANK,
+        osm: if r.source == RangeSource::Tiger { way_osm } else { records.interpolation_osm(r) },
+        importance: f64::from(crate::model::default_importance_units(POI_SEARCH_RANK)) * IMP_UNIT,
+        category: crate::index::entities::Category { class: "place".into(), typ: "house".into() },
+    })
 }
 
 #[cfg(test)]

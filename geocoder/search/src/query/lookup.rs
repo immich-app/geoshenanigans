@@ -138,6 +138,7 @@ pub(super) struct PhraseLookups {
     automata: HashMap<String, std::rc::Rc<FuzzyWord>>,
     exact: HashMap<String, Vec<Term>>,
     prefixes: HashMap<(TermKind, String), Vec<Term>>,
+    ranges: HashMap<(TermKind, String), Vec<Term>>,
     words: HashMap<String, (Vec<Term>, Vec<Term>)>,
     fuzzy: HashMap<String, Vec<Term>>,
     shifted: HashMap<String, Vec<Term>>,
@@ -160,6 +161,10 @@ impl PhraseLookups {
 
     fn prefix(&mut self, source: &dyn TermSource, kind: TermKind, word: &str) -> &[Term] {
         self.prefixes.entry((kind, word.to_owned())).or_insert_with(|| source.prefix(kind, word, PREFIX_TERMS_MAX))
+    }
+
+    fn range(&mut self, source: &dyn TermSource, kind: TermKind, word: &str) -> &[Term] {
+        self.ranges.entry((kind, word.to_owned())).or_insert_with(|| source.prefix_range(kind, word, PREFIX_TERMS_MAX))
     }
 
     fn names(&mut self, text: &str, search: impl FnOnce() -> Vec<Term>) -> &[Term] {
@@ -439,25 +444,34 @@ impl QueryGraph {
                 return (BTreeMap::from([(last, partials)]), !terms.is_empty());
             }
         }
+        // Another word drives the search: the short last word only restricts its candidates, so it
+        // reads every completion of its prefix, not the first keys of the range.
+        let range = slots > 1 && last_word.chars().count() <= PREFIX_TABLE_MAX_CHARS;
+        let last_word = last_word.clone();
+        let lookup = |phrases: &mut PhraseLookups, kind, word: &str| -> Vec<Term> {
+            if range && word == last_word {
+                phrases.range(source, kind, word).to_vec()
+            } else {
+                phrases.prefix(source, kind, word).to_vec()
+            }
+        };
         for (word, spans) in words {
             let at_end: Vec<Span> = spans.iter().copied().filter(|s| s.end == slots).collect();
             if at_end.is_empty() {
                 continue;
             }
             for kind in [TermKind::Word, TermKind::HouseNumber, TermKind::Country] {
-                for term in phrases.prefix(source, kind, word) {
+                for term in lookup(phrases, kind, word) {
                     if term.token != *word && completes(&term.token, word, numeric) {
-                        self.add_term(&at_end, term.clone());
+                        self.add_term(&at_end, term);
                     }
                 }
             }
         }
         let prefix = &self.nodes[last].node.token;
-        let partials = phrases
-            .prefix(source, TermKind::Partial, prefix)
-            .iter()
+        let partials = lookup(phrases, TermKind::Partial, prefix)
+            .into_iter()
             .filter(|t| completes(&t.token, prefix, numeric))
-            .cloned()
             .collect();
         (BTreeMap::from([(last, partials)]), false)
     }

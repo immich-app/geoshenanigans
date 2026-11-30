@@ -133,6 +133,26 @@ impl<'a> CoreSearch<'a> {
         output::describe(&self.records, self.full.as_ref().map(|(f, _)| &f.addr), &self.boxes, req, r)
     }
 
+    /// The street group of street way `way`, found by the rarest word of the way's names.
+    fn street_of_way(&self, way: u32) -> Option<crate::index::entities::EntityRef> {
+        use crate::index::streets::StreetIndex;
+        let (full, records) = self.full.as_ref()?;
+        let words: Vec<_> = records
+            .way_name_keys(way)?
+            .iter()
+            .filter(|k| k[0] == TermKind::Word as u8)
+            .flat_map(|k| full.addr.terms.exact(TermKind::Word, crate::build::streets::token(k)))
+            .flat_map(|t| t.postings)
+            .filter_map(|p| full.posting(p))
+            .collect();
+        let rarest = words.into_iter().min_by_key(|p| p.df)?;
+        let group = rarest
+            .ids()
+            .filter_map(|id| full.addr.entities.get(id))
+            .find(|&e| full.addr.ways(e).iter().any(|w| w.way == way));
+        group
+    }
+
     fn terms(&self) -> &dyn TermSource {
         self.full.as_ref().map_or(self as &dyn TermSource, |(full, _)| *full)
     }
@@ -1087,7 +1107,11 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         };
         let near = self.plan.near?;
         let geo = self.engine.records.geo;
-        let address = geo.query(near.lat, near.lon).address;
+        let answer = geo.query(near.lat, near.lon);
+        if let Some(found) = answer.feature.and_then(|f| self.reverse_object(req, f)) {
+            return Some(found);
+        }
+        let address = answer.address;
         let landmark = address.landmark.as_deref();
         if landmark.is_none() && (address.road.is_some() || address.house_number.is_some()) {
             return None;
@@ -1130,6 +1154,84 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             }
         }
         best
+    }
+
+    /// The object the reverse lookup answers the point with (server_glue.py:316-325): the POI, a
+    /// house, street way or numbered line of the full index. None for one this index cannot show
+    /// (no address sub) or the request filters out.
+    fn reverse_object(&self, req: &SearchRequest, feature: query_server::ReverseFeature) -> Option<SearchResult<'a>> {
+        use crate::index::{
+            entities::EntityRef,
+            streets::{NumberTarget, RangeSource, StreetIndex},
+        };
+        use query_server::ReverseFeature as F;
+        if let F::Poi(row) = feature {
+            let e = EntityRef::new(EntityKind::Poi, row)?;
+            self.filter_attributes(req, &self.engine.records.candidate(e, None)?)?;
+            let tags = !req.langs.is_empty() || req.policy().default_name != crate::profile::DefaultName::Stored;
+            let record = self.engine.records.display_record(e, None, tags)?;
+            return Some(self.resolved(req, record, Target::Entity(e), ResultKind::Poi, 0.));
+        }
+        let (full, records) = self.engine.full.as_ref()?;
+        if req.layers.as_ref().is_some_and(|l| !l.contains(&Layer::Address)) {
+            return None;
+        }
+        let way = match feature {
+            F::Poi(_) => return None,
+            F::House(i) => self.engine.records.geo.addrs.as_ref()?.record(i)?.parent_way_id,
+            F::Street(way) | F::Tiger { way, .. } | F::Interpolation { way: Some(way), .. } => way,
+            F::Interpolation { way: None, .. } => return None,
+        };
+        let street = (way != query_server::NO_DATA).then(|| self.engine.street_of_way(way)).flatten();
+        // reverse.py:365-376 numbers a street from a TIGER range of that street alone.
+        let range = match (feature, street) {
+            (F::Interpolation { line, .. } | F::Tiger { line, .. }, Some(street)) => full
+                .addr
+                .interpolations(street)
+                .into_iter()
+                .find(|r| r.interpolation == line && (r.way == way || r.source == RangeSource::Osm)),
+            _ => None,
+        };
+        let hit = match (feature, street) {
+            (F::House(i), None) => {
+                let e = EntityRef::new(EntityKind::Address, i)?;
+                let mut hit = self.resolved(req, records.address(i)?, Target::Entity(e), ResultKind::House, 0.);
+                hit.housenumber = records.display_number(NumberTarget::Address(i));
+                hit
+            }
+            (_, None) => return None,
+            (F::House(i), Some(street)) => {
+                let target = NumberTarget::Address(i);
+                let mut hit = self.resolved(
+                    req,
+                    records.address(i)?,
+                    Target::House { street, way, target },
+                    ResultKind::House,
+                    0.,
+                );
+                hit.housenumber = records.display_number(target);
+                hit
+            }
+            (F::Interpolation { line, number, .. } | F::Tiger { line, number, .. }, Some(street))
+                if range.is_some() =>
+            {
+                let range = range?;
+                let street_row = records.way(way)?;
+                let geo = self.engine.records.geo;
+                let row = address::range_record(geo, records, range, number, street_row.country_code, street_row.osm)?;
+                let kind =
+                    if range.source == RangeSource::Tiger { ResultKind::Tiger } else { ResultKind::Interpolation };
+                let target = Target::Interpolated { street, way, interpolation: line, number };
+                let mut hit = self.resolved(req, row, target, kind, 0.);
+                hit.housenumber = Some(number.to_string().into());
+                hit
+            }
+            (F::Street(_) | F::Tiger { .. }, Some(street)) => {
+                self.resolved(req, records.way(way)?, Target::Way { street, way }, ResultKind::Street, 0.)
+            }
+            (F::Poi(_) | F::Interpolation { .. }, Some(_)) => return None,
+        };
+        (req.countries.is_empty() || hit.country_code.is_some_and(|cc| req.countries.contains(&cc))).then_some(hit)
     }
 
     fn countries(&self, req: &SearchRequest, countries: &plan::Weighted<[u8; 2]>, cost: f64) -> Vec<SearchResult<'a>> {
