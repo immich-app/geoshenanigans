@@ -169,9 +169,9 @@ impl<'a> CoreSearch<'a> {
     }
 
     fn execute(&self, req: &SearchRequest, plans: &[SearchPlan], spent: usize) -> (Vec<PlaceMatch<'_>>, usize, usize) {
-        let vectors: Vec<_> = plans.iter().map(|plan| Vectors::new(self, plan)).collect();
-        let addresses: Vec<_> =
-            plans.iter().map(|p| self.full.as_ref().map(|_| Vectors::for_sub(self, p, Sub::Addr))).collect();
+        let vectors: Vec<_> = plans.iter().map(|_| std::cell::OnceCell::new()).collect();
+        let addresses: Vec<_> = plans.iter().map(|_| std::cell::OnceCell::new()).collect();
+        let address = |i: usize| addresses[i].get_or_init(|| Vectors::for_sub(self, &plans[i], Sub::Addr));
         let mut searches: Vec<_> =
             plans.iter().enumerate().flat_map(|(i, p)| p.searches.iter().map(move |s| (i, s))).collect();
         if plans.len() > 1 {
@@ -179,8 +179,8 @@ impl<'a> CoreSearch<'a> {
         }
         let mut rounds = Rounds::after(searches.first().map_or(0., |(_, s)| s.penalty()), spent);
         let count = searches.len();
-        if let Some(v) = vectors.first().filter(|v| v.plan.reverse) {
-            let results = v
+        if let Some(plan) = plans.first().filter(|p| p.reverse) {
+            let results = Vectors::new(self, plan)
                 .reverse(req)
                 .map(|r| output::describe(&self.records, self.full.as_ref().map(|(f, _)| &f.addr), &self.boxes, req, r))
                 .into_iter()
@@ -191,10 +191,10 @@ impl<'a> CoreSearch<'a> {
         let mut positions = HashMap::<_, usize>::new();
         let mut country_found = false;
         for (i, search) in searches {
-            let vectors = &vectors[i];
             if !rounds.start(search.penalty()) {
                 break;
             }
+            let vectors = vectors[i].get_or_init(|| Vectors::new(self, &plans[i]));
             let found = match search {
                 Search::Place { data, .. } | Search::Address { data, .. }
                     if data.lookups.iter().any(|l| l.kind == LookupKind::Any && l.terms.is_empty()) =>
@@ -203,11 +203,11 @@ impl<'a> CoreSearch<'a> {
                 }
                 Search::Address { data, expected_count, has_address_terms, .. }
                 | Search::Place { data, expected_count, has_address_terms, .. }
-                    if addresses[i].is_some() =>
+                    if self.full.is_some() =>
                 {
                     address::search(
                         vectors,
-                        addresses[i].as_ref().unwrap(),
+                        address(i),
                         address::Reading {
                             req,
                             data,
@@ -218,8 +218,8 @@ impl<'a> CoreSearch<'a> {
                         },
                     )
                 }
-                Search::Postcode { data, penalty } if addresses[i].is_some() => {
-                    addresses[i].as_ref().unwrap().postcodes(vectors, req, data, *penalty)
+                Search::Postcode { data, penalty } if self.full.is_some() => {
+                    address(i).postcodes(vectors, req, data, *penalty)
                 }
                 Search::Place { data, .. } => vectors.places(req, search.penalty(), data, country_found),
                 Search::Country { countries, penalty } => {
@@ -392,6 +392,8 @@ struct Vectors<'a, 'g, 'p> {
     prefix_members: std::cell::OnceCell<Option<Vec<u32>>>,
     cursors: RefCell<Vec<PostingCursor<'a>>>,
 }
+#[cfg(test)]
+thread_local! { static VECTOR_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
 impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
     fn new(engine: &'a CoreSearch<'g>, plan: &'p SearchPlan) -> Self {
@@ -399,6 +401,8 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
     }
 
     fn for_sub(engine: &'a CoreSearch<'g>, plan: &'p SearchPlan, sub: Sub) -> Self {
+        #[cfg(test)]
+        VECTOR_BUILDS.with(|n| n.set(n.get() + 1));
         let core = engine.core;
         let mut lists = Vec::new();
         let mut indices = HashMap::<PostingRef, Option<usize>>::new();
@@ -1261,6 +1265,11 @@ mod tests {
         )
         .unwrap();
         let id = p.terms.iter().position(|t| t.kind == TermKind::Partial && t.token == "maple").unwrap();
+        let req = SearchRequest::new("Maple", profile);
+        VECTOR_BUILDS.with(|n| n.set(0));
+        let (hits, rounds, count) = s.execute(&req, std::slice::from_ref(&p), SEARCHES_MAX);
+        assert!(hits.is_empty() && rounds == 0 && count > 0);
+        assert_eq!(VECTOR_BUILDS.with(|n| n.get()), 0);
         let v = Vectors::new(&s, &p);
         ROW_LOOKUPS.with(|v| v.set(0));
         let m = v.members(TermId(id as u32));
