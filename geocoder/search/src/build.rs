@@ -17,6 +17,7 @@ pub(crate) mod sources;
 pub(crate) mod streets;
 mod terms;
 mod write;
+use fst_writer::FstWriter;
 pub use write::{build_core, build_full};
 pub(crate) use write::{build_core_held, build_profile_held, Contents};
 
@@ -565,7 +566,7 @@ pub fn prefix_text(typed: usize, key_len: usize, edits: u8) -> f32 {
 }
 
 struct Writer {
-    fst: fst::MapBuilder<BufWriter<File>>,
+    fst: FstWriter<BufWriter<File>>,
     post: BufWriter<File>,
     post_len: u64,
     scratch: Vec<u8>,
@@ -810,7 +811,7 @@ pub fn merge(runs: KeyRuns, out: &Path, opts: &BuildOpts) -> Result<Stats, Strin
     let [keys_path, post_path, pfx_keys_path, pfx_path] = sub_index_files(name).map(|f| out.join(f));
     let mk = |path: &Path| File::create(path).map_err(|e| e.to_string());
     let mut w = Writer {
-        fst: fst::MapBuilder::new(BufWriter::with_capacity(WRITE_BUFFER, mk(&keys_path)?)).map_err(|e| e.to_string())?,
+        fst: FstWriter::with_registry(BufWriter::with_capacity(WRITE_BUFFER, mk(&keys_path)?)).map_err(|e| e.to_string())?,
         post: BufWriter::with_capacity(WRITE_BUFFER, mk(&post_path)?),
         post_len: 0,
         scratch: Vec::new(),
@@ -855,7 +856,7 @@ pub fn merge(runs: KeyRuns, out: &Path, opts: &BuildOpts) -> Result<Stats, Strin
     // Merge the per-length files: each is sorted, and a prefix occurs in one length only.
     let mut heads: Vec<Option<(Vec<u8>, Vec<u8>)>> =
         pfx_readers.iter_mut().enumerate().map(|(i, r)| read_prefix(r).map_err(|e| slots[i].error(e))).collect::<Result<_, _>>()?;
-    let mut pf = fst::MapBuilder::new(BufWriter::new(mk(&pfx_keys_path)?)).map_err(|e| e.to_string())?;
+    let mut pf = FstWriter::with_registry(BufWriter::new(mk(&pfx_keys_path)?)).map_err(|e| e.to_string())?;
     let mut pb = BufWriter::new(mk(&pfx_path)?);
     let mut off = 0u64;
     loop {
@@ -1318,6 +1319,65 @@ mod tests {
         assert!(growth < 2 * copy + post, "heap grew {growth} bytes: postings {copy} bytes, encoded list {post} bytes");
     }
 
+    /// Merges `keys`, one posting each for the entity `entity` gives its position: the merge's
+    /// peak heap.
+    fn merge_peak(tag: &str, keys: impl IntoIterator<Item = Vec<u8>>, entity: impl Fn(usize) -> u32) -> usize {
+        let dir = tmp_dir(tag);
+        let mut sort = ExternalSort::new(DEFAULT_RUN_BUDGET_MB << 20, &dir, "k".into()).unwrap();
+        for (i, key) in keys.into_iter().enumerate() {
+            sort.push(&key, Posting { entity: entity(i), imp_q: 100, partial: false, class: 0, ord: 0 }).unwrap();
+        }
+        let runs = KeyRuns {
+            name: "places".into(),
+            runs: sort.finish().unwrap(),
+            st: Stats::default(),
+            ents: 0,
+            entries: 0,
+            t_src: Duration::ZERO,
+            t_keys: Duration::ZERO,
+        };
+        let opts = BuildOpts::new(dir.clone());
+        let (r, peak) = heap::peak_during(|| merge(runs, &dir, &opts));
+        r.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        peak
+    }
+
+    #[test]
+    fn merge_holds_the_fst_states_it_shares_not_the_widest_each_cache_slot_saw() {
+        // Each prefix ends in one random suffix, every WIDE_EVERY-th in WIDE_ARCS of them: a
+        // state of that many arcs, among a stream of distinct narrow ones that keep replacing
+        // the suffix cache's entries. Postings of 1 to 5 varint bytes make each wide state's
+        // outputs, and so the state, its own.
+        const PREFIXES: u32 = 200_000;
+        const WIDE_EVERY: u32 = 50;
+        const WIDE_ARCS: u32 = 96;
+        const ENTITIES: [u32; 5] = [1, 1 << 6, 1 << 13, 1 << 20, 1 << 27];
+        let keys = |wide: bool| {
+            let mut rng = Rng(11);
+            (0..PREFIXES).flat_map(move |p| {
+                let arcs = if wide && p % WIDE_EVERY == 0 { WIDE_ARCS } else { 1 };
+                let suffixes: Vec<u64> = (0..arcs).map(|_| rng.next()).collect();
+                suffixes.into_iter().enumerate().map(move |(k, s)| {
+                    let arc = if arcs > 1 { k as u64 } else { s % u64::from(WIDE_ARCS) };
+                    let (prefix, suffix) = (format!("{p:06x}"), format!("{:08x}", s >> 32));
+                    [prefix.as_bytes(), &[b' ' + arc as u8], suffix.as_bytes()].concat()
+                })
+            })
+        };
+        let entity = |i: usize| ENTITIES[(i * 7 + i / 3) % ENTITIES.len()];
+
+        let narrow = merge_peak("fst-narrow", keys(false), entity);
+        let wide = merge_peak("fst-wide", keys(true), entity);
+
+        let every_wide_state = (PREFIXES / WIDE_EVERY * WIDE_ARCS) as usize * std::mem::size_of::<(u8, u64, u64)>();
+        let growth = wide.saturating_sub(narrow);
+        assert!(
+            growth < every_wide_state / 8,
+            "the wide states added {growth} bytes of heap; all of them hold {every_wide_state}"
+        );
+    }
+
     #[test]
     fn a_build_fails_on_a_name_over_the_key_limit() {
         use crate::fixture::{Geo, TempDir};
@@ -1440,7 +1500,7 @@ mod tests {
         std::fs::create_dir_all(dir).unwrap();
         let mk = |n: &str| BufWriter::new(File::create(dir.join(n)).unwrap());
         Writer {
-            fst: fst::MapBuilder::new(mk("fst")).unwrap(),
+            fst: FstWriter::with_registry(mk("fst")).unwrap(),
             post: mk("post"),
             post_len: 0,
             scratch: Vec::new(),

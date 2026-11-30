@@ -6,11 +6,33 @@ use std::{
 };
 
 struct Entries<K, V> {
-    rows: HashMap<Arc<K>, (Arc<V>, usize)>,
-    order: VecDeque<Arc<K>>,
+    /// Each value, its weight and the stamp of its latest place in `order`.
+    rows: HashMap<Arc<K>, (Arc<V>, usize, u64)>,
+    /// Keys oldest first. A key used again is queued again; its older places are stale.
+    order: VecDeque<(Arc<K>, u64)>,
     bytes: usize,
+    clock: u64,
 }
 
+impl<K: Eq + Hash, V> Entries<K, V> {
+    fn queue(&mut self, key: Arc<K>) -> u64 {
+        self.clock += 1;
+        self.order.push_back((key, self.clock));
+        self.clock
+    }
+    fn evict_oldest(&mut self) -> bool {
+        while let Some((key, stamp)) = self.order.pop_front() {
+            if self.rows.get(&key).is_some_and(|row| row.2 == stamp) {
+                let (_, weight, _) = self.rows.remove(&key).unwrap();
+                self.bytes -= weight;
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// Evicts the entry read least recently.
 pub(crate) struct ReadCache<K, V> {
     max_bytes: usize,
     max_entries: usize,
@@ -22,11 +44,21 @@ impl<K: Eq + Hash, V> ReadCache<K, V> {
         Self {
             max_bytes,
             max_entries,
-            entries: Mutex::new(Entries { rows: HashMap::new(), order: VecDeque::new(), bytes: 0 }),
+            entries: Mutex::new(Entries { rows: HashMap::new(), order: VecDeque::new(), bytes: 0, clock: 0 }),
         }
     }
     pub(crate) fn find(&self, key: &K) -> Option<Arc<V>> {
-        self.entries.lock().unwrap().rows.get(key).map(|(v, _)| Arc::clone(v))
+        let mut entries = self.entries.lock().unwrap();
+        let entries = &mut *entries;
+        let (held, (value, _, _)) = entries.rows.get_key_value(key)?;
+        let (held, value) = (Arc::clone(held), Arc::clone(value));
+        let stamp = entries.queue(held);
+        entries.rows.get_mut(key).unwrap().2 = stamp;
+        if entries.order.len() > 2 * entries.rows.len() + 64 {
+            let rows = &entries.rows;
+            entries.order.retain(|(k, s)| rows.get(k).is_some_and(|row| row.2 == *s));
+        }
+        Some(value)
     }
     pub(crate) fn get(&self, key: K, read: impl FnOnce(&K) -> V, weight: impl FnOnce(&K, &V) -> usize) -> Arc<V> {
         if let Some(hit) = self.find(&key) {
@@ -38,17 +70,17 @@ impl<K: Eq + Hash, V> ReadCache<K, V> {
             return value;
         }
         let mut entries = self.entries.lock().unwrap();
-        if let Some((hit, _)) = entries.rows.get(&key) {
+        if let Some((hit, _, _)) = entries.rows.get(&key) {
             return Arc::clone(hit);
         }
         while entries.bytes + bytes > self.max_bytes || entries.rows.len() >= self.max_entries {
-            let Some(oldest) = entries.order.pop_front() else { return value };
-            let (_, weight) = entries.rows.remove(&oldest).unwrap();
-            entries.bytes -= weight;
+            if !entries.evict_oldest() {
+                return value;
+            }
         }
         let key = Arc::new(key);
-        entries.order.push_back(Arc::clone(&key));
-        entries.rows.insert(key, (Arc::clone(&value), bytes));
+        let stamp = entries.queue(Arc::clone(&key));
+        entries.rows.insert(key, (Arc::clone(&value), bytes, stamp));
         entries.bytes += bytes;
         value
     }
@@ -78,5 +110,30 @@ mod tests {
         assert_eq!(cache.entries.lock().unwrap().rows.len(), 1);
         let large = get(5, 150);
         assert!(!Arc::ptr_eq(&large, &get(5, 150)));
+    }
+
+    #[test]
+    fn a_full_cache_evicts_the_entry_read_longest_ago() {
+        let cache = ReadCache::<u32, u32>::new(usize::MAX, 2);
+        let get = |key| cache.get(key, |&k| k, |_, _| 0);
+        let one = get(1);
+        get(2);
+        assert!(Arc::ptr_eq(&one, &get(1)));
+        get(3);
+        let held: Vec<_> = [1, 2, 3].iter().map(|k| cache.entries.lock().unwrap().rows.contains_key(k)).collect();
+        assert_eq!(held, [true, false, true]);
+    }
+
+    #[test]
+    fn renewals_keep_the_use_queue_bounded() {
+        let cache = ReadCache::<u32, u32>::new(usize::MAX, 4);
+        for _ in 0..1000 {
+            for key in 0..3 {
+                cache.get(key, |&k| k, |_, _| 0);
+            }
+        }
+        let entries = cache.entries.lock().unwrap();
+        assert_eq!(entries.rows.len(), 3);
+        assert!(entries.order.len() <= 2 * 3 + 64 + 1, "{} queued uses", entries.order.len());
     }
 }

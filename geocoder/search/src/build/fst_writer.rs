@@ -1,6 +1,7 @@
 //! A streaming writer for the fst crate's map format. The general-purpose builder retains
 //! the largest transition array ever seen in each cache cell. The core shares its device
-//! budget with mapped record tables and merge buffers, so it caches only small states.
+//! budget with mapped record tables and merge buffers, so it caches only small states; the
+//! places and POI maps keep that builder's states and bytes, holding each state's arcs only.
 use crate::{
     constants::*,
     index::invalid,
@@ -54,12 +55,88 @@ const CRC_TABLE: [u32; FST_ALPHABET] = {
     table
 };
 
+/// A state the registry holds, with exactly its own arcs.
+struct Shared {
+    addr: u64,
+    value: Option<u64>,
+    edges: Box<[Edge]>,
+}
+
+/// The written states a writer points to again instead of writing an equal one.
+enum Cache {
+    /// States of at most CORE_FST_CACHE_ARCS arcs, one a slot.
+    Small(Vec<Option<Cached>>),
+    /// The fst crate builder's registry: rows of FST_REGISTRY_WAYS states, most recently used
+    /// first, picked by its hash, so a map comes out byte for byte as that builder writes it.
+    /// The builder's cells keep the largest arc array any of their states had.
+    Registry(Vec<Option<Shared>>),
+}
+
+impl Cache {
+    /// The address of a state equal to `node`; else the slot to keep `node` in once it is
+    /// written, if any.
+    fn find(&mut self, node: &Node) -> Result<u64, Option<usize>> {
+        match self {
+            Cache::Small(slots) => {
+                if node.edges.len() > CORE_FST_CACHE_ARCS {
+                    return Err(None);
+                }
+                let mut hash = node.value.unwrap_or_default();
+                for edge in &node.edges {
+                    for field in [u64::from(edge.byte), edge.addr, edge.output] {
+                        hash = (hash ^ field).wrapping_mul(FST_HASH_PRIME);
+                    }
+                }
+                let bucket = (hash ^ (hash >> u32::BITS)) as usize % slots.len();
+                match &slots[bucket] {
+                    Some(hit) if hit.value == node.value && hit.edges[..hit.count] == node.edges => Ok(hit.addr),
+                    _ => Err(Some(bucket)),
+                }
+            }
+            Cache::Registry(cells) => {
+                let mut hash = FST_REGISTRY_HASH_BASIS;
+                let fields = [u64::from(node.value.is_some()), node.value.unwrap_or_default()].into_iter();
+                for field in fields.chain(node.edges.iter().flat_map(|e| [u64::from(e.byte), e.output, e.addr])) {
+                    hash = (hash ^ field).wrapping_mul(FST_HASH_PRIME);
+                }
+                let row = hash as usize % FST_REGISTRY_ROWS * FST_REGISTRY_WAYS;
+                let ways = &mut cells[row..row + FST_REGISTRY_WAYS];
+                let equal = |c: &Option<Shared>| {
+                    c.as_ref().is_some_and(|c| c.value == node.value && *c.edges == node.edges[..])
+                };
+                if let Some(i) = ways.iter().position(equal) {
+                    ways[..=i].rotate_right(1);
+                    if let Some(hit) = &ways[0] {
+                        return Ok(hit.addr);
+                    }
+                }
+                ways.rotate_right(1);
+                ways[0] = None;
+                Err(Some(row))
+            }
+        }
+    }
+
+    fn keep(&mut self, slot: usize, node: &Node, addr: u64) {
+        match self {
+            Cache::Small(slots) => {
+                let mut edges = [Edge::default(); CORE_FST_CACHE_ARCS];
+                edges[..node.edges.len()].copy_from_slice(&node.edges);
+                slots[slot] = Some(Cached { addr, value: node.value, edges, count: node.edges.len() });
+            }
+            Cache::Registry(cells) => {
+                cells[slot] = Some(Shared { addr, value: node.value, edges: node.edges.as_slice().into() })
+            }
+        }
+    }
+}
+
 struct NodeWriter<W> {
     out: W,
     position: u64,
     crc: u32,
     buf: Vec<u8>,
-    cache: Vec<Option<Cached>>,
+    cache: Cache,
 }
 impl<W: Write> NodeWriter<W> {
     fn write_buf(&mut self) -> io::Result<()> {
@@ -75,29 +152,20 @@ impl<W: Write> NodeWriter<W> {
         if node.value == Some(0) && node.edges.is_empty() {
             return Ok(0);
         }
-        let mut saved = None;
-        if !root && node.edges.len() <= CORE_FST_CACHE_ARCS {
-            let mut hash = node.value.unwrap_or_default();
-            for edge in &node.edges {
-                for field in [u64::from(edge.byte), edge.addr, edge.output] {
-                    hash = (hash ^ field).wrapping_mul(FST_HASH_PRIME);
-                }
+        // The root is written last, and no state below it can equal it.
+        let slot = if root {
+            None
+        } else {
+            match self.cache.find(node) {
+                Ok(addr) => return Ok(addr),
+                Err(slot) => slot,
             }
-            let bucket = (hash ^ (hash >> u32::BITS)) as usize % self.cache.len();
-            if let Some(hit) = &self.cache[bucket] {
-                if hit.value == node.value && hit.edges[..hit.count] == node.edges {
-                    return Ok(hit.addr);
-                }
-            }
-            saved = Some(bucket);
-        }
+        };
         self.encode_node(node);
         self.write_buf()?;
         let addr = self.position - 1;
-        if let Some(bucket) = saved {
-            let mut edges = [Edge::default(); CORE_FST_CACHE_ARCS];
-            edges[..node.edges.len()].copy_from_slice(&node.edges);
-            self.cache[bucket] = Some(Cached { addr, value: node.value, edges, count: node.edges.len() });
+        if let Some(slot) = slot {
+            self.cache.keep(slot, node, addr);
         }
         Ok(addr)
     }
@@ -166,9 +234,19 @@ pub(super) struct FstWriter<W> {
     keys: u64,
 }
 impl<W: Write> FstWriter<W> {
+    /// Shares only small states.
     pub fn new(out: W) -> io::Result<Self> {
-        let mut wire =
-            NodeWriter { out, position: 0, crc: u32::MAX, cache: vec![None; CORE_FST_CACHE_SLOTS], buf: Vec::new() };
+        Self::with_cache(out, Cache::Small(vec![None; CORE_FST_CACHE_SLOTS]))
+    }
+    /// Shares states as the fst crate's builder does, writing the same bytes.
+    pub fn with_registry(out: W) -> io::Result<Self> {
+        Self::with_cache(
+            out,
+            Cache::Registry(std::iter::repeat_with(|| None).take(FST_REGISTRY_ROWS * FST_REGISTRY_WAYS).collect()),
+        )
+    }
+    fn with_cache(out: W, cache: Cache) -> io::Result<Self> {
+        let mut wire = NodeWriter { out, position: 0, crc: u32::MAX, cache, buf: Vec::new() };
         wire.buf.extend_from_slice(&VERSION.to_le_bytes());
         wire.buf.extend_from_slice(&0u64.to_le_bytes());
         wire.write_buf()?;
@@ -177,7 +255,7 @@ impl<W: Write> FstWriter<W> {
     pub fn insert(&mut self, key: impl AsRef<[u8]>, value: u64) -> io::Result<()> {
         let key = key.as_ref();
         if self.keys > 0 && key <= self.last.as_slice() {
-            return Err(invalid("out-of-order core fst key"));
+            return Err(invalid("out-of-order fst key"));
         }
         let common = self.last.iter().zip(key).take_while(|(a, b)| a == b).count();
         self.close(common)?;
@@ -237,6 +315,59 @@ mod tests {
         output.insert(b"township", 2).unwrap();
         let map = fst::Map::new(output.finish().unwrap()).unwrap();
         assert_eq!((map.get("town"), map.get("township")), (Some(0), Some(2)));
+    }
+
+    /// Keys over a small vocabulary, so that many suffixes repeat and share states.
+    fn worded(n: usize, seed: u64) -> BTreeMap<Vec<u8>, u64> {
+        const WORDS: [&str; 12] =
+            ["north", "south", "street", "st", "saint", "church", "road", "rd", "park", "", "a", "über"];
+        let mut rng = crate::fixture::Rng(seed);
+        let mut keys = BTreeMap::new();
+        while keys.len() < n {
+            let words: Vec<&str> =
+                (0..1 + rng.next() % 6).map(|_| WORDS[(rng.next() % WORDS.len() as u64) as usize]).collect();
+            keys.insert(words.join(" ").into_bytes(), 0);
+        }
+        keys
+    }
+
+    #[test]
+    fn the_registry_writer_writes_the_fst_crates_bytes() {
+        let mut bytes = BTreeMap::from([(vec![], 17), (b"prefix".to_vec(), u64::MAX)]);
+        for byte in 0..=255u8 {
+            bytes.insert(vec![b'p', byte], u64::from(byte));
+            bytes.insert(vec![b'p', byte, b'z'], 10000 - u64::from(byte));
+            bytes.insert(vec![b'q', byte, b'z'], 0);
+        }
+        for n in 0..80_000u32 {
+            bytes.insert([b"term".as_slice(), &n.to_be_bytes()].concat(), u64::from(n.reverse_bits()));
+        }
+        // Offsets into a postings file: values that grow with the keys.
+        let mut offsets = worded(60_000, 5);
+        for (at, value) in offsets.values_mut().enumerate() {
+            *value = at as u64 * 3 + at as u64 % 7;
+        }
+        let mut rng = crate::fixture::Rng(9);
+        let random: BTreeMap<Vec<u8>, u64> =
+            worded(60_000, 7).into_keys().map(|k| (k, rng.next() >> (rng.next() % 64))).collect();
+        let sets = [
+            BTreeMap::new(),
+            BTreeMap::from([(vec![], 0)]),
+            BTreeMap::from([(vec![], 7)]),
+            bytes,
+            offsets,
+            worded(60_000, 3),
+            random,
+        ];
+        for (case, rows) in sets.into_iter().enumerate() {
+            let mut want = fst::MapBuilder::memory();
+            let mut got = FstWriter::with_registry(Vec::new()).unwrap();
+            for (key, &value) in &rows {
+                want.insert(key, value).unwrap();
+                got.insert(key, value).unwrap();
+            }
+            assert!(got.finish().unwrap() == want.into_inner().unwrap(), "case {case}: {} keys", rows.len());
+        }
     }
 
     #[test]

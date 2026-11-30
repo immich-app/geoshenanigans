@@ -448,7 +448,11 @@ pub const POSTING_HEAP_MIN_LISTS: usize = 8;
 pub const GEO_POSTING_CACHE_BYTES: usize = 4 << 20;
 pub const SPELLING_CACHE_BYTES: usize = 16 << 20;
 pub const SPELLING_CACHE_ENTRIES: usize = 2048;
+/// Geographic members of single posting lists: frequent words' lists stay while they are used.
 pub const ADDRESS_GEOGRAPHY_CACHE_BYTES: usize = 96 << 20;
+pub const ADDRESS_GEOGRAPHY_CACHE_ENTRIES: usize = 16_384;
+/// A spelling union shares a list's place nodes from this many on; it merges smaller lists.
+pub const SHARED_PLACE_NODES: usize = 1024;
 pub const PLACE_ENVELOPES_PER_BAND: usize = 128;
 pub const GEO_POSTING_CACHE_ENTRIES: usize = 2048;
 pub const TOPK_MIN_DF: u32 = 1024;
@@ -536,6 +540,11 @@ pub const FST_NEXT_FLAG: u8 = 0xc0;
 pub const CRC32C_REVERSED: u32 = 0x82f63b78;
 pub const SNAPPY_CRC_MASK: u32 = 0xa282ead8;
 pub const FST_HASH_PRIME: u64 = 1099511628211;
+/// The fst crate builder's registry (fst 0.4 raw/registry.rs): its rows, ways and FNV-1a
+/// offset basis, which decide which equal states its maps share.
+pub const FST_REGISTRY_ROWS: usize = 10_000;
+pub const FST_REGISTRY_WAYS: usize = 2;
+pub const FST_REGISTRY_HASH_BASIS: u64 = 14695981039346656037;
 pub const FST_SIZE_SHIFT: usize = 4;
 pub const SNAPPY_CRC_ROTATION: u32 = 15;
 

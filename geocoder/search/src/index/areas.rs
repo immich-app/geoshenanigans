@@ -63,6 +63,12 @@ impl AreaRanges {
         let [0, 0, hi, lo] = *self.table.slice(slot as usize)?.last_chunk()? else { return None };
         Some([hi, lo])
     }
+    /// The merged ranges of the polygons `slots`.
+    pub(crate) fn union(&self, slots: impl Iterator<Item = u32>) -> Vec<Range<u32>> {
+        let mut ranges: Vec<_> = slots.flat_map(|slot| self.ranges(slot)).collect();
+        merge_ranges(&mut ranges);
+        ranges
+    }
     /// Disjoint half-open ranges, including any sampled intersections.
     pub fn ranges(&self, slot: u32) -> impl Iterator<Item = Range<u32>> + '_ {
         let bytes = self.table.slice(slot as usize).unwrap_or_default();
