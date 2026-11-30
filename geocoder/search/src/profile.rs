@@ -108,6 +108,16 @@ pub enum Output {
     NominatimJsonV2,
 }
 
+/// How a profile's dictionaries are paged in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Paging {
+    /// With the kernel's read ahead.
+    Ahead,
+    /// Only the faulted pages: a device's lookups jump between distant keys and posting
+    /// headers, where read ahead evicts pages a later lookup needs.
+    Sparse,
+}
+
 /// What a profile reads and how it answers.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Policy {
@@ -125,6 +135,7 @@ pub struct Policy {
     pub dedupe: Dedupe,
     pub default_name: DefaultName,
     pub output: Output,
+    pub paging: Paging,
 }
 
 /// Each profile's policy, in Profile's order.
@@ -142,6 +153,7 @@ pub const PROFILES: [Policy; 2] = [
         dedupe: Dedupe::SameName,
         default_name: DefaultName::Stored,
         output: Output::Immich,
+        paging: Paging::Sparse,
     },
     Policy {
         profile: Profile::Full,
@@ -156,6 +168,7 @@ pub const PROFILES: [Policy; 2] = [
         dedupe: Dedupe::Nominatim,
         default_name: DefaultName::Local,
         output: Output::NominatimJsonV2,
+        paging: Paging::Ahead,
     },
 ];
 

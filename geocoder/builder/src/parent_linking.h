@@ -122,9 +122,9 @@ struct StreetBox {
     float lat_lo, lat_hi, lng_lo, lng_hi;
 };
 
-inline StreetBox street_box(const NodeCoord* nodes, uint16_t count) {
+inline StreetBox street_box(const NodeCoord* nodes, uint32_t count) {
     StreetBox box{INFINITY, -INFINITY, INFINITY, -INFINITY};
-    for (uint16_t k = 0; k < count; k++)
+    for (uint32_t k = 0; k < count; k++)
         box = {std::min(box.lat_lo, nodes[k].lat), std::max(box.lat_hi, nodes[k].lat),
                std::min(box.lng_lo, nodes[k].lng), std::max(box.lng_hi, nodes[k].lng)};
     return box;

@@ -48,6 +48,8 @@
 #include "id_allocator.h"
 #include "parsed_data.h"
 #include "poi_files.h"
+#include "poi_streets.h"
+#include "everything_tags.h"
 #include "reorder.h"
 
 #include "s2_helpers.h"
@@ -758,6 +760,52 @@ static AdminTags way_link_tags(const WayTags& t, int64_t way_id) {
     return tags;
 }
 
+struct PostcodeLineCentre {
+    double length = 0, lat = 0, lng = 0;
+
+    void add(CoordSpan nodes) {
+        for (size_t i = 1; i < nodes.size(); ++i) {
+            const auto a = nodes[i - 1], b = nodes[i];
+            const auto weight = std::hypot(a.lat() - b.lat(), a.lon() - b.lon());
+            lat += weight * (a.lat() + b.lat()) / 2;
+            lng += weight * (a.lon() + b.lon()) / 2;
+            length += weight;
+        }
+    }
+
+    std::optional<PackedLocation> point() const {
+        return length > 0 ? std::optional(point_e7(lat / length, lng / length)) : std::nullopt;
+    }
+};
+
+static PackedLocation postcode_way_centre(const std::vector<PackedLocation>& nodes, bool closed) {
+    if (closed && nodes.size() >= 4) {
+        const RingSpan ring{0, uint32_t(nodes.size())};
+        const auto [lat, lng] = exact_polygon_centroid(nodes.data(), &ring, 1);
+        return point_e7(lat, lng);
+    }
+    PostcodeLineCentre centre;
+    centre.add({nodes.data(), nodes.size()});
+    return centre.point().value_or(nodes.front());
+}
+
+static std::optional<PackedLocation> postcode_relation_centre(std::vector<NestedPolygon<PackedLocation>> polygons) {
+    double area = 0, lat = 0, lng = 0;
+    for (auto& polygon : polygons) {
+        std::vector<RingSpan> rings{{0, uint32_t(polygon.outer.size())}};
+        for (const auto& hole : polygon.holes) {
+            rings.push_back({uint32_t(polygon.outer.size()), uint32_t(hole.size())});
+            polygon.outer.insert(polygon.outer.end(), hole.begin(), hole.end());
+        }
+        const auto weight = exact_polygon_area(polygon.outer.data(), rings.data(), rings.size());
+        const auto centre = exact_polygon_centroid(polygon.outer.data(), rings.data(), rings.size());
+        area += weight;
+        lat += weight * centre.first;
+        lng += weight * centre.second;
+    }
+    return area > 0 ? std::optional(point_e7(lat / area, lng / area)) : std::nullopt;
+}
+
 // Gives each postal area (POSTAL_AREA_LEVEL) the country its centroid lies in,
 // as Nominatim gives a place_postcode row the country of its centroid
 // (postcodes.py update_postcodes, get_country_code). A relation is one row,
@@ -902,66 +950,6 @@ static void rank_admin_polygons(ParsedData& data, const AdminRings& countries, u
     log_phase("Admin ranks", _pt, _cpu);
 }
 
-// POI parent-street precomputation: store each POI's nearest named street name_id
-// (server populates `road` when the POI wins; Nominatim parent_place_id parity).
-// `order` holds the POIs by street cell (items_by_cell).
-static void compute_poi_parent_streets(ParsedData& data, const BuildConfig& cfg,
-                const std::vector<CellItemPair>& order, const std::vector<StreetBox>& street_boxes,
-                std::chrono::steady_clock::time_point& _s2t, CpuTicks& _s2cpu) {
-    unsigned int num_threads = cfg.num_threads;
-    if (!data.poi_records.empty() && !data.ways.empty()) {
-        auto _ps_t = std::chrono::steady_clock::now();
-        std::cerr << "Computing POI parent-street links ("
-                  << data.poi_records.size() << " POIs)..." << std::endl;
-
-        walk_items_by_cell<NearbyStreets>(order, num_threads,
-            [&](S2CellId cell, NearbyStreets& nearby) { gather_nearby_named_streets(data, street_boxes, cell, nearby); },
-            [&](uint32_t i, NearbyStreets& nearby) {
-                auto& pr = data.poi_records[i];
-                pr.parent_street_id = 0xFFFFFFFFu;
-                // One that never takes the primary slot links none.
-                if (pr.tier == POI_EVERYTHING_TIER) {
-                    if ((pr.flags & (POI_FLAG_LINE | POI_FLAG_BELOW_RANK30)) || pr.category == uint8_t(PoiCategory::BUILDING)) return;
-                } else if (pr.flags & POI_FLAG_PLACES_ONLY) return;
-
-                double best_d2 = 1e18;
-                uint32_t best_name = 0xFFFFFFFFu;
-                // Stable tie-break for EXACT-distance ties, mirroring
-                // the addr parent_way_id pick: break exact ties by the
-                // way's osm_id so parent_street_id doesn't flip between
-                // same-PBF builds (~7k POIs of poi_records.bin churn).
-                int64_t best_street_osm = INT64_MAX;
-                // POI centroid: lat/lng for points, already-stored
-                // centroid lat/lng for polygons. The nearest street comes
-                // first.
-                for_each_nearby_named_street(data, nearby, pr.lat, pr.lng,
-                    [&](uint32_t, const WayHeader& w, double d2, int64_t cand_osm) {
-                        if (d2 < best_d2 ||
-                            (d2 == best_d2 && cand_osm < best_street_osm)) {
-                            best_d2 = d2;
-                            best_name = w.name_id;
-                            best_street_osm = cand_osm;
-                        }
-                        return false;
-                    });
-                pr.parent_street_id = best_name;
-            });
-        // Counted afterwards: a shared per-POI counter would bounce one
-        // cache line between every core.
-        size_t linked_count = parallel_count(data.poi_records.size(),
-            [&](size_t i) { return data.poi_records[i].parent_street_id != 0xFFFFFFFFu; }, num_threads);
-
-        double _elapsed = std::chrono::duration<double>(
-            std::chrono::steady_clock::now() - _ps_t).count();
-        std::cerr << "POI parent-street linking: "
-                  << linked_count << "/"
-                  << data.poi_records.size()
-                  << " POIs linked to a named street in "
-                  << _elapsed << "s" << std::endl;
-        log_phase("  POI: parent-street linking", _s2t, _s2cpu);
-    }
-}
-
 // S2 + POI cell computation: builds the street/interp cell index, then the POI
 // parent links (street/postcode/admin) and the POI/place cell index. Owns the
 // section running timer (_s2t); takes the outer _pt/_cpu only for the opening
@@ -1090,6 +1078,11 @@ static void compute_s2_and_poi_cells(ParsedData& data, const BuildConfig& cfg,
         auto _s2t = std::chrono::steady_clock::now();
         auto _s2cpu = CpuTicks::now();
 
+        if (cfg.everything) {
+            timed_phase("  Everything: parent-street linking", [&] {
+                file_everything_streets(data, *cfg.everything, num_threads);
+            });
+        }
         compute_s2_cells_ways_interp(data, cfg, _s2t, _s2cpu);
 
         // The POIs by street cell, for both POI passes.
@@ -1101,7 +1094,22 @@ static void compute_s2_and_poi_cells(ParsedData& data, const BuildConfig& cfg,
 
         std::vector<StreetBox> street_boxes = street_boxes_of(data, num_threads);
 
-        compute_poi_parent_streets(data, cfg, poi_order, street_boxes, _s2t, _s2cpu);
+        // A winning curated POI uses this field for the reverse caption.
+        // Keep the nearest named street from the centroid's street cells.
+        if (!poi_order.empty() && !data.ways.empty()) {
+            walk_items_by_cell<NearbyStreets>(poi_order, num_threads,
+                [&](S2CellId cell, NearbyStreets& nearby) { gather_nearby_named_streets(data, street_boxes, cell, nearby); },
+                [&](uint32_t i, NearbyStreets& nearby) {
+                    auto& poi = data.poi_records[i];
+                    if (poi.flags & POI_FLAG_PLACES_ONLY) return;
+                    for_each_nearby_named_street(data, nearby, poi.lat, poi.lng,
+                        [&](uint32_t, const WayHeader& way, double, int64_t) {
+                            poi.parent_street_id = way.name_id;
+                            return false;
+                        });
+                });
+            log_phase("  POI: parent-street linking", _s2t, _s2cpu);
+        }
 
         compute_poi_parent_polygons(data, num_threads, std::move(poi_order), _s2t, _s2cpu);
 
@@ -1467,12 +1475,12 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
     // points and admin polygons they read: their sums are integers, merged
     // in any order, and a point's country rests on area and code, not slot.
     if (auto* layer = cfg.everything) {
-        layer->load_records();
+        layer->load_records(data.everything_street_names);
+        free_storage(data.everything_street_names);
         data.poi_records.swap(layer->records);
         auto order = items_by_cell(data.poi_records.size(), cfg.num_threads, [&](size_t i) {
             return street_cell_of(data.poi_records[i].lat, data.poi_records[i].lng);
         });
-        compute_poi_parent_streets(data, cfg, order, street_boxes_of(data,cfg.num_threads), _pt, _cpu);
         compute_poi_parent_polygons(data, cfg.num_threads, std::move(order), _pt, _cpu);
         data.poi_records.swap(layer->records);
         layer->admin_ids = data.admin_osm_ids;
@@ -2449,7 +2457,9 @@ static int run(int argc, char* argv[]) {
                     }
                     // --- POI relation scanning (same pass) ---
                     for (auto& rel : block.relations) {
-                        const bool area_type = is_area_relation_type(rel.tag("type"));
+                        const char* type = rel.tag("type");
+                        const bool area_type = is_area_relation_type(type);
+                        const bool waterway_type = type && std::strcmp(type, "waterway") == 0;
                         const char* r_boundary = rel.tag("boundary");
                         const char* r_leisure  = rel.tag("leisure");
                         const char* r_tourism  = rel.tag("tourism");
@@ -2578,22 +2588,22 @@ static int run(int argc, char* argv[]) {
                             if (std::strcmp(r_office, "government") == 0) poi_cat = PoiCategory::GOVERNMENT;
                         }
 
-                        if (poi_cat != PoiCategory::UNKNOWN && !area_type) {
-                            mine.poi_not_area_type++;
-                            continue;
-                        }
+                        if (poi_cat != PoiCategory::UNKNOWN && !area_type) mine.poi_not_area_type++;
                         const char* r_name = rel.tag("name:en");
                         if (!r_name || !*r_name) r_name = rel.tag("name");
-                        const bool named_poi = poi_cat != PoiCategory::UNKNOWN && r_name && *r_name;
+                        const bool named_poi = area_type && poi_cat != PoiCategory::UNKNOWN && r_name && *r_name;
                         const char* number = address_number(rel.tag("addr:housenumber"), rel.tag("addr:streetnumber"),
                                                             rel.tag("addr:conscriptionnumber"));
-                        const char* type = rel.tag("type");
                         const bool has_address = number && !no_address &&
                                                  (named_poi || (type && std::strcmp(type, "multipolygon") == 0));
-                        if (named_poi || has_address) {
+                        const char* postcode = address_postcode(rel.tag("addr:postcode"), rel.tag("postal_code"), rel.tag("postcode"));
+                        const bool postcode_observation = (area_type || waterway_type) && !number && postcode &&
+                            !(r_boundary && std::strcmp(r_boundary, "postal_code") == 0);
+                        if (named_poi || has_address || postcode_observation) {
                             CollectedPoiRelation cpr{};
                             cpr.id = rel.id;
                             cpr.category = PoiCategory::UNKNOWN;
+                            cpr.postcode_line = waterway_type;
                             if (named_poi) {
                                 uint8_t flags = 0;
                                 if (rel.tag("wikipedia")) flags |= POI_FLAG_WIKIPEDIA;
@@ -2636,10 +2646,10 @@ static int run(int argc, char* argv[]) {
                                 }
                                 cpr.name = r_name;
                             }
+                            if (postcode && (has_address || postcode_observation)) cpr.addr_postcode = postcode;
                             if (has_address) {
                                 cpr.addr_housenumber = number;
                                 if (const char* street = rel.tag("addr:street")) cpr.addr_street = street;
-                                if (const char* postcode = rel.tag("addr:postcode")) cpr.addr_postcode = postcode;
                                 if (const char* city = rel.tag("addr:city")) cpr.addr_city = city;
                             }
                             for (size_t mi = 0; mi < rel.members.size(); mi++) {
@@ -2759,6 +2769,7 @@ static int run(int argc, char* argv[]) {
             std::unordered_set<int64_t> interpolation_refs;
             std::mutex interpolation_refs_mutex;
             std::unordered_map<int64_t, InterpolationMember> interpolation_members;
+            std::vector<int64_t> poi_nodes;
             std::unique_ptr<SparseNodeIndex> roads;
             if (host_data) roads = std::make_unique<SparseNodeIndex>(MAX_NODE_ID_DEFAULT);
             {
@@ -2834,6 +2845,8 @@ static int run(int argc, char* argv[]) {
                     std::vector<uint32_t> place_names;
                     // The place nodes a boundary or place area may link.
                     LinkCandidates link_candidates;
+                    std::vector<ParsedData::PostcodeNode> postcode_nodes;
+                    std::vector<int64_t> everything_poi_nodes;
                 };
                 // Use thread_local for streaming callback (no thread index available)
                 static thread_local NodeThreadLocal* tl_node_data = nullptr;
@@ -2935,6 +2948,7 @@ static int run(int argc, char* argv[]) {
                                     break;
                                 case 'p':
                                     if (k == "place") n_place = v;
+                                    else if ((k == "postal_code" || k == "postcode") && !postcode) postcode = v;
                                     else if (k == "power") n_power = v;
                                     break;
                                 case 'r':
@@ -2968,6 +2982,8 @@ static int run(int argc, char* argv[]) {
                                 housenumber && postcode && *postcode ? static_cast<uint32_t>(tl_node_data->addr_coords.size()) : NO_DATA});
                         }
                         housenumber = address_number(housenumber, street_number, conscription_number);
+                        if (!housenumber && postcode && *postcode)
+                            tl_node_data->postcode_nodes.push_back({point_e7(lat, lng), tl_node_data->strings.add(postcode)});
                         if (housenumber) {
                             if (host_data) {
                                 const bool member = roads->contains(id);
@@ -3007,6 +3023,13 @@ static int run(int argc, char* argv[]) {
                                 n_wikipedia, n_wikidata,
                                 n_highway, n_shop, n_landuse, n_emergency, /*footway=*/nullptr, /*area=*/false);
                             const char* name = poi_name(n_name_en, n_name);
+                            if ((!cls || !name) && cfg.everything) {
+                                for (size_t i = 0; i < ntags; ++i)
+                                    if (tag_keys[i] < st.size() && everything::import_rules().count(st[tag_keys[i]])) {
+                                        tl_node_data->everything_poi_nodes.push_back(id);
+                                        break;
+                                    }
+                            }
                             if (cls && name) {
                                 const bool member = host_data && roads->contains(id);
                                 tl_node_data->tags.add_poi(key, each, cls->class_key, false, host_data, member);
@@ -3129,6 +3152,7 @@ static int run(int argc, char* argv[]) {
                 const auto name_ids = intern_dicts(dicts, run_dict, [&](uint32_t r, auto&& emit) {
                     const auto& local = ntld[r % n_tl];
                     if (r < n_tl) {
+                        for (const auto& node : local.postcode_nodes) emit(node.code);
                         for (size_t j = 0; j < local.addr_strings.size(); j++) {
                             emit(local.addr_strings[j].second);
                             emit(local.addr_strings[j].first);
@@ -3151,6 +3175,10 @@ static int run(int argc, char* argv[]) {
                 // Merge address points
                 const size_t addr_base = addrs_grown.get();
                 for (size_t k = 0; k < ntld.size(); ++k) {
+                    for (auto node : ntld[k].postcode_nodes) {
+                        node.code = name_ids[k](node.code);
+                        data.postcode_nodes.push_back(node);
+                    }
                     for (auto& [id, member] : ntld[k].interpolation_members) {
                         if (member.postcode_node != NO_DATA) member.postcode_node += addr_base + addr_at[k];
                         interpolation_members.emplace(id, std::move(member));
@@ -3194,6 +3222,16 @@ static int run(int argc, char* argv[]) {
                 });
                 uint64_t total_poi_nodes = 0;
                 for (const auto& local : ntld) total_poi_nodes += local.poi_count;
+                if (cfg.everything) {
+                    size_t total_member_nodes = total_poi_nodes;
+                    for (const auto& local : ntld) total_member_nodes += local.everything_poi_nodes.size();
+                    poi_nodes.reserve(total_member_nodes);
+                    for (const auto& local : ntld) {
+                        poi_nodes.insert(poi_nodes.end(), local.poi_osm_node_ids.begin(), local.poi_osm_node_ids.end());
+                        poi_nodes.insert(poi_nodes.end(), local.everything_poi_nodes.begin(), local.everything_poi_nodes.end());
+                    }
+                    parallel_sort(poi_nodes.begin(), poi_nodes.end(), std::less<>(), num_threads);
+                }
                 log_phase("      Node merge: POI nodes", _mt, _mc);
 
                 // Merge place nodes
@@ -3234,18 +3272,37 @@ static int run(int argc, char* argv[]) {
                     " node ids exceed MAX_NODE_ID_DEFAULT capacity — bump MAX_NODE_ID_DEFAULT");
             }
 
+            std::vector<uint32_t> poi_node_buckets;
+            if (!poi_nodes.empty()) {
+                const auto n = uint64_t(poi_nodes.back()) >> POI_NODE_BUCKET_BITS;
+                poi_node_buckets.resize(n + 2);
+                size_t pos = 0;
+                for (uint64_t bucket = 0; bucket <= n + 1; ++bucket) {
+                    while (pos < poi_nodes.size() && poi_nodes[pos] < int64_t(bucket << POI_NODE_BUCKET_BITS)) ++pos;
+                    poi_node_buckets[bucket] = pos;
+                }
+            }
+            auto is_poi_node = [&](int64_t node) {
+                const auto bucket = uint64_t(node) >> POI_NODE_BUCKET_BITS;
+                return bucket + 1 < poi_node_buckets.size() &&
+                       std::binary_search(poi_nodes.begin() + poi_node_buckets[bucket],
+                                          poi_nodes.begin() + poi_node_buckets[bucket + 1], node);
+            };
+
             // --- Pass 2b: Way processing (fully parallel) ---
             std::cerr << "  Processing ways with " << num_threads << " threads..." << std::endl;
             {
                 // Thread-local data for parallel way processing
                 struct ThreadLocalData {
                     tag_bundles::Collections tags;
+                    std::vector<std::pair<int64_t, uint32_t>> poi_members;
                     std::vector<WayHeader> ways;
                     std::vector<int64_t> way_osm_ids;  // parallel to ways; stable identity for strategy-2 allocator
                     std::vector<NodeCoord> street_nodes;
                     std::vector<DeferredWay> deferred_ways;
                     std::vector<InterpWay> interp_ways;
                     std::vector<SectionPostcodeNodes> postcode_nodes;
+                    std::vector<ParsedData::PostcodeNode> postcode_observations;
                     std::vector<NodeCoord> interp_nodes;
                     std::vector<DeferredInterp> deferred_interps;
                     std::vector<NodeCoord> building_addrs;  // centroids
@@ -3345,6 +3402,9 @@ static int run(int argc, char* argv[]) {
                             const auto& r = refs.get();
                             return r.size() >= 4 && r.front() == r.back();
                         });
+                    if (cfg.everything && !t_best_name && t.highway && is_unnamed_address_road(t.highway) && refs.get().size() >= 2)
+                        for (auto ref : refs.get())
+                            if (is_poi_node(ref)) local.poi_members.emplace_back(ref, NO_DATA);
                     const bool other_layers = way_needs_nodes(t, relation_member);
                     if (!other_layers && !water_wanted) return;
                     const std::vector<int64_t>& ref_list = refs.get();
@@ -3447,6 +3507,13 @@ static int run(int argc, char* argv[]) {
                         return;
                     }
 
+                    if (!t.housenumber && t.postcode && all_valid && refs_size >= 2 &&
+                        !(t.boundary && std::strcmp(t.boundary, "postal_code") == 0)) {
+                        auto midpoint = postcode_way_centre(resolved_locs, refs_data[0] == refs_data[refs_size - 1] &&
+                                                                              !(t.area && std::strcmp(t.area, "no") == 0));
+                        local.postcode_observations.push_back({midpoint, local.strings.add(t.postcode)});
+                    }
+
                     // Building addresses — index regardless of whether
                     // addr:street is present. Missing streets are
                     // backfilled via the nearest-named-street sweep
@@ -3527,6 +3594,16 @@ static int run(int argc, char* argv[]) {
                         WayHeader header{}; header.node_offset = noff;
                         header.node_count = static_cast<uint16_t>(std::min(refs_size, size_t(MAX_NODE_COUNT)));
                         local.ways.push_back(header);
+                        if (cfg.everything) {
+                            for (size_t j = 0; j < refs_size; ++j)
+                                if (is_poi_node(refs_data[j])) local.poi_members.emplace_back(refs_data[j], wid);
+                            std::vector<tag_bundles::Pair> aliases;
+                            each([&](std::string_view k, std::string_view v) {
+                                if (k != "name" && k != "name:en" && tag_bundles::key_class(k) == tag_bundles::KeyClass::NAME)
+                                    aliases.emplace_back(k, v);
+                            });
+                            local.tags.values[size_t(Use::RoadAliases)].add(key, tag_bundles::encode(aliases));
+                        }
                         local.way_osm_ids.push_back(way_id);
                         const char* orig_name = t.name ? t.name : (t_best_name ? t_best_name : "");
                         local.way_strings.push_back(local.strings.add(t_best_name));
@@ -3696,6 +3773,8 @@ static int run(int argc, char* argv[]) {
                     }
                 });
                 roads.reset();
+                free_storage(poi_nodes);
+                free_storage(poi_node_buckets);
                 for (auto& local : tld) data.search_tags->absorb(local.tags);
                 tl_way_data = nullptr;
                 std::cerr << "  Parallel way processing complete." << std::endl;
@@ -3741,6 +3820,7 @@ static int run(int argc, char* argv[]) {
                         }
                         break;
                     case 1:
+                        for (const auto& node : local.postcode_observations) emit(node.code);
                         for (size_t i = 0; i < local.building_addrs.size(); i++) {
                             emit(local.addr_strings[i].second);
                             emit(local.addr_strings[i].first);
@@ -3781,6 +3861,11 @@ static int run(int argc, char* argv[]) {
                 const auto way_at = local_offsets(tld, [](const auto& l) { return l.ways.size(); });
                 const auto node_at = local_offsets(tld, [](const auto& l) { return l.street_nodes.size(); });
                 const size_t way_base = grow_by(data.ways, way_at.back());
+                for (size_t k = 0; k < tld.size(); ++k) {
+                    for (auto [node, way] : tld[k].poi_members)
+                        data.poi_member_ways.emplace_back(node, way == NO_DATA ? NO_DATA : uint32_t(way_base + way_at[k] + way));
+                    free_storage(tld[k].poi_members);
+                }
                 const size_t way_osm_base = grow_by(data.way_osm_ids, way_at.back());
                 const size_t way_orig_base = grow_by(data.way_orig_name_ids, way_at.back());
                 parallel_for_parts(way_at, kMergeGrain, [&](size_t k, size_t begin, size_t end, size_t at) {
@@ -3877,6 +3962,10 @@ static int run(int argc, char* argv[]) {
                         int64_t iw_osm_id = i < local.interp_osm_way_ids.size() ? local.interp_osm_way_ids[i] : 0;
                         data.interp_osm_ids.push_back(
                             pack_osm_id(gc::id_alloc::ObjectType::OSM_WAY, iw_osm_id));
+                    }
+                    for (auto observation : local.postcode_observations) {
+                        observation.code = name_id(observation.code);
+                        data.postcode_nodes.push_back(observation);
                     }
                     section_postcode_nodes.insert(section_postcode_nodes.end(), local.postcode_nodes.begin(), local.postcode_nodes.end());
                     data.interp_nodes.insert(data.interp_nodes.end(),
@@ -4369,6 +4458,7 @@ static int run(int argc, char* argv[]) {
                             std::vector<NodeCoord> footprint;
                         };
                         std::vector<std::vector<RelationAddress>> addresses(num_threads);
+                        std::vector<std::vector<std::pair<size_t, PackedLocation>>> postcodes(num_threads);
                         std::vector<std::vector<PoiResult>> thread_poi_results(num_threads);
                         const std::vector<uint32_t> poi_relations_largest_first = costliest_first(
                             data.collected_poi_relations.size(),
@@ -4398,6 +4488,23 @@ static int run(int argc, char* argv[]) {
                                     if (has_missing) {
                                         poi_assembled_count.fetch_add(1);
                                         continue;
+                                    }
+
+                                    if (!rel.addr_postcode.empty() && rel.addr_housenumber.empty()) {
+                                        std::optional<PackedLocation> centre;
+                                        if (rel.postcode_line) {
+                                            PostcodeLineCentre line;
+                                            for (const auto& [way, role] : rel.members)
+                                                line.add(data.way_geometries.coords_of(*data.way_geometries.find(way)));
+                                            centre = line.point();
+                                        } else {
+                                            auto area = assemble_area_rings(rel.members, data.way_geometries);
+                                            const auto around = enclosing_rings(area.rings);
+                                            centre = postcode_relation_centre(
+                                                nest_rings(std::move(area.rings), around, ring_depths(around)));
+                                        }
+                                        if (centre) postcodes[t].emplace_back(i, *centre);
+                                        if (rel.category == PoiCategory::UNKNOWN) continue;
                                     }
 
                                     if (rel.category == PoiCategory::UNKNOWN) {
@@ -4475,6 +4582,12 @@ static int run(int argc, char* argv[]) {
                         for (auto& w : poi_workers) w.join();
                         log_phase("    POI: ring assembly", _pt, _cpu);
 
+                        for (const auto& part : postcodes) {
+                            for (const auto& [i, point] : part) {
+                                const auto& code = data.collected_poi_relations[i].addr_postcode;
+                                data.postcode_nodes.push_back({point, data.string_pool.intern(code)});
+                            }
+                        }
                         uint64_t address_count = 0;
                         for (const auto& part : addresses) {
                             for (const auto& address : part) {

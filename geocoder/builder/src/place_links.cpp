@@ -393,6 +393,28 @@ LinkStats find_linked_places(ParsedData& data, const RankLookups& lookups, unsig
     }
     stats.covers = covers_tests.load();
 
+    // A claimed node can supply the boundary centre even when its type
+    // has no standalone place row.
+    std::vector<uint64_t> existing_places = data.place_osm_ids;
+    parallel_sort(existing_places.begin(), existing_places.end(), std::less<>(), threads);
+    for (size_t i = 0; i < nodes.size(); ++i) {
+        const auto& c = nodes[i];
+        const auto id = pack_osm_id(gc::id_alloc::ObjectType::OSM_NODE, c.node);
+        if (claimant[i] == NO_DATA || std::binary_search(existing_places.begin(), existing_places.end(), id)) continue;
+        const auto name = text.at(c.name_en == LinkText::kNone ? c.name_tag : c.name_en);
+        const auto& boundary = objects[claimant[i]];
+        PlaceNode node{};
+        node.place_type = uint8_t(PlaceType::LABEL);
+        node._pad1 = PLACE_FLAG_HIDDEN;
+        node.name_id = name.empty() ? data.admin_polygons[all.members[boundary.first]].name_id
+                                    : data.string_pool.intern(std::string(name));
+        node.lat = c.at.lat();
+        node.lng = c.at.lon();
+        data.place_nodes.push_back(node);
+        data.place_osm_ids.push_back(id);
+        data.place_points.push_back(c.at);
+    }
+
     // The labels, the names, the links, the claims and the place nodes' linking boundaries.
     std::vector<std::pair<uint64_t, uint32_t>> place_at;  // (node osm id, place node)
     place_at.reserve(data.place_osm_ids.size());

@@ -20,8 +20,6 @@ const HEADER_BYTES: usize = 16;
 const FOOTER_BYTES: usize = 20;
 /// The address of the final node of no transition and no output, which takes no bytes.
 const EMPTY: usize = 0;
-#[cfg(test)]
-thread_local! { static NODE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 /// A node of more transitions holds a 256-byte table of them by input.
 pub(crate) const TRANS_INDEX_THRESHOLD: usize = 32;
 /// The inputs a state byte holds itself, by its low six bits less one (fst's common inputs).
@@ -81,6 +79,9 @@ fn uint(b: &[u8]) -> u64 {
     v
 }
 
+#[cfg(test)]
+thread_local! { static NODES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 impl Node {
     const EMPTY: Node =
         Node { shape: Shape::Empty, end: EMPTY, ntrans: 0, is_final: true, final_output: 0, tsize: 0, osize: 0, input: 0, inputs_end: 0 };
@@ -89,11 +90,11 @@ impl Node {
     /// between the header and the footer, or of sizes no build writes.
     #[inline]
     fn read(b: &[u8], addr: usize) -> Option<Node> {
+        #[cfg(test)]
+        NODES_READ.with(|n| n.set(n.get() + 1));
         if addr == EMPTY {
             return Some(Node::EMPTY);
         }
-        #[cfg(test)]
-        NODE_READS.with(|n| n.set(n.get() + 1));
         if !(HEADER_BYTES..b.len().saturating_sub(FOOTER_BYTES)).contains(&addr) {
             return None;
         }
@@ -324,6 +325,11 @@ struct Frame<S> {
 }
 
 impl<A: Automaton> Stream<'_, A> {
+    pub(crate) fn next_ref(&mut self) -> Option<(&[u8], u64, &A::State)> {
+        let (_, value, ()) = self.next_with(|_| ())?;
+        Some((&self.key, value, &self.stack.last()?.state))
+    }
+
     /// The next key, its value and what `map` makes of the automaton's state after it.
     fn next_with<T>(&mut self, mut map: impl FnMut(&A::State) -> T) -> Option<(&[u8], u64, T)> {
         if let Some(out) = self.empty.take() {
@@ -372,7 +378,7 @@ impl<A: Automaton> Stream<'_, A> {
             }
             // A transition, or a node it leads to, that does not read is as if it were not there,
             // as is one whose outputs add up past 64 bits (and every key below it).
-            let Some((t, next)) = f.node.trans(b, f.trans).and_then(|t| Some((t, Node::read(b, t.addr)?))) else {
+            let Some(t) = f.node.trans(b, f.trans) else {
                 self.stack.push(Frame { trans: f.trans + 1, ..f });
                 continue;
             };
@@ -380,6 +386,8 @@ impl<A: Automaton> Stream<'_, A> {
                 self.stack.push(Frame { trans: f.trans + 1, ..f });
                 continue;
             };
+            self.stack.push(Frame { trans: f.trans + 1, ..f });
+            let Some(next) = Node::read(b, t.addr) else { continue };
             let mut is_match = self.aut.is_match(&state);
             if next.is_final {
                 if let Some(eof) = self.aut.accept_eof(&state) {
@@ -387,7 +395,6 @@ impl<A: Automaton> Stream<'_, A> {
                 }
             }
             self.key.push(input);
-            self.stack.push(Frame { trans: f.trans + 1, ..f });
             let found = (next.is_final && is_match).then(|| map(&state));
             self.stack.push(Frame { node: next, trans: 0, out, state });
             // A key whose value is past 64 bits is none, the keys below it still are.
@@ -507,9 +514,9 @@ mod tests {
         let entries =
             (1..=200u8).flat_map(|b| [(vec![b], u64::from(b)), (vec![b, b'!'], u64::from(b))]).collect::<Vec<_>>();
         let keys = Keys::new(build(&entries)).unwrap();
-        NODE_READS.with(|n| n.set(0));
+        NODES_READ.with(|n| n.set(0));
         assert_eq!(pairs!(keys.search(TwoFinals)), [(vec![b'x'], u64::from(b'x')), (vec![b'y'], u64::from(b'y'))]);
-        assert_eq!(NODE_READS.with(|n| n.get()), 3);
+        assert_eq!(NODES_READ.with(|n| n.get()), 3);
     }
 
     /// Splitmix64.
@@ -580,6 +587,15 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn an_anchored_stream_reads_only_nodes_on_matching_paths() {
+        let entries: Vec<_> = (b'!'..=b'~').map(|b| (vec![b, b'x'], u64::from(b))).collect();
+        let keys = Keys::new(build(&entries)).unwrap();
+        NODES_READ.with(|n| n.set(0));
+        assert_eq!(pairs!(keys.search(Str::new("!").starts_with())), vec![(b"!x".to_vec(), u64::from(b'!'))]);
+        assert_eq!(NODES_READ.with(|n| n.get()), 3);
     }
 
     /// fst's header and footer around `nodes` (written from HEADER_BYTES), the last node's state

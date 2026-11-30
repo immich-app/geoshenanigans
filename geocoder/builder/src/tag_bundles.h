@@ -416,7 +416,7 @@ LaidOutTier lay_out(size_t n, size_t groups, BundleOf&& bundle, HomeOf&& home, u
 
 namespace tag_bundles {
 
-enum class Use { Core, Poi, Wiki, Street, Address, PoiAddress, Interpolation, PoiClass, CoreEn, PoiEn, PoiRank, Count };
+enum class Use { Core, Poi, Wiki, Street, Address, PoiAddress, Interpolation, PoiClass, CoreEn, PoiEn, PoiRank, RoadAliases, Count };
 
 inline std::string without_stored_english(std::string_view bundle, std::string_view stored) {
     std::string out;
@@ -477,13 +477,28 @@ std::string street_bundle(Each each, const int64_t* refs, size_t count, Contains
     return select(Use::Street, each, false, ids);
 }
 
+std::string poi_categories(const std::vector<Pair>& tags, std::string_view key, bool area, bool relation, bool separate);
+
 template <class Each>
-std::string poi_class(Each each, const char* class_key) {
-    std::string out;
-    if (class_key) each([&](std::string_view key, std::string_view value) {
-        if (key == class_key) out = std::string(key) + "=" + std::string(value);
+std::string poi_street(Each each) {
+    std::string_view street, place, substreet;
+    each([&](std::string_view k, std::string_view v) {
+        if (k == "addr:street") street = v;
+        if (k == "addr:place") place = v;
+        if (k == "addr:substreet") substreet = v;
     });
-    return out;
+    if (place.empty()) place = substreet;
+    std::string address(street);
+    if (!place.empty()) address.append(1, KEY_SEP).append(place);
+    return address;
+}
+
+template <class Each>
+std::string poi_class(Each each, const char* class_key, bool area = false, bool relation = false) {
+    if (!class_key) return {};
+    std::vector<Pair> tags;
+    each([&](std::string_view key, std::string_view value) { tags.emplace_back(key, value); });
+    return poi_categories(tags, class_key, area, relation, false);
 }
 
 struct Collections {
@@ -504,7 +519,8 @@ struct Collections {
         add(Use::Wiki, id, each);
         if (host) {
             add(Use::PoiAddress, id, each, member);
-            values[size_t(Use::PoiClass)].add(id, poi_class(each, class_key));
+            values[size_t(Use::PoiClass)].add(id, poi_class(each, class_key, area,
+                (id >> 56) == uint64_t(gc::id_alloc::ObjectType::OSM_RELATION)));
         }
         std::string_view category, type;
         bool capital = false;

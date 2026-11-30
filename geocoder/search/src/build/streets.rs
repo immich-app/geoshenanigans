@@ -651,8 +651,8 @@ pub(super) fn build(
         };
         sort.push(emit.keys.get(k), terms::occurrence(id, NAME_OCCURRENCE, imp))?;
     }
-    let stats = terms::merge(addr.finish()?, out, tmp, Sub::Addr)?;
-    let x = terms::merge(cross.finish()?, out, tmp, Sub::AddrX)?;
+    let stats = terms::merge(addr.finish()?, out, tmp, Sub::Addr, 0)?;
+    let x = terms::merge(cross.finish()?, out, tmp, Sub::AddrX, 0)?;
     Ok(
         serde_json::json!({"entities":n,"groups":roads.groups.len(),"number_rows":number_rows,"interpolations":links,"name_analyses":name_analyses,"terms":stats.terms,"postings":stats.postings,
         "cross_terms":x.terms,"cross_postings":x.postings,"category_postings":category_postings,"ways_with_exceptions":roads.exceptions.len(),"street_exceptions":ex_count,"street_exception_bytes":ex_bytes,"road_s":road_s,"filing_s":file_s,"wall_s":start.elapsed().as_secs_f64(),"vm_hwm_kb":super::vm_hwm_kb()}),
@@ -714,26 +714,27 @@ fn write_categories(
         };
         let (lat, lon) = point.ok_or_else(|| invalid("missing indexed category point"))?;
         blocks.add(id, Envelope::point((lat, lon)).0);
-        let category = records.category(entity, row);
-        if category.class.is_empty() || category.typ.is_empty() {
-            continue;
-        }
-        let (token, key, n) = keys.entry(category).or_insert_with_key(|category| {
-            let token = category.key();
-            let key = terms::key(T::Category, &token, &token, &token, None);
-            (token, key, 0)
-        });
         let cc = row.country().or_else(|| query_server::country_code_bytes(number(b, 8).unwrap() as u16));
         let cc = cc.unwrap_or_default().map(|v| v.to_ascii_uppercase());
         let imp = records.importance(entity, row, std::str::from_utf8(&cc).unwrap_or(""));
-        cross.push(key, terms::occurrence(id, NAME_OCCURRENCE, imp))?;
         let (lat, lon) = (lat as f32, lon as f32);
-        points.push(
-            token.as_bytes(),
-            [(band(lat) as u32) ^ (1 << (u32::BITS - 1)), ordered_float(lon), ordered_float(lat), id],
-        )?;
-        *n += 1;
-        count += 1;
+        for category in records.categories(entity, row) {
+            if category.class.is_empty() || category.typ.is_empty() {
+                continue;
+            }
+            let (token, key, n) = keys.entry(category).or_insert_with_key(|category| {
+                let token = category.key();
+                let key = terms::key(T::Category, &token, &token, &token, None);
+                (token, key, 0)
+            });
+            cross.push(key, terms::occurrence(id, NAME_OCCURRENCE, imp))?;
+            points.push(
+                token.as_bytes(),
+                [(band(lat) as u32) ^ (1 << (u32::BITS - 1)), ordered_float(lon), ordered_float(lat), id],
+            )?;
+            *n += 1;
+            count += 1;
+        }
     }
     blocks.write(&out.join(CORE_SPATIAL_BLOCKS))?;
     for (_, key, n) in keys.into_values() {

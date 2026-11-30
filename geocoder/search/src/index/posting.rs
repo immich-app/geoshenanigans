@@ -81,7 +81,7 @@ impl<'a> PostingList<'a> {
         ranges: &[std::ops::Range<u32>],
         mut eligible: impl FnMut(u32) -> Option<u32>,
     ) -> Vec<u32> {
-        self.select(limit, ranges, None, None, |id| eligible(id).map(|score| (u64::from(score), ())))
+        self.select(limit, ranges, None, None, |_, _| false, |id| eligible(id).map(|score| (u64::from(score), ())))
             .into_iter()
             .map(|(id, ())| id)
             .collect()
@@ -92,6 +92,7 @@ impl<'a> PostingList<'a> {
         ranges: &[std::ops::Range<u32>],
         walk: Option<&[std::ops::Range<u32>]>,
         tail_ceiling: Option<u64>,
+        mut head_complete: impl FnMut(u32, &T) -> bool,
         mut eligible: impl FnMut(u32) -> Option<(u64, T)>,
     ) -> Vec<(u32, T)> {
         if limit == 0 {
@@ -107,8 +108,9 @@ impl<'a> PostingList<'a> {
             seen.push(id);
             if let Some((imp, value)) = eligible(id) {
                 if walk.is_none() {
+                    let complete = head_complete(id, &value);
                     out.push((id, value));
-                    if out.len() == limit {
+                    if complete || out.len() == limit {
                         return out;
                     }
                 } else {

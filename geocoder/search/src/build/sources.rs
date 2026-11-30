@@ -182,6 +182,10 @@ impl Candidate {
         cc.map(|v| v.map(|b| b.to_ascii_lowercase()))
     }
 
+    pub(crate) fn categories<'a>(&self, records: &'a CoreRecords<'_>) -> impl Iterator<Item = Category<'a>> {
+        records.categories(self.entity, self.row)
+    }
+
     pub(crate) fn category<'a>(&self, records: &'a CoreRecords<'_>) -> Category<'a> {
         records.category(self.entity, self.row)
     }
@@ -351,6 +355,8 @@ impl<'a> CoreRecords<'a> {
         self.files.bundle_at(poi, offset)
     }
     pub(crate) fn tags(&self, e: EntityRef) -> Option<TagBundle<'_>> {
+        #[cfg(test)]
+        TAG_READS.with(|n| n.set(n.get() + 1));
         let full = self.areas.is_some_and(|a| a.profile == crate::profile::Profile::Full);
         if e.kind() != EntityKind::Area || !self.indexed_centres || !full {
             return self.files.bundle(Self::kind(e), e.record());
@@ -516,6 +522,21 @@ impl<'a> CoreRecords<'a> {
         self.geo.find_admin(point.0, point.1).country_code
     }
 
+    fn class_names(&self, e: EntityRef) -> Option<&str> {
+        let (ids, names) = self.classes.as_ref()?;
+        names.get(ids.get(e.record())?)
+    }
+
+    pub(super) fn categories(&self, e: EntityRef, row: SourceRow) -> impl Iterator<Item = Category<'_>> {
+        let stored = (e.kind() == EntityKind::Poi).then(|| self.class_names(e)).flatten();
+        let list = stored.map(|s| s.split_once(TAG_KEY_SEP).map_or(s, |(_, categories)| categories));
+        let categories = list.into_iter().flat_map(|s| s.split(TAG_PAIR_SEP)).filter_map(|s| {
+            let (class, typ) = s.split_once('=')?;
+            Some(Category { class: class.into(), typ: typ.into() })
+        });
+        categories.chain(list.is_none().then(|| self.category(e, row)))
+    }
+
     pub(super) fn category(&self, e: EntityRef, row: SourceRow) -> Category<'_> {
         let (class, typ) = match row {
             SourceRow::Place(p) => ("place", PLACE_NODE_TYPES[p.place_type as usize]),
@@ -524,9 +545,8 @@ impl<'a> CoreRecords<'a> {
             }
             SourceRow::Area(_) => ("boundary", "administrative"),
             SourceRow::Poi(p) => self
-                .classes
-                .as_ref()
-                .and_then(|(ids, names)| names.get(ids.get(e.record())?)?.split_once('='))
+                .class_names(e)
+                .and_then(|s| s.split(TAG_KEY_SEP).next()?.split_once('='))
                 .unwrap_or_else(|| {
                     (
                         query_server::poi_category_to_osm_class(p.category).unwrap_or("place"),
@@ -543,7 +563,7 @@ impl<'a> CoreRecords<'a> {
             None
         }
     }
-    pub(crate) fn read_candidate(&self, candidate: &Candidate) -> Option<EntityRecord<'_>> {
+    pub(crate) fn read_candidate(&self, candidate: &Candidate, with_tags: bool) -> Option<EntityRecord<'_>> {
         #[cfg(test)]
         FULL_READS.with(|n| n.set(n.get() + 1));
         let e = candidate.entity;
@@ -566,17 +586,28 @@ impl<'a> CoreRecords<'a> {
             importance: f64::from(candidate.importance) * IMP_UNIT,
             country_code: candidate.country(self),
             name,
-            tags: self.tags(e),
+            tags: with_tags.then(|| self.tags(e)).flatten(),
             osm,
         })
     }
+    pub(crate) fn display_record(
+        &self,
+        e: EntityRef,
+        outer_slot: Option<u32>,
+        with_tags: bool,
+    ) -> Option<EntityRecord<'_>> {
+        self.read_candidate(&self.candidate(e, outer_slot)?, with_tags)
+    }
 }
+#[cfg(test)]
+thread_local! { pub(crate) static TAG_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 impl Entities for CoreRecords<'_> {
     fn read(&self, e: EntityRef) -> Option<EntityRecord<'_>> {
         self.read_in_chain(e, None)
     }
     fn read_in_chain(&self, e: EntityRef, outer_slot: Option<u32>) -> Option<EntityRecord<'_>> {
-        self.read_candidate(&self.candidate(e, outer_slot)?)
+        self.display_record(e, outer_slot, true)
     }
 }
 

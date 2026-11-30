@@ -7,7 +7,7 @@ use crate::varint;
 /// `n_place_nodes` + a boundary slot; a POI-index entity is a POI record index with this bit set.
 pub const POI_BIT: u32 = 1 << 31;
 
-pub const PLACE_NODE_TYPES: [&str; 12] = query_server::PLACE_NODE_FIELDS;
+pub const PLACE_NODE_TYPES: [&str; 13] = query_server::PLACE_NODE_FIELDS;
 pub use query_server::{PLACE_FLAG_LABEL_OF, POI_FLAG_SECONDARY_RING};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

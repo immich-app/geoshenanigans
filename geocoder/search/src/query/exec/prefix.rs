@@ -140,18 +140,56 @@ fn packed_keys(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Lookup {
+    Exact,
+    Prefix(usize),
+    Fuzzy(u8, usize, usize),
+}
+
+pub(super) type DeviceTerms =
+    super::cache::Cache<(Lookup, TermKind, String), Vec<Term>, { crate::constants::DEVICE_TERM_CACHE_SLOTS }>;
+
+impl CoreSearch<'_> {
+    fn cached_terms(&self, op: Lookup, kind: TermKind, word: &str, lookup: impl FnOnce() -> Vec<Term>) -> Vec<Term> {
+        let key = (op, kind, word.to_owned());
+        if let Some(terms) = self.dictionary.get(&key) {
+            return terms.as_ref().clone();
+        }
+        let terms = lookup();
+        let bytes = word.len()
+            + terms
+                .iter()
+                .map(|t| {
+                    size_of::<Term>()
+                        + t.token.len()
+                        + t.word.len()
+                        + t.lookup_word.len()
+                        + t.postings.len() * size_of::<PostingRef>()
+                })
+                .sum::<usize>();
+        if bytes <= crate::constants::DEVICE_TERM_ENTRY_BYTES {
+            self.dictionary.put(key, terms.clone());
+        }
+        terms
+    }
+}
+
 impl TermSource for CoreSearch<'_> {
     fn exact(&self, kind: TermKind, token: &str) -> Vec<Term> {
-        self.core.terms.exact(kind, token)
+        self.cached_terms(Lookup::Exact, kind, token, || self.core.terms.exact(kind, token))
     }
     fn prefix(&self, kind: TermKind, prefix: &str, max: usize) -> Vec<Term> {
-        self.core.terms.prefix(kind, prefix, max)
+        self.cached_terms(Lookup::Prefix(max), kind, prefix, || self.core.terms.prefix(kind, prefix, max))
     }
     fn fuzzy_phrase(&self, words: &[&FuzzyWord], max: usize) -> Vec<Term> {
         self.core.terms.fuzzy_phrase(words, max)
     }
     fn fuzzy_compiled(&self, kind: TermKind, word: &FuzzyWord, max: usize) -> Vec<Term> {
-        self.core.terms.fuzzy_compiled(kind, word, max)
+        // The anchor is a prefix of the word, so its byte length identifies it.
+        self.cached_terms(Lookup::Fuzzy(word.edits, word.anchor.len(), max), kind, &word.text, || {
+            self.core.terms.fuzzy_compiled(kind, word, max)
+        })
     }
     fn short_prefix(&self, prefix: &str, ngrams: &[&str]) -> Option<Vec<Term>> {
         let mut matched = BTreeMap::<Vec<u8>, Vec<PostingRef>>::new();

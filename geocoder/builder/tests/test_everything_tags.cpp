@@ -76,3 +76,42 @@ TEST(everything_features_use_the_main_tags_rank_and_names) {
     CHECK(classify({{"waterway", "lock_gate"}, {"name", "Lock"}}, G::Line, true).empty());
     CHECK(classify({{"amenity", "pub"}, {"capital", "yes"}}, G::Point).empty());
 }
+
+TEST(postal_boundaries_leave_main_tag_selection_to_other_tags) {
+    using namespace everything;
+    Tags tags{{"name", "Orchard"}, {"boundary", "postal_code"}};
+    CHECK(classify(tags, Geometry::Area, true).empty());
+    tags.emplace_back("leisure", "park");
+    auto rows = classify(tags, Geometry::Area, true);
+    REQUIRE(rows.size() == 1);
+    CHECK(rows.front().key == "leisure");
+}
+
+TEST(polygon_simplification_uses_address_rank_independently_of_search_rank) {
+    using namespace everything;
+    CHECK(zero_address_rank({"place", "island", "Island"}, {}));
+    CHECK(zero_address_rank({"boundary", "protected_area", "Park"}, {}));
+    CHECK(!zero_address_rank({"building", "commercial", "Offices"}, {{"capital", "yes"}}));
+    CHECK(!zero_address_rank({"boundary", "administrative", "City"}, {{"admin_level", "8"}}));
+    CHECK(!zero_address_rank({"landuse", "residential", "Estate"}, {}));
+    CHECK(!zero_address_rank({"highway", "residential", "Street"}, {}));
+}
+
+TEST(poi_categories_follow_each_eligible_main_tag) {
+    using namespace everything;
+    const Tags clinic{{"amenity", "doctors"}, {"healthcare", "doctor"}, {"name", "Clinic"}, {"building", "yes"}};
+    CHECK(tag_bundles::poi_class([&](auto visit) { for (auto [k, v] : clinic) visit(k, v); }, "amenity") ==
+          "amenity=doctors\x1f" "amenity=doctors\x1e" "healthcare=doctor");
+}
+
+TEST(poi_search_categories_sanitise_types_and_keep_separate_rows_separate) {
+    using namespace everything;
+    const Tags tags{{"name", "Garden"}, {"shop", "second-hand"}, {"amenity", "not a type"},
+                    {"building", "house"}, {"bridge", "yes"}, {"bridge:name", "Bridge"}};
+    const auto categories = tag_bundles::poi_categories(tags, "shop", true, false, false);
+    CHECK(categories == std::string("shop=second-hand") + TAG_KEY_SEP + "amenity=yes" + TAG_PAIR_SEP + "shop=second_hand");
+    CHECK(tag_bundles::poi_categories(tags, "bridge", true, false, true) == "bridge=yes");
+    const Tags house{{"name", "Named House"}, {"building", "house"}};
+    CHECK(tag_bundles::poi_categories(house, "building", true, false, false) ==
+          std::string("building=house") + TAG_KEY_SEP);
+}

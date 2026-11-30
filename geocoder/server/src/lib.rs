@@ -983,9 +983,11 @@ const SQUARE_NODE_TYPE: u8 = 10;
 const BOROUGH_NODE_TYPE: usize = 11;
 
 /// The address fields a place node fills, by PlaceNode type.
-pub const PLACE_NODE_FIELDS: [&str; 12] = [
+pub const PLACE_NODE_LABEL_TYPE: u8 = 12;
+
+pub const PLACE_NODE_FIELDS: [&str; 13] = [
     "city", "town", "village", "suburb", "hamlet", "neighbourhood", "quarter",
-    "locality", "isolated_dwelling", "farm", "square", "borough",
+    "locality", "isolated_dwelling", "farm", "square", "borough", "label",
 ];
 
 /// Whether a place area (class=place polygon) only repeats an address entry
@@ -6941,11 +6943,11 @@ pub fn coarse_fields<T, N: PartialEq>(chain: [Option<T>; 3], query: [Option<T>; 
 }
 
 /// Default address ranks from address-levels.json, in PLACE_NODE_FIELDS order.
-pub const PLACE_NODE_RANK: [u8; 12] = [16, 16, 16, 20, 20, 24, 22, 25, 25, 25, 26, 18];
+pub const PLACE_NODE_RANK: [u8; 13] = [16, 16, 16, 20, 20, 24, 22, 25, 25, 25, 26, 18, 0];
 
 /// Search ranks in the same order. A dwelling or farm is searched at rank
 /// 22 and supplies an address at rank 25.
-pub const PLACE_NODE_SEARCH_RANK: [u8; 12] = [16, 18, 19, 19, 20, 24, 20, 25, 22, 22, 26, 18];
+pub const PLACE_NODE_SEARCH_RANK: [u8; 13] = [16, 18, 19, 19, 20, 24, 20, 25, 22, 22, 26, 18, 0];
 
 /// insert_addresslines' weight on the distance of a candidate of rank_address
 /// 16, area or place node, by its rank_search (placex_triggers.sql:597-605):

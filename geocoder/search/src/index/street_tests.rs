@@ -147,7 +147,7 @@ pub(crate) mod category_tests {
         areas.extend(annexes.iter().enumerate().map(|(i, _)| (3, (3 << 16) + i as u64 + 1)));
         osm(&set.join("admin_polygons.osm_ids"), &areas);
         osm(&set.join("poi_rows.osm_ids"), &(1..=classes.len() as u64).map(|i| (1, i)).collect::<Vec<_>>());
-        string_blob(&set.join("poi_class_names.host"), &["amenity=cafe", "amenity=parking", "shop=coffee"]);
+        string_blob(&set.join("poi_class_names.host"), &["amenity=cafe", "amenity=parking", "shop=coffee\x1famenity=bar\x1eshop=coffee"]);
         fs::write(set.join("poi_classes.host"), query_server::side_blocks::encode(&classes)).unwrap();
         string_blob(&set.join("poi_addr.host"), &vec![""; classes.len()]);
         let tags: Vec<_> =
@@ -173,7 +173,7 @@ pub(crate) mod category_tests {
     #[test]
     fn category_postings_include_core_places_and_exact_host_poi_classes() {
         check_dataset(false, 0, |set, full, _| {
-            for (key, n) in [("amenity=cafe", 6), ("amenity=parking", 2), ("place=city", 1), ("shop=coffee", 1)] {
+            for (key, n) in [("amenity=cafe", 6), ("amenity=parking", 2), ("place=city", 1), ("shop=coffee", 1), ("amenity=bar", 1)] {
                 let terms = full.addr.cross.exact(TermKind::Category, key);
                 assert_eq!(terms.len(), 1, "{key}");
                 assert_eq!(full.posting(terms[0].postings[0]).unwrap().ids().count(), n, "{key}");
@@ -192,6 +192,7 @@ pub(crate) mod category_tests {
                 ("cafes in Texas", &["State Coffee"]),
                 ("parking near Liberty Park Drive", &["Street Lot"]),
                 ("restaurant", &[]),
+                ("[amenity=bar] Austin", &["Cafe"]),
                 ("[amenity=cafe] Austin", &["City Coffee", "Austin", "Annex Coffee"]),
                 ("[amenity=parking] cafes in Austin", &["Street Lot"]),
             ] {
@@ -1413,4 +1414,35 @@ fn a_postal_boundary_supplies_the_geometry_for_its_country_and_code() {
         ..req
     };
     assert_eq!(engine.search(&bounded).unwrap().results.len(), 1);
+}
+
+#[test]
+fn a_lower_rank_poi_does_not_pick_up_a_nearby_road_as_a_search_term() {
+    let tmp = TempDir::new("ranked-poi-filing");
+    let set = tmp.0.join("data");
+    let mut f = Geo::default();
+    f.street("Teplice Road", &[(0.1, 0.1), (0.1, 0.11)]);
+    let peak = f.poi("Penzion", 0.101, 0.105, 0);
+    let cafe = f.poi("Cafe", 0.101, 0.105, 0);
+    f.classify_poi(peak, 80, query_server::POI_EVERYTHING_TIER, query_server::POI_FLAG_BELOW_RANK30);
+    f.write(&set);
+    string_blob(&set.join("poi_addr.host"), &["", ""]);
+    street_map(&set, 1);
+    osm(&set.join("poi_rows.osm_ids"), &[(1, 1), (1, 2)]);
+    blob(&set.join("street_tags.host"), &[&[("highway", "residential")]]);
+    let (geo, stamps) = dataset::load_full(&set, || {
+        query_server::Index::load(
+            set.to_str().unwrap(),
+            query_server::DEFAULT_STREET_CELL_LEVEL,
+            query_server::DEFAULT_ADMIN_CELL_LEVEL,
+            query_server::DEFAULT_SEARCH_DISTANCE,
+        )
+    })
+    .unwrap();
+    let full = dataset::open_full(&geo, &stamps, &set, &tmp.0.join("index"), &dataset::BuildOnDevice::default())
+        .unwrap()
+        .0;
+    let parent = |row| full.addr.filing(EntityRef::new(EntityKind::Poi, row).unwrap()).and_then(|f| f.parent);
+    assert_eq!(parent(peak), None);
+    assert_eq!(parent(cafe), Some(super::streets::FiledParent::Way(0)));
 }

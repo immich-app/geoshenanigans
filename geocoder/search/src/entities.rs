@@ -96,7 +96,14 @@ pub fn parent_cc(geo: &Index, parent: u32) -> [u8; 2] {
     polygon_raw(geo, parent).map_or([0, 0], |ap| cc_of(ap.country_code))
 }
 
-pub fn boundary_type(ap: &AdminPolygon, linked_node: Option<&PlaceNode>) -> Cow<'static, str> {
+/// The kind and type of a boundary by its label node. A label without a settlement type
+/// (county, state, region, ...) only places the boundary, which keeps its own type.
+pub fn boundary_kind_and_type(ap: &AdminPolygon, label: Option<&PlaceNode>) -> (Kind, Cow<'static, str>) {
+    let label = label.filter(|pn| pn.place_type != query_server::PLACE_NODE_LABEL_TYPE);
+    (if label.is_some() { Kind::Linked } else { Kind::Area }, boundary_type(ap, label))
+}
+
+fn boundary_type(ap: &AdminPolygon, linked_node: Option<&PlaceNode>) -> Cow<'static, str> {
     if let Some(f) = query_server::place_type_to_field(ap.place_type_override) {
         return Cow::Borrowed(f);
     }
@@ -302,7 +309,7 @@ impl<'a> Entities<'a> {
         let (s, ap) = self.slot(e - self.n_place_nodes).and_then(|s| Some((s, polygon_raw(self.geo, s.poly)?)))?;
         // Typed as the build typed it for ranking (PlacesSource::fill): by its label node.
         let node = s.linked().then(|| place_node_raw(self.geo, s.node)).flatten();
-        Some((if s.linked() { Kind::Linked } else { Kind::Area }, boundary_type(&ap, node.as_ref())))
+        Some(boundary_kind_and_type(&ap, node.as_ref()))
     }
 
     /// The kind and type of entity `e` (`kind_and_type_of`), of no type for one that is nowhere:
@@ -358,5 +365,39 @@ mod tests {
         // The boundary is entity n_place_nodes (1) + its polygon; its node is not its own.
         let got: Vec<_> = found.iter().map(|f| (f.hit.entity, f.kind, f.typ.as_str())).collect();
         assert_eq!(got, [(1 + poly, Kind::Linked, "town")]);
+    }
+
+    #[test]
+    fn a_boundary_labelled_by_a_node_without_a_settlement_type_keeps_its_own_type() {
+        let mut g = Geo::default();
+        let poly = g.boundary("Texas", 4, [10.0, 20.0, 10.2, 20.2]);
+        let node = g.place("Texas", query_server::PLACE_NODE_LABEL_TYPE, 10.1, 20.1);
+        g.claim(poly, node);
+        let dir = TempDir::new("label-without-type");
+        let geo = g.load(&dir.0.join("geo"));
+        let out = dir.0.join("idx");
+        build_search(&geo, &out, None);
+        let idx = SearchIndex::open(&geo, &out, None, None).unwrap();
+
+        let (found, _) = Searcher::new(&idx).search("Texas", 5);
+
+        let got: Vec<_> = found.iter().map(|f| (f.hit.entity, f.kind, f.typ.as_str())).collect();
+        assert_eq!(got, [(1 + poly, Kind::Area, "admin4")]);
+    }
+
+    #[test]
+    fn only_a_settlement_label_types_its_boundary() {
+        let mut g = Geo::default();
+        let poly = g.boundary("Region", 4, [10.0, 20.0, 10.2, 20.2]);
+        let town = g.place("Town", 1, 10.1, 20.1);
+        let label = g.place("Label", query_server::PLACE_NODE_LABEL_TYPE, 10.1, 20.1);
+        let dir = TempDir::new("boundary-kind");
+        let geo = g.load(&dir.0.join("geo"));
+        let ap = geo.admin_polygon(poly).unwrap();
+        let node = |i| geo.place_node_record(i).unwrap();
+
+        assert_eq!(super::boundary_kind_and_type(&ap, Some(&node(town))), (Kind::Linked, "town".into()));
+        assert_eq!(super::boundary_kind_and_type(&ap, Some(&node(label))), (Kind::Area, "admin4".into()));
+        assert_eq!(super::boundary_kind_and_type(&ap, None), (Kind::Area, "admin4".into()));
     }
 }

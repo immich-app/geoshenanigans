@@ -1,8 +1,10 @@
 #include "everything.h"
+#include "everything_geometry.h"
 #include "everything_tags.h"
 #include "node_index.h"
 #include "pbf_reader.h"
 #include "poi_files.h"
+#include "poi_streets.h"
 #include "relation_import.h"
 #include "ring_assembly.h"
 #include "reorder.h"
@@ -26,7 +28,7 @@ using tag_bundles::Use;
 struct Row {
     PoiRecord record{};
     uint64_t id, object;
-    uint32_t name, all, en, address, cls;
+    uint32_t name, all, en, address, cls, street;
     uint32_t outer_count;
     uint8_t rank;
 };
@@ -37,6 +39,7 @@ struct Worker {
     StringDict strings;
     tag_bundles::Collector wiki;
     WayGeometries ways;
+    size_t simplification_failures = 0;
 };
 
 // Streaming callbacks run on a fresh set of threads for each PBF phase.
@@ -125,8 +128,10 @@ void add(Worker &w, const Tags &tags, const Feature &f, Geometry geom, uint64_t 
     if (tag_bundles::name_alone(all) && Text(all).substr(all.find(TAG_KEY_SEP) + 1) == f.name) all.clear();
     row.all = intern(all);
     row.en = intern(tag_bundles::without_stored_english(tag_bundles::select(Use::PoiEn, each), f.name));
+    row.street = intern(tag_bundles::poi_street(each));
     row.address = host ? intern(tag_bundles::select(Use::PoiAddress, each)) : NO_DATA;
-    row.cls = host ? intern(std::string(f.key) + "=" + std::string(f.value)) : NO_DATA;
+    row.cls = host ? intern(tag_bundles::poi_categories(tags, f.key, geom == Geometry::Area,
+                                      (object >> 56) == uint64_t(ObjectType::OSM_RELATION), f.part != 0)) : NO_DATA;
     if (r.flags & (POI_FLAG_WIKIDATA | POI_FLAG_WIKIPEDIA) || get(tags, "capital") == "yes" ||
         std::any_of(tags.begin(), tags.end(), [](auto kv) { return kv.first.substr(0, 10) == "wikipedia:"; }))
         w.wiki.add(tag_bundles::key_of(object), tag_bundles::select(Use::Wiki, each));
@@ -264,8 +269,17 @@ void collect(const std::vector<std::string> &inputs, Workers &workers, bool host
                             std::hypot(points[i].lat() - points[i - 1].lat(), points[i].lon() - points[i - 1].lon());
                     if (length > POI_MAX_LINE_DEGREES) return;
                 }
-                for (const auto &f : features)
-                    add(local, tags, f, geom, pack_osm_id(ObjectType::OSM_WAY, id), 0, points, host);
+                Polygons simplified;
+                for (const auto &f : features) {
+                    const bool simplify = geom == Geometry::Area && large_polygon(1, points.size()) &&
+                                          zero_address_rank(f, tags);
+                    if (simplify && simplified.empty()) {
+                        simplified.push_back({points, {}});
+                        if (!simplify_large_polygons(simplified)) ++local.simplification_failures;
+                    }
+                    add(local, tags, f, geom, pack_osm_id(ObjectType::OSM_WAY, id), 0,
+                        simplify ? simplified.front().outer : points, host);
+                }
             });
     };
     way(true);
@@ -314,20 +328,28 @@ void collect(const std::vector<std::string> &inputs, Workers &workers, bool host
                     auto rings = assemble_area_rings(r.members, ways);
                     const auto around = enclosing_rings(rings.rings);
                     auto polygons = nest_rings(std::move(rings.rings), around, ring_depths(around));
-                    for (size_t j = 0; j < polygons.size(); ++j) {
-                        auto &polygon = polygons[j];
-                        auto &outer = polygon.outer;
-                        canonicalize_ring_rotation(outer);
-                        const auto count = outer.size();
-                        const bool positive = signed_area2(outer) > 0;
-                        for (auto &hole : polygon.holes) {
-                            if ((signed_area2(hole) > 0) == positive) std::reverse(hole.begin(), hole.end());
-                            canonicalize_ring_rotation(hole);
-                            // A cut walked in both directions has zero winding and area.
-                            outer.insert(outer.end(), hole.begin(), hole.end());
-                            outer.push_back(outer.front());
+                    for (const auto& f : features) {
+                        // Separate bridge, tunnel and lock rows can have another address rank.
+                        Polygons parts = &f == &features.back() ? std::move(polygons) : polygons;
+                        if (zero_address_rank(f, tags) && !simplify_large_polygons(parts))
+                            ++assembly[t]->simplification_failures;
+                        for (size_t j = 0; j < parts.size(); ++j) {
+                            auto& polygon = parts[j];
+                            auto& outer = polygon.outer;
+                            canonicalize_ring_rotation(outer);
+                            const auto count = outer.size();
+                            const bool positive = signed_area2(outer) > 0;
+                            for (auto& hole : polygon.holes) {
+                                if ((signed_area2(hole) > 0) == positive) std::reverse(hole.begin(), hole.end());
+                                canonicalize_ring_rotation(hole);
+                                // A cut walked in both directions has zero winding and area.
+                                outer.insert(outer.end(), hole.begin(), hole.end());
+                                outer.push_back(outer.front());
+                            }
+                            if (j > UINT16_MAX) throw std::length_error("too many components of a POI relation");
+                            add(*assembly[t], tags, f, geom, admin_ring_id(r.id, 0), j, outer, host,
+                                polygon.holes.empty() ? 0 : count);
                         }
-                        emit(outer, j, polygon.holes.empty() ? 0 : count);
                     }
                 }
             }
@@ -347,6 +369,9 @@ void EverythingLayer::extract(const std::vector<std::string> &inputs, const std:
     std::filesystem::create_directories(dir);
     Workers workers;
     collect(inputs, workers, host, threads);
+    size_t failures = 0;
+    for (const auto& worker : workers.parts) failures += worker.simplification_failures;
+    std::cerr << "POI everything: " << failures << " simplification failures retained original geometry\n";
     std::vector<Ref> order;
     tag_bundles::Store wiki_tags;
     for (size_t w = 0; w < workers.parts.size(); ++w) {
@@ -491,6 +516,7 @@ void EverythingLayer::extract(const std::vector<std::string> &inputs, const std:
     free_storage(cells);
 
     std::ofstream vertices(dir + "/poi_vertices.bin", std::ios::binary);
+    std::ofstream requests(scratch.path() + "/street-requests", std::ios::binary);
     std::ofstream staged(scratch.path() + "/records", std::ios::binary);
     std::vector<uint8_t> packed, block;
     uint64_t offset = 0, vertex_count = 0;
@@ -502,6 +528,15 @@ void EverythingLayer::extract(const std::vector<std::string> &inputs, const std:
             r = row(order[i]).record;
             r.name_id = names.offsets[i];
             categories.insert(r.category);
+            if (needs_poi_street(r)) {
+                const auto address = value(i, &Row::street);
+                const auto id = row(order[i]).object;
+                const PoiStreetRequest request{
+                    poi_box(r, r.vertex_count ? points(order[i]) : nullptr),
+                    id >> 56 == uint64_t(ObjectType::OSM_NODE) ? int64_t(id & OSM_ID_MASK) : 0,
+                    uint32_t(i), address.empty() ? NO_DATA : street_addresses.add(address.data(), address.size())};
+                requests.write(reinterpret_cast<const char*>(&request), sizeof(request));
+            }
         }
         if (offset > UINT32_MAX) throw std::length_error("POI V2 block offset exceeds four GiB");
         r.vertex_offset = uint32_t(offset);
@@ -522,7 +557,7 @@ void EverythingLayer::extract(const std::vector<std::string> &inputs, const std:
     }
     const char pad[poi_files::VERTEX_PAD]{};
     vertices.write(pad, sizeof(pad));
-    if (!vertices.flush() || !staged.flush()) throw std::runtime_error("cannot write POI geometry");
+    if (!requests.flush() || !vertices.flush() || !staged.flush()) throw std::runtime_error("cannot write POI geometry");
     std::ofstream meta(dir + "/poi_meta.json");
     meta << "{\n";
     for (auto c : categories) {
@@ -539,11 +574,17 @@ void EverythingLayer::extract(const std::vector<std::string> &inputs, const std:
               << logical_bytes << " logical bytes\n";
 }
 
-void EverythingLayer::load_records() {
+void EverythingLayer::load_records(const std::vector<uint32_t>& streets) {
     records.resize(slots);
     std::ifstream in(scratch.path() + "/records", std::ios::binary);
     if (!in.read(reinterpret_cast<char *>(records.data()), slots * sizeof(PoiRecord)))
         throw std::runtime_error("cannot read staged POIs");
+    if (streets.empty()) return;
+    std::ifstream results(scratch.path() + "/street-results", std::ios::binary);
+    uint32_t pair[2];
+    while (results.read(reinterpret_cast<char*>(pair), sizeof(pair)))
+        records.at(pair[0]).parent_street_id = streets.at(pair[1]);
+    if (!results.eof() || results.gcount()) throw std::runtime_error("cannot read staged street parents");
 }
 
 void EverythingLayer::write_records(const std::string &dir, std::array<uint32_t, STR_TIER_COUNT + 1> layout,

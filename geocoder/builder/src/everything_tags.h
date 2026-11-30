@@ -87,7 +87,7 @@ inline const std::unordered_map<Text, ImportRule> &import_rules() {
         values("water", Rule::Skip,
                {"river", "stream", "canal", "ditch", "drain", "fish_pass", "yes", "intermittent", "tidal"});
         m["boundary"].other = Rule::Area;
-        values("boundary", Rule::Skip, {"place", "land_area"});
+        values("boundary", Rule::Skip, {"place", "land_area", "postal_code"});
         values("boundary", Rule::Admin, {"administrative"});
         values("boundary", Rule::Named, {"protected_area"});
         values("tourism", Rule::Named, {"attraction"});
@@ -119,6 +119,18 @@ struct Feature {
     uint8_t part = 0;
 };
 
+inline bool zero_address_rank(const Feature& f, const Tags& tags) {
+    // This early scan has no country geometry. It uses default ranks, so e.g.
+    // CA/DE county, ES/SA province and local admin levels can differ.
+    if (f.key == "place")
+        return f.value == "archipelago" || place_value_ranks(0, place_value_of(f.value.data())).address == 0;
+    if (f.key == "boundary" && f.value == "administrative")
+        return admin_rank_address(0, nominatim_admin_level(get(tags, "admin_level").data())) == 0;
+    if (has_lower_rank_main_tag(nullptr, f.key == "landuse" ? f.value.data() : nullptr,
+                               f.key == "highway" ? f.value.data() : nullptr, true)) return false;
+    return search_importance::poi_rank(f.key, f.value, true, false) < POI_DEFAULT_SEARCH_RANK;
+}
+
 inline int priority(Text k, Text v) {
     if (k == "boundary" && v == "administrative") return POI_PRIO_ADMIN;
     if (k == "place") return v == "house" ? POI_PRIO_HOUSE : POI_PRIO_PLACE;
@@ -132,7 +144,7 @@ inline int priority(Text k, Text v) {
     return 0;
 }
 
-inline std::vector<Feature> classify(const Tags &tags, Geometry geometry, bool relation = false) {
+inline std::vector<Feature> classify(const Tags &tags, Geometry geometry, bool relation = false, Tags* categories = nullptr) {
     std::vector<Feature> out;
     Text name = get(tags, "name:en");
     if (name.empty()) name = get(tags, "name");
@@ -161,7 +173,7 @@ inline std::vector<Feature> classify(const Tags &tags, Geometry geometry, bool r
             if (!named) continue;
             break;
         case Rule::Area:
-            if (geometry != Geometry::Area || (!named && v != "postal_code")) continue;
+            if (geometry != Geometry::Area || !named) continue;
             break;
         case Rule::Admin: {
             const auto level = nominatim_admin_level(get(tags, "admin_level").data());
@@ -205,12 +217,13 @@ inline std::vector<Feature> classify(const Tags &tags, Geometry geometry, bool r
                 out.push_back({k, v, get(tags, "lock_name"), POI_DEFAULT_SEARCH_RANK, POI_PART_LOCK});
             continue;
         }
+        if (categories) categories->emplace_back(k, v);
         if (best.key.empty() || priority(k, v) > priority(best.key, best.value) ||
             (priority(k, v) == priority(best.key, best.value) && k < best.key))
             best = {k, v, name};
     }
     auto [k, v, n, rank, part] = best;
-    if (k.empty() || (k == "building" && n.empty()) || (k == "boundary" && v == "postal_code")) return out;
+    if (k.empty() || (k == "building" && n.empty())) return out;
     if (k == "boundary" && v == "administrative" &&
         admin_rank_address(0, nominatim_admin_level(get(tags, "admin_level").data())))
         return out;

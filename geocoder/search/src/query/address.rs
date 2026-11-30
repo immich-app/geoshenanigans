@@ -1146,7 +1146,9 @@ fn parents<'a>(
             full_row
                 .get_or_init(|| match &row {
                     CandidateRow::Way(w, g) => records.way_with_country(w.way, g.country),
-                    CandidateRow::Entity { .. } if v.sub == Sub::Core => v.engine.records.read_candidate(projection()?),
+                    CandidateRow::Entity { .. } if v.sub == Sub::Core => {
+                        v.engine.records.read_candidate(projection()?, true)
+                    }
                     CandidateRow::Entity { .. } => {
                         let country = core.engine.records.chain_country(full.addr.chains.outer_slot(id));
                         records.address_with_country(entity.record(), country)

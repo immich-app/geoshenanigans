@@ -1710,7 +1710,7 @@ TEST(a_water_street_that_is_an_attraction_answers_its_own_name_from_poi_notable_
 // closed way of a highway tag is a polygon of area=yes alone (init.lua
 // process_way), a line else: inside a lake of highway=pedestrian of none,
 // Teststrasse is nearer than its outline, and answers. A lake of
-// highway=pedestrian 2 km north of every street links no parent street, and
+// highway=pedestrian beyond the 0.06-degree road search links no parent, and
 // its own name answers inside it, as just outside it, 3 m west, where its
 // outline is the nearest feature. A basin of area=yes and highway=pedestrian
 // alone, of no POI main tag, is such a street too: the build writes its
@@ -1744,7 +1744,7 @@ TEST(a_water_street_is_no_address_point_and_answers_its_own_name_as_a_street_doe
     add_rectangle(water, 4049, 1026, south, lng0 + 1535000, north, lng0 + 1543000,
                   with_address({{"area", "yes"}, {"highway", "pedestrian"}, {"landuse", "basin"},
                                 {"name", "Beckenplatz Testdorf"}}));
-    add_rectangle(water, 4043, 1002, lat0 + 1600000, lng0 + 1420000, lat0 + 1608000, lng0 + 1428000);
+    add_rectangle(water, 4043, 1002, lat0 + 2200000, lng0 + 1420000, lat0 + 2208000, lng0 + 1428000);
     water.push_back(multipolygon(5043, 4043, {{"highway", "pedestrian"}, {"name", "Bergsee Testdorf"}, {"natural", "water"}}));
     // The reserves and the bay 22 m by 60 m, 33 m north of Teststrasse, each
     // island 7 m by 30 m in its middle.
@@ -1792,7 +1792,7 @@ TEST(a_water_street_is_no_address_point_and_answers_its_own_name_as_a_street_doe
     };
     const int lake = int(PoiCategory::NATURAL_WATER);
     for (const Want& w : {Want{47.14, 8.1424, lake, POI_FLAG_HIGHWAY, true}, Want{47.14, 8.1439, lake, POI_FLAG_HIGHWAY, true},
-                          Want{47.14, 8.1454, lake, 0, true}, Want{47.1604, 8.1424, lake, POI_FLAG_HIGHWAY, false},
+                          Want{47.14, 8.1454, lake, 0, true}, Want{47.2204, 8.1424, lake, POI_FLAG_HIGHWAY, false},
                           Want{47.1404, 8.1469, int(PoiCategory::NATURE_RESERVE), 0, false},
                           Want{47.1404, 8.1524, int(PoiCategory::NATURE_RESERVE), 0, false},
                           Want{47.1404, 8.1399, int(PoiCategory::BAY), 0, false},
@@ -1809,8 +1809,8 @@ TEST(a_water_street_is_no_address_point_and_answers_its_own_name_as_a_street_doe
 
     const std::string dataset = poi_dataset(out, "all", root.path() + "/dataset");
     const std::vector<std::pair<double, double>> asked = {
-        {47.14005, 8.1424}, {47.14005, 8.1439}, {47.14005, 8.1454}, {47.1604, 8.1424},
-        {47.1604, 8.14196}, {47.1404, 8.1469},  {47.1404, 8.1399}, {47.14005, 8.1539}};
+        {47.14005, 8.1424}, {47.14005, 8.1439}, {47.14005, 8.1454}, {47.2204, 8.1424},
+        {47.2204, 8.14196}, {47.1404, 8.1469},  {47.1404, 8.1399}, {47.14005, 8.1539}};
     const std::vector<std::string> answers = server_answers(dataset, asked, root.path() + "/q", log);
     REQUIRE(answers.size() == asked.size());
     const char* roads[] = {"Seeplatz Testdorf", "Seesteg Testdorf", "Teststrasse", "Bergsee Testdorf",

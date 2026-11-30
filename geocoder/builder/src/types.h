@@ -25,6 +25,20 @@ constexpr const char* IMPORTANCE_WIKI_LANGUAGES[] = {
     "lt", "hu", "ms", "nl", "ja", "no", "pl", "pt", "kk", "ro", "ru", "sk", "sl", "sr", "fi", "sv", "tr", "uk",
     "vi", "vo", "war", "zh",
 };
+constexpr uint8_t POI_PLACE_MIN_RANK = 16, POI_PLACE_MAX_RANK = 25;
+constexpr double POI_NAMED_ROAD_DEGREES = 0.1;
+constexpr double POI_NEAREST_ROAD_DEGREES = 0.06;
+constexpr double POI_MAX_ROAD_AREA_DEG2 = 0.005;
+constexpr unsigned POI_ROAD_TREE_FANOUT = 16;
+constexpr unsigned POI_NODE_BUCKET_BITS = 16;
+constexpr int POI_ROAD_MAX_TILES = 32;
+constexpr uint32_t POI_ROAD_WIDE_BUCKET = UINT32_MAX;
+constexpr size_t POI_FILING_BATCH = 256;
+constexpr size_t POI_FILING_CHUNK = 1 << 18;
+constexpr uint64_t OSM_ID_MASK = (uint64_t{1} << 56) - 1;
+constexpr size_t POI_SIMPLIFY_BYTES = 3000000;
+constexpr double POI_SIMPLIFY_DEGREES = 0.0001;
+constexpr size_t POI_GEOMETRY_HEADER_BYTES = 8 + 4 * sizeof(float); // GSERIALIZED header and XY bounds
 constexpr uint8_t POI_DEFAULT_SEARCH_RANK = 30;
 struct ImportanceRankRule {
     const char* key;
@@ -534,7 +548,7 @@ struct CollectedRelation {
 enum class PlaceType : uint8_t {
     CITY = 0, TOWN = 1, VILLAGE = 2, SUBURB = 3,
     HAMLET = 4, NEIGHBOURHOOD = 5, QUARTER = 6,
-    LOCALITY = 7, ISOLATED_DWELLING = 8, FARM = 9, SQUARE = 10, BOROUGH = 11,
+    LOCALITY = 7, ISOLATED_DWELLING = 8, FARM = 9, SQUARE = 10, BOROUGH = 11, LABEL = 12,
     UNKNOWN = 255
 };
 
@@ -1357,6 +1371,7 @@ struct CollectedPoiRelation {
     PoiCategory category;
     uint8_t tier;
     uint8_t flags;
+    bool postcode_line = false;
     uint32_t qid;
     std::string name;
     // Relation-level addr tags. When set, the polygon-assembly pass

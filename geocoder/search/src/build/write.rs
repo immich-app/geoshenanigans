@@ -247,7 +247,7 @@ pub(crate) fn build_profile_held(
                 dataset::core_fingerprint(set, loaded, hashes, profile).map_err(invalid)?
             };
             let mut bytes = std::collections::BTreeMap::new();
-            for &name in CORE_FILES {
+            for name in CORE_FILES.iter().copied().chain((profile == Profile::Immich).then_some(POINT_BOUNDS_FILE)) {
                 bytes.insert(name, fs::metadata(stage.join(name))?.len());
             }
             let mut meta = serde_json::json!({

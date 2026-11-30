@@ -503,6 +503,8 @@ struct ParsedData {
     // (poi_record_in_tier), 0 for one of none. The build alone holds it.
     std::vector<uint8_t> poi_water_importance;
     std::vector<NodeCoord> poi_vertices;
+    std::vector<std::pair<int64_t, uint32_t>> poi_member_ways;
+    std::vector<uint32_t> everything_street_names;
     std::vector<CellItemPair> sorted_poi_cells;
     std::vector<CollectedPoiRelation> collected_poi_relations;
 
@@ -552,6 +554,11 @@ struct ParsedData {
         double lng() const { return (sum_lng_e7 / 1e7) / static_cast<double>(count); }
     };
     std::unordered_map<uint64_t, PostcodeAccum> postcode_accum;
+    struct PostcodeNode {
+        PackedLocation point;
+        uint32_t code;
+    };
+    std::vector<PostcodeNode> postcode_nodes;
 
     // The postcode grid (postcode_grid_build.h): the planet's runs, found
     // once on the full data (collect_postcode_grid), which a continent's
@@ -901,6 +908,7 @@ inline void partition_strings_into_tiers(ParsedData& data, unsigned threads = 0)
         remap_each(v.size(), [&](size_t i) { v[i] = new_offset(v[i]); });
     };
     remap_each(data.ways.size(), [&](size_t i) { data.ways[i].name_id = new_offset(data.ways[i].name_id); });
+    remap_vec(data.everything_street_names);
     data.way_orig_name_ids = {};
     remap_each(data.addr_points.size(), [&](size_t i) {
         auto& a = data.addr_points[i];

@@ -1285,7 +1285,10 @@ and `poi_addr.host`. Each block of up to 4,096 rows starts with count+1
 little-endian u32 offsets relative to its UTF-8 payload. The footer holds
 one u64 file offset per block and a u32 total row count. Each POI
 directory has an SDB1 `poi_classes.host` of ids into its local
-`poi_class_names.host` dictionary in the same block format. Place and
+`poi_class_names.host` dictionary in the same block format. A dictionary entry starts with the
+displayed `class=type`. When the searchable categories differ from that
+single pair, U+001F introduces their complete list, sorted and separated
+by U+001E. The list may be empty. Place and
 POI row maps are `place_nodes.osm_ids` and `poi_rows.osm_ids`. The
 simplified admin tier gets its polygon slot map beside its geometry.
 These host files are excluded from client selections, patches and

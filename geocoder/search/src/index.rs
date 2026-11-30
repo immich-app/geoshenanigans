@@ -36,6 +36,7 @@ pub(crate) mod category_points;
 pub mod chains;
 mod dictionary;
 mod expansions;
+pub(crate) mod point_bounds;
 mod posting;
 pub mod prefix;
 pub use crate::build::sources::CoreRecords;
@@ -43,7 +44,8 @@ pub use crate::build::sources::CoreRecords;
 pub(crate) use crate::build::sources::{AREA_CENTRES, COUNTRY_SCANS, FULL_READS, NAME_READS, SOURCE_ROWS};
 pub use dictionary::Dictionary;
 #[cfg(test)]
-pub(crate) use dictionary::HEADER_READS;
+pub(crate) use dictionary::{BLOCK_READS, HEADER_READS};
+use crate::profile::Paging;
 use memmap2::Mmap;
 pub use posting::PostingList;
 #[cfg(test)]
@@ -54,6 +56,14 @@ use std::{fs::File, io, path::Path};
 pub(crate) fn map(path: &Path) -> io::Result<Mmap> {
     // Published files are replaced by rename. Their backing inodes stay immutable.
     unsafe { Mmap::map(&File::open(path)?) }
+}
+pub(crate) fn map_paged(path: &Path, paging: Paging) -> io::Result<Mmap> {
+    let bytes = map(path)?;
+    #[cfg(unix)]
+    if paging == Paging::Sparse {
+        let _ = bytes.advise(memmap2::Advice::Random);
+    }
+    Ok(bytes)
 }
 pub(crate) fn invalid(msg: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, msg.into())
@@ -85,6 +95,7 @@ pub struct CoreIndex {
     pub entities: entities::EntityTable,
     pub chains: chains::ChainTable,
     pub areas: areas::AreaRanges,
+    pub(crate) point_bounds: Option<point_bounds::PointBounds>,
     pub terms: Dictionary,
     pub prefix: prefix::PrefixTable,
 }
@@ -109,10 +120,13 @@ impl CoreIndex {
         let entities = entities::EntityTable::open(dir)?;
         Ok(Self {
             geographic_postings: Default::default(),
+            point_bounds: (profile == crate::profile::Profile::Immich)
+                .then(|| point_bounds::PointBounds::open(dir, entities.len()))
+                .transpose()?,
             chains: chains::ChainTable::open(dir, entities.len())?,
             areas: areas::AreaRanges::open(dir, entities.len(), profile)?,
-            terms: Dictionary::open(dir, entities.len())?,
-            prefix: prefix::PrefixTable::open(dir, entities.len())?,
+            terms: Dictionary::open(dir, entities.len(), profile.policy().paging)?,
+            prefix: prefix::PrefixTable::open(dir, entities.len(), profile.policy().paging)?,
             entities,
         })
     }

@@ -642,6 +642,8 @@ to the same files ([builder/PATCHING.md](builder/PATCHING.md#transport-units)).
 - C++17 compiler
 - Rust toolchain with Cargo for the search crate linked by `build-index`
 - protozero, s2geometry and abseil, libdeflate (`build-index`); zlib and expat (`pbf-apply`)
+- GEOS's C library (`build-index`, which simplifies large polygons as Nominatim does;
+  Debian/Ubuntu `libgeos-dev`). CMake needs it to configure any target
 - the static libzstd, `libzstd.a` (`geocoder-patch`, which decompresses patches in process;
   Debian/Ubuntu `libzstd-dev`, Fedora `libzstd-static`)
 - the `zstd` command, which `geocoder-diff` compresses patches with

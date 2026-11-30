@@ -132,9 +132,17 @@ impl<'a, 'b> Objects<'a, 'b> {
             nearest,
             cc,
         };
-        let parent = self.roads.parent(self.geo, &p, at_centre.as_deref().unwrap_or(&areas), |name| {
-            self.addr_tags.named_place(&mut self.names, name, cc, envelope)
-        });
+        // Lower-ranked features use full address indexing. A mountain
+        // peak must not pick up the name of an unrelated nearby road.
+        let uses_poi_address = record.kind() != K::Poi
+            || self.geo.poi_record(record.record()).is_some_and(|p| p.flags & query_server::POI_FLAG_BELOW_RANK30 == 0);
+        let parent = uses_poi_address
+            .then(|| {
+                self.roads.parent(self.geo, &p, at_centre.as_deref().unwrap_or(&areas), |name| {
+                    self.addr_tags.named_place(&mut self.names, name, cc, envelope)
+                })
+            })
+            .flatten();
         let way = match parent {
             Some(Parent::Way(w)) => Some((self.roads.rows[w as usize].group, self.roads.rows[w as usize].ordinal)),
             _ => None,

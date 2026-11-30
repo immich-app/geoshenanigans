@@ -865,3 +865,144 @@ fn an_exact_whole_name_can_answer_beyond_the_prefix_confirmation_window() {
         assert_eq!(first.result.accuracy, 0.);
     });
 }
+
+#[test]
+fn a_place_node_address_does_not_read_distant_name_matches() {
+    use crate::index::SOURCE_ROWS;
+    let tmp = TempDir::new("distant-address");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    f.place("Hilltown", 0, 60., -1.);
+    for _ in 0..512 {
+        f.poi("Bakery", -60., -1., 0);
+    }
+    f.poi("Bakery", 60., -0.999, 0);
+    let geo = f.load(&set);
+    let profile = Profile::Immich;
+    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    let core = CoreIndex::open(&tmp.0).unwrap();
+    let engine = CoreSearch::new(&core, &geo, &set).unwrap();
+    SOURCE_ROWS.with(|n| n.set(0));
+    let req = SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new("Bakery, Hilltown", profile) };
+    let answer = engine.search(&req).unwrap();
+    assert_eq!(answer.results.len(), 1);
+    assert_eq!(answer.results[0].immich.latitude, 60.);
+    let reads = SOURCE_ROWS.with(|n| n.get());
+    assert!(reads <= 32, "{reads} source rows");
+}
+
+#[test]
+fn repeated_device_results_reuse_their_address_and_keep_the_requests_scores() {
+    use super::output::DESCRIPTIONS;
+    query_fixture(&["Central Station"], |engine| {
+        let req = SearchRequest::new("Central Station", Profile::Immich);
+        let first = engine.search(&req).unwrap();
+        assert_eq!(first.results.len(), 1);
+        DESCRIPTIONS.with(|n| n.set(0));
+        let biased = SearchRequest { bias: Some(Bias { lat: 0., lon: 0., zoom: 18, scale: 0.5 }), ..req.clone() };
+        let answer = engine.search(&biased).unwrap();
+        assert_ne!(first.results[0].result.importance, answer.results[0].result.importance);
+        assert_eq!(first.results[0].immich.to_json(), answer.results[0].immich.to_json());
+        assert_eq!(DESCRIPTIONS.with(|n| n.get()), 0);
+        let localized = SearchRequest { langs: vec!["de".into()], ..req };
+        assert_eq!(engine.search(&localized).unwrap().results.len(), 1);
+        assert!(DESCRIPTIONS.with(|n| n.get()) > 0);
+    });
+}
+
+#[test]
+fn repeated_dictionary_lookups_skip_the_posting_headers() {
+    use crate::index::{
+        terms::{Fuzz, TermKind, TermSource},
+        HEADER_READS,
+    };
+    query_fixture(&["Central Station"], |engine| {
+        for lookup in [
+            &|e: &CoreSearch| e.exact(TermKind::Word, "central station"),
+            &|e: &CoreSearch| e.prefix(TermKind::Word, "cent", 8),
+            &|e: &CoreSearch| e.fuzzy(TermKind::Partial, "centrol", Fuzz { edits: 1, anchor: 2 }, 8),
+        ] as [&dyn Fn(&CoreSearch) -> Vec<crate::index::terms::Term>; 3]
+        {
+            let first = lookup(engine);
+            assert!(!first.is_empty());
+            HEADER_READS.with(|n| n.set(0));
+            assert_eq!(lookup(engine), first);
+            assert_eq!(HEADER_READS.with(|n| n.get()), 0);
+        }
+    });
+}
+
+#[test]
+fn repeated_address_terms_reuse_their_geographic_members() {
+    use crate::index::areas::GEOGRAPHIC_LISTS;
+    query_fixture(&["Central Station"], |engine| {
+        let req = SearchRequest {
+            mode: MatchMode::Nominatim,
+            ..SearchRequest::new("Central Station, Albert", Profile::Immich)
+        };
+        GEOGRAPHIC_LISTS.with(|n| n.set(0));
+        assert_eq!(engine.search(&req).unwrap().results.len(), 1);
+        assert!(GEOGRAPHIC_LISTS.with(|n| n.get()) > 0);
+        GEOGRAPHIC_LISTS.with(|n| n.set(0));
+        assert_eq!(engine.search(&req).unwrap().results.len(), 1);
+        assert_eq!(GEOGRAPHIC_LISTS.with(|n| n.get()), 0);
+    });
+}
+
+#[test]
+fn stored_names_leave_localized_tags_on_disk() {
+    use crate::build::sources::TAG_READS;
+    query_fixture(&["Central Station"], |engine| {
+        let mut req =
+            SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new("Central Station", Profile::Immich) };
+        TAG_READS.with(|n| n.set(0));
+        assert_eq!(engine.search(&req).unwrap().results[0].immich.name, "Central Station");
+        assert_eq!(TAG_READS.with(|n| n.get()), 0);
+        req.langs.push("de".into());
+        assert_eq!(engine.search(&req).unwrap().results[0].immich.name, "Central Station");
+        assert!(TAG_READS.with(|n| n.get()) > 0);
+    });
+}
+
+#[test]
+fn an_exact_common_name_stops_at_the_proven_head_results() {
+    use crate::index::entities::ROW_LOOKUPS;
+    let names = vec!["Station"; crate::constants::TOPK_MIN_DF as usize + 1];
+    query_fixture(&names, |engine| {
+        let req = SearchRequest {
+            mode: MatchMode::Nominatim,
+            dedupe: false,
+            limit: 5,
+            ..SearchRequest::new("Station", Profile::Immich)
+        };
+        ROW_LOOKUPS.with(|n| n.set(0));
+        let answer = engine.search(&req).unwrap();
+        assert_eq!(answer.results.len(), 5);
+        assert_eq!(
+            answer.results.iter().map(|r| r.result.target.entity().unwrap().record()).collect::<Vec<_>>(),
+            [0, 1, 2, 3, 4]
+        );
+        assert!(ROW_LOOKUPS.with(|n| n.get()) < crate::constants::TOPK_PER_TERM);
+    });
+}
+
+#[test]
+fn a_typo_does_not_open_blocks_of_impossible_spellings() {
+    use crate::index::{
+        terms::{Fuzz, TermKind, TermSource},
+        BLOCK_READS,
+    };
+    let mut names = Vec::new();
+    for a in 'a'..='z' {
+        for b in 'a'..='z' {
+            names.push(format!("pa{a}{b}llllll"));
+        }
+    }
+    names.push("Padero".into());
+    query_fixture(&names.iter().map(String::as_str).collect::<Vec<_>>(), |engine| {
+        BLOCK_READS.with(|n| n.set(0));
+        let found = engine.fuzzy(TermKind::Word, "paderx", Fuzz { edits: 1, anchor: 2 }, 12);
+        assert_eq!(found.iter().map(|t| t.token.as_str()).collect::<Vec<_>>(), ["padero"]);
+        assert!(BLOCK_READS.with(|n| n.get()) <= 1, "{} spelling blocks", BLOCK_READS.with(|n| n.get()));
+    });
+}

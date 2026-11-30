@@ -1,15 +1,18 @@
-use super::{invalid, map, terms::*, PostingList, Sub};
+use super::{invalid, map_paged, terms::*, Paging, PostingList, Sub};
 use crate::{
     constants::{INLINE_POSTING, MAX_KEY_BYTES, TERM_BLOCK, TERM_BLOCK_ROWS},
     keys::Keys,
 };
-use fst::{Automaton, Streamer};
+use fst::Automaton;
 use levenshtein_automata::{Distance, LevenshteinAutomatonBuilder, SINK_STATE};
 use memmap2::Mmap;
 use std::{io, path::Path};
 
 #[cfg(test)]
 thread_local! { pub(crate) static HEADER_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
+#[cfg(test)]
+thread_local! { pub(crate) static BLOCK_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
 pub struct Dictionary {
     fst: Keys<Mmap>,
@@ -18,14 +21,14 @@ pub struct Dictionary {
     sub: Sub,
 }
 impl Dictionary {
-    pub(crate) fn open(dir: &Path, entities: u32) -> io::Result<Self> {
-        Self::for_sub(dir, entities, Sub::Core)
+    pub(crate) fn open(dir: &Path, entities: u32, paging: Paging) -> io::Result<Self> {
+        Self::for_sub(dir, entities, Sub::Core, paging)
     }
-    pub(crate) fn for_sub(dir: &Path, entities: u32, sub: Sub) -> io::Result<Self> {
+    pub(crate) fn for_sub(dir: &Path, entities: u32, sub: Sub, paging: Paging) -> io::Result<Self> {
         Ok(Self {
             sub,
-            fst: Keys::new(map(&dir.join(format!("{}.fst", sub.as_str())))?).map_err(invalid)?,
-            post: map(&dir.join(format!("{}.post", sub.as_str())))?,
+            fst: Keys::new(map_paged(&dir.join(format!("{}.fst", sub.as_str())), paging)?).map_err(invalid)?,
+            post: map_paged(&dir.join(format!("{}.post", sub.as_str())), paging)?,
             entities,
         })
     }
@@ -122,10 +125,7 @@ impl Dictionary {
         Some(ids)
     }
 
-    fn common<A: Automaton>(&self, aut: A, anchor: &[u8], max: usize, scan_limit: usize) -> Vec<Term>
-    where
-        A::State: Clone,
-    {
+    fn common<A: Automaton>(&self, aut: A, anchor: &[u8], max: usize, scan_limit: usize) -> Vec<Term> {
         use std::{cmp::Reverse, collections::BinaryHeap};
         if max == 0 {
             return Vec::new();
@@ -162,20 +162,19 @@ impl Dictionary {
         self.common(Fuzzy { kind: kind as u8, words }, &anchor, max, usize::MAX)
     }
 
-    fn visit<A: Automaton>(&self, aut: A, anchor: &[u8], mut visit: impl FnMut(&[u8], u64) -> bool) -> bool
-    where
-        A::State: Clone,
-    {
+    fn visit<A: Automaton>(&self, aut: A, anchor: &[u8], mut visit: impl FnMut(&[u8], u64) -> bool) -> bool {
         let mut complete = true;
         let mut stream = self.fst.search_anchored(Routes(&aut), anchor);
         let mut key = Vec::new();
-        while let Some((route, value, state)) = stream.next() {
+        while let Some((route, value, state)) = stream.next_ref() {
             if value & TERM_BLOCK == 0 {
-                if aut.is_match(&state) && !visit(route, value >> 1) {
+                if aut.is_match(state) && !visit(route, value >> 1) {
                     return false;
                 }
                 continue;
             }
+            #[cfg(test)]
+            BLOCK_READS.with(|n| n.set(n.get() + 1));
             let offset = value >> 1;
             let Some(mut at) = usize::try_from(offset).ok() else {
                 complete = false;
@@ -187,13 +186,12 @@ impl Dictionary {
             };
             key.clear();
             key.extend_from_slice(route);
-            let all = aut.will_always_match(&state);
             for _ in 0..n {
                 let Some(posting) = self.block_entry(route.len(), &mut key, offset, &mut at) else {
                     complete = false;
                     break;
                 };
-                if (all || accepts(&aut, state.clone(), &key[route.len()..])) && !visit(&key, posting) {
+                if accepts(&aut, state, &key[route.len()..]) && !visit(&key, posting) {
                     return false;
                 }
             }
@@ -263,8 +261,16 @@ impl<A: Automaton> Automaton for Routes<'_, A> {
     }
 }
 
-fn accepts<A: Automaton>(aut: &A, mut state: A::State, key: &[u8]) -> bool {
-    for &byte in key {
+fn accepts<A: Automaton>(aut: &A, route: &A::State, suffix: &[u8]) -> bool {
+    if aut.will_always_match(route) {
+        return true;
+    }
+    let Some((&first, rest)) = suffix.split_first() else { return aut.is_match(route) };
+    let mut state = aut.accept(route, first);
+    for &byte in rest {
+        if aut.will_always_match(&state) {
+            return true;
+        }
         state = aut.accept(&state, byte);
         if !aut.can_match(&state) {
             return false;
@@ -292,11 +298,11 @@ impl Automaton for Fuzzy<'_> {
     fn is_match(&self, s: &State) -> bool {
         matches!(s, State::Suffix)
     }
-    fn can_match(&self, s: &State) -> bool {
-        !matches!(s, State::Dead)
-    }
     fn will_always_match(&self, s: &State) -> bool {
         matches!(s, State::Suffix)
+    }
+    fn can_match(&self, s: &State) -> bool {
+        !matches!(s, State::Dead)
     }
     fn accept(&self, s: &State, b: u8) -> State {
         match *s {
@@ -392,7 +398,7 @@ mod tests {
         fst.insert(route, TERM_BLOCK).unwrap();
         std::fs::write(dir.0.join("core.fst"), fst.into_inner().unwrap()).unwrap();
         std::fs::write(dir.0.join("core.post"), [2, 0, 2, b'x', 0, 1, 0, 2, b'y', 0, 1]).unwrap();
-        let dictionary = Dictionary::open(&dir.0, 1).unwrap();
+        let dictionary = Dictionary::open(&dir.0, 1, Paging::Ahead).unwrap();
         let count = Count(Cell::new(0));
         let mut keys = Vec::new();
         assert!(dictionary.visit(&count, b"@", |key, _| {
@@ -421,7 +427,7 @@ mod tests {
             (vec![2, 0, 2, 0, same, 1], 1),
         ] {
             std::fs::write(dir.0.join("core.post"), block).unwrap();
-            let dictionary = Dictionary::open(&dir.0, 1).unwrap();
+            let dictionary = Dictionary::open(&dir.0, 1, Paging::Ahead).unwrap();
             assert_eq!(dictionary.prefix(TermKind::Word, "a", 4).len(), matches);
             assert_eq!(dictionary.exact(TermKind::Word, "z").len(), 1);
         }
@@ -435,4 +441,59 @@ mod tests {
         }
         assert!(edit_builder(crate::constants::PHOTON_MAX_EDITS + 1).is_none());
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn sparse_dictionary_queries_do_not_read_ahead_on_disk() {
+    let dir = crate::fixture::TempDir::new("random-dictionary");
+    let mut fst = fst::MapBuilder::memory();
+    fst.insert("a", 1).unwrap();
+    std::fs::write(dir.0.join("core.fst"), fst.into_inner().unwrap()).unwrap();
+    std::fs::write(dir.0.join("core.post"), [0]).unwrap();
+    let _dictionary = Dictionary::open(&dir.0, 1, Paging::Sparse).unwrap();
+    let maps = std::fs::read_to_string("/proc/self/smaps").unwrap();
+    for name in ["core.fst", "core.post"] {
+        let path = dir.0.join(name);
+        let mut lines = maps.lines().skip_while(|l| !l.ends_with(path.to_str().unwrap()));
+        assert!(lines.next().is_some());
+        let flags = lines.find(|l| l.starts_with("VmFlags:")).unwrap();
+        assert!(flags.split_whitespace().any(|flag| flag == "rr"), "{name}: {flags}");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn term_blocks_consume_their_shared_route_once() {
+    struct Count<'a>(&'a std::cell::Cell<usize>);
+    impl Automaton for Count<'_> {
+        type State = ();
+        fn start(&self) {}
+        fn is_match(&self, _: &()) -> bool {
+            true
+        }
+        fn accept(&self, _: &(), _: u8) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+    let dir = crate::fixture::TempDir::new("shared-route");
+    let route = b"long common prefix";
+    let suffixes = b"abcdef";
+    let mut fst = fst::MapBuilder::memory();
+    fst.insert(route, TERM_BLOCK).unwrap();
+    std::fs::write(dir.0.join("core.fst"), fst.into_inner().unwrap()).unwrap();
+    let mut block = vec![suffixes.len() as u8];
+    for &b in suffixes {
+        block.extend([0, 1, b, 1]);
+    }
+    std::fs::write(dir.0.join("core.post"), block).unwrap();
+    let dict = Dictionary::open(&dir.0, 1, Paging::Ahead).unwrap();
+    let bytes = std::cell::Cell::new(0);
+    let mut seen = Vec::new();
+    assert!(dict.visit(Count(&bytes), b"", |key, _| {
+        seen.push(*key.last().unwrap());
+        true
+    }));
+    assert_eq!(seen, suffixes);
+    assert_eq!(bytes.get(), route.len() + suffixes.len());
 }

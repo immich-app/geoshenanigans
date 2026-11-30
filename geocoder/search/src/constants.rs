@@ -429,6 +429,15 @@ pub const INDEX_FORMAT: u64 = 3;
 pub const SUB_INDEXES: &[&str] = &["core", "addr"];
 pub const CORE_FILES: &[&str] =
     &["core.ent", "core.chn", "core.area", "core.fst", "core.post", "core.pfx.fst", "core.pfx"];
+pub const DEVICE_GEOGRAPHY_CACHE_SLOTS: usize = 64;
+pub const DEVICE_GEOGRAPHY_ENTRY_BYTES: usize = 64 * 1024;
+pub const DEVICE_TERM_CACHE_SLOTS: usize = 512;
+pub const DEVICE_TERM_ENTRY_BYTES: usize = 8192;
+pub const DEVICE_DESCRIPTION_CACHE_SLOTS: usize = 2048;
+pub const DEVICE_DESCRIPTION_ENTRY_BYTES: usize = 2048;
+pub const POINT_BOUNDS_FILE: &str = "core.bounds";
+pub const POINT_BLOCK_ROWS: u32 = 16;
+pub const POINT_GRID_SCALE: f64 = 128.;
 pub const BBOX_COORDS: usize = 4;
 pub const BBOX_BYTES: usize = BBOX_COORDS * size_of::<i32>();
 /// The exact label point and its resolved country follow the four outline bounds.
@@ -479,6 +488,7 @@ pub const CORE_KINDS: [crate::index::entities::EntityKind; 3] = [
 pub const INLINE_POSTING: u64 = 1;
 /// A sparse FST entry points at a front-coded group; other entries hold their posting reference directly.
 pub const TERM_BLOCK: u64 = 1;
+pub const DEVICE_TERM_ROUTE_BYTES: usize = 7;
 pub const TERM_BLOCK_ROWS: usize = 64;
 pub const TERM_BLOCK_BYTES: usize = 64 * 1024;
 pub const SKIP_BYTES: usize = 2 * size_of::<u32>();
