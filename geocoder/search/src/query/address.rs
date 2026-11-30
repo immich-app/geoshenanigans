@@ -80,6 +80,19 @@ impl<'a> Vectors<'a, '_, '_> {
         self.by_term[term.0 as usize].iter().any(|&i| cursors[i].advance_to(id) == Some(id))
     }
 
+    fn address_lists<'m>(&'m self, term: TermId, m: &'m Members<'a>) -> impl Iterator<Item = PostingList<'a>> + 'm {
+        let filed = self
+            .plan
+            .partial_matches
+            .get(&term)
+            .into_iter()
+            .flatten()
+            .map(|member| member.term)
+            .filter(move |&t| t != term && self.plan.terms[t.0 as usize].kind == TermKind::Word)
+            .filter_map(|t| self.address_members(t).parent_word.map(|p| p.list()));
+        m.direct.iter().chain(&m.parent_word).map(|p| p.list()).chain(filed)
+    }
+
     pub(super) fn candidate_ids(&self, data: &SearchData) -> impl Iterator<Item = u32> + use<'a> {
         let mut constraints = Vec::new();
         let name_lists = |terms: &[TermId], driver: bool| {
@@ -114,10 +127,10 @@ impl<'a> Vectors<'a, '_, '_> {
                 let m = self.address_members(t);
                 if m.nodes.is_empty() {
                     let count = m.ranges.iter().map(|r| u64::from(r.end - r.start)).sum::<u64>()
-                        + m.direct.iter().chain(&m.parent_word).map(|c| u64::from(c.list().df)).sum::<u64>();
+                        + self.address_lists(t, &m).map(|p| u64::from(p.df)).sum::<u64>();
                     if count < size {
                         driver =
-                            IdUnion::new(m.direct.iter().chain(&m.parent_word).copied().collect(), m.ranges.clone());
+                            IdUnion::new(self.address_lists(t, &m).map(|p| p.cursor()).collect(), m.ranges.clone());
                         size = count;
                     }
                 }
@@ -137,18 +150,7 @@ impl<'a> Vectors<'a, '_, '_> {
                             let areas = members.fuzzy_areas.get_or_init(|| Rc::new(FuzzyAreas::new(&members.nodes)));
                             Some(SpatialSeek { blocks, areas: areas.clone(), accepted: false, end: 0 })
                         };
-                        let mut lists: Vec<_> =
-                            m.direct.iter().chain(&m.parent_word).map(|p| p.list().cursor()).collect();
-                        drop(m);
-                        if let Some(members) = self.plan.partial_matches.get(&t) {
-                            for word in
-                                members.iter().filter(|m| self.plan.terms[m.term.0 as usize].kind == TermKind::Word)
-                            {
-                                if let Some(c) = self.address_members(word.term).parent_word {
-                                    lists.push(c.list().cursor());
-                                }
-                            }
-                        }
+                        let lists = self.address_lists(t, &m).map(|p| p.cursor()).collect();
                         let mut union = IdUnion::new(lists, ranges);
                         if spatial.is_some() {
                             // Other postings give exact skip targets. Check geographic blocks there.
@@ -1316,6 +1318,60 @@ mod tests {
                 assert_eq!(covers.intersects(b), node_near_box(&[node], b, u8::MAX));
             }
         }
+    }
+
+    #[test]
+    fn widened_address_words_keep_children_filed_under_a_complete_street_name() {
+        use crate::{
+            fixture::{Geo, TempDir},
+            index::street_tests::filed_fixture,
+        };
+        let tmp = TempDir::new("widened-filed-name");
+        let mut f = Geo::default();
+        let park = f.street("Park Lane", &[(0., 0.), (0., 0.02)]);
+        let hill = f.street("Hill Road", &[(1., 0.), (1., 0.02)]);
+        let first = f.address("1", 0., 0.01, Some("Park Lane"), Some(park));
+        for i in 0..SKIP_EVERY {
+            f.address(&(i + 2).to_string(), 1., 0.01, Some("Hill Road"), Some(hill));
+        }
+        let rows = (SKIP_EVERY + 1) as usize;
+        let full =
+            filed_fixture(&tmp.0, f, &[&[("highway", "residential")][..]; 2], &vec![&[("name", "Cafe")][..]; rows]);
+        let set = tmp.0.join("data");
+        let geo = query_server::Index::load(
+            set.to_str().unwrap(),
+            query_server::DEFAULT_STREET_CELL_LEVEL,
+            query_server::DEFAULT_ADMIN_CELL_LEVEL,
+            query_server::DEFAULT_SEARCH_DISTANCE,
+        )
+        .unwrap();
+        let engine = CoreSearch::full(&full, &geo, &set).unwrap();
+        let mut plan = SearchPlan {
+            terms: vec![
+                full.exact(TermKind::Word, "cafe").remove(0),
+                full.exact(TermKind::Word, "park lane").remove(0),
+                full.exact(TermKind::Partial, "park").remove(0),
+            ],
+            ..Default::default()
+        };
+        plan.partial_matches.insert(TermId(2), vec![crate::query::lookup::Token { term: TermId(1), penalty: 0.25 }]);
+        let v = Vectors::for_sub(&engine, &plan, Sub::Addr);
+        let data = SearchData {
+            lookups: vec![
+                plan::FieldLookup { field: Field::Name, kind: LookupKind::All, terms: vec![TermId(0)] },
+                plan::FieldLookup { field: Field::Address, kind: LookupKind::Restrict, terms: vec![TermId(2)] },
+            ],
+            ..Default::default()
+        };
+        let named: Vec<_> = v.postings(TermId(0)).flat_map(|p| p.ids().collect::<Vec<_>>()).collect();
+        assert_eq!(named.len(), rows);
+        let expected: Vec<_> = named
+            .into_iter()
+            .filter(|&id| v.full_has(id, Field::Address, TermId(1), &|_| false, None, &|_, _| false))
+            .collect();
+        assert_eq!(expected.len(), 1);
+        assert_eq!(full.addr.entities.get(expected[0]), EntityRef::new(EntityKind::Address, first));
+        assert_eq!(v.candidate_ids(&data).collect::<Vec<_>>(), expected);
     }
 
     #[test]
