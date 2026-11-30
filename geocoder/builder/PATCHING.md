@@ -1206,15 +1206,21 @@ own names beside the admin polygons.
 | 50 | `search_chains.bin` | tuple source runs, inserted tuples and polygon slot edits |
 | 51–53 | `place_chains.bin`, `admin_chains.bin`, `poi_chains.bin` | SDB1 chain ids, remapped row merges |
 
-Each selection takes its dictionary and columns from
-`chains/{simplified,exact,minimal}/{none,major,notable,all}` under its region.
-The geometry determines membership. Admin-minimal alone has its own polygon
-slots. With POIs it uses the minimal boundaries in shared slots. Each chain
-directory patches independently. POI tiers on the same geometry share identical
-dictionary, place and admin bytes. A standalone build keeps one dictionary
-in the base directory and each POI tier's column beside its records.
-With `--poi-everything`, the planet also has an `everything` directory
-for each geometry quality with its own dictionary and columns.
+Only the immich-profile core's device build reads chains, so only the
+selections that ship that core take them: the full mode beside every POI
+takes its dictionary and columns from `chains/{simplified,exact}/all` under
+its region, by its boundary precision, and every other selection takes none.
+The builder writes those two dirs alone. With `--host-data` it keeps
+`chains/{simplified,exact,minimal}/{none,major,notable,all}`, for the host's
+indexes of every selection. The geometry determines membership. Admin-minimal
+alone has its own polygon slots. With POIs it uses the minimal boundaries in
+shared slots. Each chain directory patches independently. POI tiers on the
+same geometry share identical dictionary, place and admin bytes, so `all`
+written alone holds the bytes it holds beside the other tiers. A standalone
+build keeps one dictionary in the base directory and each POI tier's column
+beside its records. With `--poi-everything`, the planet also has an
+`everything` directory for each geometry quality with its own dictionary and
+columns.
 
 Dictionary rows follow lexicographic level-tuple order. Each is an unsigned
 varint count followed by that many absolute varint polygon slots. Columns
@@ -1298,7 +1304,10 @@ compression.
 `wikimedia-importance.csv.gz` or its decompressed TSV. The builder uses the
 file's first Wikidata row for each item and matches Wikipedia titles in
 Nominatim's language order. It writes the importance columns beside their
-records in every selection. A wiki score uses units of 1/655,350,000.
+records in the dirs of the selections that ship the immich-profile core, the
+only reader: the full mode's `place_imp.bin` and `admin_imp.bin` and
+`poi/all/poi_imp.bin`; with `--host-data`, in every mode and POI dir (and
+the standalone layout always). A wiki score uses units of 1/655,350,000.
 Zero means the record uses the default rank formula. Bit 30 alone
 represents an actual zero wiki score. Bit 31 marks a fallback rank
 override in the low byte, or a one-rank capital promotion when bit 29

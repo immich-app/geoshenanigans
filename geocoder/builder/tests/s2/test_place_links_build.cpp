@@ -1308,6 +1308,10 @@ TEST(search_tags_follow_the_pbf_records_and_host_data_is_optional) {
         for (const auto geometry : {"minimal", "simplified", "exact"}) {
             for (const auto tier : {"none", "major", "notable", "all"}) {
                 const auto dir = out + "/planet/chains/" + geometry + "/" + tier + "/";
+                // Only the selections that ship the immich-profile core take chains; a host build keeps every one.
+                const bool shipped = std::string(geometry) != "minimal" && std::string(tier) == "all";
+                CHECK(std::filesystem::exists(dir) == (host || shipped));
+                if (!host && !shipped) continue;
                 REQUIRE(!file_bytes(dir + "search_chains.bin").empty());
                 for (const auto column : {"place_chains.bin", "admin_chains.bin", "poi_chains.bin"}) {
                     const bool wanted = std::string(tier) != "none" || std::string(column) != "poi_chains.bin";
@@ -1362,9 +1366,17 @@ TEST(search_tags_follow_the_pbf_records_and_host_data_is_optional) {
                     }
                 });
             }
-            CHECK(std::filesystem::exists(dir + "place_imp.bin"));
+            CHECK(std::filesystem::exists(dir + "place_imp.bin") == (host || dir == full));
             CHECK(std::filesystem::exists(dir + "place_nodes.osm_ids") == host);
         }
+        // Only the immich-profile core reads wiki importance, and the full mode beside every POI alone ships it.
+        for (const char* dir : {"no-addresses", "admin", "admin-minimal-poi"}) {
+            CHECK(std::filesystem::exists(out + "/planet/" + dir + "/place_imp.bin") == host);
+            CHECK(std::filesystem::exists(out + "/planet/" + dir + "/admin_imp.bin") == host);
+        }
+        CHECK(std::filesystem::exists(full + "admin_imp.bin"));
+        for (const char* tier : {"major", "notable", "all"})
+            CHECK(std::filesystem::exists(out + "/planet/poi/" + tier + "/poi_imp.bin") == (host || std::string(tier) == "all"));
         for (const char* names : {"names-all", "names-en"}) {
             const auto bytes = file_bytes(out + "/planet/poi/all/" + names + "/strings_tags_poi.bin");
             REQUIRE(!bytes.empty());

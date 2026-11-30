@@ -1790,9 +1790,9 @@ mod tests {
     #[test]
     fn template_admin_minimal_takes_its_poi_dir_beside_a_poi_tier() {
         let (v, c) = template();
-        let files = ["admin_cells.bin", "admin_entries.bin", "admin_imp.bin", "admin_own_names.bin", "admin_polygons.bin",
+        let files = ["admin_cells.bin", "admin_entries.bin", "admin_own_names.bin", "admin_polygons.bin",
                      "admin_rings.bin", "admin_tags.bin", "arc_index.bin", "arc_vertices.bin", "attribution.json",
-                     "place_cells.bin", "place_hidden.bin", "place_imp.bin", "place_nodes.bin", "place_tags.bin",
+                     "place_cells.bin", "place_hidden.bin", "place_nodes.bin", "place_tags.bin",
                      "postal_cities.bin", "postcode_grid.bin", "strings_core.bin", "strings_layout.json", "strings_tags_core.bin"];
         let minimal: Vec<RegionSelection> = template_selections(&v).into_iter()
             .filter(|s| s.mode == "admin-minimal" && s.region == "europe" && s.names == "all")
@@ -2920,8 +2920,8 @@ mod tests {
     // a file and its stamp. Admin-minimal beside poi tier major, then
     // without POIs: its dir has strings and polygon ids of its own, which the
     // POI files' names and parents don't point into. Admin beside major, then
-    // without POIs: the tier changes just the dictionary and its two row
-    // columns. The first download stops
+    // without POIs: the new selection takes no file the one before lacked
+    // (neither takes chains). The first download stops
     // once the pois unit is in (before the boundary files, which come after
     // it), or completes.
     #[tokio::test]
@@ -2942,7 +2942,7 @@ mod tests {
             assert_eq!(first.is_err(), stopped, "{case}: {first:?}");
             let fetched = bucket.files_served() - served;
             if mode == "admin" && !stopped {
-                assert_eq!(fetched, 3, "{case}");
+                assert_eq!(fetched, 0, "{case}");
             } else {
                 assert!(fetched > 3, "{case}");
             }

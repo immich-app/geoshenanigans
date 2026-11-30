@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "build": {
-    "version": 29,
+    "version": 30,
     "patch_version": 31
   },
   "attribution": [
@@ -319,8 +319,6 @@
         "{region}/admin-minimal/attribution.json"
       ],
       "optional_files": [
-        "{region}/admin-minimal/place_imp.bin",
-        "{region}/admin-minimal/admin_imp.bin",
         "{region}/admin-minimal/postcode_grid.bin",
         "{region}/admin-minimal/postal_cities.bin"
       ],
@@ -350,8 +348,6 @@
         "{region}/admin-minimal-poi/attribution.json"
       ],
       "optional_files": [
-        "{region}/admin-minimal-poi/place_imp.bin",
-        "{region}/admin-minimal-poi/admin_imp.bin",
         "{region}/admin-minimal-poi/postcode_grid.bin",
         "{region}/admin-minimal-poi/postal_cities.bin"
       ],
@@ -376,8 +372,6 @@
         "{region}/admin/attribution.json"
       ],
       "optional_files": [
-        "{region}/admin/place_imp.bin",
-        "{region}/admin/admin_imp.bin",
         "{region}/admin/postcode_centroids.bin",
         "{region}/admin/postcode_centroid_cells.bin",
         "{region}/admin/postcode_grid.bin",
@@ -405,8 +399,6 @@
         "{region}/no-addresses/attribution.json"
       ],
       "optional_files": [
-        "{region}/no-addresses/place_imp.bin",
-        "{region}/no-addresses/admin_imp.bin",
         "{region}/no-addresses/postcode_centroids.bin",
         "{region}/no-addresses/postcode_centroid_cells.bin",
         "{region}/no-addresses/postcode_grid.bin",
@@ -470,24 +462,7 @@
       ]
     },
     "poi_tier.none": {
-      "files": [],
-      "variants": [
-        {
-          "when": {
-            "mode": "admin-minimal"
-          },
-          "component": "chains.minimal.none"
-        },
-        {
-          "when": {
-            "quality": "exact"
-          },
-          "component": "chains.exact.none"
-        },
-        {
-          "component": "chains.simplified.none"
-        }
-      ]
+      "files": []
     },
     "poi_tier.major": {
       "files": [
@@ -499,25 +474,7 @@
         "{region}/poi/major/poi_meta.json"
       ],
       "optional_files": [
-        "{region}/poi/major/poi_imp.bin",
         "{region}/poi/major/poi_attribution.json"
-      ],
-      "variants": [
-        {
-          "when": {
-            "mode": "admin-minimal"
-          },
-          "component": "chains.minimal.major"
-        },
-        {
-          "when": {
-            "quality": "exact"
-          },
-          "component": "chains.exact.major"
-        },
-        {
-          "component": "chains.simplified.major"
-        }
       ]
     },
     "poi_tier.notable": {
@@ -530,25 +487,7 @@
         "{region}/poi/notable/poi_meta.json"
       ],
       "optional_files": [
-        "{region}/poi/notable/poi_imp.bin",
         "{region}/poi/notable/poi_attribution.json"
-      ],
-      "variants": [
-        {
-          "when": {
-            "mode": "admin-minimal"
-          },
-          "component": "chains.minimal.notable"
-        },
-        {
-          "when": {
-            "quality": "exact"
-          },
-          "component": "chains.exact.notable"
-        },
-        {
-          "component": "chains.simplified.notable"
-        }
       ]
     },
     "poi_tier.all": {
@@ -567,17 +506,16 @@
       "variants": [
         {
           "when": {
-            "mode": "admin-minimal"
-          },
-          "component": "chains.minimal.all"
-        },
-        {
-          "when": {
+            "mode": "full",
             "quality": "exact"
           },
           "component": "chains.exact.all"
         },
         {
+          "when": {
+            "mode": "full",
+            "quality": "simplified"
+          },
           "component": "chains.simplified.all"
         }
       ]
@@ -634,83 +572,6 @@
         "{region}/water/all/exact/water_cut_arcs.bin",
         "{region}/water/all/exact/water_meta.json",
         "{region}/water/all/exact/attribution.json"
-      ]
-    },
-    "chains.minimal.none": {
-      "files": [
-        "{region}/chains/minimal/none/search_chains.bin",
-        "{region}/chains/minimal/none/place_chains.bin",
-        "{region}/chains/minimal/none/admin_chains.bin"
-      ]
-    },
-    "chains.exact.none": {
-      "files": [
-        "{region}/chains/exact/none/search_chains.bin",
-        "{region}/chains/exact/none/place_chains.bin",
-        "{region}/chains/exact/none/admin_chains.bin"
-      ]
-    },
-    "chains.simplified.none": {
-      "files": [
-        "{region}/chains/simplified/none/search_chains.bin",
-        "{region}/chains/simplified/none/place_chains.bin",
-        "{region}/chains/simplified/none/admin_chains.bin"
-      ]
-    },
-    "chains.minimal.major": {
-      "files": [
-        "{region}/chains/minimal/major/search_chains.bin",
-        "{region}/chains/minimal/major/place_chains.bin",
-        "{region}/chains/minimal/major/admin_chains.bin",
-        "{region}/chains/minimal/major/poi_chains.bin"
-      ]
-    },
-    "chains.exact.major": {
-      "files": [
-        "{region}/chains/exact/major/search_chains.bin",
-        "{region}/chains/exact/major/place_chains.bin",
-        "{region}/chains/exact/major/admin_chains.bin",
-        "{region}/chains/exact/major/poi_chains.bin"
-      ]
-    },
-    "chains.simplified.major": {
-      "files": [
-        "{region}/chains/simplified/major/search_chains.bin",
-        "{region}/chains/simplified/major/place_chains.bin",
-        "{region}/chains/simplified/major/admin_chains.bin",
-        "{region}/chains/simplified/major/poi_chains.bin"
-      ]
-    },
-    "chains.minimal.notable": {
-      "files": [
-        "{region}/chains/minimal/notable/search_chains.bin",
-        "{region}/chains/minimal/notable/place_chains.bin",
-        "{region}/chains/minimal/notable/admin_chains.bin",
-        "{region}/chains/minimal/notable/poi_chains.bin"
-      ]
-    },
-    "chains.exact.notable": {
-      "files": [
-        "{region}/chains/exact/notable/search_chains.bin",
-        "{region}/chains/exact/notable/place_chains.bin",
-        "{region}/chains/exact/notable/admin_chains.bin",
-        "{region}/chains/exact/notable/poi_chains.bin"
-      ]
-    },
-    "chains.simplified.notable": {
-      "files": [
-        "{region}/chains/simplified/notable/search_chains.bin",
-        "{region}/chains/simplified/notable/place_chains.bin",
-        "{region}/chains/simplified/notable/admin_chains.bin",
-        "{region}/chains/simplified/notable/poi_chains.bin"
-      ]
-    },
-    "chains.minimal.all": {
-      "files": [
-        "{region}/chains/minimal/all/search_chains.bin",
-        "{region}/chains/minimal/all/place_chains.bin",
-        "{region}/chains/minimal/all/admin_chains.bin",
-        "{region}/chains/minimal/all/poi_chains.bin"
       ]
     },
     "chains.exact.all": {
