@@ -1344,6 +1344,14 @@ fn confirmed_point_parents_bound_the_outer_number_walk() {
     crate::query::exec::HOUSE_PARENT_SCORES.with(|n| n.set(0));
     assert_eq!(engine.search(&photon).unwrap().results[0].result.housenumber.as_deref(), Some("12"));
     assert_eq!(crate::query::exec::HOUSE_PARENT_SCORES.with(|n| n.get()), photon.fetch_limit());
+    let place = SearchRequest { q: "Mill Road".into(), ..req };
+    crate::query::exec::PLACE_WAY_SCORES.with(|n| n.set(0));
+    assert_eq!(engine.search(&place).unwrap().results[0].result.name, "Mill Road");
+    assert_eq!(
+        crate::query::exec::PLACE_WAY_SCORES.with(|n| n.get()),
+        place.fetch_limit(),
+        "ranked lower streets after confirming the outer places"
+    );
 }
 
 #[test]

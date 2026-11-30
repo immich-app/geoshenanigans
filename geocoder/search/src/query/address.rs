@@ -404,7 +404,7 @@ pub(super) fn search<'a>(
     });
     let mut groups = HashMap::new();
     let mut at_floor = 0;
-    let mut candidates = parents(core, addr, reading, |target, accuracy| {
+    let mut candidates = parents(core, addr, reading, |target, accuracy, valid| {
         if Some(accuracy) != floor {
             return false;
         }
@@ -414,6 +414,8 @@ pub(super) fn search<'a>(
             if !group.get(&way).is_some_and(|rows| rows.iter().any(|m| matches!(m, HouseMatches::Points(_)))) {
                 return false;
             }
+        } else if !valid() {
+            return false;
         }
         // With the minimum accuracy (and first house source), a later parent
         // cannot outrank a verified result already visited in importance order.
@@ -874,7 +876,7 @@ fn parents<'a>(
     core: &Vectors<'a, '_, '_>,
     addr: &Vectors<'a, '_, '_>,
     reading: Reading,
-    mut outer_limit: impl FnMut(Target, f64) -> bool,
+    mut outer_limit: impl FnMut(Target, f64, &dyn Fn() -> bool) -> bool,
 ) -> Vec<Parent<'a>> {
     let Reading { req, data, penalty, .. } = reading;
     let (full, records) = addr.engine.full.as_ref().unwrap();
@@ -1011,6 +1013,10 @@ fn parents<'a>(
         if house && entity.kind() == EntityKind::Street {
             HOUSE_PARENT_SCORES.with(|n| n.set(n.get() + 1));
         }
+        #[cfg(test)]
+        if !house && entity.kind() == EntityKind::Street {
+            PLACE_WAY_SCORES.with(|n| n.set(n.get() + 1));
+        }
         let target = match &row {
             CandidateRow::Entity { .. } | CandidateRow::Place(_) => Target::Entity(entity),
             CandidateRow::RankedWay(w) => Target::Way { street: entity, way: *w },
@@ -1029,7 +1035,7 @@ fn parents<'a>(
                     sequence,
                     Parent { id, target, country: None, accuracy: penalty + cost, importance: raw, record: None },
                 ));
-                if found.len() == cap || outer_limit(target, penalty + cost) {
+                if found.len() == cap || outer_limit(target, penalty + cost, &|| true) {
                     break;
                 }
             }
@@ -1048,7 +1054,12 @@ fn parents<'a>(
                     record: None,
                 },
             ));
-            if bias.is_none() && found.len() == cap {
+            if bias.is_none()
+                && (found.len() == cap
+                    || outer_limit(target, score.accuracy, &|| {
+                        core.engine.records.read_in_chain(entity, full.core.chains.outer_slot(id)).is_some()
+                    }))
+            {
                 break;
             }
             best.push(std::cmp::Reverse((raw.to_bits(), std::cmp::Reverse(sequence))));
@@ -1184,9 +1195,11 @@ fn parents<'a>(
             raw
         };
         let order = if req.mode == MatchMode::Photon && req.bias.is_some() { importance } else { raw };
-        let verified = house || record.is_some();
         found.push((order, sequence, Parent { id, target, country: cc, accuracy, importance, record }));
-        if bias.is_none() && compare_bound && (found.len() == cap || verified && outer_limit(target, accuracy)) {
+        if bias.is_none()
+            && compare_bound
+            && (found.len() == cap || outer_limit(target, accuracy, &|| row_record().is_some()))
+        {
             break;
         }
         if compare_bound {
@@ -1259,7 +1272,7 @@ mod tests {
             &core,
             &addr,
             Reading { req: &req, data: &data, penalty: 0., expected: 16, context: true, country_found: false },
-            |_, _| false,
+            |_, _, _| false,
         );
         assert_eq!(found.len(), 16);
         assert_eq!(found.iter().filter(|p| p.accuracy == 0.125).count(), 1);
@@ -1285,7 +1298,7 @@ mod tests {
             &Vectors::new(&engine, &plan),
             &Vectors::for_sub(&engine, &plan, Sub::Addr),
             Reading { req: &req, data: &data, penalty: 0., expected: 16, context: true, country_found: false },
-            |_, _| false,
+            |_, _, _| false,
         );
         assert_eq!(found.len(), 16);
         assert!(found.iter().all(|p| p.accuracy == 0.5));
@@ -1400,7 +1413,7 @@ mod tests {
                 context: true,
                 country_found: false,
             },
-            |_, _| false,
+            |_, _, _| false,
         );
         let deltas = ROW_DELTAS.with(|n| n.get());
         assert!(deltas <= groups * 3, "decoded {deltas} deltas for {groups} street groups");
@@ -1518,7 +1531,7 @@ mod tests {
                 &core,
                 &addr,
                 Reading { req: &req, data: &data, penalty: 0., expected: 16, context, country_found: false },
-                |_, _| false,
+                |_, _, _| false,
             );
             assert_eq!(hits.len(), if context { 16 } else { 0 });
             assert_eq!(ROW_LOOKUPS.with(|n| n.get()), 16);
@@ -1534,7 +1547,7 @@ mod tests {
             &core,
             &addr,
             Reading { req: &req, data: &rejected, penalty: 0., expected: 16, context: true, country_found: false },
-            |_, _| false,
+            |_, _, _| false,
         );
         assert!(hits.is_empty());
         assert_eq!(crate::index::FULL_READS.with(|n| n.get()), 0, "read display records for rejected points");
@@ -1544,7 +1557,7 @@ mod tests {
             &core,
             &addr,
             Reading { req: &req, data: &rejected, penalty: 0., expected: 16, context: true, country_found: false },
-            |_, _| false,
+            |_, _, _| false,
         );
         assert!(hits.is_empty());
         assert_eq!(crate::index::FULL_READS.with(|n| n.get()), 0, "read display records just to locate distant points");

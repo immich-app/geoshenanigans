@@ -23,6 +23,9 @@ thread_local! { pub(crate) static HOUSE_PARENT_SCORES: std::cell::Cell<usize> = 
 #[cfg(test)]
 thread_local! { static CONTEXT_NODE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
+#[cfg(test)]
+thread_local! { pub(crate) static PLACE_WAY_SCORES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 struct Rounds {
     available: usize,
     count: usize,
