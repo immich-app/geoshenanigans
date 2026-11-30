@@ -575,6 +575,68 @@ impl FullPlaceSearch {
     }
 }
 
+/// The engine that answers Immich's queries over a dataset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Engine {
+    /// The format 2 index, which the device builds.
+    V2,
+    /// The immich-profile core.
+    V3,
+}
+
+impl Engine {
+    /// The selections that ship the immich-profile core alone take the chain files its device build
+    /// reads, so a dataset holding them searches with the core.
+    pub fn of(dir: &Path) -> Result<Engine, String> {
+        let shipped = dir.join(CHAIN_DICTIONARY).try_exists().map_err(|e| format!("{}: {e}", dir.display()))?;
+        Ok(if shipped { Engine::V3 } else { Engine::V2 })
+    }
+}
+
+/// The immich-profile core of a dataset, held with the geocoder index its entities point into: the
+/// one in its index dir when it was built from these files (the one a pack ships, or one built here
+/// before), else one built there from them first.
+pub struct CorePlaceSearch {
+    // Fields drop in order: the searcher borrows the core and the geocoder index.
+    searcher: crate::query::exec::CoreSearch<'static>,
+    _index: Arc<crate::index::CoreIndex>,
+    _geo: Arc<Index>,
+}
+
+impl CorePlaceSearch {
+    /// The core in `index` for `geo`, the dataset in `dir` loaded from files stamped `loaded`.
+    pub fn open(
+        geo: Arc<Index>,
+        loaded: &Stamps,
+        dir: &Path,
+        index: &Path,
+        on_device: &BuildOnDevice,
+    ) -> Result<(Self, Origin), String> {
+        let reverse_files = |stamps: &Stamps| {
+            let mut stamps = stamps.clone();
+            stamps.0.retain(|name, _| DATASET_FILES.contains(&name.as_str()));
+            stamps
+        };
+        // The core also reads the chain and raster files, which the geocoder index never loads.
+        let stamps = core_stamps(dir).map_err(|e| e.to_string())?;
+        if reverse_files(&stamps) != reverse_files(loaded) {
+            return Err(format!("The dataset in {} changed since it was loaded: load it again", dir.display()));
+        }
+        // SAFETY: the borrows point into the two Arcs' shared allocations, which never move and
+        // are held by this struct until after the searcher that borrows them drops.
+        let geo_ref: &'static Index = unsafe { &*Arc::as_ptr(&geo) };
+        let (core, origin) = open_core(geo_ref, &stamps, dir, index, Profile::Immich, on_device)?;
+        let core = Arc::new(core);
+        let core_ref: &'static crate::index::CoreIndex = unsafe { &*Arc::as_ptr(&core) };
+        let searcher = crate::query::exec::CoreSearch::new(core_ref, geo_ref, dir).map_err(|e| e.to_string())?;
+        Ok((Self { searcher, _index: core, _geo: geo }, origin))
+    }
+
+    pub(crate) fn search(&self, req: &SearchRequest) -> Result<crate::query::exec::Answer<'_>, String> {
+        self.searcher.search(req)
+    }
+}
+
 /// A place search `open` opened, held with the geocoder index its postings point into, so that it
 /// can be kept and shared across threads: the node binding's and the test portal's.
 pub struct PlaceSearch {

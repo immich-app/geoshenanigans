@@ -722,7 +722,7 @@ async fn search_places(
                 Ok(full) => full,
                 Err(why) => return (StatusCode::SERVICE_UNAVAILABLE, why).into_response(),
             };
-            let answer = match full.search_full(&req) {
+            let answer = match full.search_ranked(&req) {
                 Ok(answer) => answer,
                 Err(why) => return (StatusCode::BAD_REQUEST, why).into_response(),
             };
