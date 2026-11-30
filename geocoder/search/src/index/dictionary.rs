@@ -154,10 +154,10 @@ impl Dictionary {
             .collect()
     }
 
-    pub(super) fn fuzzy_words(&self, kind: TermKind, words: &[FuzzyWord], max: usize) -> Vec<Term> {
+    pub(super) fn fuzzy_words(&self, kind: TermKind, words: &[&FuzzyWord], max: usize) -> Vec<Term> {
         let mut anchor = vec![kind as u8];
         if let Some(first) = words.first() {
-            anchor.extend_from_slice(first.anchor);
+            anchor.extend_from_slice(&first.anchor);
         }
         self.common(Fuzzy { kind: kind as u8, words }, &anchor, max, usize::MAX)
     }
@@ -275,7 +275,7 @@ fn accepts<A: Automaton>(aut: &A, mut state: A::State, key: &[u8]) -> bool {
 // The matcher consumes only the token. A successful token then accepts its identity suffix.
 struct Fuzzy<'a> {
     kind: u8,
-    words: &'a [FuzzyWord<'a>],
+    words: &'a [&'a FuzzyWord],
 }
 #[derive(Clone, Copy)]
 enum State {
@@ -355,15 +355,11 @@ impl TermSource for Dictionary {
         let key = format!("{}{prefix}", kind as u8 as char);
         self.common(Prefix(key.as_bytes()), key.as_bytes(), max, crate::constants::PREFIX_SCAN_KEYS)
     }
-    fn fuzzy(&self, kind: TermKind, word: &str, fuzz: Fuzz, max: usize) -> Vec<Term> {
-        if max == 0 {
-            return Vec::new();
-        }
-        let Some(word) = FuzzyWord::new(word, fuzz) else { return Vec::new() };
-        self.fuzzy_words(kind, std::slice::from_ref(&word), max)
+    fn fuzzy_compiled(&self, kind: TermKind, word: &FuzzyWord, max: usize) -> Vec<Term> {
+        self.fuzzy_words(kind, &[word], max)
     }
 
-    fn fuzzy_phrase(&self, words: &[FuzzyWord<'_>], max: usize) -> Vec<Term> {
+    fn fuzzy_phrase(&self, words: &[&FuzzyWord], max: usize) -> Vec<Term> {
         self.fuzzy_words(TermKind::Word, words, max)
     }
 }

@@ -135,6 +135,7 @@ pub struct QueryGraph {
 /// Shared by all readings of a request, including optional-word retries.
 #[derive(Default)]
 pub(super) struct PhraseLookups {
+    automata: HashMap<String, std::rc::Rc<FuzzyWord>>,
     exact: HashMap<String, Vec<Term>>,
     prefixes: HashMap<(TermKind, String), Vec<Term>>,
     words: HashMap<String, (Vec<Term>, Vec<Term>)>,
@@ -490,8 +491,14 @@ impl QueryGraph {
                 0
             };
             let anchor = if chars <= TYPO_ANCHOR_SHORT_MAX_CHARS { TYPO_ANCHOR_SHORT } else { TYPO_ANCHOR_LONG };
+            if edits == 0 && slots == 1 {
+                continue;
+            }
+            let matcher = phrases.automata.entry(token.clone()).or_insert_with_key(|s| {
+                std::rc::Rc::new(FuzzyWord::new(s, Fuzz { edits, anchor }).expect("supported edit distance"))
+            });
             if slots > 1 {
-                compiled.push(FuzzyWord::new(token, Fuzz { edits, anchor }).expect("supported edit distance"));
+                compiled.push(matcher.clone());
             }
             if edits == 0 {
                 continue;
@@ -500,10 +507,9 @@ impl QueryGraph {
             let (names, words) = phrases.words.entry(token.clone()).or_insert_with(|| {
                 #[cfg(test)]
                 SPELLING_LOOKUPS.with(|n| n.set(n.get() + 1));
-                let fuzz = Fuzz { edits, anchor };
                 (
-                    source.fuzzy(TermKind::Word, token, fuzz, FUZZY_TERMS_MAX),
-                    source.fuzzy(TermKind::Partial, token, fuzz, FUZZY_TERMS_MAX),
+                    source.fuzzy_compiled(TermKind::Word, matcher, FUZZY_TERMS_MAX),
+                    source.fuzzy_compiled(TermKind::Partial, matcher, FUZZY_TERMS_MAX),
                 )
             });
             for term in names.iter() {
@@ -519,6 +525,7 @@ impl QueryGraph {
             }
         }
         // Prefer the longest complete name, then its contiguous subspans.
+        let compiled: Vec<_> = compiled.iter().map(std::rc::Rc::as_ref).collect();
         for len in (2..=slots.min(NGRAM_MAX_NODES)).rev() {
             for start in 0..=slots - len {
                 let end = start + len;
@@ -916,10 +923,10 @@ mod tests {
                 self.reads.borrow_mut().push((true, kind, text.into()));
                 self.terms.prefix(kind, text, max)
             }
-            fn fuzzy(&self, _: TermKind, _: &str, _: Fuzz, _: usize) -> Vec<Term> {
+            fn fuzzy_compiled(&self, _: TermKind, _: &FuzzyWord, _: usize) -> Vec<Term> {
                 Vec::new()
             }
-            fn fuzzy_phrase(&self, _: &[FuzzyWord], _: usize) -> Vec<Term> {
+            fn fuzzy_phrase(&self, _: &[&FuzzyWord], _: usize) -> Vec<Term> {
                 Vec::new()
             }
         }
@@ -935,6 +942,25 @@ mod tests {
         let reads = source.reads.into_inner();
         let distinct: std::collections::HashSet<_> = reads.iter().collect();
         assert_eq!(reads.len(), distinct.len(), "repeated dictionary scans");
+    }
+
+    #[test]
+    fn optional_readings_reuse_the_word_automata_of_the_full_phrase() {
+        use crate::index::terms::COMPILED_WORDS;
+        let mut source = MemTerms::default();
+        for kind in [TermKind::Word, TermKind::Partial] {
+            for name in ["stone", "park", "road", "stone road"] {
+                source.insert(kind, name, ("", ""), (1, 1), TermInfo::None);
+            }
+        }
+        let queries = ["stone park rosd", "stone rosd", "rosd"];
+        let expected = queries.map(|q| graph(q, &source, Lookup::Typo));
+        let mut shared = PhraseLookups::default();
+        COMPILED_WORDS.with(|n| n.set(0));
+        for (q, expected) in queries.into_iter().zip(expected) {
+            assert_eq!(tokens_with_phrases(split(q).unwrap(), &source, Lookup::Typo, &mut shared), expected);
+        }
+        assert_eq!(COMPILED_WORDS.with(|n| n.get()), 3);
     }
 
     /// The graph's tokens as Nominatim's debug page lists them, sorted: type, span, token, lookup

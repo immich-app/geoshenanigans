@@ -113,21 +113,21 @@ pub struct Fuzz {
 }
 
 /// Compiled once per typed word, shared by overlapping phrase lookups.
-pub struct FuzzyWord<'a> {
+pub struct FuzzyWord {
     pub(crate) dfa: levenshtein_automata::DFA,
-    pub(crate) anchor: &'a [u8],
+    pub(crate) anchor: Box<[u8]>,
 }
 
 #[cfg(test)]
 thread_local! { pub(crate) static COMPILED_WORDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
-impl<'a> FuzzyWord<'a> {
-    pub(crate) fn new(word: &'a str, fuzz: Fuzz) -> Option<Self> {
+impl FuzzyWord {
+    pub(crate) fn new(word: &str, fuzz: Fuzz) -> Option<Self> {
         #[cfg(test)]
         COMPILED_WORDS.with(|n| n.set(n.get() + 1));
         let dfa = super::dictionary::edit_builder(fuzz.edits)?.build_dfa(word);
         let end = word.char_indices().nth(fuzz.anchor).map_or(word.len(), |(i, _)| i);
-        Some(Self { dfa, anchor: &word.as_bytes()[..end] })
+        Some(Self { dfa, anchor: word.as_bytes()[..end].into() })
     }
 }
 
@@ -145,9 +145,16 @@ pub trait TermSource {
     /// The terms of `kind` whose token starts with `prefix`.
     fn prefix(&self, kind: TermKind, prefix: &str, max: usize) -> Vec<Term>;
     /// Complete names with one independently anchored edit budget per word.
-    fn fuzzy_phrase(&self, words: &[FuzzyWord<'_>], max: usize) -> Vec<Term>;
+    fn fuzzy_phrase(&self, words: &[&FuzzyWord], max: usize) -> Vec<Term>;
+    fn fuzzy_compiled(&self, kind: TermKind, word: &FuzzyWord, max: usize) -> Vec<Term>;
     /// The terms of `kind` whose token is within `fuzz` of `word`.
-    fn fuzzy(&self, kind: TermKind, word: &str, fuzz: Fuzz, max: usize) -> Vec<Term>;
+    fn fuzzy(&self, kind: TermKind, word: &str, fuzz: Fuzz, max: usize) -> Vec<Term> {
+        if max == 0 {
+            return Vec::new();
+        }
+        let Some(word) = FuzzyWord::new(word, fuzz) else { return Vec::new() };
+        self.fuzzy_compiled(kind, &word, max)
+    }
 }
 
 /// Terms held in memory with their counts and no postings: what the tests of a query's reading
@@ -198,22 +205,23 @@ impl TermSource for MemTerms {
         self.matching(kind, max, |t| t.starts_with(prefix))
     }
 
-    fn fuzzy_phrase(&self, words: &[FuzzyWord<'_>], max: usize) -> Vec<Term> {
+    fn fuzzy_phrase(&self, words: &[&FuzzyWord], max: usize) -> Vec<Term> {
         self.matching(TermKind::Word, max, |token| {
             let mut parts = token.split(' ');
             words.iter().all(|w| {
                 parts.next().is_some_and(|p| {
-                    p.as_bytes().starts_with(w.anchor)
+                    p.as_bytes().starts_with(&w.anchor)
                         && matches!(w.dfa.eval(p), levenshtein_automata::Distance::Exact(_))
                 })
             }) && parts.next().is_none()
         })
     }
 
-    fn fuzzy(&self, kind: TermKind, word: &str, fuzz: Fuzz, max: usize) -> Vec<Term> {
-        let dfa = levenshtein_automata::LevenshteinAutomatonBuilder::new(fuzz.edits, true).build_dfa(word);
-        let anchor: String = word.chars().take(fuzz.anchor).collect();
-        self.matching(kind, max, |t| t.starts_with(&anchor) && dfa.eval(t) != levenshtein_automata::Distance::AtLeast(fuzz.edits + 1))
+    fn fuzzy_compiled(&self, kind: TermKind, word: &FuzzyWord, max: usize) -> Vec<Term> {
+        self.matching(kind, max, |t| {
+            t.as_bytes().starts_with(&word.anchor)
+                && matches!(word.dfa.eval(t), levenshtein_automata::Distance::Exact(_))
+        })
     }
 }
 

@@ -3,7 +3,7 @@ use super::CoreSearch;
 use crate::{
     constants::{INLINE_POSTING, PREFIX_KEY_CACHE_BYTES},
     index::{
-        terms::{Fuzz, PostingRef, Term, TermInfo, TermKind, TermSource},
+        terms::{FuzzyWord, PostingRef, Term, TermInfo, TermKind, TermSource},
         Dictionary, Sub,
     },
 };
@@ -147,11 +147,11 @@ impl TermSource for CoreSearch<'_> {
     fn prefix(&self, kind: TermKind, prefix: &str, max: usize) -> Vec<Term> {
         self.core.terms.prefix(kind, prefix, max)
     }
-    fn fuzzy_phrase(&self, words: &[crate::index::terms::FuzzyWord<'_>], max: usize) -> Vec<Term> {
+    fn fuzzy_phrase(&self, words: &[&FuzzyWord], max: usize) -> Vec<Term> {
         self.core.terms.fuzzy_phrase(words, max)
     }
-    fn fuzzy(&self, kind: TermKind, word: &str, fuzz: Fuzz, max: usize) -> Vec<Term> {
-        self.core.terms.fuzzy(kind, word, fuzz, max)
+    fn fuzzy_compiled(&self, kind: TermKind, word: &FuzzyWord, max: usize) -> Vec<Term> {
+        self.core.terms.fuzzy_compiled(kind, word, max)
     }
     fn short_prefix(&self, prefix: &str, ngrams: &[&str]) -> Option<Vec<Term>> {
         let mut matched = BTreeMap::<Vec<u8>, Vec<PostingRef>>::new();
