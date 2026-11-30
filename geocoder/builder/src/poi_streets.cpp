@@ -198,24 +198,17 @@ struct NamedPlace {
 
 class PoiRoads {
 public:
-    PoiRoads(const ParsedData& data, const EverythingLayer* layer, unsigned threads)
+    PoiRoads(const ParsedData& data, const EverythingLayer& layer, unsigned threads)
         : data_(data), countries_(border_country_rings(data, threads)) {
-        const auto& tagged = data.search_tags->stores[size_t(tag_bundles::Use::PoiStreet)].entries();
-        tagged_.resize(tagged.size());
-        staged_.resize(layer ? layer->street_addresses.size() : 0);
-        parallel_for(tagged_.size() + staged_.size(), [&](size_t begin, size_t end, unsigned) {
-            for (size_t i = begin; i < end; ++i) {
-                if (i < tagged_.size()) tagged_[i] = Address(tagged[i].bundle);
-                else staged_[i - tagged_.size()] = Address(layer->street_addresses.get(i - tagged_.size()));
-            }
+        staged_.resize(layer.street_addresses.size());
+        parallel_for(staged_.size(), [&](size_t begin, size_t end, unsigned) {
+            for (size_t i = begin; i < end; ++i) staged_[i] = Address(layer.street_addresses.get(i));
         }, threads);
 
-        auto street_index = [&](const Address& a) {
+        for (const auto& a : staged_) {
             if (!a.street.empty()) names_.try_emplace(a.street, uint32_t(names_.size()));
             if (!a.place.empty()) places_.try_emplace(a.place);
-        };
-        for (const auto& a : tagged_) street_index(a);
-        for (const auto& a : staged_) street_index(a);
+        }
 
         using TilesByCountry = std::unordered_map<uint16_t, std::vector<uint64_t>>;
         struct RoadsPart {
@@ -292,14 +285,6 @@ public:
             }
         }, threads);
         if (!places_.empty()) collect_places(threads);
-    }
-
-    const Address& address(uint64_t packed) const {
-        const auto& tags = data_.search_tags->stores[size_t(tag_bundles::Use::PoiStreet)].entries();
-        const auto id = tag_bundles::key_of(packed);
-        auto it = std::lower_bound(tags.begin(), tags.end(), id, [](const auto& entry, auto id) { return entry.key < id; });
-        static const Address empty;
-        return it == tags.end() || it->key != id ? empty : tagged_[it - tags.begin()];
     }
 
     const Address& staged_address(uint32_t id) const {
@@ -439,13 +424,13 @@ private:
     std::unordered_map<std::string, uint32_t> names_;
     std::vector<std::vector<uint32_t>> name_ways_;
     std::unordered_map<std::string, std::vector<NamedPlace>> places_;
-    std::vector<Address> tagged_, staged_;
+    std::vector<Address> staged_;
     float max_height_ = 0;
 };
 }
 
-void file_poi_streets(ParsedData& data, EverythingLayer* layer, unsigned threads) {
-    if (data.ways.empty() || (data.poi_records.empty() && !layer)) return;
+void file_everything_streets(ParsedData& data, EverythingLayer& layer, unsigned threads) {
+    if (data.ways.empty()) return;
     // Several extracts can repeat a member. Choose by stable way id for a node on two roads.
     auto& members = data.poi_member_ways;
     std::sort(members.begin(), members.end(), [&](auto a, auto b) {
@@ -454,41 +439,28 @@ void file_poi_streets(ParsedData& data, EverythingLayer* layer, unsigned threads
     });
     members.erase(std::unique(members.begin(), members.end(), [](auto a, auto b) { return a.first == b.first; }), members.end());
     PoiRoads roads(data, layer, threads);
-    parallel_for_dynamic(data.poi_records.size(), POI_FILING_BATCH, [&](size_t b, size_t e, unsigned) {
-        for (size_t i = b; i < e; ++i) {
-            auto& p = data.poi_records[i];
-            if (!needs_poi_street(p)) continue;
-            const auto id = data.poi_osm_ids[i];
-            const auto box = poi_box(p, p.vertex_count ? &data.poi_vertices[p.vertex_offset] : nullptr);
-            const auto node = id >> 56 == uint64_t(gc::id_alloc::ObjectType::OSM_NODE) ? int64_t(id & OSM_ID_MASK) : 0;
-            const auto w = roads.parent({box, node, 0, 0}, roads.address(id));
-            p.parent_street_id = w == NO_DATA ? NO_DATA : data.ways[w].name_id;
-        }
-    }, threads);
-    if (layer) {
-        std::ifstream requests(layer->scratch.path() + "/street-requests", std::ios::binary);
-        std::ofstream results(layer->scratch.path() + "/street-results", std::ios::binary);
-        if (!requests || !results) throw std::runtime_error("cannot open staged POI streets");
-        std::vector<PoiStreetRequest> batch(POI_FILING_CHUNK);
-        std::vector<uint32_t> ways(batch.size());
-        while (requests.read(reinterpret_cast<char*>(batch.data()), batch.size() * sizeof(batch[0])) || requests.gcount()) {
-            if (requests.gcount() % sizeof(batch[0])) throw std::runtime_error("partial staged POI street request");
-            const size_t count = requests.gcount() / sizeof(batch[0]);
-            parallel_for_dynamic(count, POI_FILING_BATCH, [&](size_t begin, size_t end, unsigned) {
-                for (size_t i = begin; i < end; ++i) {
-                    const auto& r = batch[i];
-                    ways[i] = roads.parent(r, roads.staged_address(r.address));
-                }
-            }, threads);
-            for (size_t i = 0; i < count; ++i) {
-                if (ways[i] == NO_DATA) continue;
-                const uint32_t pair[] = {batch[i].slot, ways[i]};
-                results.write(reinterpret_cast<const char*>(pair), sizeof(pair));
+    std::ifstream requests(layer.scratch.path() + "/street-requests", std::ios::binary);
+    std::ofstream results(layer.scratch.path() + "/street-results", std::ios::binary);
+    if (!requests || !results) throw std::runtime_error("cannot open staged POI streets");
+    std::vector<PoiStreetRequest> batch(POI_FILING_CHUNK);
+    std::vector<uint32_t> ways(batch.size());
+    while (requests.read(reinterpret_cast<char*>(batch.data()), batch.size() * sizeof(batch[0])) || requests.gcount()) {
+        if (requests.gcount() % sizeof(batch[0])) throw std::runtime_error("partial staged POI street request");
+        const size_t count = requests.gcount() / sizeof(batch[0]);
+        parallel_for_dynamic(count, POI_FILING_BATCH, [&](size_t begin, size_t end, unsigned) {
+            for (size_t i = begin; i < end; ++i) {
+                const auto& r = batch[i];
+                ways[i] = roads.parent(r, roads.staged_address(r.address));
             }
+        }, threads);
+        for (size_t i = 0; i < count; ++i) {
+            if (ways[i] == NO_DATA) continue;
+            const uint32_t pair[] = {batch[i].slot, ways[i]};
+            results.write(reinterpret_cast<const char*>(pair), sizeof(pair));
         }
-        if (!requests.eof() || !results.flush()) throw std::runtime_error("cannot file staged POI streets");
-        data.everything_street_names.reserve(data.ways.size());
-        for (const auto& way : data.ways) data.everything_street_names.push_back(way.name_id);
     }
+    if (!requests.eof() || !results.flush()) throw std::runtime_error("cannot file staged POI streets");
+    data.everything_street_names.reserve(data.ways.size());
+    for (const auto& way : data.ways) data.everything_street_names.push_back(way.name_id);
     free_storage(members);
 }

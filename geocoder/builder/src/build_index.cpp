@@ -1067,7 +1067,11 @@ static void compute_s2_and_poi_cells(ParsedData& data, const BuildConfig& cfg,
         auto _s2t = std::chrono::steady_clock::now();
         auto _s2cpu = CpuTicks::now();
 
-        timed_phase("  POI: parent-street linking", [&] { file_poi_streets(data, cfg.everything, num_threads); });
+        if (cfg.everything) {
+            timed_phase("  Everything: parent-street linking", [&] {
+                file_everything_streets(data, *cfg.everything, num_threads);
+            });
+        }
         compute_s2_cells_ways_interp(data, cfg, _s2t, _s2cpu);
 
         // The POIs by street cell, for both POI passes.
@@ -1078,6 +1082,23 @@ static void compute_s2_and_poi_cells(ParsedData& data, const BuildConfig& cfg,
             });
 
         std::vector<StreetBox> street_boxes = street_boxes_of(data, num_threads);
+
+        // A winning curated POI uses this field for the reverse caption.
+        // Keep the nearest named street from the centroid's street cells.
+        if (!poi_order.empty() && !data.ways.empty()) {
+            walk_items_by_cell<NearbyStreets>(poi_order, num_threads,
+                [&](S2CellId cell, NearbyStreets& nearby) { gather_nearby_named_streets(data, street_boxes, cell, nearby); },
+                [&](uint32_t i, NearbyStreets& nearby) {
+                    auto& poi = data.poi_records[i];
+                    if (poi.flags & POI_FLAG_PLACES_ONLY) return;
+                    for_each_nearby_named_street(data, nearby, poi.lat, poi.lng,
+                        [&](uint32_t, const WayHeader& way, double, int64_t) {
+                            poi.parent_street_id = way.name_id;
+                            return false;
+                        });
+                });
+            log_phase("  POI: parent-street linking", _s2t, _s2cpu);
+        }
 
         compute_poi_parent_polygons(data, num_threads, std::move(poi_order), _s2t, _s2cpu);
 
@@ -3182,17 +3203,18 @@ static int run(int argc, char* argv[]) {
                         poi_qids[poi_qid_base + at] = local.poi_qids[j];
                     }
                 });
-                uint64_t total_poi_nodes = 0, total_member_nodes = 0;
-                for (const auto& local : ntld) {
-                    total_poi_nodes += local.poi_count;
-                    total_member_nodes += local.poi_osm_node_ids.size() + local.everything_poi_nodes.size();
+                uint64_t total_poi_nodes = 0;
+                for (const auto& local : ntld) total_poi_nodes += local.poi_count;
+                if (cfg.everything) {
+                    size_t total_member_nodes = total_poi_nodes;
+                    for (const auto& local : ntld) total_member_nodes += local.everything_poi_nodes.size();
+                    poi_nodes.reserve(total_member_nodes);
+                    for (const auto& local : ntld) {
+                        poi_nodes.insert(poi_nodes.end(), local.poi_osm_node_ids.begin(), local.poi_osm_node_ids.end());
+                        poi_nodes.insert(poi_nodes.end(), local.everything_poi_nodes.begin(), local.everything_poi_nodes.end());
+                    }
+                    parallel_sort(poi_nodes.begin(), poi_nodes.end(), std::less<>(), num_threads);
                 }
-                poi_nodes.reserve(total_member_nodes);
-                for (const auto& local : ntld) {
-                    poi_nodes.insert(poi_nodes.end(), local.poi_osm_node_ids.begin(), local.poi_osm_node_ids.end());
-                    poi_nodes.insert(poi_nodes.end(), local.everything_poi_nodes.begin(), local.everything_poi_nodes.end());
-                }
-                parallel_sort(poi_nodes.begin(), poi_nodes.end(), std::less<>(), num_threads);
                 log_phase("      Node merge: POI nodes", _mt, _mc);
 
                 // Merge place nodes
@@ -3363,7 +3385,7 @@ static int run(int argc, char* argv[]) {
                             const auto& r = refs.get();
                             return r.size() >= 4 && r.front() == r.back();
                         });
-                    if (!t_best_name && t.highway && is_unnamed_address_road(t.highway) && refs.get().size() >= 2)
+                    if (cfg.everything && !t_best_name && t.highway && is_unnamed_address_road(t.highway) && refs.get().size() >= 2)
                         for (auto ref : refs.get())
                             if (is_poi_node(ref)) local.poi_members.emplace_back(ref, NO_DATA);
                     const bool other_layers = way_needs_nodes(t, relation_member);
@@ -3555,19 +3577,21 @@ static int run(int argc, char* argv[]) {
                         WayHeader header{}; header.node_offset = noff;
                         header.node_count = static_cast<uint16_t>(std::min(refs_size, size_t(MAX_NODE_COUNT)));
                         local.ways.push_back(header);
-                        for (size_t j = 0; j < refs_size; ++j)
-                            if (is_poi_node(refs_data[j])) local.poi_members.emplace_back(refs_data[j], wid);
+                        if (cfg.everything) {
+                            for (size_t j = 0; j < refs_size; ++j)
+                                if (is_poi_node(refs_data[j])) local.poi_members.emplace_back(refs_data[j], wid);
+                            std::vector<tag_bundles::Pair> aliases;
+                            each([&](std::string_view k, std::string_view v) {
+                                if (k != "name" && k != "name:en" && tag_bundles::key_class(k) == tag_bundles::KeyClass::NAME)
+                                    aliases.emplace_back(k, v);
+                            });
+                            local.tags.values[size_t(Use::RoadAliases)].add(key, tag_bundles::encode(aliases));
+                        }
                         local.way_osm_ids.push_back(way_id);
                         const char* orig_name = t.name ? t.name : (t_best_name ? t_best_name : "");
                         local.way_strings.push_back(local.strings.add(t_best_name));
                         local.way_orig_names.push_back(orig_name[0] ? local.strings.add(orig_name) : StringDict::kNone);
                         local.deferred_ways.push_back({wid, noff, header.node_count});
-                        std::vector<tag_bundles::Pair> aliases;
-                        each([&](std::string_view k, std::string_view v) {
-                            if (k != "name" && k != "name:en" && tag_bundles::key_class(k) == tag_bundles::KeyClass::NAME)
-                                aliases.emplace_back(k, v);
-                        });
-                        local.tags.values[size_t(Use::RoadAliases)].add(key, tag_bundles::encode(aliases));
                         if (host_data) {
                             local.tags.add(Use::Wiki, key, each);
                             auto members = [&](int64_t node) { return roads->contains(node); };

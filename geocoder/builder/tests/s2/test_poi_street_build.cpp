@@ -4,7 +4,7 @@
 #include <cmath>
 #include <map>
 
-TEST(poi_street_filing_in_the_curated_and_everything_records) {
+TEST(poi_street_filing_keeps_curated_reverse_roads) {
     Fixture f;
     f.country(30, -98, 31, -97, "United States", "US");
     f.line({{30.24, -97.75}, {30.35, -97.75}}, {{"highway", "residential"}, {"name", "Woodland Trail"}});
@@ -68,6 +68,10 @@ TEST(poi_street_filing_in_the_curated_and_everything_records) {
             parents[poi_files::rd32(row + poi_files::OFF_VERTEX_COUNT) ? 4000 : std::lround(lat * 100)] = street < pool.size() ? pool.c_str() + street : "";
         }, [](const uint8_t*, size_t) {});
         for (int i : {3025, 3026, 3027, 3028, 3029, 3030, 3032, 3033, 3034, 3047, 3075, 3090, 3094, 4000}) REQUIRE(parents.count(i));
+        if (std::string_view(tier) == "all") {
+            for (int i : {3025, 3026, 3027, 3029, 3030, 3032, 3034}) CHECK(parents.at(i) == "Woodland Trail");
+            continue;
+        }
         for (int i : {3025, 3026, 3027}) CHECK(parents.at(i) == "East Riverside Drive");
         CHECK(parents.at(3028) == "Woodland Trail");
         for (int i : {3029, 3030, 3032, 3034, 4000, 3090}) CHECK(parents.at(i).empty());

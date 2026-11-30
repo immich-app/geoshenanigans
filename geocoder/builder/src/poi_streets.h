@@ -23,4 +23,4 @@ inline StreetBox poi_box(const PoiRecord& p, const NodeCoord* vertices) {
     return box;
 }
 
-void file_poi_streets(ParsedData& data, EverythingLayer* everything, unsigned threads);
+void file_everything_streets(ParsedData& data, EverythingLayer& everything, unsigned threads);

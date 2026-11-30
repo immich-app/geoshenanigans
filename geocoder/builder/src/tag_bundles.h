@@ -416,7 +416,7 @@ LaidOutTier lay_out(size_t n, size_t groups, BundleOf&& bundle, HomeOf&& home, u
 
 namespace tag_bundles {
 
-enum class Use { Core, Poi, Wiki, Street, Address, PoiAddress, Interpolation, PoiClass, CoreEn, PoiEn, PoiRank, PoiStreet, RoadAliases, Count };
+enum class Use { Core, Poi, Wiki, Street, Address, PoiAddress, Interpolation, PoiClass, CoreEn, PoiEn, PoiRank, RoadAliases, Count };
 
 inline std::string without_stored_english(std::string_view bundle, std::string_view stored) {
     std::string out;
@@ -515,7 +515,6 @@ struct Collections {
     template <class Each>
     void add_poi(uint64_t id, Each each, const char* class_key, bool area, bool host, bool member = false) {
         add(Use::Poi, id, each);
-        values[size_t(Use::PoiStreet)].add(id, poi_street(each));
         add(Use::Wiki, id, each);
         if (host) {
             add(Use::PoiAddress, id, each, member);
