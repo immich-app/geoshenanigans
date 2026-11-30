@@ -389,6 +389,12 @@ fn full_streets_keep_their_ways_numbers_and_filed_address_words() {
     assert!(dataset::read_core(&set, &out, crate::profile::Profile::Full).is_ok());
     let addr = &full.addr;
     let names = addr.terms.exact(TermKind::Word, "liberty park drive");
+    let fuzz = super::terms::Fuzz { edits: 1, anchor: 2 };
+    super::terms::COMPILED_WORDS.with(|n| n.set(0));
+    assert!(full.fuzzy(TermKind::Partial, "libery", fuzz, 10).iter().any(|t| t.token == "liberty"));
+    assert_eq!(super::terms::COMPILED_WORDS.with(|n| n.get()), 1);
+    assert!(full.fuzzy(TermKind::Partial, "libery", fuzz, 0).is_empty());
+    assert_eq!(super::terms::COMPILED_WORDS.with(|n| n.get()), 1);
     assert_eq!(names.iter().map(|n| n.count).max(), Some(3));
     let ids: Vec<_> = addr.terms.posting(names[0].postings[0]).unwrap().ids().collect();
     assert_eq!(ids.len(), 2);

@@ -294,6 +294,10 @@ impl terms::TermSource for FullIndex {
         self.terms_from(|d| d.fuzzy_phrase(words, max), max)
     }
     fn fuzzy(&self, k: terms::TermKind, s: &str, f: terms::Fuzz, max: usize) -> Vec<terms::Term> {
-        self.terms_from(|d| d.fuzzy(k, s, f, max), max)
+        if max == 0 {
+            return Vec::new();
+        }
+        let Some(word) = terms::FuzzyWord::new(s, f) else { return Vec::new() };
+        self.terms_from(|d| d.fuzzy_words(k, std::slice::from_ref(&word), max), max)
     }
 }

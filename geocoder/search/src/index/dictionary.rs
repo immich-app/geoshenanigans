@@ -154,7 +154,7 @@ impl Dictionary {
             .collect()
     }
 
-    fn fuzzy_words(&self, kind: TermKind, words: &[FuzzyWord], max: usize) -> Vec<Term> {
+    pub(super) fn fuzzy_words(&self, kind: TermKind, words: &[FuzzyWord], max: usize) -> Vec<Term> {
         let mut anchor = vec![kind as u8];
         if let Some(first) = words.first() {
             anchor.extend_from_slice(first.anchor);

@@ -118,8 +118,13 @@ pub struct FuzzyWord<'a> {
     pub(crate) anchor: &'a [u8],
 }
 
+#[cfg(test)]
+thread_local! { pub(crate) static COMPILED_WORDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 impl<'a> FuzzyWord<'a> {
     pub(crate) fn new(word: &'a str, fuzz: Fuzz) -> Option<Self> {
+        #[cfg(test)]
+        COMPILED_WORDS.with(|n| n.set(n.get() + 1));
         let dfa = super::dictionary::edit_builder(fuzz.edits)?.build_dfa(word);
         let end = word.char_indices().nth(fuzz.anchor).map_or(word.len(), |(i, _)| i);
         Some(Self { dfa, anchor: &word.as_bytes()[..end] })
