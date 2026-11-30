@@ -1,5 +1,5 @@
 //! What a search answers: its results, best first, each what the outputs (Immich's eight
-//! fields, Nominatim's jsonv2, Photon's GeoJSON) are drawn from, with the dataset for display.
+//! fields, Nominatim's jsonv2) are drawn from, with the dataset for display.
 use crate::index::entities::{BBox, Category, EntityRef, OsmRef};
 use crate::index::streets::{NumberRow, NumberTarget};
 use std::borrow::Cow;

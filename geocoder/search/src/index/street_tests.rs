@@ -1048,7 +1048,7 @@ fn interpolation_fallbacks_respect_rank_and_the_first_parallel_radius() {
 #[test]
 fn full_search_returns_numbered_objects_and_sibling_ranges_before_streets() {
     use crate::{
-        profile::{MatchMode, OsmTagFilter, PhotonLayer, Profile, SearchRequest},
+        profile::{MatchMode, Profile, SearchRequest},
         query::exec::CoreSearch,
         result::ResultKind,
     };
@@ -1112,20 +1112,6 @@ fn full_search_returns_numbered_objects_and_sibling_ranges_before_streets() {
         for q in ["78746", "78746 Austin"] {
             assert_eq!(ask(q)[0].result.kind, ResultKind::Postcode, "{q}");
         }
-        let filtered = |q: &str, layers: &[PhotonLayer], osm_tags: Vec<OsmTagFilter>| {
-            let photon_layers = layers.iter().copied().collect();
-            let req = SearchRequest { mode, photon_layers, osm_tags, ..SearchRequest::new(q, Profile::Full) };
-            engine.search(&req).unwrap().results.iter().map(|h| h.result.kind).collect::<Vec<_>>()
-        };
-        assert!(filtered("1044 Liberty Park Drive", &[PhotonLayer::City], Vec::new()).is_empty());
-        assert_eq!(
-            filtered("1044 Liberty Park Drive", &[PhotonLayer::House], Vec::new()),
-            [ResultKind::House, ResultKind::Tiger]
-        );
-        let commercial = OsmTagFilter::Exclude { key: Some("building".into()), value: Some("commercial".into()) };
-        assert_eq!(filtered("1044 Liberty Park Drive", &[], vec![commercial]), [ResultKind::Tiger]);
-        assert!(!filtered("99 Liberty Park Drive", &[PhotonLayer::House], Vec::new()).contains(&ResultKind::Street));
-        assert!(!filtered("78746", &[PhotonLayer::City], Vec::new()).contains(&ResultKind::Postcode));
     }
 }
 

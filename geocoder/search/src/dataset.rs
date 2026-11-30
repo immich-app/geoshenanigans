@@ -631,8 +631,6 @@ pub(crate) fn require_supported(req: &SearchRequest) -> Result<(), RequestError>
         ("viewbox", req.viewbox.is_some()),
         ("countries", !req.countries.is_empty()),
         ("layers", req.layers.is_some()),
-        ("photon layers", !req.photon_layers.is_empty()),
-        ("osm tags", !req.osm_tags.is_empty()),
         ("categories", !req.categories.is_empty()),
         ("dedupe", !req.dedupe),
     ];

@@ -205,74 +205,6 @@ impl FromStr for Layer {
     }
 }
 
-/// Photon's object types, also used as layer filters.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum PhotonLayer {
-    House,
-    Street,
-    Locality,
-    District,
-    City,
-    County,
-    State,
-    Country,
-    Other,
-}
-
-impl PhotonLayer {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::House => "house",
-            Self::Street => "street",
-            Self::Locality => "locality",
-            Self::District => "district",
-            Self::City => "city",
-            Self::County => "county",
-            Self::State => "state",
-            Self::Country => "country",
-            Self::Other => "other",
-        }
-    }
-
-    pub fn from_rank(rank: u8) -> Self {
-        PHOTON_LAYERS.iter().find(|&&(_, min, max)| (min..=max).contains(&rank)).map_or(Self::Other, |&(layer, _, _)| layer)
-    }
-}
-
-/// A predicate on the main OSM tag. Includes are alternatives, and any exclude vetoes a match.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum OsmTagFilter {
-    Include { key: Option<String>, value: Option<String> },
-    Exclude { key: Option<String>, value: Option<String> },
-    IncludeOtherValue { key: String, value: String },
-}
-
-impl OsmTagFilter {
-    fn matches(&self, tag: &Category<'_>) -> bool {
-        match self {
-            Self::Include { key, value } | Self::Exclude { key, value } => {
-                key.as_deref().is_none_or(|k| k == tag.class) && value.as_deref().is_none_or(|v| v == tag.typ)
-            }
-            Self::IncludeOtherValue { key, value } => *key == tag.class && *value != tag.typ,
-        }
-    }
-
-    pub(crate) fn allows(filters: &[Self], tag: &Category<'_>) -> bool {
-        let (mut includes, mut included) = (false, false);
-        for filter in filters {
-            if matches!(filter, Self::Exclude { .. }) {
-                if filter.matches(tag) {
-                    return false;
-                }
-            } else {
-                includes = true;
-                included |= filter.matches(tag);
-            }
-        }
-        !includes || included
-    }
-}
-
 /// Photon's location bias: results near the point rank higher (SearchRequestBase.java:11-62).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Bias {
@@ -313,8 +245,6 @@ pub struct SearchRequest {
     pub countries: BTreeSet<[u8; 2]>,
     /// None: results of any layer.
     pub layers: Option<BTreeSet<Layer>>,
-    pub photon_layers: BTreeSet<PhotonLayer>,
-    pub osm_tags: Vec<OsmTagFilter>,
     /// Main tags results have one of; none: any.
     pub categories: BTreeSet<Category<'static>>,
     pub dedupe: bool,
@@ -335,8 +265,6 @@ impl SearchRequest {
             viewbox: None,
             countries: BTreeSet::new(),
             layers: None,
-            photon_layers: BTreeSet::new(),
-            osm_tags: Vec::new(),
             categories: BTreeSet::new(),
             dedupe: true,
             profile,
