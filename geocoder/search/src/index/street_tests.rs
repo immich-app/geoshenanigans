@@ -1169,6 +1169,73 @@ fn full_search_returns_numbered_objects_and_sibling_ranges_before_streets() {
 }
 
 #[test]
+fn coordinates_alone_answer_the_house_street_or_poi_the_reverse_lookup_finds() {
+    use crate::{
+        profile::{MatchMode, Profile, SearchRequest},
+        query::exec::CoreSearch,
+        result::ResultKind,
+    };
+    let tmp = TempDir::new("coordinate-objects");
+    let mut f = Geo::default();
+    let us = f.boundary("United States", 2, [0., 0., 1., 1.]);
+    f.country(us, *b"US");
+    f.place_area("Austin", 1, [0.01, 0.01, 0.08, 0.08]);
+    f.place_area("Belton", 1, [0.11, 0.01, 0.18, 0.08]);
+    for y in [0.05, 0.15] {
+        f.street("Liberty Park Drive", &[(y, 0.02), (y, 0.04)]);
+    }
+    f.street("Mill Road", &[(0.07, 0.05), (0.07, 0.07)]);
+    f.street("Oak Lane", &[(0.12, 0.05), (0.12, 0.06)]);
+    f.street("Oak Lane", &[(0.12, 0.06), (0.12, 0.07)]);
+    let building = f.address("1044", 0.05, 0.03, Some("Liberty Park Drive"), None);
+    f.address_outline(building, &[(0, 0), (100, 0), (100, 100), (0, 0)]);
+    f.interpolation("Liberty Park Dr", (1040, 1048, 0), &[(0.15, 0.02), (0.15, 0.04)]);
+    f.interpolation("Oak Lane", (100, 198, 0), &[(0.12, 0.052), (0.12, 0.0598)]);
+    let cafe = f.poi("Cafe", 0.0702, 0.06, 0);
+    f.poi_parent_street(cafe, "Mill Road");
+    fs::create_dir_all(tmp.0.join("data")).unwrap();
+    blob(&tmp.0.join("data/interp_tags.host"), &[&[], &[]]);
+    osm(&tmp.0.join("data/interp_ways.osm_ids"), &[(5, 1), (5, 2)]);
+    string_blob(&tmp.0.join("data/poi_addr.host"), &[""]);
+    osm(&tmp.0.join("data/poi_rows.osm_ids"), &[(1, 9)]);
+    let full = filed_fixture(&tmp.0, f, &[&[("highway", "residential")][..]; 5], &[&[("name", "FUTO")]]);
+    let set = tmp.0.join("data");
+    let geo = query_server::Index::load(
+        set.to_str().unwrap(),
+        query_server::DEFAULT_STREET_CELL_LEVEL,
+        query_server::DEFAULT_ADMIN_CELL_LEVEL,
+        query_server::DEFAULT_SEARCH_DISTANCE,
+    )
+    .unwrap();
+    let engine = CoreSearch::full(&full, &geo, &set).unwrap();
+    let ask = |q: &str| {
+        let answer =
+            engine.search(&SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new(q, Profile::Full) }).unwrap();
+        assert!(answer.plan.reverse, "{q}");
+        answer.results
+    };
+    let house = ask("0.05, 0.03");
+    assert_eq!((house.len(), house[0].result.kind, house[0].result.name.as_ref()), (1, ResultKind::House, "FUTO"));
+    assert_eq!(house[0].full.address["house_number"], "1044");
+    assert_eq!(house[0].full.address["road"], "Liberty Park Drive");
+    let poi = ask("0.0702, 0.06");
+    assert_eq!((poi[0].result.kind, poi[0].result.name.as_ref()), (ResultKind::Poi, "Cafe"));
+    let street = ask("0.0703, 0.052");
+    assert_eq!((street[0].result.kind, street[0].result.name.as_ref()), (ResultKind::Street, "Mill Road"));
+    let tiger = ask("0.1501, 0.03");
+    assert_eq!(tiger[0].result.kind, ResultKind::Tiger);
+    let number: u32 = tiger[0].result.housenumber.as_deref().unwrap().parse().unwrap();
+    assert!((1040..=1048).contains(&number));
+    assert_eq!(tiger[0].full.address["road"], "Liberty Park Drive");
+    // The range is the first Oak Lane way's: the second way, nearest the point, is the answer.
+    let unnumbered = ask("0.1201, 0.0603");
+    assert_eq!((unnumbered[0].result.kind, unnumbered[0].result.target.way()), (ResultKind::Street, Some(4)));
+    let area = ask("0.6, 0.6");
+    assert_eq!((area[0].result.kind, area[0].result.name.as_ref()), (ResultKind::Area, "United States"));
+    assert!(ask("5.0, 5.0").is_empty());
+}
+
+#[test]
 fn a_postcode_completes_its_parent_outside_the_global_spelling_limit() {
     use crate::{
         constants::PREFIX_TERMS_MAX,
