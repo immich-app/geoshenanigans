@@ -237,8 +237,10 @@ impl<'a> CoreSearch<'a> {
                     found
                 }
                 Search::Poi { qualifiers, countries, penalty } => vectors.poi(req, qualifiers, countries, *penalty),
-                Search::Near { categories, base, penalty } => vectors.near(req, categories, base, *penalty),
-                Search::Address { .. } | Search::Postcode { .. } => Vec::new(),
+                Search::Near { categories, base, penalty } if self.full.is_some() => {
+                    vectors.near(address(i), req, categories, base, *penalty)
+                }
+                Search::Near { .. } | Search::Address { .. } | Search::Postcode { .. } => Vec::new(),
             };
             for r in found {
                 rounds.found(r.accuracy);

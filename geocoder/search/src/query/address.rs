@@ -872,6 +872,73 @@ fn ranked_streets(v: &Vectors, reading: Reading, name_only: bool) -> Option<Vec<
     v.engine.full.as_ref()?.0.addr.ranked_ways(&term.token)
 }
 
+pub(super) fn street_bases<'a>(addr: &Vectors<'a, '_, '_>, reading: Reading) -> Vec<SearchResult<'a>> {
+    if reading.req.layers.as_ref().is_some_and(|l| !l.contains(&Layer::Address)) || reading.data.lookups.is_empty() {
+        return Vec::new();
+    }
+    let (full, _) = addr.engine.full.as_ref().unwrap();
+    let codes = postcode::Codes::new(addr, reading.data);
+    let mut rows = full.addr.entities.cursor();
+    let groups: Vec<_> = addr
+        .candidate_ids(reading.data)
+        .filter_map(|id| Some((id, rows.get(id).filter(|e| e.kind() == EntityKind::Street)?)))
+        .collect();
+    let mut found = Vec::new();
+    // Nominatim fills this LIMIT in importance order. Without a wiki value a
+    // way scores its rank's default plus at most 1e-4 of raster, so every
+    // ordinary road comes before any minor way. Within a rank, ids decide.
+    for rank in [STREET_RANK, MINOR_STREET_RANK] {
+        for &(id, entity) in &groups {
+            let ways = full.addr.ways(entity);
+            if !ways.iter().any(|w| w.rank_search == rank) {
+                continue;
+            }
+            let chain = full.addr.chains.of_entity(id).unwrap_or_default();
+            let country = addr.engine.records.chain_country(chain.first().copied());
+            for way in ways.iter().filter(|w| w.rank_search == rank) {
+                if let Some(hit) = street_base(addr, reading, &codes, (id, entity), way, &chain, country) {
+                    found.push(hit);
+                    if found.len() == ADDRESS_CANDIDATES {
+                        return found;
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
+fn street_base<'a>(
+    v: &Vectors<'a, '_, '_>,
+    reading: Reading,
+    codes: &postcode::Codes,
+    (id, entity): (u32, EntityRef),
+    way: &StreetWay,
+    chain: &[u32],
+    country: Option<[u8; 2]>,
+) -> Option<SearchResult<'a>> {
+    let Reading { req, data, penalty, .. } = reading;
+    let (full, records) = v.engine.full.as_ref()?;
+    let row = records.way_with_country(way.way, country)?;
+    if !reading.allows_rank_and_country(way.rank_search, way.rank_search, row.country_code)
+        || !req.countries.is_empty() && !row.country_code.is_some_and(|cc| req.countries.contains(&cc))
+    {
+        return None;
+    }
+    let near = |nodes: &[PlaceNode]| {
+        node_near_box(nodes, way.bbox, way.rank_search)
+            && v.near_node(nodes, row.point, way.rank_search, || row.country_code)
+    };
+    let matches = |k, t: &str| full.addr.way_has_group_word(entity, way.way, k, t);
+    let has = |field, t| v.full_has(id, field, t, &near, Some((way, chain)), &matches);
+    let cost = v.cost_by(data, &data.rankings, true, &has, &|_, _, _, _| None)?;
+    let spatial = v.filter_location(req, || Some(row.point))?;
+    let target = Target::Way { street: entity, way: way.way };
+    let pc = if data.postcodes.0.is_empty() { 0. } else { codes.cost(&v.engine.records, &row, target, reading)? };
+    let hit = v.resolved(req, row, target, ResultKind::Street, penalty + cost + spatial + pc);
+    allowed(&v.engine.records, req, data, &hit, false).then_some(hit)
+}
+
 fn parents<'a>(
     core: &Vectors<'a, '_, '_>,
     addr: &Vectors<'a, '_, '_>,

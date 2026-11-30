@@ -272,7 +272,6 @@ pub const BREAK_PENALTY_TOKEN: f64 = 0.4;
 pub const NEAR_RADIUS_DEG: f64 = 0.1;
 // Nominatim search/db_searches/near_search.py.
 pub const CATEGORY_BASE_LIMIT: usize = 5;
-pub const CATEGORY_STREET_WAY_LIMIT: usize = 10_000;
 pub const CATEGORY_BASE_ACCURACY_WINDOW: f64 = 0.5;
 pub const CATEGORY_BASE_BBOX_AREA_MAX: f64 = 20.;
 pub const CATEGORY_BASE_RANK_WINDOW: u8 = 4;

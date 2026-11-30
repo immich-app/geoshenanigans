@@ -1,16 +1,14 @@
 //! Geographic category lookups, following Nominatim's PoiSearch and NearSearch.
-use super::{inside, output, Vectors};
+use super::{address, inside, output, Vectors};
 use crate::{
     constants::*,
     index::{
         areas::AreaRanges,
         entities::{BBox, Category, EntityKind, OsmRef},
-        streets::StreetIndex,
         terms::{TermKind, TermSource},
-        PostingCursor,
     },
-    profile::{Layer, MatchMode, OsmTagFilter, SearchRequest, Viewbox},
-    query::plan::{Field, LookupKind, Search, SearchData, TermId, Weighted},
+    profile::{MatchMode, SearchRequest, Viewbox},
+    query::plan::{Search, Weighted},
     result::{SearchResult, Target},
 };
 use query_server::{AdminPoint, AdminPolygon, NodeCoord};
@@ -120,22 +118,6 @@ struct Scope<'a> {
     distance_order: bool,
 }
 
-struct StreetTerm<'a> {
-    names: Vec<PostingCursor<'a>>,
-    addresses: Vec<Range<u32>>,
-}
-
-impl StreetTerm<'_> {
-    fn advance(&mut self, target: u32) -> Option<u32> {
-        let address = self.addresses.get(self.addresses.partition_point(|r| r.end <= target));
-        self.names
-            .iter_mut()
-            .filter_map(|cursor| cursor.advance_to(target))
-            .chain(address.map(|r| target.max(r.start)))
-            .min()
-    }
-}
-
 fn join_area_parts(anchors: Vec<Anchor>) -> Vec<Anchor> {
     let mut by_osm = HashMap::<_, usize>::new();
     let mut objects: Vec<Anchor> = Vec::with_capacity(anchors.len());
@@ -234,6 +216,7 @@ impl<'a> Vectors<'a, '_, '_> {
 
     pub(super) fn near(
         &self,
+        addr: &Vectors<'a, '_, '_>,
         req: &SearchRequest,
         categories: &Weighted<Category<'static>>,
         base: &Search,
@@ -244,12 +227,24 @@ impl<'a> Vectors<'a, '_, '_> {
             return Vec::new();
         }
         let anchors: Vec<_> = match base {
-            Search::Place { data, .. } => self
-                .places(req, base.penalty(), data, false)
-                .into_iter()
-                .filter_map(|r| self.anchor(r))
-                .chain(self.street_anchors(req, data, base.penalty()))
-                .collect(),
+            Search::Place { data, expected_count, has_address_terms, penalty } => {
+                let reading = address::Reading {
+                    req,
+                    data,
+                    penalty: *penalty,
+                    expected: *expected_count,
+                    context: *has_address_terms,
+                    country_found: false,
+                };
+                let mut streets = address::street_bases(addr, reading);
+                streets.sort_by(|a, b| a.accuracy.total_cmp(&b.accuracy).then(a.rank_search.cmp(&b.rank_search)));
+                streets.truncate(req.fetch_limit());
+                self.places(req, *penalty, data, false)
+                    .into_iter()
+                    .chain(streets)
+                    .filter_map(|r| self.anchor(r))
+                    .collect()
+            }
             Search::Country { countries, penalty } => {
                 self.countries(req, countries, *penalty).into_iter().filter_map(|r| self.anchor(r)).collect()
             }
@@ -257,7 +252,7 @@ impl<'a> Vectors<'a, '_, '_> {
                 self.poi(req, qualifiers, countries, *penalty).into_iter().filter_map(|r| self.anchor(r)).collect()
             }
             Search::Near { categories, base, penalty } => {
-                self.near(req, categories, base, *penalty).into_iter().filter_map(|r| self.anchor(r)).collect()
+                self.near(addr, req, categories, base, *penalty).into_iter().filter_map(|r| self.anchor(r)).collect()
             }
             _ => Vec::new(),
         };
@@ -369,36 +364,37 @@ impl<'a> Vectors<'a, '_, '_> {
 
     fn anchor(&self, result: SearchResult<'a>) -> Option<Anchor> {
         let geo = self.engine.records.geo;
-        let Target::Entity(entity) = result.target else {
-            return None;
-        };
         let mut bounds = result.bbox;
-        let geometry = match entity.kind() {
-            EntityKind::Area => {
-                bounds = bounds.or_else(|| self.engine.boxes.get(geo, entity.record()));
-                Geometry::Area {
-                    osm: result.osm,
-                    polygons: vec![AreaPart {
-                        slot: entity.record(),
-                        polygon: geo.admin_polygon(entity.record())?,
-                        bounds: bounds?,
-                    }],
+        let geometry = match result.target {
+            Target::Way { .. } => Geometry::Box,
+            Target::Entity(entity) => match entity.kind() {
+                EntityKind::Area => {
+                    bounds = bounds.or_else(|| self.engine.boxes.get(geo, entity.record()));
+                    Geometry::Area {
+                        osm: result.osm,
+                        polygons: vec![AreaPart {
+                            slot: entity.record(),
+                            polygon: geo.admin_polygon(entity.record())?,
+                            bounds: bounds?,
+                        }],
+                    }
                 }
-            }
-            EntityKind::Place => Geometry::Box,
-            EntityKind::Poi => {
-                let poi = geo.poi_record(entity.record())?;
-                if let Some(vertices) = geo.poi_verts(&poi) {
-                    bounds = output::outline(&vertices);
-                    if poi.flags & query_server::POI_FLAG_LINE == 0 {
-                        Geometry::Poi(vertices.into_owned())
+                EntityKind::Place => Geometry::Box,
+                EntityKind::Poi => {
+                    let poi = geo.poi_record(entity.record())?;
+                    if let Some(vertices) = geo.poi_verts(&poi) {
+                        bounds = output::outline(&vertices);
+                        if poi.flags & query_server::POI_FLAG_LINE == 0 {
+                            Geometry::Poi(vertices.into_owned())
+                        } else {
+                            Geometry::Box
+                        }
                     } else {
                         Geometry::Box
                     }
-                } else {
-                    Geometry::Box
                 }
-            }
+                _ => return None,
+            },
             _ => return None,
         };
         let (lat, lon) = result.point;
@@ -446,162 +442,111 @@ impl<'a> Vectors<'a, '_, '_> {
             });
         }
     }
-
-    fn street_anchors(&self, req: &SearchRequest, data: &SearchData, penalty: f64) -> Vec<Anchor> {
-        let Some((full, records)) = &self.engine.full else {
-            return Vec::new();
-        };
-        if req.layers.as_ref().is_some_and(|layers| !layers.contains(&Layer::Address)) {
-            return Vec::new();
-        }
-        if data.lookups.is_empty() {
-            return Vec::new();
-        }
-        let addr = &full.addr;
-        let variants = |id: TermId| {
-            self.plan
-                .partial_matches
-                .get(&id)
-                .map_or_else(|| vec![id], |matches| matches.iter().map(|m| m.term).collect())
-        };
-        let mut terms = HashMap::new();
-        for (field, id) in data
-            .lookups
-            .iter()
-            .map(|l| (l.field, l.terms.as_slice()))
-            .chain(data.rankings.iter().flat_map(|r| r.rankings.iter().map(|t| (r.field, t.terms.as_slice()))))
-            .flat_map(|(f, terms)| terms.iter().map(move |&id| (f, id)))
-        {
-            terms.entry((field, id)).or_insert_with(|| {
-                let mut m = StreetTerm { names: Vec::new(), addresses: Vec::new() };
-                for t in variants(id) {
-                    let term = &self.plan.terms[t.0 as usize];
-                    if field != Field::Address {
-                        m.names.extend(term.postings.iter().filter_map(|&p| addr.terms.posting(p)).map(|p| p.cursor()));
-                    }
-                    if field != Field::Name {
-                        // Explicit A postings in addr refer to address records, never street groups.
-                        let lists =
-                            full.core.terms.exact(TermKind::Partial, &term.token).into_iter().flat_map(|t| t.postings);
-                        m.addresses.extend(full.core.address_ranges(&addr.areas, lists, Vec::new(), |_| {}));
-                    }
-                }
-                m.addresses.sort_unstable_by_key(|r| r.start);
-                m.addresses.dedup_by(|next, prev| {
-                    if next.start > prev.end {
-                        return false;
-                    }
-                    prev.end = prev.end.max(next.end);
-                    true
-                });
-                m
-            });
-        }
-
-        let mut found = Vec::new();
-        let mut spellings = HashMap::new();
-        // The street records available here are scored by the default importance
-        // for their rank. Ordinary roads therefore fill the limit before minor ways.
-        'ranks: for rank in [STREET_RANK, MINOR_STREET_RANK] {
-            let mut target = 0;
-            'groups: while target < addr.entities.len() {
-                for l in &data.lookups {
-                    let mut matches = l.terms.iter().map(|&t| terms.get_mut(&(l.field, t)).unwrap().advance(target));
-                    let next = match l.kind {
-                        LookupKind::Any => matches.flatten().min(),
-                        LookupKind::All | LookupKind::Restrict => matches.try_fold(target, |n, m| Some(n.max(m?))),
-                    };
-                    let Some(next) = next else { break 'groups };
-                    if next > target {
-                        target = next;
-                        continue 'groups;
-                    }
-                }
-                let id = target;
-                target += 1;
-                let Some(group) = addr.entities.get(id).filter(|e| e.kind() == EntityKind::Street) else { continue };
-                let ways = addr.ways(group);
-                for way in ways.iter().filter(|w| w.rank_search == rank) {
-                    if (!data.qualifiers.0.is_empty() && data.qualifiers.penalty_of(&way.category).is_none())
-                        || (!req.categories.is_empty() && !req.categories.contains(&way.category))
-                        || !OsmTagFilter::allows(&req.osm_tags, &way.category)
-                        || (!req.photon_layers.is_empty()
-                            && !req.photon_layers.contains(&output::photon_layer(rank, None)))
-                    {
-                        continue;
-                    }
-                    let Some(row) = records.way(way.way) else { continue };
-                    let Some(location_cost) = self.filter_location(req, || Some(row.point)) else { continue };
-                    if (!data.countries.0.is_empty()
-                        && row.country_code.is_none_or(|cc| data.countries.penalty_of(&cc).is_none()))
-                        || (!req.countries.is_empty() && row.country_code.is_none_or(|cc| !req.countries.contains(&cc)))
-                    {
-                        continue;
-                    }
-                    let keys = (ways.len() > 1).then(|| {
-                        let cc = row.country_code.unwrap_or_default();
-                        let tags = row.tags.as_ref().expect("street records have tags");
-                        let key = (tags.as_str().to_owned(), row.name.to_string(), cc);
-                        &*spellings.entry(key).or_insert_with(|| crate::build::streets::way_keys(tags, &row.name, cc))
-                    });
-                    let mut matches = |field, t| {
-                        if field == Field::Name {
-                            if let Some(keys) = keys {
-                                return variants(t).into_iter().any(|t| {
-                                    let t = &self.plan.terms[t.0 as usize];
-                                    keys.iter().any(|key| {
-                                        key[0] == t.kind as u8 && crate::build::streets::token(key) == t.token
-                                    })
-                                });
-                            }
-                        }
-                        terms.get_mut(&(field, t)).unwrap().advance(id) == Some(id)
-                    };
-                    if keys.is_some()
-                        && !data.lookups.iter().all(|l| {
-                            let mut terms = l.terms.iter().map(|&t| matches(l.field, t));
-                            match l.kind {
-                                LookupKind::Any => terms.any(|ok| ok),
-                                LookupKind::All | LookupKind::Restrict => terms.all(|ok| ok),
-                            }
-                        })
-                    {
-                        continue;
-                    }
-                    let cost: f64 = data
-                        .rankings
-                        .iter()
-                        .map(|r| {
-                            r.rankings
-                                .iter()
-                                .find(|t| t.terms.iter().all(|&t| matches(r.field, t)))
-                                .map_or(r.default, |t| t.penalty)
-                        })
-                        .sum();
-                    found.push(Anchor {
-                        point: row.point,
-                        bounds: way.bbox,
-                        geometry: Geometry::Box,
-                        accuracy: penalty + cost + location_cost,
-                        search_rank: row.rank_search,
-                        address_rank: row.rank_address,
-                        members: Vec::new(),
-                    });
-                    if found.len() == CATEGORY_STREET_WAY_LIMIT {
-                        break 'ranks;
-                    }
-                }
-            }
-        }
-        found.sort_by(|a, b| a.accuracy.total_cmp(&b.accuracy).then(a.search_rank.cmp(&b.search_rank)));
-        found.truncate(req.fetch_limit());
-        found
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        index::street_tests::category_tests::{check_dataset_with_ways, Way},
+        index::Sub,
+        profile::{Layer, OsmTagFilter, Profile},
+        query::plan::SearchData,
+    };
+
+    #[test]
+    fn street_base_uses_the_individual_ways_alias_and_address_context() {
+        let crossing = [(0.4, 0.7), (0.4, 1.3)];
+        let outside = [(0.5, 0.9), (0.5, 1.1)];
+        let ways = [
+            Way {
+                name: "County Road",
+                points: &crossing,
+                tags: &[("highway", "residential"), ("alt_name", "Cedar Road")],
+            },
+            Way { name: "County Road", points: &outside, tags: &[("highway", "residential")] },
+        ];
+        check_dataset_with_ways(&ways, |set, full, _| {
+            let geo = query_server::Index::load(
+                set.to_str().unwrap(),
+                query_server::DEFAULT_STREET_CELL_LEVEL,
+                query_server::DEFAULT_ADMIN_CELL_LEVEL,
+                query_server::DEFAULT_SEARCH_DISTANCE,
+            )
+            .unwrap();
+            let engine = super::super::CoreSearch::full(full, &geo, set).unwrap();
+            for (query, latitudes) in
+                [("County Road", vec![0.4f32, 0.5]), ("Cedar Road", vec![0.4]), ("County Road, Austin", vec![0.4])]
+            {
+                let req = SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new(query, Profile::Full) };
+                let plan = crate::query::plan::read(&req, full, crate::query::plan::Pass::First).unwrap();
+                let Search::Place { data, expected_count, has_address_terms, .. } = &plan.searches[0] else {
+                    panic!("{query}: street reading")
+                };
+                let vectors = Vectors::for_sub(&engine, &plan, Sub::Addr);
+                let anchors = address::street_bases(
+                    &vectors,
+                    address::Reading {
+                        req: &req,
+                        data,
+                        penalty: 0.,
+                        expected: *expected_count,
+                        context: *has_address_terms,
+                        country_found: false,
+                    },
+                );
+                assert_eq!(anchors.iter().map(|a| a.point.0 as f32).collect::<Vec<_>>(), latitudes, "{query}");
+            }
+        });
+    }
+
+    #[test]
+    fn street_base_limits_eligible_ways_and_visits_ordinary_roads_first() {
+        let inside = [(0.4, 0.29), (0.4, 0.31)];
+        let outside = [(0.5, 0.29), (0.5, 0.31)];
+        let minor = Way { name: "Market Road", points: &inside, tags: &[("highway", "service")] };
+        let road = Way { name: "Market Road", points: &inside, tags: &[("highway", "residential")] };
+        let excluded = Way { points: &outside, ..road };
+        let mut ways = vec![minor, excluded];
+        ways.extend((0..=ADDRESS_CANDIDATES).map(|_| Way { ..road }));
+        check_dataset_with_ways(&ways, |set, full, _| {
+            let geo = query_server::Index::load(
+                set.to_str().unwrap(),
+                query_server::DEFAULT_STREET_CELL_LEVEL,
+                query_server::DEFAULT_ADMIN_CELL_LEVEL,
+                query_server::DEFAULT_SEARCH_DISTANCE,
+            )
+            .unwrap();
+            let engine = super::super::CoreSearch::full(full, &geo, set).unwrap();
+            let req = SearchRequest {
+                mode: MatchMode::Nominatim,
+                viewbox: Some(Viewbox::Bounded(BBox { min_lat: 0.39, max_lat: 0.41, min_lon: 0.28, max_lon: 0.32 })),
+                ..SearchRequest::new("Market Road", Profile::Full)
+            };
+            let plan = crate::query::plan::read(&req, full, crate::query::plan::Pass::First).unwrap();
+            let Search::Place { data, expected_count, has_address_terms, .. } = &plan.searches[0] else {
+                panic!("street reading")
+            };
+            let vectors = Vectors::for_sub(&engine, &plan, Sub::Addr);
+            let results = address::street_bases(
+                &vectors,
+                address::Reading {
+                    req: &req,
+                    data,
+                    penalty: 0.,
+                    expected: *expected_count,
+                    context: *has_address_terms,
+                    country_found: false,
+                },
+            );
+            assert_eq!(results.len(), ADDRESS_CANDIDATES);
+            assert!(results.iter().all(|r| r.rank_search == STREET_RANK));
+            assert_eq!(
+                results.iter().map(|r| r.osm.unwrap().id).collect::<Vec<_>>(),
+                (4..4 + ADDRESS_CANDIDATES as u64).collect::<Vec<_>>()
+            );
+        });
+    }
 
     #[test]
     fn street_bases_obey_country_class_layer_and_osm_tag_filters() {
@@ -609,10 +554,7 @@ mod tests {
             exec::CoreSearch,
             plan::{self, Pass},
         };
-        use crate::{
-            index::street_tests::category_tests::check_dataset,
-            profile::{PhotonLayer, Profile},
-        };
+        use crate::{index::street_tests::category_tests::check_dataset, profile::PhotonLayer};
         check_dataset(false, 0, |set, full, _| {
             let geo = query_server::Index::load(
                 set.to_str().unwrap(),
@@ -626,8 +568,14 @@ mod tests {
                 SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new("Liberty Park Drive", Profile::Full) };
             let plan = plan::read(&req, full, Pass::First).unwrap();
             let Search::Place { data, .. } = &plan.searches[0] else { panic!("street name reading") };
-            let vectors = Vectors::new(&engine, &plan);
-            let ask = |req: &SearchRequest, data: &SearchData| vectors.street_anchors(req, data, 0.).len();
+            let vectors = Vectors::for_sub(&engine, &plan, Sub::Addr);
+            let ask = |req: &SearchRequest, data: &SearchData| {
+                address::street_bases(
+                    &vectors,
+                    address::Reading { req, data, penalty: 0., expected: 1, context: false, country_found: false },
+                )
+                .len()
+            };
             assert_eq!(ask(&req, data), 1);
             for (name, request) in [
                 ("layer", SearchRequest { layers: Some([Layer::Poi].into()), ..req.clone() }),
