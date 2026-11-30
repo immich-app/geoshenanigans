@@ -647,7 +647,7 @@ struct WayGroup {
 enum CandidateRow<'a> {
     Place(PlaceScore),
     RankedWay(u32),
-    Entity,
+    Entity { rank_address: u8, rank_search: u8 },
     Way(StreetWay<'a>, std::rc::Rc<WayGroup>),
 }
 
@@ -757,18 +757,24 @@ fn expand_parent<'a>(
         }
         EntityKind::Address if house && !context => {}
         _ => {
-            let raw = if v.sub == Sub::Core {
+            let (raw, rank_address, rank_search) = if v.sub == Sub::Core {
                 let Some(candidate) = v.engine.records.candidate(e, full.core.chains.outer_slot(id)) else {
                     return;
                 };
                 if house && !context && e.kind() == EntityKind::Poi && candidate.rank_address > MINOR_STREET_RANK {
                     return;
                 }
-                f64::from(candidate.importance) * IMP_UNIT
+                (f64::from(candidate.importance) * IMP_UNIT, candidate.rank_address, candidate.rank_search)
             } else {
-                records.address_importance(e.record())
+                (records.address_importance(e.record()), POI_SEARCH_RANK, POI_SEARCH_RANK)
             };
-            emit(ParentWalk { id, entity: e, raw, upper: upper(raw, None), row: CandidateRow::Entity });
+            emit(ParentWalk {
+                id,
+                entity: e,
+                raw,
+                upper: upper(raw, None),
+                row: CandidateRow::Entity { rank_address, rank_search },
+            });
         }
     }
 }
@@ -938,7 +944,7 @@ fn parents<'a>(
             HOUSE_PARENT_SCORES.with(|n| n.set(n.get() + 1));
         }
         let target = match &row {
-            CandidateRow::Entity | CandidateRow::Place(_) => Target::Entity(entity),
+            CandidateRow::Entity { .. } | CandidateRow::Place(_) => Target::Entity(entity),
             CandidateRow::RankedWay(w) => Target::Way { street: entity, way: *w },
             CandidateRow::Way(w, _) => Target::Way { street: entity, way: w.way },
         };
@@ -988,10 +994,10 @@ fn parents<'a>(
             full_row
                 .get_or_init(|| match &row {
                     CandidateRow::Way(w, g) => records.way_with_country(w.way, g.country),
-                    CandidateRow::Entity if v.sub == Sub::Core => {
+                    CandidateRow::Entity { .. } if v.sub == Sub::Core => {
                         v.engine.records.read_in_chain(entity, full.core.chains.outer_slot(id))
                     }
-                    CandidateRow::Entity => {
+                    CandidateRow::Entity { .. } => {
                         let country = core.engine.records.chain_country(full.addr.chains.outer_slot(id));
                         records.address_with_country(entity.record(), country)
                     }
@@ -1007,23 +1013,19 @@ fn parents<'a>(
         let position = || {
             *point.get_or_init(|| match &row {
                 CandidateRow::Way(w, _) => records.way_point(w.way),
-                CandidateRow::Entity if entity.kind() == EntityKind::Address => records.address_point(entity.record()),
+                CandidateRow::Entity { .. } if entity.kind() == EntityKind::Address => {
+                    records.address_point(entity.record())
+                }
                 _ => Some(row_record()?.point),
             })
         };
         let needs_country = !req.countries.is_empty() || !data.countries.0.is_empty();
-        let (ra, rs, cc) = if let Some((w, g)) = way {
-            (
-                w.rank_search,
-                w.rank_search,
-                g.country.or_else(|| if needs_country { row_record()?.country_code } else { None }),
-            )
-        } else if entity.kind() == EntityKind::Address && !needs_country {
-            (POI_SEARCH_RANK, POI_SEARCH_RANK, None)
-        } else {
-            let Some(r) = row_record() else { continue };
-            (r.rank_address, r.rank_search, r.country_code)
+        let (ra, rs, country) = match &row {
+            CandidateRow::Way(w, g) => (w.rank_search, w.rank_search, g.country),
+            CandidateRow::Entity { rank_address, rank_search } => (*rank_address, *rank_search, None),
+            CandidateRow::Place(_) | CandidateRow::RankedWay(_) => unreachable!(),
         };
+        let cc = country.or_else(|| if needs_country { row_record()?.country_code } else { None });
         if !reading.allows_rank_and_country(ra, rs, cc)
             || !req.countries.is_empty() && !cc.is_some_and(|cc| req.countries.contains(&cc))
         {
@@ -1387,6 +1389,21 @@ mod tests {
             assert_eq!(hits.len(), if context { 16 } else { 0 });
             assert_eq!(ROW_LOOKUPS.with(|n| n.get()), 16);
         }
+        let mut rejected = data;
+        rejected.lookups.push(plan::FieldLookup {
+            field: Field::Address,
+            kind: LookupKind::Restrict,
+            terms: vec![TermId(0)],
+        });
+        crate::index::FULL_READS.with(|n| n.set(0));
+        let hits = parents(
+            &core,
+            &addr,
+            Reading { req: &req, data: &rejected, penalty: 0., expected: 16, context: true, country_found: false },
+            |_, _| false,
+        );
+        assert!(hits.is_empty());
+        assert_eq!(crate::index::FULL_READS.with(|n| n.get()), 0, "read display records for rejected points");
     }
 
     #[test]
