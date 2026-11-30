@@ -190,6 +190,10 @@ impl<'a> Vectors<'a, '_, '_> {
         if !req.categories.is_empty() {
             return Vec::new();
         }
+        let final_partial = (req.mode == MatchMode::Photon)
+            .then(|| self.plan.tokens.iter().rfind(|t| t.ttype == crate::query::lookup::TokenType::Partial))
+            .flatten()
+            .map(|t| t.term);
         let mut results = Vec::new();
         for (_, e, mut row, extra) in Codes::new(self, data).0 {
             if !data.countries.0.is_empty()
@@ -207,12 +211,22 @@ impl<'a> Vectors<'a, '_, '_> {
                 let parent =
                     || projection.get_or_init(|| core.engine.core.candidate(id, &core.engine.records)).as_ref();
                 let has = |field, t| core.has(id, &parent, field, t);
-                if !data
-                    .lookups
-                    .iter()
-                    .flat_map(|l| &l.terms)
-                    .all(|&t| core.field_cost(&has, &|_, _, _, _| None, Field::NameAndAddress, t, false).is_some())
-                {
+                let matches = |t| {
+                    if core.field_cost(&has, &|_, _, _, _| None, Field::NameAndAddress, t, false).is_some() {
+                        return true;
+                    }
+                    if Some(t) != final_partial || !self.plan.partial_matches.contains_key(&t) {
+                        return false;
+                    }
+                    // The postcode identifies its parent even when its spelling falls beyond the global prefix limit.
+                    let term = &self.plan.terms[t.0 as usize];
+                    let numeric = term.token.chars().all(|c| crate::text::normalize::decimal_digit(c).is_some());
+                    core.engine.prefix_keys(id, false).is_some_and(|keys| {
+                        CoreSearch::candidate_prefix_cost(&keys, &term.token, &term.lookup_word, numeric, false)
+                            .is_some()
+                    })
+                };
+                if !data.lookups.iter().flat_map(|l| &l.terms).all(|&t| matches(t)) {
                     continue;
                 }
             }

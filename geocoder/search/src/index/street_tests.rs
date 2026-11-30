@@ -1122,6 +1122,43 @@ fn full_search_returns_numbered_objects_and_sibling_ranges_before_streets() {
 }
 
 #[test]
+fn a_postcode_completes_its_parent_outside_the_global_spelling_limit() {
+    use crate::{
+        constants::PREFIX_TERMS_MAX,
+        profile::{MatchMode, Profile, SearchRequest},
+        query::exec::CoreSearch,
+        result::ResultKind,
+    };
+    let tmp = TempDir::new("postcode-parent-prefix");
+    let mut f = Geo::default();
+    let country = f.boundary("Nederland", 2, [0., 0., 1., 1.]);
+    f.country(country, *b"NL");
+    f.place_area("Emmeloord", 1, [0.01, 0.01, 0.08, 0.08]);
+    for i in 0..=PREFIX_TERMS_MAX {
+        f.place(&format!("Emmaa{i:03}"), 1, 0.8, 0.8);
+    }
+    f.postcode_centroid("8302 TH", *b"NL", 0.05, 0.03);
+    let full = filed_fixture(&tmp.0, f, &[], &[]);
+    let set = tmp.0.join("data");
+    let geo = query_server::Index::load(
+        set.to_str().unwrap(),
+        query_server::DEFAULT_STREET_CELL_LEVEL,
+        query_server::DEFAULT_ADMIN_CELL_LEVEL,
+        query_server::DEFAULT_SEARCH_DISTANCE,
+    )
+    .unwrap();
+    let engine = CoreSearch::full(&full, &geo, &set).unwrap();
+    let ask =
+        |q| engine.search(&SearchRequest { mode: MatchMode::Photon, ..SearchRequest::new(q, Profile::Full) }).unwrap();
+    let answer = ask("8302 TH Emm");
+    assert!(answer
+        .results
+        .first()
+        .is_some_and(|r| r.result.kind == ResultKind::Postcode && r.result.name == "8302 TH"));
+    assert!(ask("8302 TH Emmaa").results.iter().all(|r| r.result.kind != ResultKind::Postcode));
+}
+
+#[test]
 fn a_zip_shaped_house_number_resolves_on_its_street_after_a_postcode_mismatch() {
     use crate::{
         profile::{MatchMode, Profile, SearchRequest},
