@@ -25,9 +25,12 @@ impl<K: Eq + Hash, V> ReadCache<K, V> {
             entries: Mutex::new(Entries { rows: HashMap::new(), order: VecDeque::new(), bytes: 0 }),
         }
     }
+    pub(crate) fn find(&self, key: &K) -> Option<Arc<V>> {
+        self.entries.lock().unwrap().rows.get(key).map(|(v, _)| Arc::clone(v))
+    }
     pub(crate) fn get(&self, key: K, read: impl FnOnce(&K) -> V, weight: impl FnOnce(&K, &V) -> usize) -> Arc<V> {
-        if let Some((hit, _)) = self.entries.lock().unwrap().rows.get(&key) {
-            return Arc::clone(hit);
+        if let Some(hit) = self.find(&key) {
+            return hit;
         }
         let value = Arc::new(read(&key));
         let bytes = weight(&key, &value) + size_of::<(K, V)>();

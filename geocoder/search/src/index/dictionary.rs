@@ -35,7 +35,7 @@ impl Dictionary {
         if reference.sub != self.sub {
             return None;
         }
-        PostingList::read(&self.post, reference.offset, self.entities, self.sub != Sub::Core)
+        PostingList::read(&self.post, reference, self.entities)
     }
     fn decode(&self, key: &[u8], value: u64) -> Option<Term> {
         let posting = PostingRef { sub: self.sub, offset: value };

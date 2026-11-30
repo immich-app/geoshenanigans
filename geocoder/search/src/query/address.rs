@@ -38,10 +38,18 @@ impl SpatialSeek<'_> {
 }
 
 impl<'a> IdUnion<'a> {
-    fn new(lists: Vec<PostingCursor<'a>>, ranges: Vec<Range<u32>>) -> Self {
+    fn new(
+        lists: Vec<PostingCursor<'a>>,
+        ranges: Vec<Range<u32>>,
+        cache: Option<&'a crate::index::UnionCache>,
+    ) -> Self {
         let size = lists.iter().map(|p| u64::from(p.list().df)).sum::<u64>()
             + ranges.iter().map(|r| u64::from(r.end - r.start)).sum::<u64>();
-        Self { lists: crate::index::PostingUnion::new(lists), ranges, size, spatial: None }
+        let lists = match cache {
+            Some(cache) => crate::index::PostingUnion::with_cache(lists, cache),
+            None => crate::index::PostingUnion::new(lists),
+        };
+        Self { lists, ranges, size, spatial: None }
     }
 
     fn seek(&mut self, target: u32) -> Option<u32> {
@@ -110,7 +118,7 @@ impl<'a> Vectors<'a, '_, '_> {
         if terms.len() > 1 {
             crate::index::areas::merge_ranges(&mut ranges);
         }
-        let mut union = IdUnion::new(lists, ranges);
+        let mut union = IdUnion::new(lists, ranges, self.engine.full.as_ref().map(|(f, _)| &f.unions));
         if !areas.is_empty() {
             union.spatial = Some(SpatialSeek { blocks, areas, accepted: false, end: 0 });
         }
@@ -134,8 +142,10 @@ impl<'a> Vectors<'a, '_, '_> {
             indices.dedup();
             indices
         };
-        let name_union =
-            |indices: &[usize]| IdUnion::new(indices.iter().map(|&i| self.lists[i].cursor()).collect(), Vec::new());
+        let cache = self.engine.full.as_ref().map(|(f, _)| &f.unions);
+        let name_union = |indices: &[usize]| {
+            IdUnion::new(indices.iter().map(|&i| self.lists[i].cursor()).collect(), Vec::new(), cache)
+        };
         let names = name_indices(&self.drivers(data).unwrap_or_default(), true);
         let mut size = names.iter().map(|&i| u64::from(self.lists[i].df)).sum::<u64>();
         let mut address_driver = None;
@@ -186,7 +196,7 @@ impl<'a> Vectors<'a, '_, '_> {
         }
         constraints.push(if let Some(t) = address_driver {
             let m = self.address_members(t);
-            IdUnion::new(self.address_lists(t, &m).map(|p| p.cursor()).collect(), m.geography.ranges.clone())
+            IdUnion::new(self.address_lists(t, &m).map(|p| p.cursor()).collect(), m.geography.ranges.clone(), cache)
         } else {
             name_union(&names)
         });

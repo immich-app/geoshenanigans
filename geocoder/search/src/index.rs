@@ -48,7 +48,7 @@ use memmap2::Mmap;
 pub use posting::PostingList;
 #[cfg(test)]
 pub(crate) use posting::CURSOR_SEEKS;
-pub(crate) use posting::{PostingCursor, PostingUnion};
+pub(crate) use posting::{PostingCursor, PostingUnion, UnionCache};
 use std::{fs::File, io, path::Path};
 
 pub(crate) fn map(path: &Path) -> io::Result<Mmap> {
@@ -232,6 +232,7 @@ thread_local! { static TERM_MERGES: std::cell::Cell<usize> = const { std::cell::
 
 pub struct FullIndex {
     expansions: expansions::Expansions,
+    pub(crate) unions: UnionCache,
     pub core: CoreIndex,
     pub addr: streets::AddrIndex,
 }
@@ -250,7 +251,15 @@ impl FullIndex {
             return Err(invalid("expected a full-profile index"));
         }
         let addr = streets::AddrIndex::open(dir, core.entities.len())?;
-        Ok(Self { core, addr, expansions: Default::default() })
+        Ok(Self {
+            core,
+            addr,
+            expansions: Default::default(),
+            unions: UnionCache::new(
+                crate::constants::POSTING_UNION_CACHE_BYTES,
+                crate::constants::POSTING_UNION_CACHE_ENTRIES,
+            ),
+        })
     }
     pub fn posting(&self, r: terms::PostingRef) -> Option<PostingList<'_>> {
         match r.sub {

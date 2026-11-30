@@ -448,6 +448,9 @@ pub const SKIP_EVERY: u32 = 128;
 pub const VARINT_PAYLOAD_BITS: u32 = u8::BITS - 1;
 pub const VARINT_CONTINUATION: u8 = 1 << VARINT_PAYLOAD_BITS;
 /// Above a handful of alternative spellings, retain their ordered posting successors.
+pub const POSTING_UNION_CACHE_BYTES: usize = 48 << 20;
+pub const POSTING_UNION_CACHE_ENTRIES: usize = 512;
+pub const POSTING_UNION_MAX_ROWS: usize = 1 << 20;
 pub const POSTING_HEAP_MIN_LISTS: usize = 8;
 pub const GEO_POSTING_CACHE_BYTES: usize = 4 << 20;
 pub const SPELLING_CACHE_BYTES: usize = 16 << 20;

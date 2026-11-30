@@ -1,9 +1,11 @@
-use super::{number, small};
+use super::{number, small, terms::PostingRef, Sub};
 use crate::constants::*;
+use std::sync::Arc;
 use std::{cmp::Reverse, collections::BinaryHeap};
 
 #[derive(Clone, Copy)]
 pub struct PostingList<'a> {
+    reference: PostingRef,
     pub count: u32,
     pub addr_count: u32,
     pub df: u32,
@@ -14,10 +16,12 @@ pub struct PostingList<'a> {
     entities: u32,
 }
 impl<'a> PostingList<'a> {
-    pub(super) fn read(bytes: &'a [u8], value: u64, entities: u32, counted: bool) -> Option<Self> {
+    pub(super) fn read(bytes: &'a [u8], reference: PostingRef, entities: u32) -> Option<Self> {
+        let value = reference.offset;
         if value & INLINE_POSTING != 0 {
             let id = u32::try_from(value >> 1).ok()?;
             return (id < entities).then_some(Self {
+                reference,
                 count: 1,
                 addr_count: 0,
                 df: 1,
@@ -30,7 +34,7 @@ impl<'a> PostingList<'a> {
         }
         let mut at = usize::try_from(value >> 1).ok()?;
         let count = small(bytes, &mut at)?;
-        let df = if counted { small(bytes, &mut at)? } else { count };
+        let df = if reference.sub != Sub::Core { small(bytes, &mut at)? } else { count };
         let addr_count = small(bytes, &mut at)?;
         let n = df / SKIP_EVERY;
         let len = small(bytes, &mut at)? as usize;
@@ -41,7 +45,7 @@ impl<'a> PostingList<'a> {
         let (skips, tail) = tail.split_at_checked((n as usize).checked_mul(SKIP_BYTES)?)?;
         let (deltas, tail) = tail.split_at_checked(len)?;
         let head = tail.get(..if df >= TOPK_MIN_DF { 4 * TOPK_PER_TERM } else { 0 })?;
-        Some(Self { count, addr_count, df, skips, deltas, head, singleton: None, entities })
+        Some(Self { reference, count, addr_count, df, skips, deltas, head, singleton: None, entities })
     }
     pub fn head(&self) -> impl Iterator<Item = u32> + '_ {
         self.head.chunks_exact(4).filter_map(|b| number(b, 0).filter(|&n| n < self.entities))
@@ -225,13 +229,69 @@ impl<'a> PostingCursor<'a> {
 pub(crate) struct PostingUnion<'a> {
     lists: Vec<PostingCursor<'a>>,
     heads: Option<BinaryHeap<Reverse<(u32, usize)>>>,
+    shared: Shared<'a>,
+}
+
+pub(crate) type UnionCache = super::cache::ReadCache<Vec<PostingRef>, Vec<u32>>;
+
+enum Shared<'a> {
+    None,
+    Pending { cache: &'a UnionCache, key: Vec<PostingRef>, remaining: usize },
+    Rows { ids: Arc<Vec<u32>>, at: usize },
 }
 
 impl<'a> PostingUnion<'a> {
+    pub(crate) fn with_cache(lists: Vec<PostingCursor<'a>>, cache: &'a UnionCache) -> Self {
+        let mut union = Self::new(lists);
+        if union.lists.len() < POSTING_HEAP_MIN_LISTS {
+            return union;
+        }
+        let rows = union.lists.iter().map(|p| p.list.df as usize).sum::<usize>();
+        if rows > POSTING_UNION_MAX_ROWS {
+            return union;
+        }
+        let mut key: Vec<_> = union.lists.iter().map(|p| p.list.reference).collect();
+        key.sort_unstable();
+        key.dedup();
+        union.shared = if let Some(ids) = cache.find(&key) {
+            Shared::Rows { ids, at: 0 }
+        } else {
+            // A selective driver may seek just once. Decode the entire spelling union
+            // only after the caller has probed at least an average posting's length.
+            let remaining = (rows / union.lists.len()).max(SKIP_EVERY as usize);
+            Shared::Pending { cache, key, remaining }
+        };
+        union
+    }
     pub(crate) fn new(lists: Vec<PostingCursor<'a>>) -> Self {
-        Self { lists, heads: None }
+        Self { lists, heads: None, shared: Shared::None }
     }
     pub(crate) fn seek(&mut self, target: u32) -> Option<u32> {
+        if let Shared::Pending { cache, key, remaining } = &mut self.shared {
+            *remaining -= 1;
+            if *remaining == 0 {
+                let ids = cache.get(
+                    std::mem::take(key),
+                    |_| {
+                        let mut ids: Vec<_> = self.lists.iter().flat_map(|p| p.list.ids()).collect();
+                        ids.sort_unstable();
+                        ids.dedup();
+                        ids
+                    },
+                    |k, v| k.capacity() * size_of::<PostingRef>() + v.capacity() * size_of::<u32>(),
+                );
+                self.shared = Shared::Rows { ids, at: 0 };
+            }
+        }
+        if let Shared::Rows { ids, at } = &mut self.shared {
+            if *ids.get(*at)? < target {
+                *at += 1;
+                if ids.get(*at).is_some_and(|&next| next < target) {
+                    *at += ids[*at..].partition_point(|&id| id < target);
+                }
+            }
+            return ids.get(*at).copied();
+        }
         if self.lists.len() >= POSTING_HEAP_MIN_LISTS {
             let heads = self.heads.get_or_insert_with(|| {
                 self.lists
@@ -276,7 +336,13 @@ mod tests {
         let mut union = PostingUnion::new(
             (0..n)
                 .map(|i| {
-                    PostingList::read(&[], (u64::from(2 * i) << 1) | INLINE_POSTING, n * 2, false).unwrap().cursor()
+                    PostingList::read(
+                        &[],
+                        PostingRef { sub: Sub::Core, offset: (u64::from(2 * i) << 1) | INLINE_POSTING },
+                        n * 2,
+                    )
+                    .unwrap()
+                    .cursor()
                 })
                 .collect(),
         );
@@ -290,8 +356,41 @@ mod tests {
     }
 
     #[test]
+    fn repeated_wide_posting_unions_seek_the_shared_sorted_rows() {
+        let count = SKIP_EVERY * 4;
+        let lists: Vec<_> = (0..count)
+            .map(|i| {
+                PostingList::read(
+                    &[],
+                    PostingRef { sub: Sub::Core, offset: (u64::from(i * 2) << 1) | INLINE_POSTING },
+                    count * 2,
+                )
+                .unwrap()
+            })
+            .collect();
+        let cache = UnionCache::new(1 << 20, 10);
+        let short = PostingUnion::with_cache(vec![lists[0].cursor()], &cache);
+        assert!(matches!(short.shared, Shared::None));
+        let mut large = lists[0];
+        large.df = POSTING_UNION_MAX_ROWS as u32;
+        let oversized = PostingUnion::with_cache(vec![large.cursor(); POSTING_HEAP_MIN_LISTS], &cache);
+        assert!(matches!(oversized.shared, Shared::None));
+        let mut union = PostingUnion::with_cache(lists.iter().map(|p| p.cursor()).collect(), &cache);
+        for i in 0..count {
+            assert_eq!(union.seek(i), Some(i.div_ceil(2) * 2));
+        }
+        let mut other = PostingUnion::with_cache(lists.iter().rev().map(|p| p.cursor()).collect(), &cache);
+        CURSOR_SEEKS.with(|c| c.set(0));
+        for i in [0, 7, 8, 28, 96, count * 2] {
+            assert_eq!(other.seek(i), (i < count * 2).then(|| i.div_ceil(2) * 2));
+        }
+        assert_eq!(CURSOR_SEEKS.with(|c| c.get()), 0, "sought each spelling again in another reading");
+    }
+
+    #[test]
     fn overlapping_posting_lists_keep_the_next_shared_id_across_jumps() {
         let list = PostingList {
+            reference: PostingRef { sub: Sub::Core, offset: 0 },
             count: 4,
             addr_count: 0,
             df: 4,
@@ -316,6 +415,7 @@ mod tests {
             crate::varint::put(&mut deltas, delta);
         }
         let list = PostingList {
+            reference: PostingRef { sub: Sub::Core, offset: 0 },
             count: 3,
             addr_count: 0,
             df: 3,

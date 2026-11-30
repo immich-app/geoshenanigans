@@ -74,7 +74,7 @@ pub enum TermInfo {
 
 /// A sub-index's reference to a posting list. In the core, an odd value carries a
 /// singleton entity id and an even value carries a file offset, each shifted left by one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PostingRef {
     pub sub: Sub,
     pub offset: u64,
