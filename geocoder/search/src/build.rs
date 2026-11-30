@@ -239,8 +239,7 @@ impl<'a> PlacesSource<'a> {
         let (rrefs, base_id, polygon) = {
             let Some((s, ap)) = self.bnd.at(geo, pos).and_then(|s| Some((s, polygon_raw(geo, s.poly)?))) else { return false };
             let node = s.linked().then(|| place_node_raw(geo, s.node)).flatten();
-            let kind = if s.linked() { Kind::Linked } else { Kind::Area };
-            let typ = boundary_type(&ap, node.as_ref());
+            let (kind, typ) = boundary_kind_and_type(&ap, node.as_ref());
             e.id = self.n_place_nodes + s.poly;
             e.imp = W_TYPE * type_base(kind, &typ, ap.admin_level) + extra_importance(byte_at(&self.imp_polys, s.poly));
             if self.area_proxy {

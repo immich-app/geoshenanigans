@@ -1,7 +1,7 @@
 //! Localized answers, result cuts and profile-specific presentation.
 use crate::{
     constants::*,
-    entities::boundary_type,
+    entities::boundary_kind_and_type,
     index::{
         entities::{BBox, Category, Entities, EntityKind, EntityRecord, EntityRef, OsmKind},
         CoreRecords,
@@ -231,9 +231,12 @@ pub(super) fn describe<'a>(
         }
     }
     let (kind, typ) = match entity.map(|e| (e.kind(), e.record())) {
-        Some((EntityKind::Area, slot)) => (
-            if label.is_some() { Kind::Linked } else { Kind::Area },
-            geo.admin_polygon(slot).map(|p| boundary_type(&p, label.as_ref()).into_owned()).unwrap_or_default(),
+        Some((EntityKind::Area, slot)) => geo.admin_polygon(slot).map_or_else(
+            || (if label.is_some() { Kind::Linked } else { Kind::Area }, String::new()),
+            |p| {
+                let (kind, typ) = boundary_kind_and_type(&p, label.as_ref());
+                (kind, typ.into_owned())
+            },
         ),
         Some((EntityKind::Place, slot)) => (
             geo.place_node_record(slot).map_or(Kind::Place, |p| place_node_kind(p.place_type)),
