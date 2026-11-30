@@ -11,7 +11,7 @@ pub(crate) use ranges::{line_centroid, range_type};
 pub(crate) use records::ranked_importance_units;
 pub use records::AddrRecords;
 #[cfg(test)]
-pub(crate) use records::WAY_READS;
+pub(crate) use records::{WAY_NAME_BUILDS, WAY_READS};
 #[cfg(test)]
 thread_local! {pub(crate) static NUMBER_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };}
 

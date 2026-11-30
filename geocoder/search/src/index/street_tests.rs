@@ -1072,6 +1072,15 @@ fn full_search_returns_numbered_objects_and_sibling_ranges_before_streets() {
     )
     .unwrap();
     let engine = CoreSearch::full(&full, &geo, &set).unwrap();
+    let req =
+        SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new("FUTO Liberty Park Drive", Profile::Full) };
+    super::streets::WAY_NAME_BUILDS.with(|n| n.set(0));
+    let first = engine.search(&req).unwrap();
+    let reads = super::streets::WAY_NAME_BUILDS.with(|n| n.get());
+    assert!(reads > 0);
+    assert_eq!(first.results[0].result.name, "FUTO");
+    assert_eq!(engine.search(&req).unwrap().results[0].result.name, "FUTO");
+    assert_eq!(super::streets::WAY_NAME_BUILDS.with(|n| n.get()), reads, "rebuilt the indexed parent’s spellings");
     for mode in [MatchMode::Nominatim, MatchMode::Photon] {
         let ask =
             |q: &str| engine.search(&SearchRequest { mode, ..SearchRequest::new(q, Profile::Full) }).unwrap().results;

@@ -514,13 +514,13 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         if m.parent_word.as_mut().is_none_or(|p| p.advance_to(id) != Some(id)) {
             return false;
         }
-        let Some((full, records)) = &self.engine.full else { return false };
+        let Some((full, _)) = &self.engine.full else { return false };
         let entities = if self.sub == Sub::Core { &full.core.entities } else { &full.addr.entities };
         let parent = entities.get(id).and_then(|e| full.addr.filing(e)?.parent);
         match parent {
             Some(crate::index::streets::FiledParent::Way(way)) => *m.way_matches.entry(way).or_insert_with(|| {
                 let t = &self.plan.terms[term.0 as usize];
-                records.way_matches(way, t.kind, &t.token)
+                self.engine.filed_way_matches(way, t.kind, &t.token)
             }),
             Some(crate::index::streets::FiledParent::Place(e)) => m.parents.contains(&e),
             None => false,
