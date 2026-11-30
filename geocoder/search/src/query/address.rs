@@ -165,11 +165,7 @@ impl<'a> Vectors<'a, '_, '_> {
                         };
                         let lists = self.address_lists(t, &m).map(|p| p.cursor()).collect();
                         let mut union = IdUnion::new(lists, ranges);
-                        if spatial.is_some() {
-                            // Other postings give exact skip targets. Check geographic blocks there.
-                            union.size = u64::MAX;
-                            union.spatial = spatial;
-                        }
+                        union.spatial = spatial;
                         constraints.push(union);
                     }
                 }
@@ -181,20 +177,24 @@ impl<'a> Vectors<'a, '_, '_> {
         } else {
             name_union(&names)
         });
-        constraints.sort_by_key(|u| u.size);
+        // Only an exact posting or range establishes a candidate. A disjoint
+        // geographic block can point to its end without matching that id.
+        constraints.sort_by_key(|u| (u.spatial.is_some(), u.size));
+        let mut driver = constraints.remove(0);
         let mut next = Some(0);
         std::iter::from_fn(move || {
             let mut target = next?;
             'seek: loop {
+                let id = driver.seek(target)?;
                 for u in &mut constraints {
-                    let id = u.seek(target)?;
-                    if id > target {
-                        target = id;
+                    let found = u.seek(id)?;
+                    if found > id {
+                        target = found;
                         continue 'seek;
                     }
                 }
-                next = target.checked_add(1);
-                return Some(target);
+                next = id.checked_add(1);
+                return Some(id);
             }
         })
         .fuse()
@@ -1486,6 +1486,13 @@ mod tests {
         };
         crate::index::CURSOR_SEEKS.with(|n| n.set(0));
         assert_eq!(v.candidate_ids(&one_name).collect::<Vec<_>>(), [0, 1]);
+        assert_eq!(crate::index::CURSOR_SEEKS.with(|n| n.get()), 3);
+        let sparse = SearchData {
+            lookups: vec![FieldLookup { field: Field::Name, kind: LookupKind::All, terms: vec![terms[1]] }],
+            ..Default::default()
+        };
+        crate::index::CURSOR_SEEKS.with(|n| n.set(0));
+        assert_eq!(v.candidate_ids(&sparse).collect::<Vec<_>>(), [0, 2]);
         assert_eq!(crate::index::CURSOR_SEEKS.with(|n| n.get()), 3);
 
         let mut p = p;
