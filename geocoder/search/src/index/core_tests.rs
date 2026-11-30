@@ -1473,3 +1473,38 @@ fn a_geographic_walk_decodes_each_entity_block_once() {
     assert!(deltas < n as usize, "decoded {deltas} entity deltas for {n} rows");
 }
 
+#[test]
+fn a_geographic_walk_finds_each_chain_end_moving_forward() {
+    let tmp = TempDir::new("geographic-walk-chains");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    let chains = 256;
+    for i in 0..chains {
+        let west = i as f32 / 100.;
+        f.boundary(&format!("Ward {i}"), 8, [0., west, 0.004, west + 0.004]);
+        f.place("Maple", 4, 0.002, west + 0.002);
+        f.poi("Maple", 0.001, west + 0.001, 0);
+        f.poi("Maple", 0.003, west + 0.003, 0);
+    }
+    let geo = f.load(&set);
+    let index = tmp.0.join("index");
+    build_core(
+        &geo,
+        &crate::dataset::core_stamps(&set).unwrap(),
+        &set,
+        &index,
+        Profile::Full,
+        &BuildOpts::new(tmp.0.join("tmp")),
+    )
+    .unwrap();
+    let core = CoreIndex::open(&index).unwrap();
+    let list = maple_posting(&core);
+    assert!(list.df >= crate::constants::SKIP_EVERY);
+    let places: Vec<_> =
+        list.ids().filter_map(|id| core.entities.get(id)).filter(|e| e.kind() == EntityKind::Place).collect();
+    assert_eq!(places.len(), chains);
+    super::chains::CHAIN_PROBES.with(|n| n.set(0));
+    assert_eq!(core.geographic_entities(list).collect::<Vec<_>>(), places);
+    let probes = super::chains::CHAIN_PROBES.with(|n| n.get());
+    assert!(probes <= 3 * chains, "read {probes} chain boundaries for {chains} chains");
+}

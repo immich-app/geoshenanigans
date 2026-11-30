@@ -93,6 +93,7 @@ impl super::CoreIndex {
         GEOGRAPHIC_LISTS.with(|n| n.set(n.get() + 1));
         let mut cursor = list.cursor();
         let mut rows = self.entities.cursor();
+        let mut chains = self.chains.ends();
         let mut target = 0;
         std::iter::from_fn(move || loop {
             let id = cursor.advance_to(target)?;
@@ -105,7 +106,7 @@ impl super::CoreIndex {
                 }
                 // POIs follow the geographic rows within each chain.
                 Some(EntityKind::Poi) if list.df >= crate::constants::SKIP_EVERY => {
-                    target = self.chains.end_of_chain(id).unwrap_or(target).max(target);
+                    target = chains.end_of_chain(id).unwrap_or(target).max(target);
                 }
                 _ => {}
             }
