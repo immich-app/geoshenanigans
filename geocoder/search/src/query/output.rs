@@ -122,22 +122,43 @@ impl Descriptions {
 }
 
 pub(super) fn name<'a>(req: &SearchRequest, row: &EntityRecord<'a>) -> Cow<'a, str> {
-    localized(req, row.name.clone(), row.tags.as_ref())
+    localized(req, row.name.clone(), row.tags.as_ref(), row.country_code)
 }
 
-fn localized<'a>(req: &SearchRequest, fallback: Cow<'a, str>, tags: Option<&crate::tags::TagBundle>) -> Cow<'a, str> {
+/// The language Nominatim takes as the default of `country` (either case), if it has one.
+fn default_language(country: Option<[u8; 2]>) -> Option<&'static str> {
+    let cc = country?.map(|b| b.to_ascii_lowercase());
+    let pair = COUNTRY_DEFAULT_LANGUAGES.split(' ').find(|pair| pair.as_bytes().starts_with(&cc))?;
+    pair.split_once(':').map(|(_, language)| language)
+}
+
+/// The name Nominatim shows of an object in `country` by its names `tags`, in the request's
+/// languages (Locales.display_name). Its names hold their own in the country's default language
+/// where they have a name and none in it, and the reverse (add_default_place_name).
+fn localized<'a>(
+    req: &SearchRequest,
+    fallback: Cow<'a, str>,
+    tags: Option<&crate::tags::TagBundle>,
+    country: Option<[u8; 2]>,
+) -> Cow<'a, str> {
     let Some(tags) = tags else { return fallback };
     if req.langs.is_empty() && req.policy().default_name == DefaultName::Stored {
         return fallback;
     }
+    let default = default_language(country);
+    let own = |lang: &str| {
+        tags.get(&format!("name:{lang}")).or_else(|| (default == Some(lang)).then(|| tags.get("name")).flatten())
+    };
     for lang in &req.langs {
-        for key in [format!("name:{lang}"), format!("_place_name:{lang}")] {
-            if let Some(n) = tags.get(&key) {
-                return Cow::Owned(n.into());
-            }
+        if let Some(n) = own(lang).or_else(|| tags.get(&format!("_place_name:{lang}"))) {
+            return Cow::Owned(n.into());
         }
     }
-    tags.get("name").or_else(|| tags.get("_place_name")).map(|s| Cow::Owned(s.to_owned())).unwrap_or(fallback)
+    tags.get("name")
+        .or_else(|| default.and_then(|lang| tags.get(&format!("name:{lang}"))))
+        .or_else(|| tags.get("_place_name"))
+        .map(|s| Cow::Owned(s.to_owned()))
+        .unwrap_or(fallback)
 }
 
 fn grow(bbox: &mut Option<BBox>, (lat, lon): (f64, f64)) {
@@ -250,7 +271,7 @@ pub(super) fn describe<'a>(
             return stored;
         }
         let tags = EntityRef::new(EntityKind::Area, p.slot).and_then(|e| records.tags(e));
-        localized(req, stored, tags.as_ref())
+        localized(req, stored, tags.as_ref(), query_server::country_code_bytes(p.poly.country_code).or(r.country_code))
     };
     if req.profile == Profile::Full || !req.langs.is_empty() {
         for line in &mut admin.rows {
@@ -320,7 +341,7 @@ pub(super) fn describe<'a>(
         } else {
             geo.find_places_with_names(near, &gates, admin.boundary_ranks, None, |slot, id| {
                 let tags = EntityRef::new(EntityKind::Place, slot).and_then(|e| records.tags(e));
-                localized(req, geo.get_string(id), tags.as_ref())
+                localized(req, geo.get_string(id), tags.as_ref(), r.country_code)
             })
         };
         rows.extend(places.rows.into_iter().filter(|line| line.rank < rank));
