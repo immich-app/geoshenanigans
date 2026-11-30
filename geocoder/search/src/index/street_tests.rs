@@ -948,8 +948,8 @@ fn interpolation_sources_keep_their_individual_parent_ways() {
         full.addr.house_matches(group, "101"),
         [(main, HouseMatches::Ranges { number: 101, rows: vec![tiger_main_row] })]
     );
-    let without_points = full.addr.house_matches_where(group, "100", |_| false, true);
-    assert!(full.addr.house_matches_where(group, "100", |_| false, false).is_empty());
+    let without_points = full.addr.house_matches_where(group, full.addr.house_number("100", true), |_| false);
+    assert!(full.addr.house_matches_where(group, full.addr.house_number("100", false), |_| false).is_empty());
     assert_eq!(
         without_points,
         [
@@ -1308,10 +1308,12 @@ fn confirmed_point_parents_bound_the_outer_number_walk() {
         SearchRequest { mode: MatchMode::Nominatim, limit: 1, ..SearchRequest::new("12 Mill Road", Profile::Full) };
     let engine = CoreSearch::full(&full, &geo, &set).unwrap();
     super::streets::NUMBER_LOOKUPS.with(|n| n.set(0));
+    super::streets::NUMBER_KEY_LOOKUPS.with(|n| n.set(0));
     crate::query::exec::HOUSE_PARENT_SCORES.with(|n| n.set(0));
     let answer = engine.search(&req).unwrap();
     assert_eq!(answer.results[0].result.housenumber.as_deref(), Some("12"));
     assert_eq!(super::streets::NUMBER_LOOKUPS.with(|n| n.get()), req.fetch_limit());
+    assert_eq!(super::streets::NUMBER_KEY_LOOKUPS.with(|n| n.get()), 1);
     assert_eq!(crate::query::exec::HOUSE_PARENT_SCORES.with(|n| n.get()), req.fetch_limit());
     let photon = SearchRequest { mode: MatchMode::Photon, limit: 1, ..SearchRequest::new("12 Mill", Profile::Full) };
     crate::query::exec::HOUSE_PARENT_SCORES.with(|n| n.set(0));

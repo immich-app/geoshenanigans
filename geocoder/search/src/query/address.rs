@@ -347,6 +347,7 @@ pub(super) fn search<'a>(
     let allow_ranges = req.categories.is_empty()
         && (data.qualifiers.0.is_empty()
             || data.qualifiers.0.iter().any(|(c, _)| c.class == "place" && c.typ == "house"));
+    let number_keys = OnceCell::new();
     let numbers = |&street: &EntityRef| {
         let (full, records) = addr.engine.full.as_ref().unwrap();
         let mut by_way = BTreeMap::<u32, Vec<HouseMatches>>::new();
@@ -355,8 +356,11 @@ pub(super) fn search<'a>(
                 || point_record(&core.engine.records, records, target)
                     .is_some_and(|r| data.qualifiers.0.iter().any(|(q, _)| *q == r.category))
         };
-        for (number, _) in &data.housenumbers.0 {
-            for (w, found) in full.addr.house_matches_where(street, number, eligible, allow_ranges) {
+        let keys = number_keys.get_or_init(|| {
+            data.housenumbers.0.iter().map(|(n, _)| full.addr.house_number(n, allow_ranges)).collect::<Vec<_>>()
+        });
+        for &number in keys {
+            for (w, found) in full.addr.house_matches_where(street, number, eligible) {
                 by_way.entry(w).or_default().push(found);
             }
         }

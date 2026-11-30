@@ -14,6 +14,8 @@ pub use records::AddrRecords;
 pub(crate) use records::{WAY_NAME_BUILDS, WAY_READS};
 #[cfg(test)]
 thread_local! {pub(crate) static NUMBER_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };}
+#[cfg(test)]
+thread_local! {pub(crate) static NUMBER_KEY_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };}
 
 /// A way of a street.
 #[derive(Clone, Debug, PartialEq)]
@@ -97,7 +99,12 @@ pub trait StreetIndex {
     fn interpolations(&self, street: EntityRef) -> Vec<InterpolationRow>;
     /// Choose the best source for a canonical house number on each way of the group.
     fn house_matches(&self, street: EntityRef, number: &str) -> Vec<(u32, HouseMatches<'_>)> {
-        ranges::house_matches(self, street, number, |_| true, true)
+        ranges::house_matches(
+            self.numbers(street, number),
+            |_| true,
+            ranges::query_number(number),
+            || self.interpolations(street),
+        )
     }
 }
 
@@ -158,14 +165,20 @@ impl AddrIndex {
         })
         .collect()
     }
+    pub(crate) fn house_number(&self, value: &str, allow_ranges: bool) -> HouseNumber {
+        HouseNumber {
+            id: self.number_id(value),
+            interpolation: allow_ranges.then(|| ranges::query_number(value)).flatten(),
+        }
+    }
     pub(crate) fn house_matches_where(
         &self,
         street: EntityRef,
-        number: &str,
+        number: HouseNumber,
         accept: impl Fn(NumberTarget) -> bool,
-        allow_ranges: bool,
     ) -> Vec<(u32, HouseMatches<'_>)> {
-        ranges::house_matches(self, street, number, accept, allow_ranges)
+        let points = number.id.and_then(|id| self.read_numbers(street, id)).unwrap_or_default();
+        ranges::house_matches(points, accept, number.interpolation, || self.interpolations(street))
     }
     pub(crate) fn open(dir: &Path, core_entities: u32) -> io::Result<Self> {
         let entities = EntityTable::from_file(&dir.join("addr.ent"), EntityKind::Street)?;
@@ -297,14 +310,17 @@ impl AddrIndex {
         }
         Some(result)
     }
-    fn read_numbers(&self, street: EntityRef, value: &str) -> Option<Vec<NumberRow<'_>>> {
+    fn number_id(&self, value: &str) -> Option<u32> {
+        #[cfg(test)]
+        NUMBER_KEY_LOOKUPS.with(|n| n.set(n.get() + 1));
+        u32::try_from(self.numbers.get(housenumber::canonical(value)?)?).ok()
+    }
+    fn read_numbers(&self, street: EntityRef, want: u32) -> Option<Vec<NumberRow<'_>>> {
         if street.kind() != EntityKind::Street {
             return None;
         }
         #[cfg(test)]
         NUMBER_LOOKUPS.with(|n| n.set(n.get() + 1));
-        let key = housenumber::canonical(value)?;
-        let want = u32::try_from(self.numbers.get(key)?).ok()?;
         let bytes = self.lists.slice(street.record() as usize)?;
         let rows = number(bytes, 0)? as usize;
         let blocks = rows.div_ceil(NUMBER_BLOCK_ROWS);
@@ -362,12 +378,17 @@ impl AddrIndex {
         Some(result)
     }
 }
+#[derive(Clone, Copy)]
+pub(crate) struct HouseNumber {
+    id: Option<u32>,
+    interpolation: Option<u32>,
+}
 impl StreetIndex for AddrIndex {
     fn ways(&self, street: EntityRef) -> Vec<StreetWay<'_>> {
         self.read_ways(street).unwrap_or_default()
     }
     fn numbers(&self, street: EntityRef, number: &str) -> Vec<NumberRow<'_>> {
-        self.read_numbers(street, number).unwrap_or_default()
+        self.number_id(number).and_then(|id| self.read_numbers(street, id)).unwrap_or_default()
     }
     fn interpolations(&self, street: EntityRef) -> Vec<InterpolationRow> {
         self.read_interpolations(street).unwrap_or_default()
