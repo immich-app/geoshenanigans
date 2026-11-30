@@ -519,39 +519,26 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         offsets.sort_unstable();
         offsets.dedup();
         let filed = m.parent_word.is_some();
-        let read = |offsets: &[u64]| {
-            let mut geography = geography::Geography::default();
-            let lists = offsets.iter().map(|&offset| PostingRef { sub: Sub::Core, offset });
-            geography.ranges = self.engine.core.address_ranges(areas, lists, Vec::new(), |e| {
-                if filed {
-                    geography.parents.insert(e);
-                }
-                if e.kind() == EntityKind::Area {
-                    if self.sub == Sub::Addr {
-                        geography.areas.insert(e.record());
-                    }
-                } else {
-                    #[cfg(test)]
-                    CONTEXT_NODE_READS.with(|n| n.set(n.get() + 1));
-                    if let Some(n) = self.engine.records.geo.place_node_record(e.record()).filter(|n| n.is_visible()) {
-                        geography.nodes.push(n);
-                    }
-                }
-            });
-            geography.nodes.sort_unstable_by(|a, b| a.lat.total_cmp(&b.lat));
-            geography
-        };
+        let (core, geo) = (self.engine.core, self.engine.records.geo);
+        let ranges = |slots: &mut dyn Iterator<Item = u32>| areas.union(slots);
         m.geography = if self.engine.full.is_some() {
-            self.engine.geography.get((self.sub, filed, offsets), read)
+            let parts = offsets
+                .iter()
+                .map(|&offset| {
+                    self.engine
+                        .geography
+                        .get((offset, filed), |offset, filed| geography::Places::read(core, geo, &[offset], filed))
+                })
+                .collect();
+            std::sync::Arc::new(geography::Geography::compose(parts, ranges))
         } else {
             let key: Vec<_> = offsets.iter().map(|&offset| PostingRef { sub: Sub::Core, offset }).collect();
             if let Some(hit) = self.engine.device_geography.get(&key) {
                 hit
             } else {
-                let geography = read(&offsets);
-                let bytes = geography.ranges.capacity() * size_of::<Range<u32>>()
-                    + geography.nodes.capacity() * size_of::<PlaceNode>()
-                    + key.capacity() * size_of::<PostingRef>();
+                let geography =
+                    geography::Geography::single(geography::Places::read(core, geo, &offsets, filed), ranges);
+                let bytes = geography.device_bytes() + key.capacity() * size_of::<PostingRef>();
                 if bytes <= DEVICE_GEOGRAPHY_ENTRY_BYTES {
                     self.engine.device_geography.put(key, geography)
                 } else {
@@ -559,7 +546,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                 }
             }
         };
-        if self.sub == Sub::Addr && m.geography.ranges.is_empty() && m.geography.nodes.is_empty() {
+        if self.sub == Sub::Addr && m.geography.ranges.is_empty() && !m.geography.has_nodes() {
             self.empty_street_terms.set(self.empty_street_terms.get() + 1);
         }
         m
@@ -588,7 +575,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                 let t = &self.plan.terms[term.0 as usize];
                 self.engine.filed_way_matches(way, t.kind, &t.token)
             }),
-            Some(crate::index::streets::FiledParent::Place(e)) => m.geography.parents.contains(&e),
+            Some(crate::index::streets::FiledParent::Place(e)) => m.geography.holds_parent(e),
             None => false,
         }
     }
@@ -610,13 +597,15 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         if self.explicit_has(id, term, &mut m) {
             return true;
         }
-        if m.geography.nodes.is_empty() {
+        if !m.geography.has_nodes() {
             return false;
         }
         if let Some(bounds) = &self.engine.core.point_bounds {
             let block = id / POINT_BLOCK_ROWS;
             if m.last_block.is_none_or(|(last, _)| last != block) {
-                let possible = bounds.get(block).is_none_or(|b| node_can_reach(&m.geography.nodes, b));
+                let possible = bounds
+                    .get(block)
+                    .is_none_or(|b| m.geography.node_sets().iter().any(|nodes| node_can_reach(nodes, b)));
                 m.last_block = Some((block, possible));
             }
             if m.last_block == Some((block, false)) {
@@ -626,7 +615,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         let Some(row) = candidate() else { return false };
         let Some((lat, lon)) = row.point(&self.engine.records) else { return false };
         self.near_node(
-            &m.geography.nodes,
+            m.geography.node_sets(),
             (lat, lon),
             if row.rank_address == 0 { row.rank_search } else { row.rank_address },
             || row.country(&self.engine.records),
@@ -635,7 +624,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
 
     fn near_node(
         &self,
-        nodes: &[PlaceNode],
+        sets: geography::NodeSets,
         (lat, lon): (f64, f64),
         rank: u8,
         country: impl Fn() -> Option<[u8; 2]>,
@@ -644,22 +633,24 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         let feature = PlaceFeature::Point(lat, lon);
         let mut boundaries = None;
         let reach = query_server::MAX_PLACE_FUZZY_HALF_SIDE_M / query_server::METRES_PER_DEGREE;
-        let south = nodes.partition_point(|n| f64::from(n.lat) < lat - reach);
-        let north = nodes.partition_point(|n| f64::from(n.lat) <= lat + reach);
-        for node in &nodes[south..north] {
-            if node.rank_address >= rank || query_server::place_node_covering(node, feature).is_none() {
-                continue;
-            }
-            let gates = boundaries.get_or_insert_with(|| {
-                geo.find_current_boundaries(&mut AdminScan::new(geo, lat, lon), country(), feature)
-            });
-            if geo
-                .find_places(feature, gates, gates.accepted_ranks, Some(node.name_id))
-                .named_rows
-                .iter()
-                .any(|r| r.node.lat == node.lat && r.node.lng == node.lng && r.node.place_type == node.place_type)
-            {
-                return true;
+        for nodes in sets.iter() {
+            let south = nodes.partition_point(|n| f64::from(n.lat) < lat - reach);
+            let north = nodes.partition_point(|n| f64::from(n.lat) <= lat + reach);
+            for node in &nodes[south..north] {
+                if node.rank_address >= rank || query_server::place_node_covering(node, feature).is_none() {
+                    continue;
+                }
+                let gates = boundaries.get_or_insert_with(|| {
+                    geo.find_current_boundaries(&mut AdminScan::new(geo, lat, lon), country(), feature)
+                });
+                if geo
+                    .find_places(feature, gates, gates.accepted_ranks, Some(node.name_id))
+                    .named_rows
+                    .iter()
+                    .any(|r| r.node.lat == node.lat && r.node.lng == node.lng && r.node.place_type == node.place_type)
+                {
+                    return true;
+                }
             }
         }
         false
@@ -674,7 +665,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             }
             for &t in &lookup.terms {
                 let m = self.address_members(t);
-                if m.geography.nodes.is_empty() && m.direct.is_empty() && m.parent_word.is_none() {
+                if !m.geography.has_nodes() && m.direct.is_empty() && m.parent_word.is_none() {
                     let n = m.geography.ranges.iter().map(|r| r.end - r.start).sum();
                     if n < size {
                         best.clone_from(&m.geography.ranges);
@@ -689,7 +680,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
     fn possible_street_address(&self, term: TermId) -> bool {
         self.address[term.0 as usize].get().is_none_or(|known| {
             let m = known.borrow();
-            !m.geography.ranges.is_empty() || !m.geography.nodes.is_empty()
+            !m.geography.ranges.is_empty() || m.geography.has_nodes()
         })
     }
 
@@ -1355,7 +1346,7 @@ mod tests {
         let v = Vectors::new(&s, &p);
         ROW_LOOKUPS.with(|v| v.set(0));
         let m = v.members(TermId(id as u32));
-        assert_eq!(m.geography.nodes.len(), 1);
+        assert_eq!(m.geography.node_count(), 1);
         assert!(!m.geography.ranges.is_empty());
         assert_eq!(ROW_LOOKUPS.with(|v| v.get()), 2);
     }
