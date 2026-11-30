@@ -1380,6 +1380,7 @@ mod tests {
         probes.borrow_mut().clear();
         assert_eq!(score(true), Some(0.25));
         assert_eq!(probes.borrow().iter().filter(|&&f| f == Field::Address).count(), 1);
+        assert_eq!(probes.borrow().iter().filter(|&&f| f == Field::Name).count(), 1);
     }
 
     #[test]

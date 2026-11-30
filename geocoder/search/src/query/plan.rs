@@ -157,7 +157,7 @@ pub struct NearPoint {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SearchPlan {
     pub terms: Vec<Term>,
-    /// Each widened partial and the dictionary terms it can match. A candidate
+    /// Each widened partial and the dictionary terms it can match in order of cost. A candidate
     /// pays the cheapest matching member's excess over the partial's base cost.
     pub partial_matches: BTreeMap<TermId, Vec<Token>>,
     pub near: Option<NearPoint>,
@@ -298,7 +298,11 @@ impl Details {
         let mut searches: Vec<Search> = readings.iter().flat_map(|a| builder.build(a)).collect();
         searches.sort_by(|a, b| a.penalty().total_cmp(&b.penalty()).then(a.prio().cmp(&b.prio())));
         let rows = token_rows(&g);
-        Ok(SearchPlan { terms: g.terms, partial_matches: g.partial_matches, near, reverse: false, searches, tokens: rows })
+        let mut partial_matches = g.partial_matches;
+        for members in partial_matches.values_mut() {
+            members.sort_by(|a, b| a.penalty.total_cmp(&b.penalty));
+        }
+        Ok(SearchPlan { terms: g.terms, partial_matches, near, reverse: false, searches, tokens: rows })
     }
 }
 

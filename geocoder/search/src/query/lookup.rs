@@ -1196,11 +1196,13 @@ mod tests {
         use crate::profile::{Profile, SearchRequest};
         use crate::query::plan::{read, Pass};
         let req = SearchRequest::new("1044 liberty pa", Profile::Full);
-        let plan = read(&req, &typing(), Pass::First).unwrap();
+        let mut terms = typing();
+        terms.insert(TermKind::Partial, "parkland", ("", ""), (1, 1), TermInfo::None);
+        let plan = read(&req, &terms, Pass::First).unwrap();
         let partial = plan.tokens.iter().find(|t| t.span.start == 2 && t.ttype == TokenType::Partial).unwrap();
         let members = &plan.partial_matches[&partial.term];
         let costs: Vec<_> = members.iter().map(|m| (plan.terms[m.term.0 as usize].token.as_str(), m.penalty)).collect();
-        assert_eq!(costs, [("pa", 0.0), ("park", 0.25)]);
+        assert_eq!(costs, [("pa", 0.0), ("parkland", 0.125), ("park", 0.25)]);
     }
 
     #[test]

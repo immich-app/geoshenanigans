@@ -639,22 +639,18 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
     ) -> Option<f64> {
         if let Some(members) = self.plan.partial_matches.get(&t) {
             let cache = (street && field == Field::Address).then(|| &self.street_spellings[t.0 as usize]);
-            let mut stored: Option<f64> = None;
-            for m in cache.and_then(|c| c.get()).unwrap_or(members) {
-                if has(field, m.term) {
-                    if m.penalty == 0. {
-                        return Some(0.);
-                    }
-                    stored = Some(stored.map_or(m.penalty, |p| p.min(m.penalty)));
-                }
+            let stored =
+                cache.and_then(|c| c.get()).unwrap_or(members).iter().find(|m| has(field, m.term)).map(|m| m.penalty);
+            if stored == Some(0.) {
+                return stored;
             }
             if let Some(cache) = cache {
-                // Only after a full scan are all geographic alternatives known.
+                // Untested geographic alternatives stay eligible on later ways.
                 cache
                     .get_or_init(|| members.iter().copied().filter(|m| self.possible_street_address(m.term)).collect());
             }
             let term = &self.plan.terms[t.0 as usize];
-            if field != Field::Address && term.info == TermInfo::CandidatePrefix && stored != Some(0.) {
+            if field != Field::Address && term.info == TermInfo::CandidatePrefix {
                 let numeric = term.token.chars().all(|c| crate::text::normalize::decimal_digit(c).is_some());
                 return stored
                     .into_iter()
