@@ -1320,6 +1320,50 @@ fn a_short_last_word_another_word_drives_reads_the_whole_prefix_range() {
 }
 
 #[test]
+fn each_way_of_a_street_takes_the_place_nodes_round_its_own_line() {
+    use crate::{
+        profile::{MatchMode, Profile, SearchRequest},
+        query::exec::CoreSearch,
+    };
+    let tmp = TempDir::new("way-address-lines");
+    let set = tmp.0.join("data");
+    let mut f = Geo::default();
+    let country = f.boundary("United States", 2, [0., 0., 1., 1.]);
+    f.country(country, *b"US");
+    f.place_area("Lockhart", 1, [0.01, 0.01, 0.08, 0.08]);
+    f.street("Windsor Boulevard", &[(0.05, 0.02), (0.05, 0.03)]);
+    f.street("Windsor Boulevard", &[(0.05, 0.03), (0.05, 0.06)]);
+    // Its fuzzy area reaches the second way's end, not the middle of either.
+    f.place("The Stanton", 5, 0.054, 0.058);
+    let full = filed_fixture(&tmp.0, f, &[&[("highway", "residential")][..]; 2], &[]);
+    let geo = query_server::Index::load(
+        set.to_str().unwrap(),
+        query_server::DEFAULT_STREET_CELL_LEVEL,
+        query_server::DEFAULT_ADMIN_CELL_LEVEL,
+        query_server::DEFAULT_SEARCH_DISTANCE,
+    )
+    .unwrap();
+    let engine = CoreSearch::full(&full, &geo, &set).unwrap();
+    let req = SearchRequest {
+        mode: MatchMode::Nominatim,
+        ..SearchRequest::new("Windsor Boulevard, Lockhart", Profile::Full)
+    };
+    let mut names: Vec<_> = engine
+        .search(&req)
+        .unwrap()
+        .results
+        .iter()
+        .map(|h| (h.result.target.way(), h.full.display_name.clone()))
+        .collect();
+    names.sort();
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert!(
+        !names[0].1.contains("The Stanton") && names[1].1.contains("Windsor Boulevard, The Stanton, Lockhart"),
+        "{names:?}"
+    );
+}
+
+#[test]
 fn a_zip_shaped_house_number_resolves_on_its_street_after_a_postcode_mismatch() {
     use crate::{
         profile::{MatchMode, Profile, SearchRequest},

@@ -303,11 +303,22 @@ pub(super) fn describe<'a>(
     let mut rows = admin.rows;
     rows.retain(|line| line.rank < rank);
     if rank > query_server::CurrentBoundaries::CITY {
-        let gates = geo.find_current_boundaries(&mut scan, r.country_code, point);
+        // A street way's place nodes are those round its own line (insert_addresslines on its
+        // geometry), so two ways of one street can differ by them.
+        let mut line = Vec::new();
+        let near = match r.target {
+            Target::Way { way, .. }
+                if geo.streets.as_ref().is_some_and(|s| s.way(way, &mut line)) && line.len() > 1 =>
+            {
+                PlaceFeature::Line(&line)
+            }
+            _ => point,
+        };
+        let gates = geo.find_current_boundaries(&mut scan, r.country_code, near);
         let places = if req.profile == Profile::Immich && req.langs.is_empty() {
-            geo.find_places(point, &gates, admin.boundary_ranks, None)
+            geo.find_places(near, &gates, admin.boundary_ranks, None)
         } else {
-            geo.find_places_with_names(point, &gates, admin.boundary_ranks, None, |slot, id| {
+            geo.find_places_with_names(near, &gates, admin.boundary_ranks, None, |slot, id| {
                 let tags = EntityRef::new(EntityKind::Place, slot).and_then(|e| records.tags(e));
                 localized(req, geo.get_string(id), tags.as_ref())
             })
