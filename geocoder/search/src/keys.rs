@@ -20,6 +20,8 @@ const HEADER_BYTES: usize = 16;
 const FOOTER_BYTES: usize = 20;
 /// The address of the final node of no transition and no output, which takes no bytes.
 const EMPTY: usize = 0;
+#[cfg(test)]
+thread_local! { static NODE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 /// A node of more transitions holds a 256-byte table of them by input.
 pub(crate) const TRANS_INDEX_THRESHOLD: usize = 32;
 /// The inputs a state byte holds itself, by its low six bits less one (fst's common inputs).
@@ -62,10 +64,9 @@ struct Node {
     inputs_end: usize,
 }
 
-/// A transition: its input, its output and the address of the node it leads to.
+/// A transition's output and destination.
 #[derive(Clone, Copy)]
 struct Trans {
-    input: u8,
     out: u64,
     addr: usize,
 }
@@ -91,6 +92,8 @@ impl Node {
         if addr == EMPTY {
             return Some(Node::EMPTY);
         }
+        #[cfg(test)]
+        NODE_READS.with(|n| n.set(n.get() + 1));
         if !(HEADER_BYTES..b.len().saturating_sub(FOOTER_BYTES)).contains(&addr) {
             return None;
         }
@@ -145,25 +148,34 @@ impl Node {
         self.end.checked_sub(usize::try_from(step).ok()?).filter(|&addr| addr >= HEADER_BYTES)
     }
 
+    #[inline]
+    fn input_at(&self, b: &[u8], i: usize) -> u8 {
+        if matches!(self.shape, Shape::Any) {
+            b[self.inputs_end - 1 - i]
+        } else {
+            self.input
+        }
+    }
+
     /// Transition `i` (below `ntrans`) of the node, whose bytes are in `b`; None for one that
     /// leads below the start of the file.
     #[inline(always)]
     fn trans(&self, b: &[u8], i: usize) -> Option<Trans> {
-        let (input, out, step) = match self.shape {
+        let (out, step) = match self.shape {
             Shape::Empty => return None,
-            Shape::Next => return Some(Trans { input: self.input, out: 0, addr: self.end - 1 }),
+            Shape::Next => return Some(Trans { out: 0, addr: self.end - 1 }),
             Shape::One => {
                 let at = self.end + self.osize;
-                (self.input, uint(&b[self.end..at]), uint(&b[at..at + self.tsize]))
+                (uint(&b[self.end..at]), uint(&b[at..at + self.tsize]))
             }
             Shape::Any => {
                 let steps_end = self.inputs_end - self.ntrans;
                 let at = steps_end - (i + 1) * self.tsize;
                 let out_at = steps_end - self.ntrans * self.tsize - (i + 1) * self.osize;
-                (b[self.inputs_end - 1 - i], uint(&b[out_at..out_at + self.osize]), uint(&b[at..at + self.tsize]))
+                (uint(&b[out_at..out_at + self.osize]), uint(&b[at..at + self.tsize]))
             }
         };
-        Some(Trans { input, out, addr: self.below(step)? })
+        Some(Trans { out, addr: self.below(step)? })
     }
 
     /// The transition of input `input`, by its number.
@@ -348,6 +360,16 @@ impl<A: Automaton> Stream<'_, A> {
                 return None;
             }
             self.steps_left -= 1;
+            let input = f.node.input_at(b, f.trans);
+            let state = self.aut.accept(&f.state, input);
+            // A terminal match can survive even when no continuation can match.
+            if !self.aut.can_match(&state)
+                && !self.aut.is_match(&state)
+                && self.aut.accept_eof(&state).is_none_or(|eof| !self.aut.is_match(&eof))
+            {
+                self.stack.push(Frame { trans: f.trans + 1, ..f });
+                continue;
+            }
             // A transition, or a node it leads to, that does not read is as if it were not there,
             // as is one whose outputs add up past 64 bits (and every key below it).
             let Some((t, next)) = f.node.trans(b, f.trans).and_then(|t| Some((t, Node::read(b, t.addr)?))) else {
@@ -358,14 +380,13 @@ impl<A: Automaton> Stream<'_, A> {
                 self.stack.push(Frame { trans: f.trans + 1, ..f });
                 continue;
             };
-            let state = self.aut.accept(&f.state, t.input);
             let mut is_match = self.aut.is_match(&state);
             if next.is_final {
                 if let Some(eof) = self.aut.accept_eof(&state) {
                     is_match = self.aut.is_match(&eof);
                 }
             }
-            self.key.push(t.input);
+            self.key.push(input);
             self.stack.push(Frame { trans: f.trans + 1, ..f });
             let found = (next.is_final && is_match).then(|| map(&state));
             self.stack.push(Frame { node: next, trans: 0, out, state });
@@ -460,6 +481,35 @@ mod tests {
             }
             out
         }};
+    }
+
+    #[test]
+    fn a_dead_transition_does_not_open_its_destination_node() {
+        struct TwoFinals;
+        impl Automaton for TwoFinals {
+            type State = Option<u8>;
+            fn start(&self) -> Self::State {
+                None
+            }
+            fn can_match(&self, s: &Self::State) -> bool {
+                s.is_none()
+            }
+            fn is_match(&self, s: &Self::State) -> bool {
+                *s == Some(b'x')
+            }
+            fn accept_eof(&self, s: &Self::State) -> Option<Self::State> {
+                (*s == Some(b'y')).then_some(Some(b'x'))
+            }
+            fn accept(&self, _: &Self::State, b: u8) -> Self::State {
+                Some(b)
+            }
+        }
+        let entries =
+            (1..=200u8).flat_map(|b| [(vec![b], u64::from(b)), (vec![b, b'!'], u64::from(b))]).collect::<Vec<_>>();
+        let keys = Keys::new(build(&entries)).unwrap();
+        NODE_READS.with(|n| n.set(0));
+        assert_eq!(pairs!(keys.search(TwoFinals)), [(vec![b'x'], u64::from(b'x')), (vec![b'y'], u64::from(b'y'))]);
+        assert_eq!(NODE_READS.with(|n| n.get()), 3);
     }
 
     /// Splitmix64.
