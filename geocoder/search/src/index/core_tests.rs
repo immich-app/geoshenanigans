@@ -7,6 +7,35 @@ use crate::profile::Profile;
 use std::{collections::BTreeSet, fs};
 
 #[test]
+fn short_index_deltas_decode_directly_and_keep_the_varint_cursor() {
+    let values = [0u32, 1, 127, 128, 254, 16383];
+    let mut bytes = Vec::new();
+    for v in values {
+        crate::varint::put(&mut bytes, v.into());
+    }
+    let mut offset = 0;
+    super::WIDE_VARINT_READS.with(|n| n.set(0));
+    for v in values {
+        assert_eq!(super::small(&bytes, &mut offset), Some(v));
+    }
+    assert_eq!(offset, bytes.len());
+    assert_eq!(super::WIDE_VARINT_READS.with(|n| n.get()), 0);
+
+    for value in [16384, u64::from(u32::MAX), u64::from(u32::MAX) + 1, u64::MAX] {
+        let mut wide = Vec::new();
+        crate::varint::put(&mut wide, value);
+        for len in 0..=wide.len() {
+            let (mut small, mut general) = (0, 0);
+            assert_eq!(
+                super::small(&wide[..len], &mut small),
+                crate::varint::try_get(&wide[..len], &mut general).and_then(|v| u32::try_from(v).ok())
+            );
+            assert_eq!(small, general);
+        }
+    }
+}
+
+#[test]
 fn core_membership_counts_and_names_follow_the_dataset() {
     let tmp = TempDir::new("core");
     let set = tmp.0.join("set");

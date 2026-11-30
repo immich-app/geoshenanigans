@@ -60,8 +60,22 @@ pub(crate) fn number(bytes: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(bytes.get(at..)?.get(..4)?.try_into().ok()?))
 }
 pub(crate) fn small(bytes: &[u8], at: &mut usize) -> Option<u32> {
+    use crate::constants::{VARINT_CONTINUATION, VARINT_PAYLOAD_BITS};
+    let first = *bytes.get(*at)?;
+    if first < VARINT_CONTINUATION {
+        *at += 1;
+        return Some(u32::from(first));
+    }
+    if let Some(&second) = bytes.get(*at + 1).filter(|&&b| b < VARINT_CONTINUATION) {
+        *at += 2;
+        return Some(u32::from(first & !VARINT_CONTINUATION) | (u32::from(second) << VARINT_PAYLOAD_BITS));
+    }
+    #[cfg(test)]
+    WIDE_VARINT_READS.with(|n| n.set(n.get() + 1));
     crate::varint::try_get(bytes, at)?.try_into().ok()
 }
+#[cfg(test)]
+thread_local! { static WIDE_VARINT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
 /// The mapped core of a published index. The directory lock spans every map.
 pub struct CoreIndex {
