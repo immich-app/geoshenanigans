@@ -2,6 +2,7 @@
 use crate::constants::*;
 use super::lookup::PhraseLookups;
 
+pub(super) mod cache;
 mod prefix;
 mod category;
 #[path = "address.rs"]
@@ -75,6 +76,9 @@ pub struct CoreSearch<'a> {
     full: Option<(&'a FullIndex, AddrRecords<'a>)>,
     records: CoreRecords<'a>,
     boxes: output::AreaBoxes,
+    descriptions: output::Descriptions,
+    geography: cache::Cache<Vec<PostingRef>, Geography, DEVICE_GEOGRAPHY_CACHE_SLOTS>,
+    dictionary: prefix::DeviceTerms,
     prefix_keys: std::sync::Mutex<prefix::PrefixKeys>,
 }
 
@@ -92,6 +96,9 @@ impl<'a> CoreSearch<'a> {
             full: None,
             records: CoreRecords::for_index(geo, set, core)?,
             boxes: Default::default(),
+            descriptions: Default::default(),
+            geography: Default::default(),
+            dictionary: Default::default(),
             prefix_keys: Default::default(),
         })
     }
@@ -100,6 +107,13 @@ impl<'a> CoreSearch<'a> {
         let mut search = Self::new(&full.core, geo, set)?;
         search.full = Some((full, AddrRecords::open(geo, set, &full.addr)?));
         Ok(search)
+    }
+
+    fn describe<'s>(&'s self, req: &SearchRequest, r: SearchResult<'s>) -> PlaceMatch<'s> {
+        if req.profile == Profile::Immich && req.langs.is_empty() {
+            return self.descriptions.describe(&self.records, &self.boxes, req, r);
+        }
+        output::describe(&self.records, self.full.as_ref().map(|(f, _)| &f.addr), &self.boxes, req, r)
     }
 
     fn terms(&self) -> &dyn TermSource {
@@ -176,11 +190,7 @@ impl<'a> CoreSearch<'a> {
         let mut rounds = Rounds::after(searches.first().map_or(0., |(_, s)| s.penalty()), spent);
         let count = searches.len();
         if let Some(v) = vectors.first().filter(|v| v.plan.reverse) {
-            let results = v
-                .reverse(req)
-                .map(|r| output::describe(&self.records, self.full.as_ref().map(|(f, _)| &f.addr), &self.boxes, req, r))
-                .into_iter()
-                .collect();
+            let results = v.reverse(req).map(|r| self.describe(req, r)).into_iter().collect();
             return (results, 0, 0);
         }
         let mut merged = Vec::<SearchResult>::new();
@@ -240,10 +250,7 @@ impl<'a> CoreSearch<'a> {
             }
         }
         rank::pre_cut(&mut merged);
-        let mut results: Vec<_> = merged
-            .into_iter()
-            .map(|r| output::describe(&self.records, self.full.as_ref().map(|(f, _)| &f.addr), &self.boxes, req, r))
-            .collect();
+        let mut results: Vec<_> = merged.into_iter().map(|r| self.describe(req, r)).collect();
         output::finish(req, &mut results);
         (results, rounds.count, count)
     }
@@ -347,8 +354,22 @@ struct Members<'a> {
     parent_word: Option<PostingCursor<'a>>,
     way_matches: HashMap<u32, bool>,
     direct: Vec<PostingCursor<'a>>,
+    geography: std::sync::Arc<Geography>,
+    last_block: Option<(u32, bool)>,
+}
+
+#[derive(Default)]
+struct Geography {
     ranges: Vec<Range<u32>>,
     nodes: Vec<PlaceNode>,
+}
+
+impl std::ops::Deref for Members<'_> {
+    type Target = Geography;
+
+    fn deref(&self) -> &Geography {
+        &self.geography
+    }
 }
 
 struct PlaceScore {
@@ -464,11 +485,15 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         } else {
             &self.engine.core.areas
         };
-        let lists = terms
-            .iter()
-            .flat_map(|t| &self.plan.terms[t.0 as usize].postings)
-            .filter_map(|p| self.engine.core.terms.posting(*p));
-        m.ranges = self.engine.core.address_ranges(areas, lists, Vec::new(), |e| {
+        let postings = || terms.iter().flat_map(|t| self.plan.terms[t.0 as usize].postings.iter().copied());
+        let cache_key = self.engine.full.is_none().then(|| postings().collect::<Vec<_>>());
+        if let Some(hit) = cache_key.as_ref().and_then(|k| self.engine.geography.get(k)) {
+            m.geography = hit;
+            return m;
+        }
+        let lists = postings().filter_map(|p| self.engine.core.terms.posting(p));
+        let mut nodes = Vec::new();
+        let ranges = self.engine.core.address_ranges(areas, lists, Vec::new(), |e| {
             if m.parent_word.is_some() {
                 m.parents.insert(e);
             }
@@ -477,10 +502,19 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                     m.areas.insert(e.record());
                 }
             } else if let Some(n) = self.engine.records.geo.place_node_record(e.record()).filter(|n| n.is_visible()) {
-                m.nodes.push(n);
+                nodes.push(n);
             }
         });
-        m.nodes.sort_unstable_by(|a, b| a.lat.total_cmp(&b.lat));
+        nodes.sort_unstable_by(|a, b| a.lat.total_cmp(&b.lat));
+        let bytes = ranges.capacity() * size_of::<Range<u32>>() + nodes.capacity() * size_of::<PlaceNode>();
+        let geography = Geography { ranges, nodes };
+        m.geography = if let Some(key) =
+            cache_key.filter(|k| bytes + k.capacity() * size_of::<PostingRef>() <= DEVICE_GEOGRAPHY_ENTRY_BYTES)
+        {
+            self.engine.geography.put(key, geography)
+        } else {
+            std::sync::Arc::new(geography)
+        };
         m
     }
 
@@ -522,6 +556,16 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         }
         if m.nodes.is_empty() {
             return false;
+        }
+        if let Some(bounds) = &self.engine.core.point_bounds {
+            let block = id / POINT_BLOCK_ROWS;
+            if m.last_block.is_none_or(|(last, _)| last != block) {
+                let possible = bounds.get(block).is_none_or(|b| node_can_reach(&m.nodes, b));
+                m.last_block = Some((block, possible));
+            }
+            if m.last_block == Some((block, false)) {
+                return false;
+            }
         }
         let Some(row) = candidate() else { return false };
         let Some((lat, lon)) = row.point(&self.engine.records) else { return false };
@@ -726,6 +770,8 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             .flat_map(|l| &l.terms)
             .map(|t| &self.plan.terms[t.0 as usize])
             .find(|t| t.info == TermInfo::CandidatePrefix);
+        let single = drivers.len() == 1 && self.by_term[drivers[0].0 as usize].len() == 1;
+        let ordered_head = req.profile == Profile::Immich && single && bias.is_none() && self.plan.near.is_none();
         let mut selected = BTreeMap::new();
         for t in drivers {
             for list in self.postings(t) {
@@ -753,7 +799,18 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                     let raw = f64::from(self.engine.core.candidate_importance(last, &self.engine.records)?) * IMP_UNIT;
                     Some(rank::biased_importance(raw, (b.lat, b.lon), Some(b)).to_bits())
                 });
-                let ids = list.select(cap, &ranges, walk.as_deref(), tail_ceiling, |id| {
+                // No tail row can have lower accuracy than the reading penalty.
+                // At that floor, the stored importance and ID order breaks every tie.
+                let mut proven = std::collections::HashSet::new();
+                let complete = |id: u32, &(_, accuracy, _, deferred): &(u64, u64, u64, Option<u64>)| {
+                    ordered_head
+                        && accuracy == penalty.to_bits()
+                        && deferred.is_none()
+                        && self.engine.core.candidate_importance(id, &self.engine.records).is_some()
+                        && proven.insert(id)
+                        && proven.len() == req.fetch_limit()
+                };
+                let ids = list.select(cap, &ranges, walk.as_deref(), tail_ceiling, complete, |id| {
                     let projection = std::cell::OnceCell::new();
                     let candidate =
                         || projection.get_or_init(|| self.engine.core.candidate(id, &self.engine.records)).as_ref();
@@ -876,7 +933,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             }
             let pos = confirmed.partition_point(|(v, _)| !order(v, &r).is_gt());
             if pos < limit {
-                let Some(record) = self.engine.core.record(r.id, &self.engine.records) else { continue };
+                let Some(record) = self.result_record(req, r.id) else { continue };
                 confirmed.insert(pos, (r, record));
                 confirmed.truncate(limit);
             }
@@ -954,6 +1011,12 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             })
     }
 
+    fn result_record(&self, req: &SearchRequest, id: u32) -> Option<EntityRecord<'a>> {
+        let core = self.engine.core;
+        let tags = !req.langs.is_empty() || req.policy().default_name != crate::profile::DefaultName::Stored;
+        self.engine.records.display_record(core.entities.get(id)?, core.chains.outer_slot(id), tags)
+    }
+
     fn result(&self, req: &SearchRequest, id: u32, row: EntityRecord<'a>, accuracy: f64) -> SearchResult<'a> {
         let e = self.engine.core.entities.get(id).expect("readable entity");
         let importance = match self.plan.near.filter(|_| !self.plan.reverse) {
@@ -1026,7 +1089,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                     let Some((lat, lon)) = row.point(&self.engine.records) else { continue };
                     let d = (lat - near.lat).hypot(lon - near.lon);
                     if rank.is_none_or(|r| r == row.rank_address) && d < distance && self.filter(req, &row).is_some() {
-                        let Some(row) = self.engine.core.record(id, &self.engine.records) else { continue };
+                        let Some(row) = self.result_record(req, id) else { continue };
                         distance = d;
                         best = Some(self.result(req, id, row, 0.));
                     }
@@ -1045,7 +1108,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                 for id in list.ids() {
                     let Some(row) = self.engine.core.candidate(id, &self.engine.records) else { continue };
                     if row.rank_address == COUNTRY_ADDRESS_RANK && self.filter(req, &row).is_some() {
-                        let Some(row) = self.engine.core.record(id, &self.engine.records) else { continue };
+                        let Some(row) = self.result_record(req, id) else { continue };
                         rows.insert(id, self.result(req, id, row, cost + extra));
                     }
                 }
@@ -1081,6 +1144,16 @@ fn bias_order(mut remaining: Vec<Range<u32>>, areas: impl IntoIterator<Item = Ve
     }
     visit.extend(remaining);
     visit
+}
+
+fn node_can_reach(nodes: &[PlaceNode], bounds: BBox) -> bool {
+    let reach = query_server::MAX_PLACE_FUZZY_HALF_SIDE_M / query_server::METRES_PER_DEGREE;
+    let start = nodes.partition_point(|n| f64::from(n.lat) < bounds.min_lat - reach);
+    nodes[start..].iter().take_while(|n| f64::from(n.lat) <= bounds.max_lat + reach).any(|n| {
+        let lat = f64::from(n.lat).clamp(bounds.min_lat, bounds.max_lat);
+        let lon = f64::from(n.lng).clamp(bounds.min_lon, bounds.max_lon);
+        query_server::fuzzy_area_holds(n.lat, n.lng, query_server::place_fuzzy_half_side_m(n.place_type.into()), lat, lon)
+    })
 }
 
 fn inside(b: BBox, (lat, lon): (f64, f64), growth: f64) -> bool {

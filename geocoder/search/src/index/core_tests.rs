@@ -27,7 +27,9 @@ fn core_membership_counts_and_names_follow_the_dataset() {
         let out = tmp.0.join(threads.to_string());
         let opts = BuildOpts { threads, ..BuildOpts::new(out.join("tmp")) };
         build_core(&geo, &stamps, &set, &out, Profile::Immich, &opts).unwrap();
-        let bytes: Vec<_> = crate::constants::CORE_FILES.iter().map(|name| fs::read(out.join(name)).unwrap()).collect();
+        let bytes: Vec<_> = crate::constants::CORE_FILES.iter().copied()
+            .chain([crate::constants::POINT_BOUNDS_FILE])
+            .map(|name| fs::read(out.join(name)).unwrap()).collect();
         if files.is_empty() {
             files = bytes
         } else {
@@ -48,6 +50,9 @@ fn core_membership_counts_and_names_follow_the_dataset() {
             let e = core.entities.get(id).unwrap();
             let row = records.read(e).unwrap();
             let (lat, lon) = row.point;
+            let bounds = core.point_bounds.as_ref().unwrap().get(id / crate::constants::POINT_BLOCK_ROWS).unwrap();
+            assert!((bounds.min_lat..=bounds.max_lat).contains(&lat));
+            assert!((bounds.min_lon..=bounds.max_lon).contains(&lon));
             let max_rank = if row.rank_address == 0 { row.rank_search } else { row.rank_address }.min(25);
             let hits = geo.find_admin(lat, lon).ranked;
             if e.kind() == EntityKind::Area && e.record() == county {
@@ -135,10 +140,17 @@ fn a_frequent_term_seeks_and_walks_past_its_importance_head() {
     assert!(list.best_in(1, &[], |_| panic!("empty intersection")).is_empty());
     let mut checked = Vec::new();
     let full = 0..n;
-    let best = list.select(2, std::slice::from_ref(&full), Some(std::slice::from_ref(&full)), Some(1), |id| {
-        checked.push(id);
-        Some((u64::from(id), id % 2))
-    });
+    let best = list.select(
+        2,
+        std::slice::from_ref(&full),
+        Some(std::slice::from_ref(&full)),
+        Some(1),
+        |_, _| false,
+        |id| {
+            checked.push(id);
+            Some((u64::from(id), id % 2))
+        },
+    );
     assert_eq!(best, [(n - 1, (n - 1) % 2), (n - 2, (n - 2) % 2)]);
     assert_eq!(checked, list.head().collect::<Vec<_>>());
     assert_eq!(core.prefix.get("comm")[0], n - 1);
@@ -1338,5 +1350,32 @@ fn only_full_search_indexes_localities_dwellings_farms_squares_and_boroughs() {
     let search = crate::query::Searcher::new(&index);
     for name in ["Meadow", "Cottage", "Farm", "Square", "Borough"] {
         assert!(search.search(name, 5).0.is_empty(), "{name}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn only_the_device_profile_turns_off_dictionary_read_ahead() {
+    let tmp = TempDir::new("paging");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    f.place("Town", 1, 50., 14.);
+    let geo = f.load(&set);
+    let stamps = crate::dataset::core_stamps(&set).unwrap();
+    for (profile, sparse) in [(Profile::Immich, true), (Profile::Full, false)] {
+        let out = tmp.0.join(profile.as_str());
+        build_core(&geo, &stamps, &set, &out, profile, &BuildOpts::new(out.join("tmp"))).unwrap();
+        let _core = CoreIndex::open(&out).unwrap();
+        let maps = fs::read_to_string("/proc/self/smaps").unwrap();
+        for name in ["core.fst", "core.post", "core.pfx.fst", "core.pfx"] {
+            let path = out.join(name);
+            if fs::metadata(&path).unwrap().len() == 0 {
+                continue;
+            }
+            let mut lines = maps.lines().skip_while(|l| !l.ends_with(path.to_str().unwrap()));
+            assert!(lines.next().is_some(), "{profile:?} {name} is not mapped");
+            let flags = lines.find(|l| l.starts_with("VmFlags:")).unwrap();
+            assert_eq!(flags.split_whitespace().any(|flag| flag == "rr"), sparse, "{profile:?} {name}: {flags}");
+        }
     }
 }

@@ -78,8 +78,13 @@ pub struct AddressWords<'a> {
     words: std::collections::HashMap<String, Vec<Range<u32>>>,
 }
 
+#[cfg(test)]
+thread_local! { pub(crate) static GEOGRAPHIC_LISTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 impl super::CoreIndex {
     pub(crate) fn geographic_entities<'a>(&'a self, list: PostingList<'a>) -> impl Iterator<Item = EntityRef> + 'a {
+        #[cfg(test)]
+        GEOGRAPHIC_LISTS.with(|n| n.set(n.get() + 1));
         let mut cursor = list.cursor();
         let mut target = 0;
         std::iter::from_fn(move || loop {
