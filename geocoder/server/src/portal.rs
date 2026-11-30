@@ -733,16 +733,11 @@ async fn search_places(
             };
             return json(StatusCode::OK, body.to_string());
         }
-        let (found, stats) = match searcher.search(&req) {
-            Ok(answer) => answer,
-            Err(refused) => return (StatusCode::BAD_REQUEST, refused.to_string()).into_response(),
-        };
-        let body = if debug {
-            place_search::query::debug_line(&req.q, started.elapsed().as_secs_f64() * 1e6, &found, &stats).to_string()
-        } else {
-            place_search::query::results_json(&found)
-        };
-        json(StatusCode::OK, body)
+        let body = if debug { searcher.debug_json(&req, started).map(|line| line.to_string()) } else { searcher.search_json(&req) };
+        match body {
+            Ok(body) => json(StatusCode::OK, body),
+            Err(refused) => (StatusCode::BAD_REQUEST, refused).into_response(),
+        }
     })
     .await;
     let h = resp.headers_mut();

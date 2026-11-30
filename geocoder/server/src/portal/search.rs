@@ -5,11 +5,13 @@
 // them (Searches::step) once the build loads, before it switches to it; a
 // build served at start opens them once it is served. A group's index is
 // built from its first dataset's files where its dir doesn't hold one
-// built from them (place_search::dataset::open, as a device builds its
-// own), a few groups at once, the costliest first, each on a thread of its
-// own at the lowest priority; each other dataset of the group then finds
-// the index built from its own files. The files of the indexes that hold
-// the same bytes under one name are then made hard links of one. A group
+// built from them (place_search::multi::RegionSearch::open, as a device
+// builds its own: the immich-profile core where the dataset holds the chain
+// files, else the format 2 index), a few groups at once, the costliest
+// first, each on a thread of its own at the lowest priority; each other
+// dataset of the group then finds the index built from its own files. The
+// files of the indexes that hold the same bytes under one name are then
+// made hard links of one. A group
 // that fails is a test result, not the build's: the build is switched to
 // all the same, its datasets answer /search with 503 and why, and a later
 // round tries it again. The index of a group the build publishes
@@ -22,9 +24,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime};
 
 use place_search::build::sub_index_files;
-use place_search::constants::{BOUNDARY_FILE, PLACES_SUB_INDEXES};
-use place_search::dataset::{FullPlaceSearch, Origin, PlaceSearch, Stamps};
-use place_search::multi::MultiSearch;
+use place_search::constants::{BOUNDARY_FILE, CORE_FILES, PLACES_SUB_INDEXES, POINT_BOUNDS_FILE};
+use place_search::dataset::{FullPlaceSearch, Origin, Stamps};
+use place_search::multi::{ImmichSearch, MultiSearch, RegionSearch};
 use query_server::{Index, MultiIndex};
 
 use super::catalog::{self, Plan, Shipped};
@@ -36,13 +38,13 @@ type FullSearch = Arc<MultiSearch<FullPlaceSearch>>;
 /// How a dataset's place search opens over the index in a dir: its
 /// geocoder index, the stamps of the files that was loaded from, its dir
 /// and the index's dir (open_search).
-pub type Opener = Arc<dyn Fn(Arc<Index>, &Stamps, &Path, &Path) -> Result<(PlaceSearch, Origin), String> + Send + Sync>;
+pub type Opener = Arc<dyn Fn(Arc<Index>, &Stamps, &Path, &Path) -> Result<(RegionSearch, Origin), String> + Send + Sync>;
 
-/// place_search::dataset::open, as a device opens its place search: the
-/// index there if it was built from these files, else one built there from
-/// them first, on one thread, with the sort memory of a device's build.
-pub fn open_search(geo: Arc<Index>, loaded: &Stamps, dir: &Path, index: &Path) -> Result<(PlaceSearch, Origin), String> {
-    PlaceSearch::open(geo, loaded, dir, index, &Default::default())
+/// RegionSearch::open, as a device opens its place search: the index there
+/// if it was built from these files, else one built there from them first,
+/// on one thread, with the sort memory of a device's build.
+pub fn open_search(geo: Arc<Index>, loaded: &Stamps, dir: &Path, index: &Path) -> Result<(RegionSearch, Origin), String> {
+    RegionSearch::open(geo, loaded, dir, index, &Default::default())
 }
 
 /// A dataset of a build as it loaded, which its place search opens over.
@@ -58,7 +60,7 @@ enum State {
     /// Being opened, and built where it must be, since then.
     Building { since: String },
     /// Open: a search for each dataset of the group, in its order.
-    Ready { searches: Vec<Arc<MultiSearch>>, origin: Origin, seconds: f64, since: String, shipped: Option<ShippedCheck> },
+    Ready { searches: Vec<Arc<ImmichSearch>>, origin: Origin, seconds: f64, since: String, shipped: Option<ShippedCheck> },
     /// Its open failed, then, and why.
     Failed { since: String, reason: String },
 }
@@ -178,7 +180,7 @@ impl Searches {
     }
 
     /// The search of the dataset `at`, or why there is none yet.
-    pub fn search(&self, at: usize) -> Result<Arc<MultiSearch>, Unready> {
+    pub fn search(&self, at: usize) -> Result<Arc<ImmichSearch>, Unready> {
         let (g, i) = self.of[at];
         match &*self.state(g) {
             State::Ready { searches, .. } => Ok(searches[i].clone()),
@@ -259,13 +261,13 @@ impl Searches {
         let dir = self.root.join(&group.name);
         self.set(g, State::Building { since: now() });
         let started = Instant::now();
-        let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(Vec<Arc<MultiSearch>>, Origin), String> {
+        let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(Vec<Arc<ImmichSearch>>, Origin), String> {
             std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
             let mut searches = Vec::new();
             let mut origin = Origin::Current;
             for &d in &group.datasets {
                 let dataset = &self.datasets[d];
-                let (search, opened) = MultiSearch::open_with(&dataset.index, Some(&dir), &**open)
+                let (search, opened) = ImmichSearch::open_with(&dataset.index, Some(&dir), &**open)
                     .map_err(|e| format!("dataset {}: {e}", dataset.id))?;
                 if opened == Origin::Built {
                     origin = Origin::Built;
@@ -300,7 +302,8 @@ impl Searches {
     /// linked; a file it can't link stays as it is.
     fn link_identical(&self) -> usize {
         use std::os::unix::fs::MetadataExt;
-        let names = PLACES_SUB_INDEXES.iter().flat_map(|s| sub_index_files(s)).chain([BOUNDARY_FILE.to_string()]);
+        let names = PLACES_SUB_INDEXES.iter().flat_map(|s| sub_index_files(s)).chain([BOUNDARY_FILE.to_string()])
+            .chain(CORE_FILES.iter().chain([&POINT_BOUNDS_FILE]).map(|name| name.to_string()));
         let mut linked = 0;
         for name in names {
             // The files kept so far: the inode, size and sha256 of each, and its path.

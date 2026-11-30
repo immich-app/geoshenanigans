@@ -869,21 +869,18 @@
     }
   ],
   "search_index": {
-    "description": "Place search index of one selection. The selections in `shipped` publish it in every region under `dir`. Download each file into <dataset>/search/. Other selections build it on the device. See builder/PATCHING.md for the 5% download target and measured sizes.",
+    "description": "Place search index of one selection: the immich-profile core. The selections in `shipped` publish it in every region under `dir`. Download each file into <dataset>/search/. A selection that takes the chain files (the full mode beside every POI) builds the core on the device when none matches its files; every other selection builds the format 2 index there. See builder/PATCHING.md for the download target and measured sizes.",
     "dir": "{region}/search/{mode}/{quality}/{poi_tier}",
     "files": [
-      "places.fst",
-      "places.post",
-      "places.pfx.fst",
-      "places.pfx",
-      "places.bnd",
+      "core.ent",
+      "core.chn",
+      "core.area",
+      "core.fst",
+      "core.post",
+      "core.pfx.fst",
+      "core.pfx",
+      "core.bounds",
       "search_meta.json"
-    ],
-    "optional_files": [
-      "poi.fst",
-      "poi.post",
-      "poi.pfx.fst",
-      "poi.pfx"
     ],
     "shipped": [
       {

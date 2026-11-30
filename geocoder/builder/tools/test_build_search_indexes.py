@@ -21,6 +21,7 @@ from test_cpu_budget import fake_cpus  # noqa: E402
 TEMPLATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "configurations.template.json")
 PORTAL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "test-portal")
 SERVER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "server")
+SEARCH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "search")
 # The files a dir's admin geometry is read from (server/src/admin_geometry.rs, ADMIN_GEOMETRY_FILES).
 ADMIN_GEOMETRY = ["admin_polygons.bin", "admin_rings.bin", "arc_index.bin", "arc_vertices.bin"]
 
@@ -159,7 +160,7 @@ class BuildSearchIndexesTest(unittest.TestCase):
                 call = self.call(region, sel)
                 paths, optional = sut.resolve(self.cfg, dict(sel, region=region))
                 self.assertEqual(call["cmd"], "build")
-                self.assertEqual(call["rest"][:2], ["--threads", "3"])
+                self.assertEqual(call["rest"][:6], ["--profile", "immich", "--threads", "3", "--mem-mb", "1024"])
                 # The fixture writes no optional file.
                 self.assertEqual(sorted(call["held"]), sorted({os.path.basename(p) for p in paths if p not in optional}))
                 self.assertEqual(call["held"]["arc_vertices.bin"],
@@ -346,6 +347,14 @@ def ships_core(cfg, sel):
     return any(all(sel[axis] == s[axis] for axis in ("mode", "quality", "poi_tier")) for s in cfg["search_index"]["shipped"])
 
 
+def crate_constant(name):
+    """A string constant, or a list of them, of the search crate's constants file."""
+    with open(os.path.join(SEARCH, "src", "constants.rs")) as f:
+        text = f.read()
+    value = re.search(rf"pub const {name}: [^=]+=\s*(.*?);", text, re.S).group(1)
+    return re.findall(r'"([^"]+)"', value)
+
+
 class TemplateTest(unittest.TestCase):
     MINIMAL_FILES = ["admin_cells.bin", "admin_entries.bin", "admin_own_names.bin", "admin_polygons.bin",
                      "admin_rings.bin", "admin_tags.bin", "arc_index.bin", "arc_vertices.bin", "attribution.json",
@@ -416,6 +425,11 @@ class TemplateTest(unittest.TestCase):
             published = {k: sel[k] for k in sut.AXES} in cfg["search_index"]["shipped"]
             self.assertEqual(published, core[preset["id"]], preset["id"])
         self.assertTrue(all(s["mode"] == "full" and s["poi_tier"] == "all" for s in cfg["search_index"]["shipped"]))
+
+    def test_the_published_index_is_the_immich_profile_core_the_crate_writes(self):
+        files = crate_constant("CORE_FILES") + crate_constant("POINT_BOUNDS_FILE") + crate_constant("META_FILE")
+        self.assertEqual(load_template()["search_index"]["files"], files)
+        self.assertNotIn("optional_files", load_template()["search_index"])
 
     def test_presets_take_their_boundaries_from_the_tier_they_name(self):
         # smallest: admin-minimal's own; recommended and with-addresses: simplified; max: exact.

@@ -609,6 +609,17 @@ components' raw and wire bytes.
 
 ## Place search index
 
+Each engine ships only where it is used. The selections in
+`search_index.shipped` (the full mode beside every POI: with-addresses and
+max-quality) search with the immich-profile core, format 3 (`core.ent`,
+`core.chn`, `core.area`, `core.fst`, `core.post`, `core.pfx.fst`,
+`core.pfx`, `core.bounds` and `search_meta.json`). They download it, and the
+chain and importance files its rebuild after a patch reads. Every other
+selection (smallest, immich-recommended) builds the format 2 index described
+below on the device and takes none of those files. The binding
+(`openPlaceSearch`) searches a dataset holding `search_chains.bin` with the
+core, and any other with the format 2 index.
+
 The place search index (`geocoder/search`) points into a selection's own
 files by record index and string offset, so it answers right only beside the
 exact files it was built from. Its `search_meta.json` records the sha256 of
@@ -630,11 +641,13 @@ holds a labelled boundary as its polygon and label node, whose point
 surface.
 
 - **Shipped**: the selections in `search_index.shipped` of
-  `configurations.template.json` publish their index in every region under
-  `{region}/search/{mode}/{quality}/{poi_tier}/`, with size and sha256 like
-  every other file; a client downloads it into `<dataset>/search/`.
+  `configurations.template.json` publish their immich-profile core in every
+  region under `{region}/search/{mode}/{quality}/{poi_tier}/`, with size and
+  sha256 like every other file; a client downloads it into
+  `<dataset>/search/`.
 - **Built on the device**: every other selection, the first time place search
-  opens.
+  opens: the core where the selection takes the chain files, else the format
+  2 index.
 - **Never patched**: the index sits outside the variant dirs (the patcher
   never lists a dir, and `generate_patches.sh` only diffs dirs holding `.bin`
   files), and a patched dataset no longer matches the hashes, so the next
