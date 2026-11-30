@@ -44,6 +44,8 @@ pub use dictionary::Dictionary;
 pub(crate) use dictionary::HEADER_READS;
 use memmap2::Mmap;
 pub use posting::PostingList;
+#[cfg(test)]
+pub(crate) use posting::CURSOR_SEEKS;
 pub(crate) use posting::{PostingCursor, PostingUnion};
 use std::{fs::File, io, path::Path};
 

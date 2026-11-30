@@ -152,7 +152,7 @@ pub(crate) struct PostingCursor<'a> {
 #[cfg(test)]
 thread_local! { static DECODED_DELTAS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 #[cfg(test)]
-thread_local! { static CURSOR_SEEKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+thread_local! { pub(crate) static CURSOR_SEEKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 impl<'a> PostingCursor<'a> {
     pub(crate) fn list(&self) -> PostingList<'a> {
         self.list

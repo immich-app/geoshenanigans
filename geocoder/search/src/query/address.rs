@@ -95,7 +95,7 @@ impl<'a> Vectors<'a, '_, '_> {
 
     pub(super) fn candidate_ids(&self, data: &SearchData) -> impl Iterator<Item = u32> + use<'a> {
         let mut constraints = Vec::new();
-        let name_lists = |terms: &[TermId], driver: bool| {
+        let name_indices = |terms: &[TermId], driver: bool| {
             let mut indices = Vec::new();
             for &t in terms {
                 if let Some(members) = self.plan.partial_matches.get(&t).filter(|_| !driver) {
@@ -108,17 +108,13 @@ impl<'a> Vectors<'a, '_, '_> {
             }
             indices.sort_unstable();
             indices.dedup();
-            IdUnion::new(indices.into_iter().map(|i| self.lists[i].cursor()).collect(), Vec::new())
+            indices
         };
-        let mut driver = name_lists(&self.drivers(data).unwrap_or_default(), true);
-        for l in data.lookups.iter().filter(|l| l.field == Field::Name) {
-            if l.kind == LookupKind::Any {
-                constraints.push(name_lists(&l.terms, false));
-            } else {
-                constraints.extend(l.terms.iter().map(|t| name_lists(std::slice::from_ref(t), false)));
-            }
-        }
-        let mut size = driver.size;
+        let name_union =
+            |indices: &[usize]| IdUnion::new(indices.iter().map(|&i| self.lists[i].cursor()).collect(), Vec::new());
+        let names = name_indices(&self.drivers(data).unwrap_or_default(), true);
+        let mut size = names.iter().map(|&i| u64::from(self.lists[i].df)).sum::<u64>();
+        let mut address_driver = None;
         for l in data.lookups.iter().filter(|l| l.field == Field::Address && l.kind != LookupKind::Any) {
             for &t in &l.terms {
                 if size < u64::from(SKIP_EVERY) {
@@ -129,10 +125,24 @@ impl<'a> Vectors<'a, '_, '_> {
                     let count = m.ranges.iter().map(|r| u64::from(r.end - r.start)).sum::<u64>()
                         + self.address_lists(t, &m).map(|p| u64::from(p.df)).sum::<u64>();
                     if count < size {
-                        driver =
-                            IdUnion::new(self.address_lists(t, &m).map(|p| p.cursor()).collect(), m.ranges.clone());
+                        address_driver = Some(t);
                         size = count;
                     }
+                }
+            }
+        }
+        let mut require_name = |terms: &[TermId]| {
+            let indices = name_indices(terms, false);
+            if address_driver.is_some() || indices != names {
+                constraints.push(name_union(&indices));
+            }
+        };
+        for l in data.lookups.iter().filter(|l| l.field == Field::Name) {
+            if l.kind == LookupKind::Any {
+                require_name(&l.terms);
+            } else {
+                for t in &l.terms {
+                    require_name(std::slice::from_ref(t));
                 }
             }
         }
@@ -141,6 +151,9 @@ impl<'a> Vectors<'a, '_, '_> {
                 let blocks = if self.sub == Sub::Core { &full.addr.core_blocks } else { &full.addr.blocks };
                 for l in data.lookups.iter().filter(|l| l.field == Field::Address && l.kind != LookupKind::Any) {
                     for &t in &l.terms {
+                        if Some(t) == address_driver {
+                            continue;
+                        }
                         let mut m = self.address_members(t);
                         let ranges = m.ranges.clone();
                         let spatial = if m.nodes.is_empty() {
@@ -162,7 +175,12 @@ impl<'a> Vectors<'a, '_, '_> {
                 }
             }
         }
-        constraints.push(driver);
+        constraints.push(if let Some(t) = address_driver {
+            let m = self.address_members(t);
+            IdUnion::new(self.address_lists(t, &m).map(|p| p.cursor()).collect(), m.ranges.clone())
+        } else {
+            name_union(&names)
+        });
         constraints.sort_by_key(|u| u.size);
         let mut next = Some(0);
         std::iter::from_fn(move || {
@@ -1398,6 +1416,7 @@ mod tests {
                 full.exact(TermKind::Word, "cafe").remove(0),
                 full.exact(TermKind::Word, "park lane").remove(0),
                 full.exact(TermKind::Partial, "park").remove(0),
+                full.exact(TermKind::Partial, "hill").remove(0),
             ],
             ..Default::default()
         };
@@ -1419,6 +1438,11 @@ mod tests {
         assert_eq!(expected.len(), 1);
         assert_eq!(full.addr.entities.get(expected[0]), EntityRef::new(EntityKind::Address, first));
         assert_eq!(v.candidate_ids(&data).collect::<Vec<_>>(), expected);
+        let mut hill = data;
+        hill.lookups[1].terms = vec![TermId(3)];
+        let ids = v.candidate_ids(&hill).collect::<Vec<_>>();
+        assert_eq!(ids.len(), SKIP_EVERY as usize);
+        assert!(!ids.contains(&expected[0]));
     }
 
     #[test]
@@ -1451,6 +1475,14 @@ mod tests {
         };
         let v = Vectors::new(&engine, &p);
         assert_eq!(v.candidate_ids(&data).collect::<Vec<_>>(), [0]);
+
+        let one_name = SearchData {
+            lookups: vec![FieldLookup { field: Field::Name, kind: LookupKind::All, terms: vec![terms[0]] }],
+            ..Default::default()
+        };
+        crate::index::CURSOR_SEEKS.with(|n| n.set(0));
+        assert_eq!(v.candidate_ids(&one_name).collect::<Vec<_>>(), [0, 1]);
+        assert_eq!(crate::index::CURSOR_SEEKS.with(|n| n.get()), 3);
 
         let mut p = p;
         let widened = TermId(p.terms.len() as u32);
