@@ -5,8 +5,10 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+type Slot<K, V> = Option<(K, Arc<V>)>;
+
 pub(in crate::query) struct Cache<K, V, const SLOTS: usize> {
-    slots: Mutex<Vec<Option<(K, Arc<V>)>>>,
+    slots: Mutex<Vec<Slot<K, V>>>,
 }
 
 impl<K, V, const SLOTS: usize> Default for Cache<K, V, SLOTS> {
