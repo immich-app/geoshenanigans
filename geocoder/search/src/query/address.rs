@@ -3,7 +3,7 @@
 use super::*;
 use crate::index::streets::spatial::SpatialBlocks;
 use crate::index::{
-    entities::{Entities, EntityRef},
+    entities::{Entities, EntityCursor, EntityRef},
     streets::{HouseMatches, NumberTarget, RangeSource, StreetIndex, StreetWay},
 };
 use std::{cell::OnceCell, rc::Rc};
@@ -675,6 +675,7 @@ impl<'a> Pending<'a> {
 
 fn expand_parent<'a>(
     v: &Vectors<'a, '_, '_>,
+    entities: &mut EntityCursor,
     id: u32,
     reading: Reading,
     need_chain: bool,
@@ -684,7 +685,6 @@ fn expand_parent<'a>(
     let (full, records) = v.engine.full.as_ref().unwrap();
     let house = !reading.data.housenumbers.0.is_empty();
     let context = reading.context;
-    let entities = if v.sub == Sub::Core { &full.core.entities } else { &full.addr.entities };
     let Some(e) = entities.get(id) else { return };
     match e.kind() {
         EntityKind::Postcode | EntityKind::PostalArea => {}
@@ -809,7 +809,9 @@ fn parents<'a>(
     let need_chain =
         !name_only || !req.countries.is_empty() || !data.countries.0.is_empty() || !data.postcodes.0.is_empty();
     let mut walk = Vec::new();
-    for v in [core, addr] {
+    let mut core_rows = full.core.entities.cursor();
+    let mut addr_rows = full.addr.entities.cursor();
+    for (v, rows) in [(core, &mut core_rows), (addr, &mut addr_rows)] {
         if v.sub == Sub::Core
             && !house
             && data.postcodes.0.is_empty()
@@ -821,7 +823,7 @@ fn parents<'a>(
             && !(req.bias.is_some() && core.plan.near.is_some())
         {
             for score in v.place_scores(req, penalty, data, reading.country_found, true) {
-                if let Some(entity) = full.core.entities.get(score.id) {
+                if let Some(entity) = rows.get(score.id) {
                     walk.push(Pending::parent(
                         Sub::Core,
                         ParentWalk {
@@ -878,7 +880,9 @@ fn parents<'a>(
             }
         } else {
             for id in v.candidate_ids(data) {
-                expand_parent(v, id, reading, need_chain, &upper, |parent| walk.push(Pending::parent(v.sub, parent)));
+                expand_parent(v, rows, id, reading, need_chain, &upper, |parent| {
+                    walk.push(Pending::parent(v.sub, parent))
+                });
             }
         }
     }
@@ -897,7 +901,9 @@ fn parents<'a>(
         let candidate = match step {
             Step::Block(ids) => {
                 for id in ids {
-                    expand_parent(addr, id, reading, need_chain, &upper, |p| walk.push(Pending::parent(Sub::Addr, p)));
+                    expand_parent(addr, &mut addr_rows, id, reading, need_chain, &upper, |p| {
+                        walk.push(Pending::parent(Sub::Addr, p))
+                    });
                 }
                 continue;
             }
@@ -1223,6 +1229,8 @@ mod tests {
             housenumbers: plan::Weighted(vec![("1".into(), 0.)]),
             ..Default::default()
         };
+        use crate::index::entities::ROW_DELTAS;
+        ROW_DELTAS.with(|n| n.set(0));
         HOUSE_PARENT_SCORES.with(|n| n.set(0));
         let found = parents(
             &Vectors::new(&engine, &plan),
@@ -1237,9 +1245,17 @@ mod tests {
             },
             |_, _| false,
         );
+        let deltas = ROW_DELTAS.with(|n| n.get());
+        assert!(deltas <= groups * 3, "decoded {deltas} deltas for {groups} street groups");
         assert_eq!(found.len(), groups);
         assert!(found.iter().all(|p| p.target.way().is_some_and(|w| w % 2 == 0)));
         assert_eq!(HOUSE_PARENT_SCORES.with(|n| n.get()), groups, "scored distant sibling ways");
+
+        let table = &full.addr.entities;
+        let mut rows = table.cursor();
+        for id in [0, 1, 1, ENTITY_BLOCK_ROWS - 1, ENTITY_BLOCK_ROWS, 3, 0, table.len(), 2] {
+            assert_eq!(rows.get(id), table.get(id));
+        }
     }
 
     #[test]
