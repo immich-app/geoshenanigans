@@ -9,6 +9,7 @@ pub(super) struct Geography {
     pub parents: HashSet<EntityRef>,
     pub ranges: Vec<Range<u32>>,
     pub nodes: Vec<PlaceNode>,
+    pub fuzzy_areas: std::sync::OnceLock<Arc<address::FuzzyAreas>>,
 }
 
 type Key = (Sub, bool, Vec<u64>);
@@ -30,6 +31,7 @@ impl Cache {
                     + value.parents.capacity() * (size_of::<EntityRef>() + 1)
                     + value.ranges.capacity() * size_of::<Range<u32>>()
                     + value.nodes.capacity() * size_of::<PlaceNode>()
+                    + address::FuzzyAreas::storage(value.nodes.len())
             },
         )
     }

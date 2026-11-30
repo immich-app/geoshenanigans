@@ -359,7 +359,6 @@ struct Members<'a> {
     parent_word: Option<PostingCursor<'a>>,
     way_matches: HashMap<u32, bool>,
     direct: Vec<PostingCursor<'a>>,
-    fuzzy_areas: std::cell::OnceCell<std::rc::Rc<address::FuzzyAreas>>,
 }
 
 impl Members<'_> {

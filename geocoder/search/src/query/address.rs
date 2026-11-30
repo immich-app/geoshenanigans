@@ -6,7 +6,7 @@ use crate::index::{
     entities::{Entities, EntityCursor, EntityRef},
     streets::{HouseMatches, NumberTarget, RangeSource, StreetIndex, StreetWay},
 };
-use std::{cell::OnceCell, rc::Rc};
+use std::{cell::OnceCell, sync::Arc};
 
 #[cfg(test)]
 thread_local! { static EMPTY_WAY_RANKINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
@@ -20,7 +20,7 @@ struct IdUnion<'a> {
 
 struct SpatialSeek<'a> {
     blocks: &'a SpatialBlocks,
-    areas: Vec<Rc<FuzzyAreas>>,
+    areas: Vec<Arc<FuzzyAreas>>,
     accepted: bool,
     end: u32,
 }
@@ -99,14 +99,12 @@ impl<'a> Vectors<'a, '_, '_> {
         let mut ranges = Vec::new();
         let mut areas = Vec::new();
         for &t in terms {
-            let mut m = self.address_members(t);
+            let m = self.address_members(t);
             lists.extend(self.address_lists(t, &m).map(|p| p.cursor()));
             ranges.extend_from_slice(&m.geography.ranges);
             if !m.geography.nodes.is_empty() {
-                let members = &mut *m;
-                areas.push(
-                    members.fuzzy_areas.get_or_init(|| Rc::new(FuzzyAreas::new(&members.geography.nodes))).clone(),
-                );
+                let g = &m.geography;
+                areas.push(g.fuzzy_areas.get_or_init(|| Arc::new(FuzzyAreas::new(&g.nodes))).clone());
             }
         }
         if terms.len() > 1 {
@@ -556,41 +554,84 @@ fn children<'a>(
     }
 }
 
-// A way's middle lies in its stored box. If the closest point in that box
-// misses a named node's fuzzy area, reading the way cannot make it match.
-/// Conservative square bounds for testing many index blocks against the same sorted nodes.
-pub(super) struct FuzzyAreas(Vec<(f64, BBox)>);
+#[cfg(test)]
+thread_local! { static COVER_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+#[cfg(test)]
+thread_local! { static COVER_TESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
+struct LatitudeBand {
+    first_lat: f64,
+    last_lat: f64,
+    east: f64,
+    max_width: f64,
+}
+
+pub(super) struct FuzzyAreas {
+    bands: Vec<LatitudeBand>,
+    bounds: Vec<BBox>,
+}
 
 impl FuzzyAreas {
-    fn new(nodes: &[PlaceNode]) -> Self {
-        Self(
-            nodes
-                .iter()
-                .map(|n| {
-                    let (lat, lon) = (f64::from(n.lat), f64::from(n.lng));
-                    let half = query_server::place_fuzzy_half_side_m(n.place_type as usize);
-                    let dy = (half / query_server::METRES_PER_DEGREE).next_up();
-                    let dx = (dy / lat.to_radians().cos().abs()).next_up();
-                    (
-                        lat,
-                        BBox {
-                            min_lat: (lat - dy).next_down(),
-                            max_lat: (lat + dy).next_up(),
-                            min_lon: (lon - dx).next_down(),
-                            max_lon: (lon + dx).next_up(),
-                        },
-                    )
-                })
-                .collect(),
-        )
+    pub(super) fn storage(nodes: usize) -> usize {
+        nodes * size_of::<BBox>() + nodes.div_ceil(PLACE_ENVELOPES_PER_BAND) * size_of::<LatitudeBand>()
     }
+
+    fn new(nodes: &[PlaceNode]) -> Self {
+        #[cfg(test)]
+        COVER_BUILDS.with(|n| n.set(n.get() + 1));
+        let mut bands = Vec::with_capacity(nodes.len().div_ceil(PLACE_ENVELOPES_PER_BAND));
+        let mut bounds = Vec::with_capacity(nodes.len());
+        for group in nodes.chunks(PLACE_ENVELOPES_PER_BAND) {
+            let first = bounds.len();
+            let mut east = f64::NEG_INFINITY;
+            let mut max_width = 0f64;
+            for n in group {
+                let (lat, lon) = (f64::from(n.lat), f64::from(n.lng));
+                let half = query_server::place_fuzzy_half_side_m(n.place_type as usize);
+                let dy = (half / query_server::METRES_PER_DEGREE).next_up();
+                let dx = (dy / lat.to_radians().cos().abs()).next_up();
+                let b = BBox {
+                    min_lat: (lat - dy).next_down(),
+                    max_lat: (lat + dy).next_up(),
+                    min_lon: (lon - dx).next_down(),
+                    max_lon: (lon + dx).next_up(),
+                };
+                east = east.max(b.max_lon);
+                max_width = max_width.max((b.max_lon - b.min_lon).next_up());
+                bounds.push(b);
+            }
+            bounds[first..].sort_unstable_by(|a, b| a.min_lon.total_cmp(&b.min_lon));
+            bands.push(LatitudeBand {
+                first_lat: group[0].lat.into(),
+                last_lat: group.last().unwrap().lat.into(),
+                east,
+                max_width,
+            });
+        }
+        Self { bands, bounds }
+    }
+
     fn intersects(&self, b: BBox) -> bool {
         let reach = query_server::MAX_PLACE_FUZZY_HALF_SIDE_M / query_server::METRES_PER_DEGREE;
-        let start = self.0.partition_point(|(lat, _)| *lat < (b.min_lat - reach).next_down());
-        let end = self.0.partition_point(|(lat, _)| *lat <= (b.max_lat + reach).next_up());
-        self.0[start..end].iter().any(|(_, n)| {
-            n.max_lat >= b.min_lat && n.min_lat <= b.max_lat && n.max_lon >= b.min_lon && n.min_lon <= b.max_lon
-        })
+        let start = self.bands.partition_point(|band| band.last_lat < (b.min_lat - reach).next_down());
+        let north = (b.max_lat + reach).next_up();
+        for (i, band) in self.bands.iter().enumerate().skip(start).take_while(|(_, band)| band.first_lat <= north) {
+            if band.east < b.min_lon {
+                continue;
+            }
+            let first = i * PLACE_ENVELOPES_PER_BAND;
+            let rows = &self.bounds[first..self.bounds.len().min(first + PLACE_ENVELOPES_PER_BAND)];
+            let west = (b.min_lon - band.max_width).next_down();
+            let from = rows.partition_point(|n| n.min_lon < west);
+            if rows[from..].iter().take_while(|n| n.min_lon <= b.max_lon).any(|n| {
+                #[cfg(test)]
+                COVER_TESTS.with(|c| c.set(c.get() + 1));
+                n.max_lon >= b.min_lon && n.max_lat >= b.min_lat && n.min_lat <= b.max_lat
+            }) {
+                return true;
+            }
+        }
+        false
     }
 }
 
@@ -747,7 +788,7 @@ fn expand_parent<'a>(
                 if m.geography.nodes.is_empty() {
                     return;
                 }
-                if let Some(cover) = m.fuzzy_areas.get() {
+                if let Some(cover) = m.geography.fuzzy_areas.get() {
                     required.push(cover.clone());
                 }
             }
@@ -1305,11 +1346,14 @@ mod tests {
             ..Default::default()
         };
         CONTEXT_NODE_READS.with(|n| n.set(0));
+        COVER_BUILDS.with(|n| n.set(0));
         for _ in 0..2 {
             let v = Vectors::for_sub(&engine, &plan, Sub::Addr);
             assert_eq!(v.address_members(TermId(1)).geography.nodes.len(), 1);
+            assert!(v.address_union(&[TermId(1)], &full.addr.blocks).spatial.is_some());
         }
         assert_eq!(CONTEXT_NODE_READS.with(|n| n.get()), 1, "decoded a shared geographic posting twice");
+        assert_eq!(COVER_BUILDS.with(|n| n.get()), 1, "rebuilt the same place envelopes");
         let req = SearchRequest::new("1 Lane Harbor", Profile::Full);
         let data = SearchData {
             lookups: vec![
@@ -1365,6 +1409,46 @@ mod tests {
                 let (lat, lon) = (f64::from(node.lat) + y, f64::from(node.lng) + x);
                 let b = BBox { min_lat: lat, max_lat: lat, min_lon: lon, max_lon: lon };
                 assert_eq!(covers.intersects(b), node_near_box(&[node], b, u8::MAX));
+            }
+        }
+    }
+
+    #[test]
+    fn place_envelopes_reject_disjoint_longitudes_without_visiting_each_node() {
+        let nodes: Vec<_> = (0..1024)
+            .map(|i| PlaceNode {
+                lat: 0.,
+                lng: -160. + i as f32 * 0.25,
+                place_type: 0,
+                rank_address: 16,
+                name_id: i,
+                _pad1: 0,
+                parent_poly_id: query_server::NO_DATA,
+            })
+            .collect();
+        let covers = FuzzyAreas::new(&nodes);
+        let at = |lon| BBox { min_lat: 0., max_lat: 0., min_lon: lon, max_lon: lon };
+        assert!(covers.intersects(at(f64::from(nodes.last().unwrap().lng))));
+        COVER_TESTS.with(|n| n.set(0));
+        assert!(!covers.intersects(at(179.)));
+        assert_eq!(COVER_TESTS.with(|n| n.get()), 0);
+
+        let mut mixed = nodes;
+        for (i, n) in mixed.iter_mut().enumerate() {
+            n.lat = -80. + (i / 17) as f32 * 2.;
+            n.lng = ((i * 79) % 359) as f32 - 179.;
+        }
+        let all = FuzzyAreas::new(&mixed);
+        let single: Vec<_> = mixed.iter().map(|p| FuzzyAreas::new(std::slice::from_ref(p))).collect();
+        for lat in (-90..90).step_by(11) {
+            for lon in (-180..180).step_by(9) {
+                let b = BBox {
+                    min_lat: lat as f64,
+                    max_lat: lat as f64 + 3.,
+                    min_lon: lon as f64,
+                    max_lon: lon as f64 + 5.,
+                };
+                assert_eq!(all.intersects(b), single.iter().any(|one| one.intersects(b)));
             }
         }
     }
