@@ -43,6 +43,7 @@ pub(crate) use crate::build::sources::{AREA_CENTRES, COUNTRY_SCANS, FULL_READS, 
 pub use dictionary::Dictionary;
 #[cfg(test)]
 pub(crate) use dictionary::{BLOCK_READS, HEADER_READS};
+use crate::profile::Paging;
 use memmap2::Mmap;
 pub(crate) use posting::PostingCursor;
 pub use posting::PostingList;
@@ -52,10 +53,12 @@ pub(crate) fn map(path: &Path) -> io::Result<Mmap> {
     // Published files are replaced by rename. Their backing inodes stay immutable.
     unsafe { Mmap::map(&File::open(path)?) }
 }
-pub(crate) fn map_random(path: &Path) -> io::Result<Mmap> {
+pub(crate) fn map_paged(path: &Path, paging: Paging) -> io::Result<Mmap> {
     let bytes = map(path)?;
     #[cfg(unix)]
-    let _ = bytes.advise(memmap2::Advice::Random);
+    if paging == Paging::Sparse {
+        let _ = bytes.advise(memmap2::Advice::Random);
+    }
     Ok(bytes)
 }
 pub(crate) fn invalid(msg: impl Into<String>) -> io::Error {
@@ -102,8 +105,8 @@ impl CoreIndex {
                 .transpose()?,
             chains: chains::ChainTable::open(dir, entities.len())?,
             areas: areas::AreaRanges::open(dir, entities.len(), profile)?,
-            terms: Dictionary::open(dir, entities.len())?,
-            prefix: prefix::PrefixTable::open(dir, entities.len())?,
+            terms: Dictionary::open(dir, entities.len(), profile.policy().paging)?,
+            prefix: prefix::PrefixTable::open(dir, entities.len(), profile.policy().paging)?,
             entities,
         })
     }

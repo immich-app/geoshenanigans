@@ -1,4 +1,4 @@
-use super::{invalid, map_random, terms::*, PostingList, Sub};
+use super::{invalid, map_paged, terms::*, Paging, PostingList, Sub};
 use crate::{
     constants::{INLINE_POSTING, MAX_KEY_BYTES, TERM_BLOCK, TERM_BLOCK_ROWS},
     keys::Keys,
@@ -21,14 +21,14 @@ pub struct Dictionary {
     sub: Sub,
 }
 impl Dictionary {
-    pub(crate) fn open(dir: &Path, entities: u32) -> io::Result<Self> {
-        Self::for_sub(dir, entities, Sub::Core)
+    pub(crate) fn open(dir: &Path, entities: u32, paging: Paging) -> io::Result<Self> {
+        Self::for_sub(dir, entities, Sub::Core, paging)
     }
-    pub(crate) fn for_sub(dir: &Path, entities: u32, sub: Sub) -> io::Result<Self> {
+    pub(crate) fn for_sub(dir: &Path, entities: u32, sub: Sub, paging: Paging) -> io::Result<Self> {
         Ok(Self {
             sub,
-            fst: Keys::new(map_random(&dir.join(format!("{}.fst", sub.as_str())))?).map_err(invalid)?,
-            post: map_random(&dir.join(format!("{}.post", sub.as_str())))?,
+            fst: Keys::new(map_paged(&dir.join(format!("{}.fst", sub.as_str())), paging)?).map_err(invalid)?,
+            post: map_paged(&dir.join(format!("{}.post", sub.as_str())), paging)?,
             entities,
         })
     }
@@ -362,7 +362,7 @@ mod tests {
             (vec![2, 0, 2, 0, same, 1], 1),
         ] {
             std::fs::write(dir.0.join("core.post"), block).unwrap();
-            let dictionary = Dictionary::open(&dir.0, 1).unwrap();
+            let dictionary = Dictionary::open(&dir.0, 1, Paging::Ahead).unwrap();
             assert_eq!(dictionary.prefix(TermKind::Word, "a", 4).len(), matches);
             assert_eq!(dictionary.exact(TermKind::Word, "z").len(), 1);
         }
@@ -386,7 +386,7 @@ fn sparse_dictionary_queries_do_not_read_ahead_on_disk() {
     fst.insert("a", 1).unwrap();
     std::fs::write(dir.0.join("core.fst"), fst.into_inner().unwrap()).unwrap();
     std::fs::write(dir.0.join("core.post"), [0]).unwrap();
-    let _dictionary = Dictionary::open(&dir.0, 1).unwrap();
+    let _dictionary = Dictionary::open(&dir.0, 1, Paging::Sparse).unwrap();
     let maps = std::fs::read_to_string("/proc/self/smaps").unwrap();
     for name in ["core.fst", "core.post"] {
         let path = dir.0.join(name);
@@ -422,7 +422,7 @@ fn term_blocks_consume_their_shared_route_once() {
         block.extend([0, 1, b, 1]);
     }
     std::fs::write(dir.0.join("core.post"), block).unwrap();
-    let dict = Dictionary::open(&dir.0, 1).unwrap();
+    let dict = Dictionary::open(&dir.0, 1, Paging::Ahead).unwrap();
     let bytes = std::cell::Cell::new(0);
     let mut seen = Vec::new();
     assert!(dict.visit(Count(&bytes), |key, _| {

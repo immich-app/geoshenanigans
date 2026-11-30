@@ -758,7 +758,7 @@ mod tests {
         assert!(runs.spilled_bytes() < u64::from(N) * 11, "repeated keys occupied {} bytes", runs.spilled_bytes());
         let stats = merge(runs, &dir.0, &dir.0, crate::index::Sub::Core, DEVICE_TERM_ROUTE_BYTES).unwrap();
         assert_eq!((stats.terms, stats.postings), (2, N.into()));
-        let terms = Dictionary::open(&dir.0, N).unwrap();
+        let terms = Dictionary::open(&dir.0, N, crate::profile::Paging::Ahead).unwrap();
         let term = &terms.exact(TermKind::Partial, "de")[0];
         let list = terms.posting(term.postings[0]).unwrap();
         assert_eq!(list.df, N);

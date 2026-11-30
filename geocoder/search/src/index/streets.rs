@@ -132,6 +132,7 @@ impl AddrIndex {
         ranges::house_matches(self, street, number, accept, allow_ranges)
     }
     pub(crate) fn open(dir: &Path, core_entities: u32) -> io::Result<Self> {
+        let paging = crate::profile::Profile::Full.policy().paging;
         let entities = EntityTable::from_file(&dir.join("addr.ent"), EntityKind::Street)?;
         let n = entities.len();
         let ways = BlobTable::open(&dir.join("addr.ways"), size_of::<u32>())?;
@@ -145,10 +146,10 @@ impl AddrIndex {
             entities,
             chains: ChainTable::from_file(&dir.join("addr.chn"), n)?,
             areas: AreaRanges::addresses(dir, n)?,
-            terms: Dictionary::for_sub(dir, n, Sub::Addr)?,
-            cross: Dictionary::for_sub(dir, core_entities, Sub::AddrX)?,
+            terms: Dictionary::for_sub(dir, n, Sub::Addr, paging)?,
+            cross: Dictionary::for_sub(dir, core_entities, Sub::AddrX, paging)?,
             category_points: super::category_points::CategoryPoints::open(dir)?,
-            prefix: super::prefix::PrefixTable::for_sub(dir, n, Sub::Addr)?,
+            prefix: super::prefix::PrefixTable::for_sub(dir, n, Sub::Addr, paging)?,
             ways,
             ranges: BlobTable::open(&dir.join("addr.ip"), 2 * size_of::<u32>())?,
             lists,

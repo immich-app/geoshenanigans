@@ -1352,3 +1352,30 @@ fn only_full_search_indexes_localities_dwellings_farms_squares_and_boroughs() {
         assert!(search.search(name, 5).0.is_empty(), "{name}");
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn only_the_device_profile_turns_off_dictionary_read_ahead() {
+    let tmp = TempDir::new("paging");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    f.place("Town", 1, 50., 14.);
+    let geo = f.load(&set);
+    let stamps = crate::dataset::core_stamps(&set).unwrap();
+    for (profile, sparse) in [(Profile::Immich, true), (Profile::Full, false)] {
+        let out = tmp.0.join(profile.as_str());
+        build_core(&geo, &stamps, &set, &out, profile, &BuildOpts::new(out.join("tmp"))).unwrap();
+        let _core = CoreIndex::open(&out).unwrap();
+        let maps = fs::read_to_string("/proc/self/smaps").unwrap();
+        for name in ["core.fst", "core.post", "core.pfx.fst", "core.pfx"] {
+            let path = out.join(name);
+            if fs::metadata(&path).unwrap().len() == 0 {
+                continue;
+            }
+            let mut lines = maps.lines().skip_while(|l| !l.ends_with(path.to_str().unwrap()));
+            assert!(lines.next().is_some(), "{profile:?} {name} is not mapped");
+            let flags = lines.find(|l| l.starts_with("VmFlags:")).unwrap();
+            assert_eq!(flags.split_whitespace().any(|flag| flag == "rr"), sparse, "{profile:?} {name}: {flags}");
+        }
+    }
+}
