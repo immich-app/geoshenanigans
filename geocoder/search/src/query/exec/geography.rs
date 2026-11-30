@@ -161,7 +161,7 @@ impl<'g> NodeSets<'g> {
 pub(super) struct Cache(crate::index::cache::ReadCache<(u64, bool), Places>);
 impl Default for Cache {
     fn default() -> Self {
-        Self(crate::index::cache::ReadCache::recent(ADDRESS_GEOGRAPHY_CACHE_BYTES, ADDRESS_GEOGRAPHY_CACHE_ENTRIES))
+        Self(crate::index::cache::ReadCache::new(ADDRESS_GEOGRAPHY_CACHE_BYTES, ADDRESS_GEOGRAPHY_CACHE_ENTRIES))
     }
 }
 impl Cache {

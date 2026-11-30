@@ -544,6 +544,11 @@ pub const FST_NEXT_FLAG: u8 = 0xc0;
 pub const CRC32C_REVERSED: u32 = 0x82f63b78;
 pub const SNAPPY_CRC_MASK: u32 = 0xa282ead8;
 pub const FST_HASH_PRIME: u64 = 1099511628211;
+/// The fst crate builder's registry (fst 0.4 raw/registry.rs): its rows, ways and FNV-1a
+/// offset basis, which decide which equal states its maps share.
+pub const FST_REGISTRY_ROWS: usize = 10_000;
+pub const FST_REGISTRY_WAYS: usize = 2;
+pub const FST_REGISTRY_HASH_BASIS: u64 = 14695981039346656037;
 pub const FST_SIZE_SHIFT: usize = 4;
 pub const SNAPPY_CRC_ROTATION: u32 = 15;
 

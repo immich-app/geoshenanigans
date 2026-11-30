@@ -32,27 +32,18 @@ impl<K: Eq + Hash, V> Entries<K, V> {
     }
 }
 
+/// Evicts the entry read least recently.
 pub(crate) struct ReadCache<K, V> {
     max_bytes: usize,
     max_entries: usize,
-    /// Whether a hit renews its entry (least recently used first out) or not (first in, first out).
-    renew: bool,
     entries: Mutex<Entries<K, V>>,
 }
 
 impl<K: Eq + Hash, V> ReadCache<K, V> {
     pub(crate) fn new(max_bytes: usize, max_entries: usize) -> Self {
-        Self::with_policy(max_bytes, max_entries, false)
-    }
-    /// A cache that evicts the entry least recently read.
-    pub(crate) fn recent(max_bytes: usize, max_entries: usize) -> Self {
-        Self::with_policy(max_bytes, max_entries, true)
-    }
-    fn with_policy(max_bytes: usize, max_entries: usize, renew: bool) -> Self {
         Self {
             max_bytes,
             max_entries,
-            renew,
             entries: Mutex::new(Entries { rows: HashMap::new(), order: VecDeque::new(), bytes: 0, clock: 0 }),
         }
     }
@@ -61,13 +52,11 @@ impl<K: Eq + Hash, V> ReadCache<K, V> {
         let entries = &mut *entries;
         let (held, (value, _, _)) = entries.rows.get_key_value(key)?;
         let (held, value) = (Arc::clone(held), Arc::clone(value));
-        if self.renew {
-            let stamp = entries.queue(held);
-            entries.rows.get_mut(key).unwrap().2 = stamp;
-            if entries.order.len() > 2 * entries.rows.len() + 64 {
-                let rows = &entries.rows;
-                entries.order.retain(|(k, s)| rows.get(k).is_some_and(|row| row.2 == *s));
-            }
+        let stamp = entries.queue(held);
+        entries.rows.get_mut(key).unwrap().2 = stamp;
+        if entries.order.len() > 2 * entries.rows.len() + 64 {
+            let rows = &entries.rows;
+            entries.order.retain(|(k, s)| rows.get(k).is_some_and(|row| row.2 == *s));
         }
         Some(value)
     }
@@ -124,22 +113,20 @@ mod tests {
     }
 
     #[test]
-    fn a_renewing_cache_evicts_the_entry_read_longest_ago() {
-        let get = |cache: &ReadCache<u32, u32>, key| cache.get(key, |&k| k, |_, _| 0);
-        for (renew, kept) in [(false, [false, true, true]), (true, [true, false, true])] {
-            let cache = if renew { ReadCache::recent(usize::MAX, 2) } else { ReadCache::new(usize::MAX, 2) };
-            let one = get(&cache, 1);
-            get(&cache, 2);
-            assert!(Arc::ptr_eq(&one, &get(&cache, 1)));
-            get(&cache, 3);
-            let held: Vec<_> = [1, 2, 3].iter().map(|k| cache.entries.lock().unwrap().rows.contains_key(k)).collect();
-            assert_eq!(held, kept, "renew {renew}");
-        }
+    fn a_full_cache_evicts_the_entry_read_longest_ago() {
+        let cache = ReadCache::<u32, u32>::new(usize::MAX, 2);
+        let get = |key| cache.get(key, |&k| k, |_, _| 0);
+        let one = get(1);
+        get(2);
+        assert!(Arc::ptr_eq(&one, &get(1)));
+        get(3);
+        let held: Vec<_> = [1, 2, 3].iter().map(|k| cache.entries.lock().unwrap().rows.contains_key(k)).collect();
+        assert_eq!(held, [true, false, true]);
     }
 
     #[test]
     fn renewals_keep_the_use_queue_bounded() {
-        let cache = ReadCache::<u32, u32>::recent(usize::MAX, 4);
+        let cache = ReadCache::<u32, u32>::new(usize::MAX, 4);
         for _ in 0..1000 {
             for key in 0..3 {
                 cache.get(key, |&k| k, |_, _| 0);
