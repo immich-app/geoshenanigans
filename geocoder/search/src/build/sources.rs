@@ -351,7 +351,8 @@ impl<'a> CoreRecords<'a> {
         self.files.bundle_at(poi, offset)
     }
     pub(crate) fn tags(&self, e: EntityRef) -> Option<TagBundle<'_>> {
-        if e.kind() != EntityKind::Area || !self.indexed_centres {
+        let full = self.areas.is_some_and(|a| a.profile == crate::profile::Profile::Full);
+        if e.kind() != EntityKind::Area || !self.indexed_centres || !full {
             return self.files.bundle(Self::kind(e), e.record());
         }
         let id = self.bundle_id(e)?;
@@ -596,5 +597,31 @@ mod tests {
         assert!(records.display_labels.get().is_none());
         assert_eq!(records.label(area).unwrap().parent_poly_id, area);
         assert_eq!(records.display_labels.get().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn only_the_full_profile_keeps_area_tags_across_reads() {
+        use crate::{
+            build::{build_core, BuildOpts},
+            index::CoreIndex,
+            profile::Profile,
+        };
+        for (profile, cached) in [(Profile::Immich, 0), (Profile::Full, 1)] {
+            let tmp = TempDir::new("area-tag-cache");
+            let mut f = Geo::default();
+            let area = f.boundary("County", 6, [0., 0., 1., 1.]);
+            f.area_tags(area, &[("name", "County")]);
+            let geo = f.load(&tmp.0);
+            let out = tmp.0.join("index");
+            let stamps = crate::dataset::load(&tmp.0, || Ok(())).unwrap().1;
+            build_core(&geo, &stamps, &tmp.0, &out, profile, &BuildOpts::new(out.join("tmp"))).unwrap();
+            let core = CoreIndex::open(&out).unwrap();
+            let records = CoreRecords::for_index(&geo, &tmp.0, &core).unwrap();
+            assert_eq!(
+                records.tags(EntityRef::new(EntityKind::Area, area).unwrap()).unwrap().get("name"),
+                Some("County")
+            );
+            assert_eq!(records.area_tags.lock().unwrap().entries.len(), cached, "{profile:?}");
+        }
     }
 }
