@@ -1188,6 +1188,45 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_any_lookup_spends_its_round_without_reading_parent_rows() {
+        use crate::fixture::{Geo, TempDir};
+        use crate::index::{entities::ROW_LOOKUPS, street_tests::filed_fixture};
+        let tmp = TempDir::new("empty-address-lookup");
+        let mut f = Geo::default();
+        f.street("Mill Road", &[(0., 0.), (0., 0.01)]);
+        let full = filed_fixture(&tmp.0, f, &[&[("highway", "residential")]], &[]);
+        let set = tmp.0.join("data");
+        let geo = query_server::Index::load(
+            set.to_str().unwrap(),
+            query_server::DEFAULT_STREET_CELL_LEVEL,
+            query_server::DEFAULT_ADMIN_CELL_LEVEL,
+            query_server::DEFAULT_SEARCH_DISTANCE,
+        )
+        .unwrap();
+        let engine = CoreSearch::full(&full, &geo, &set).unwrap();
+        let data = SearchData {
+            lookups: vec![
+                plan::FieldLookup { field: Field::Name, kind: LookupKind::Any, terms: vec![TermId(0)] },
+                plan::FieldLookup { field: Field::Address, kind: LookupKind::Any, terms: Vec::new() },
+            ],
+            ..Default::default()
+        };
+        let plan = SearchPlan {
+            terms: full.exact(TermKind::Partial, "mill"),
+            searches: vec![
+                Search::Place { penalty: 0., expected_count: 1, has_address_terms: true, data: data.clone() },
+                Search::Address { penalty: 0., expected_count: 1, has_address_terms: true, data },
+            ],
+            ..Default::default()
+        };
+        ROW_LOOKUPS.with(|n| n.set(0));
+        let (rows, rounds, searches) = engine.execute(&SearchRequest::new("Mill", Profile::Full), &[plan], 0);
+        assert!(rows.is_empty());
+        assert_eq!((rounds, searches), (2, 2));
+        assert_eq!(ROW_LOOKUPS.with(|n| n.get()), 0);
+    }
+
+    #[test]
     fn a_required_place_node_rejects_distant_sibling_ways_before_the_parent_walk() {
         use crate::{
             fixture::{Geo, TempDir},

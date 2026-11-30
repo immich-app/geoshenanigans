@@ -196,6 +196,11 @@ impl<'a> CoreSearch<'a> {
                 break;
             }
             let found = match search {
+                Search::Place { data, .. } | Search::Address { data, .. }
+                    if data.lookups.iter().any(|l| l.kind == LookupKind::Any && l.terms.is_empty()) =>
+                {
+                    continue;
+                }
                 Search::Address { data, expected_count, has_address_terms, .. }
                 | Search::Place { data, expected_count, has_address_terms, .. }
                     if addresses[i].is_some() =>
