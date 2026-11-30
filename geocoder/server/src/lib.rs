@@ -3182,17 +3182,18 @@ impl Index {
     // the polygon, otherwise the distance to the nearest edge. None for
     // a point off the globe (see find_pois).
     pub fn find_nearest_poi_with_parent(&self, lat: f64, lng: f64) -> Option<(f64, PoiRecord)> {
-        self.nearest_linked_poi(lat, lng, false)
+        self.nearest_linked_poi(lat, lng, false).map(|(d, _, p)| (d, p))
     }
 
     /// The POI find_nearest_poi_with_parent would find if the primary lanes took the water they
     /// leave out (is_out_of_the_primary_lanes) too. A glacier or bay labels an area there, as an
     /// island does: it wins only where no specific POI is found, however far.
     pub fn find_nearest_poi_or_water_with_parent(&self, lat: f64, lng: f64) -> Option<(f64, PoiRecord)> {
-        self.nearest_linked_poi(lat, lng, true)
+        self.nearest_linked_poi(lat, lng, true).map(|(d, _, p)| (d, p))
     }
 
-    fn nearest_linked_poi(&self, lat: f64, lng: f64, water: bool) -> Option<(f64, PoiRecord)> {
+    /// (distance², poi_records.bin row, record) of the nearest POI the primary lanes take.
+    fn nearest_linked_poi(&self, lat: f64, lng: f64, water: bool) -> Option<(f64, u32, PoiRecord)> {
         let poi_index = self.poi_index.as_ref()?;
         if self.poi_records.is_none() || !coords_in_range(lat, lng) { return None; }
 
@@ -3275,9 +3276,9 @@ impl Index {
         // Only fall back to the area-label candidate when no specific
         // POI was found at all within the search radius.
         if let Some(i) = best_idx {
-            self.poi_record(i).map(|p| (best_dist_sq, p))
+            self.poi_record(i).map(|p| (best_dist_sq, i, p))
         } else {
-            fallback_idx.and_then(|i| self.poi_record(i).map(|p| (fallback_dist_sq, p)))
+            fallback_idx.and_then(|i| self.poi_record(i).map(|p| (fallback_dist_sq, i, p)))
         }
     }
 
@@ -4049,7 +4050,10 @@ impl Index {
         // streets (rank_search=26, name=''), which win at 0m and
         // suppress far POIs — we approximate that by capping the
         // POI contribution to 100m.
-        let poi_primary_raw = self.find_nearest_poi_with_parent(lat, lng);
+        let (poi_primary_raw, poi_primary_row) = match self.nearest_linked_poi(lat, lng, false) {
+            Some((d, row, poi)) => (Some((d, poi)), Some(row)),
+            None => (None, None),
+        };
         let poi_max_sq = {
             let r = 100.0_f64 / 6_371_000.0;
             r * r
@@ -4335,10 +4339,26 @@ impl Index {
         let nearest_parent = street.as_ref().filter(|_| osm_line.is_none()).map(|(_, _, id)| *id);
         let chain_street = address_street.filter(|&id| id != NO_DATA).or(nearest_parent).filter(|_| feature_answers);
         let admin = self.resolve_admin(&mut admin_scan, lat, lng, chain_street, feature, centroid);
+        let mut answer = if !feature_answers {
+            None
+        } else if let Some(line) = osm_line {
+            Some(ReverseFeature::Interpolation { line: line.id, way: line_parent.map(|(id, _)| id), number: line.number })
+        } else if poi_won_primary {
+            poi_primary_row.map(ReverseFeature::Poi)
+        } else if addr_won_primary {
+            addr.as_ref().map(|(_, _, id)| ReverseFeature::House(*id))
+        } else if let Some((id, _)) = street_house.as_ref() {
+            Some(ReverseFeature::House(*id))
+        } else {
+            street.as_ref().map(|(_, _, way)| ReverseFeature::Street(*way))
+        };
         if osm_line.is_none() && house_number.is_none() && admin.country_code == Some(*b"US") {
             if let (Some(reach), Some(name)) = (street_reach_sq, road.as_deref()) {
                 if let Some(line) = self.nearest_numbered_line(lat, lng, Some(name), reach, InterpolationSource::Tiger) {
                     house_number = Some(Cow::Owned(line.number.to_string()));
+                    if let Some(ReverseFeature::Street(way)) = answer {
+                        answer = Some(ReverseFeature::Tiger { line: line.id, way, number: line.number });
+                    }
                 }
             }
         }
@@ -4550,7 +4570,7 @@ impl Index {
         }
         address.label(rows);
         let display_name = format_address(&address);
-        Address { licence: Licence, display_name, address, places, water, landmark_poi }
+        Address { licence: Licence, display_name, address, places, water, landmark_poi, feature: answer }
     }
 
     /// The rows of an address that are named `name` (a string id), in Nominatim's order within a
@@ -7639,6 +7659,26 @@ pub struct Address<'a> {
     /// answer shows.
     #[serde(skip)]
     pub landmark_poi: Option<LandmarkPoi>,
+    /// The object the answer is, which no answer shows.
+    #[serde(skip)]
+    pub feature: Option<ReverseFeature>,
+}
+
+/// The object a reverse answer is (Nominatim's result row, reverse.py): the POI, house, street or
+/// numbered line that won the point. None where an area answers or nothing is near.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReverseFeature {
+    /// A poi_records.bin row.
+    Poi(u32),
+    /// An addr_points.bin row.
+    House(u32),
+    /// A street_ways.bin row.
+    Street(u32),
+    /// `number` of an OSM interpolation line (an interp_ways.bin row), on the street way it
+    /// hangs from where it has one.
+    Interpolation { line: u32, way: Option<u32>, number: u32 },
+    /// `number` of a TIGER range (an interp_ways.bin row) on the street way that won.
+    Tiger { line: u32, way: u32, number: u32 },
 }
 
 impl Address<'_> {
@@ -8902,6 +8942,7 @@ mod query_path_tests {
     mod area_result;
     mod crosscheck;
     mod display_name;
+    mod feature;
     mod postal_city;
     mod postcodes;
     mod ranks;

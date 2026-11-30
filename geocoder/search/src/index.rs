@@ -336,6 +336,26 @@ impl terms::TermSource for FullIndex {
         self.expansions
             .read(expansions::Expansion::Prefix(k, s.into()), max, || self.terms_from(|d| d.prefix(k, s, max), max))
     }
+    fn prefix_range(&self, k: terms::TermKind, s: &str, max: usize) -> Vec<terms::Term> {
+        self.expansions.read(expansions::Expansion::Range(k, s.into()), max, || {
+            // The dictionaries' completions merged, the most frequent as a name or address word kept.
+            let mut terms = self.terms_from(|d| d.prefix_range(k, s, max), usize::MAX);
+            if terms.len() > max {
+                let weight = |t: &terms::Term| std::cmp::Reverse(t.count.max(t.addr_count));
+                let mut order: Vec<usize> = (0..terms.len()).collect();
+                order.sort_by_key(|&i| (weight(&terms[i]), i));
+                let mut keep = vec![false; terms.len()];
+                for &i in &order[..max] {
+                    keep[i] = true;
+                }
+                let mut flags = keep.into_iter();
+                terms.retain(|_| flags.next().unwrap_or(false));
+            }
+            // A dictionary that cut a kept token from its own range still holds its postings.
+            let tokens: std::collections::BTreeSet<String> = terms.into_iter().map(|t| t.token).collect();
+            tokens.iter().flat_map(|t| self.terms_from(|d| d.exact(k, t), usize::MAX)).collect()
+        })
+    }
     fn fuzzy_phrase(&self, words: &[&terms::FuzzyWord], max: usize) -> Vec<terms::Term> {
         self.expansions.read(
             expansions::Expansion::Phrase(words.iter().copied().map(Into::into).collect()),

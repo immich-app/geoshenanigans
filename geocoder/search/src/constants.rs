@@ -301,6 +301,10 @@ pub const MATCH_PENALTY_FACTOR_OTHER: f64 = 2.0;
 pub const PREFIX_TERMS_MAX: usize = 64;
 /// Maximum dictionary keys inspected for a longer completion before ranking by frequency.
 pub const PREFIX_SCAN_KEYS: usize = 256;
+/// Maximum dictionary keys inspected for a last word of at most PREFIX_TABLE_MAX_CHARS that another
+/// word of the query drives: the whole prefix range but for the heaviest prefixes, as Photon
+/// matches every word against the edge n-grams of names without a cap.
+pub const PREFIX_RANGE_SCAN_KEYS: usize = 50_000;
 /// Extra candidates beyond the fetch limit that may need their own spelling checked.
 pub const PREFIX_CHECK_MARGIN: usize = 4;
 /// Maximum total postings decoded for a complete prefix union.
@@ -561,6 +565,19 @@ pub const RESULT_RANK_STEP: f64 = 0.03;
 pub const DISPLAY_DISTANCE_WEIGHT: f64 = 0.3;
 pub const DISPLAY_SIMILARITY_MIN: f64 = 0.4;
 pub const COUNTRY_LANGUAGE_WEIGHT: f64 = 0.5;
+/// The language of each country of one language in Nominatim's country_settings.yaml, which it
+/// takes as the country's default language (country_info.py): "code:language" pairs by
+/// lower-case country code.
+pub const COUNTRY_DEFAULT_LANGUAGES: &str = concat!(
+    "ad:ca ae:ar ag:en ai:en al:sq am:hy ao:pt ar:es at:de au:en az:az bb:en bd:bn bf:fr bg:bg bh:ar bi:fr bj:fr ",
+    "bm:en bn:ms br:pt bs:en bt:dz bz:en cd:fr cg:fr ci:fr cl:es cn:zh co:es cr:es cu:es cv:pt cz:cs de:de dk:da ",
+    "dm:en do:es ec:es ee:et eg:ar fj:en fk:en fm:en fr:fr ga:fr gb:en gd:en ge:ka gg:en gh:en gi:en gm:en gn:fr ",
+    "gr:el gs:en gt:es gw:pt gy:en hn:es hr:hr hu:hu id:id il:he im:en io:en ir:fa is:is je:en jm:en jo:ar jp:ja ",
+    "kh:km ki:en kn:en kp:ko kr:ko kw:ar ky:en la:lo lc:en li:de lr:en lt:lt lv:lv ly:ar mc:fr mk:mk ml:fr mm:my ",
+    "mn:mn ms:en mv:dv mx:es my:ms mz:pt ne:fr ng:en ni:es nl:nl np:ne om:ar pa:es pe:es pl:pl pt:pt qa:ar ro:ro ",
+    "rs:sr ru:ru sa:ar sb:en se:sv sh:en si:sl sk:sk sl:en sm:it sn:fr sr:nl ss:en st:pt sv:es sy:ar tc:en tg:fr ",
+    "th:th tm:tk to:en tr:tr tt:en tv:en tw:zh-hant ua:uk us:en uy:es va:it vc:en ve:es vg:en vn:vi ye:ar zm:en",
+);
 /// Nominatim search/db_searches/place_search.py:64-68 excludes country rows from country-restricted place searches.
 pub const COUNTRY_ADDRESS_RANK: u8 = 4;
 /// Nominatim search/db_searches/place_search.py:112-131 limits the importance-ordered candidate set.

@@ -1169,6 +1169,73 @@ fn full_search_returns_numbered_objects_and_sibling_ranges_before_streets() {
 }
 
 #[test]
+fn coordinates_alone_answer_the_house_street_or_poi_the_reverse_lookup_finds() {
+    use crate::{
+        profile::{MatchMode, Profile, SearchRequest},
+        query::exec::CoreSearch,
+        result::ResultKind,
+    };
+    let tmp = TempDir::new("coordinate-objects");
+    let mut f = Geo::default();
+    let us = f.boundary("United States", 2, [0., 0., 1., 1.]);
+    f.country(us, *b"US");
+    f.place_area("Austin", 1, [0.01, 0.01, 0.08, 0.08]);
+    f.place_area("Belton", 1, [0.11, 0.01, 0.18, 0.08]);
+    for y in [0.05, 0.15] {
+        f.street("Liberty Park Drive", &[(y, 0.02), (y, 0.04)]);
+    }
+    f.street("Mill Road", &[(0.07, 0.05), (0.07, 0.07)]);
+    f.street("Oak Lane", &[(0.12, 0.05), (0.12, 0.06)]);
+    f.street("Oak Lane", &[(0.12, 0.06), (0.12, 0.07)]);
+    let building = f.address("1044", 0.05, 0.03, Some("Liberty Park Drive"), None);
+    f.address_outline(building, &[(0, 0), (100, 0), (100, 100), (0, 0)]);
+    f.interpolation("Liberty Park Dr", (1040, 1048, 0), &[(0.15, 0.02), (0.15, 0.04)]);
+    f.interpolation("Oak Lane", (100, 198, 0), &[(0.12, 0.052), (0.12, 0.0598)]);
+    let cafe = f.poi("Cafe", 0.0702, 0.06, 0);
+    f.poi_parent_street(cafe, "Mill Road");
+    fs::create_dir_all(tmp.0.join("data")).unwrap();
+    blob(&tmp.0.join("data/interp_tags.host"), &[&[], &[]]);
+    osm(&tmp.0.join("data/interp_ways.osm_ids"), &[(5, 1), (5, 2)]);
+    string_blob(&tmp.0.join("data/poi_addr.host"), &[""]);
+    osm(&tmp.0.join("data/poi_rows.osm_ids"), &[(1, 9)]);
+    let full = filed_fixture(&tmp.0, f, &[&[("highway", "residential")][..]; 5], &[&[("name", "FUTO")]]);
+    let set = tmp.0.join("data");
+    let geo = query_server::Index::load(
+        set.to_str().unwrap(),
+        query_server::DEFAULT_STREET_CELL_LEVEL,
+        query_server::DEFAULT_ADMIN_CELL_LEVEL,
+        query_server::DEFAULT_SEARCH_DISTANCE,
+    )
+    .unwrap();
+    let engine = CoreSearch::full(&full, &geo, &set).unwrap();
+    let ask = |q: &str| {
+        let answer =
+            engine.search(&SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new(q, Profile::Full) }).unwrap();
+        assert!(answer.plan.reverse, "{q}");
+        answer.results
+    };
+    let house = ask("0.05, 0.03");
+    assert_eq!((house.len(), house[0].result.kind, house[0].result.name.as_ref()), (1, ResultKind::House, "FUTO"));
+    assert_eq!(house[0].full.address["house_number"], "1044");
+    assert_eq!(house[0].full.address["road"], "Liberty Park Drive");
+    let poi = ask("0.0702, 0.06");
+    assert_eq!((poi[0].result.kind, poi[0].result.name.as_ref()), (ResultKind::Poi, "Cafe"));
+    let street = ask("0.0703, 0.052");
+    assert_eq!((street[0].result.kind, street[0].result.name.as_ref()), (ResultKind::Street, "Mill Road"));
+    let tiger = ask("0.1501, 0.03");
+    assert_eq!(tiger[0].result.kind, ResultKind::Tiger);
+    let number: u32 = tiger[0].result.housenumber.as_deref().unwrap().parse().unwrap();
+    assert!((1040..=1048).contains(&number));
+    assert_eq!(tiger[0].full.address["road"], "Liberty Park Drive");
+    // The range is the first Oak Lane way's: the second way, nearest the point, is the answer.
+    let unnumbered = ask("0.1201, 0.0603");
+    assert_eq!((unnumbered[0].result.kind, unnumbered[0].result.target.way()), (ResultKind::Street, Some(4)));
+    let area = ask("0.6, 0.6");
+    assert_eq!((area[0].result.kind, area[0].result.name.as_ref()), (ResultKind::Area, "United States"));
+    assert!(ask("5.0, 5.0").is_empty());
+}
+
+#[test]
 fn a_postcode_completes_its_parent_outside_the_global_spelling_limit() {
     use crate::{
         constants::PREFIX_TERMS_MAX,
@@ -1203,6 +1270,97 @@ fn a_postcode_completes_its_parent_outside_the_global_spelling_limit() {
         .first()
         .is_some_and(|r| r.result.kind == ResultKind::Postcode && r.result.name == "8302 TH"));
     assert!(ask("8302 TH Emmaa").results.iter().all(|r| r.result.kind != ResultKind::Postcode));
+}
+
+#[test]
+fn a_short_last_word_another_word_drives_reads_the_whole_prefix_range() {
+    use crate::{
+        constants::PREFIX_SCAN_KEYS,
+        profile::{MatchMode, Profile, SearchRequest},
+        query::exec::CoreSearch,
+        result::ResultKind,
+    };
+    let tmp = TempDir::new("short-last-word");
+    let set = tmp.0.join("data");
+    let mut f = Geo::default();
+    let country = f.boundary("United States", 2, [0., 0., 1., 1.]);
+    f.country(country, *b"US");
+    f.place_area("Houston", 1, [0.01, 0.01, 0.08, 0.08]);
+    // Houston is a name once and the address of three streets: the range keeps the completions
+    // most frequent as a name or as an address word.
+    for name in ["Lambright Road", "Elm Street", "Oak Street"] {
+        f.street(name, &[(0.05, 0.04), (0.05, 0.06)]);
+    }
+    for i in 0..=PREFIX_SCAN_KEYS {
+        f.place(&format!("Housa{i:04}"), 1, 0.8, 0.8);
+    }
+    let full = filed_fixture(&tmp.0, f, &[&[("highway", "residential")][..]; 3], &[]);
+    let geo = query_server::Index::load(
+        set.to_str().unwrap(),
+        query_server::DEFAULT_STREET_CELL_LEVEL,
+        query_server::DEFAULT_ADMIN_CELL_LEVEL,
+        query_server::DEFAULT_SEARCH_DISTANCE,
+    )
+    .unwrap();
+    let engine = CoreSearch::full(&full, &geo, &set).unwrap();
+    let ask = |q: &str| {
+        let req = SearchRequest { mode: MatchMode::Photon, ..SearchRequest::new(q, Profile::Full) };
+        engine.search(&req).unwrap().results
+    };
+    for q in ["Lambright Road, Hous", "Lambright Road Hou"] {
+        let hits = ask(q);
+        assert_eq!(
+            hits.first().map(|h| (h.result.kind, h.result.name.as_ref())),
+            Some((ResultKind::Street, "Lambright Road")),
+            "{q}"
+        );
+    }
+    // A prefix alone keeps the bounded scan.
+    assert!(ask("Hous").iter().all(|h| h.result.name != "Houston"));
+}
+
+#[test]
+fn each_way_of_a_street_takes_the_place_nodes_round_its_own_line() {
+    use crate::{
+        profile::{MatchMode, Profile, SearchRequest},
+        query::exec::CoreSearch,
+    };
+    let tmp = TempDir::new("way-address-lines");
+    let set = tmp.0.join("data");
+    let mut f = Geo::default();
+    let country = f.boundary("United States", 2, [0., 0., 1., 1.]);
+    f.country(country, *b"US");
+    f.place_area("Lockhart", 1, [0.01, 0.01, 0.08, 0.08]);
+    f.street("Windsor Boulevard", &[(0.05, 0.02), (0.05, 0.03)]);
+    f.street("Windsor Boulevard", &[(0.05, 0.03), (0.05, 0.06)]);
+    // Its fuzzy area reaches the second way's end, not the middle of either.
+    f.place("The Stanton", 5, 0.054, 0.058);
+    let full = filed_fixture(&tmp.0, f, &[&[("highway", "residential")][..]; 2], &[]);
+    let geo = query_server::Index::load(
+        set.to_str().unwrap(),
+        query_server::DEFAULT_STREET_CELL_LEVEL,
+        query_server::DEFAULT_ADMIN_CELL_LEVEL,
+        query_server::DEFAULT_SEARCH_DISTANCE,
+    )
+    .unwrap();
+    let engine = CoreSearch::full(&full, &geo, &set).unwrap();
+    let req = SearchRequest {
+        mode: MatchMode::Nominatim,
+        ..SearchRequest::new("Windsor Boulevard, Lockhart", Profile::Full)
+    };
+    let mut names: Vec<_> = engine
+        .search(&req)
+        .unwrap()
+        .results
+        .iter()
+        .map(|h| (h.result.target.way(), h.full.display_name.clone()))
+        .collect();
+    names.sort();
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert!(
+        !names[0].1.contains("The Stanton") && names[1].1.contains("Windsor Boulevard, The Stanton, Lockhart"),
+        "{names:?}"
+    );
 }
 
 #[test]
