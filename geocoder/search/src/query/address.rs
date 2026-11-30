@@ -310,22 +310,11 @@ fn kind(e: EntityRef) -> ResultKind {
     }
 }
 
-pub(super) fn photon_allows(records: &CoreRecords, req: &SearchRequest, r: &SearchResult) -> bool {
-    if req.photon_layers.is_empty() && req.osm_tags.is_empty() {
-        return true;
-    }
-    let label = r.target.entity().filter(|e| e.kind() == EntityKind::Area).and_then(|e| records.label(e.record()));
-    (req.photon_layers.is_empty() || req.photon_layers.contains(&output::photon_layer(r.rank_address, label)))
-        && (req.osm_tags.is_empty()
-            || OsmTagFilter::allows(&req.osm_tags, &output::photon_category(r.category.clone(), label)))
-}
-
-fn allowed(records: &CoreRecords, req: &SearchRequest, data: &SearchData, r: &SearchResult, numbered: bool) -> bool {
+fn allowed(req: &SearchRequest, data: &SearchData, r: &SearchResult, numbered: bool) -> bool {
     req.layers.as_ref().is_none_or(|l| {
         l.contains(&layer(r.rank_address, &r.category.class)) || numbered && l.contains(&Layer::Address)
     }) && (req.categories.is_empty() || req.categories.iter().any(|c| *c == r.category))
         && (data.qualifiers.0.is_empty() || data.qualifiers.0.iter().any(|(c, _)| *c == r.category))
-        && photon_allows(records, req, r)
 }
 
 #[derive(Clone, Copy)]
@@ -470,7 +459,7 @@ pub(super) fn search<'a>(
             parent.accuracy += MISSING_NUMBER_PENALTY;
             parent.ranking += MISSING_NUMBER_PENALTY;
         }
-        if allowed(&addr.engine.records, req, data, &parent, parent.housenumber.is_some()) {
+        if allowed(req, data, &parent, parent.housenumber.is_some()) {
             out.push(parent);
         }
         if taken == req.fetch_limit() {
@@ -529,7 +518,7 @@ fn children<'a>(
                 let mut hit =
                     v.resolved(req, row, Target::house(street, &n), ResultKind::House, parent.accuracy + n.penalty());
                 hit.housenumber = Some(records.display_number(n.target).unwrap_or(n.number));
-                if allowed(&v.engine.records, req, data, &hit, true) {
+                if allowed(req, data, &hit, true) {
                     out.push(hit);
                 }
             }
@@ -558,7 +547,7 @@ fn children<'a>(
                     parent.accuracy,
                 );
                 hit.housenumber = Some(number.to_string().into());
-                if allowed(&v.engine.records, req, data, &hit, true) {
+                if allowed(req, data, &hit, true) {
                     out.push(hit);
                 }
             }
@@ -936,7 +925,7 @@ fn street_base<'a>(
     let target = Target::Way { street: entity, way: way.way };
     let pc = if data.postcodes.0.is_empty() { 0. } else { codes.cost(&v.engine.records, &row, target, reading)? };
     let hit = v.resolved(req, row, target, ResultKind::Street, penalty + cost + spatial + pc);
-    allowed(&v.engine.records, req, data, &hit, false).then_some(hit)
+    allowed(req, data, &hit, false).then_some(hit)
 }
 
 fn parents<'a>(
@@ -1224,12 +1213,7 @@ fn parents<'a>(
         };
         let accuracy = penalty + cost + spatial + pc;
         let need_result = way.is_none()
-            || !house
-                && (req.layers.is_some()
-                    || !req.categories.is_empty()
-                    || !data.qualifiers.0.is_empty()
-                    || !req.photon_layers.is_empty()
-                    || !req.osm_tags.is_empty());
+            || !house && (req.layers.is_some() || !req.categories.is_empty() || !data.qualifiers.0.is_empty());
         let record = if need_result || full_row.get().is_some() {
             let Some(r) = row_record() else { continue };
             let mut hit = v.resolved(req, r.clone(), target, kind(entity), accuracy);
@@ -1245,7 +1229,7 @@ fn parents<'a>(
             {
                 hit.kind = ResultKind::House;
             }
-            if !house && !allowed(&v.engine.records, req, data, &hit, hit.housenumber.is_some()) {
+            if !house && !allowed(req, data, &hit, hit.housenumber.is_some()) {
                 continue;
             }
             Some(hit)

@@ -450,7 +450,7 @@ mod tests {
     use crate::{
         index::street_tests::category_tests::{check_dataset_with_ways, Way},
         index::Sub,
-        profile::{Layer, OsmTagFilter, Profile},
+        profile::{Layer, Profile},
         query::plan::SearchData,
     };
 
@@ -549,12 +549,12 @@ mod tests {
     }
 
     #[test]
-    fn street_bases_obey_country_class_layer_and_osm_tag_filters() {
+    fn street_bases_obey_country_class_and_layer_filters() {
+        use crate::index::street_tests::category_tests::check_dataset;
         use crate::query::{
             exec::CoreSearch,
             plan::{self, Pass},
         };
-        use crate::{index::street_tests::category_tests::check_dataset, profile::PhotonLayer};
         check_dataset(false, 0, |set, full, _| {
             let geo = query_server::Index::load(
                 set.to_str().unwrap(),
@@ -587,17 +587,6 @@ mod tests {
                         ..req.clone()
                     },
                 ),
-                (
-                    "osm_tag",
-                    SearchRequest {
-                        osm_tags: vec![OsmTagFilter::Exclude {
-                            key: Some("highway".into()),
-                            value: Some("residential".into()),
-                        }],
-                        ..req.clone()
-                    },
-                ),
-                ("photon layer", SearchRequest { photon_layers: [PhotonLayer::City].into(), ..req.clone() }),
             ] {
                 assert_eq!(ask(&request, data), 0, "{name}");
             }

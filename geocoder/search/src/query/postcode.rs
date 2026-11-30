@@ -231,10 +231,7 @@ impl<'a> Vectors<'a, '_, '_> {
                 }
             }
             row.rank_address = POSTCODE_ADDRESS_RANK;
-            let hit = self.resolved(req, row, Target::Entity(e), ResultKind::Postcode, penalty + extra + spatial);
-            if address::photon_allows(&self.engine.records, req, &hit) {
-                results.push(hit);
-            }
+            results.push(self.resolved(req, row, Target::Entity(e), ResultKind::Postcode, penalty + extra + spatial));
         }
         results.sort_by(|a, b| {
             if self.plan.near.is_some() { b.importance.total_cmp(&a.importance) } else { std::cmp::Ordering::Equal }

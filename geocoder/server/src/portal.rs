@@ -27,8 +27,6 @@
 // #[path], from which a plain `mod` would look beside it.
 #[path = "portal/catalog.rs"]
 pub mod catalog;
-#[path = "portal/compat.rs"]
-mod compat;
 #[path = "portal/feedback.rs"]
 pub mod feedback;
 #[path = "portal/immich.rs"]
@@ -53,9 +51,8 @@ use axum::Router;
 use serde::{Deserialize, Serialize};
 
 use crate::{auth, handlers};
-use self::compat::SearchOutput;
 use self::search_params::SearchParams;
-use place_search::profile::{Profile, SearchRequest};
+use place_search::profile::Profile;
 use query_server::{MultiIndex, WaterLayer, DEFAULT_ADMIN_CELL_LEVEL, DEFAULT_SEARCH_DISTANCE, DEFAULT_STREET_CELL_LEVEL};
 
 /// The build version of the files this server reads, the build.version of
@@ -391,8 +388,6 @@ pub fn router(portal: Arc<Portal>, db: Arc<RwLock<auth::Db>>) -> Router {
         .route("/reverse", get(reverse))
         .route("/polygons", get(polygons))
         .route("/search", get(search_places))
-        .route("/nominatim/search", get(compat::nominatim))
-        .route("/photon/api", get(compat::photon))
         .route("/feedback", post(feedback::submit))
         .route("/feedback/count", get(feedback::count))
         .route("/test", get(handlers::test_portal))
@@ -669,22 +664,10 @@ async fn search_places(
     headers: HeaderMap,
     Query(p): Query<SearchParams>,
 ) -> Response {
-    let (key, dataset) = (p.key.clone(), p.dataset.clone());
-    let request = p.into_request(&headers).map(|(req, debug)| (req, SearchOutput::Native { debug }));
-    run_search(&app, peer, key.as_deref(), dataset.as_deref(), request).await
-}
-
-async fn run_search(
-    app: &App,
-    peer: SocketAddr,
-    key: Option<&str>,
-    dataset: Option<&str>,
-    request: Result<(SearchRequest, SearchOutput), String>,
-) -> Response {
-    if is_immich(&app.portal, dataset) {
+    if is_immich(&app.portal, p.dataset.as_deref()) {
         return immich_lacks("place search");
     }
-    let (served, at) = match app.portal.dataset(dataset) {
+    let (served, at) = match app.portal.dataset(p.dataset.as_deref()) {
         Ok(found) => found,
         Err(resp) => return resp,
     };
@@ -707,24 +690,24 @@ async fn run_search(
             return resp;
         }
     };
-    let (login, rps, rpd, by_ip) = match handlers::require_valid_key(&app.db, key) {
+    let (login, rps, rpd, by_ip) = match handlers::require_valid_key(&app.db, p.key.as_deref()) {
         Ok(key) => key,
         Err(resp) => return resp,
     };
-    let (req, output) = match request {
+    let (req, debug) = match p.into_request(&headers) {
         Ok(parsed) => parsed,
         Err(why) => return (StatusCode::BAD_REQUEST, why).into_response(),
     };
     match req.profile {
         Profile::Immich => {
             if let Err(why) = searcher.require_supported(&req) {
-                return output.error(StatusCode::BAD_REQUEST, &why.to_string());
+                return (StatusCode::BAD_REQUEST, why.to_string()).into_response();
             }
         }
         Profile::Full => match served.search.has_full_search(at) {
             Ok(true) => {}
-            Ok(false) => return output.error(StatusCode::BAD_REQUEST, "Profile not built: full"),
-            Err(why) => return output.error(StatusCode::SERVICE_UNAVAILABLE, &why.to_string()),
+            Ok(false) => return (StatusCode::BAD_REQUEST, "Profile not built: full").into_response(),
+            Err(why) => return (StatusCode::SERVICE_UNAVAILABLE, why.to_string()).into_response(),
         },
     }
     let rate_key = if by_ip { format!("{login}:{}", peer.ip()) } else { login };
@@ -737,18 +720,24 @@ async fn run_search(
         if req.profile == Profile::Full {
             let full = match searches.full_search(at) {
                 Ok(full) => full,
-                Err(why) => return output.error(StatusCode::SERVICE_UNAVAILABLE, &why),
+                Err(why) => return (StatusCode::SERVICE_UNAVAILABLE, why).into_response(),
             };
-            return match full.search_full(&req) {
-                Ok(answer) => json(StatusCode::OK, output.full_answer(&req, &answer, started.elapsed())),
-                Err(why) => output.error(StatusCode::BAD_REQUEST, &why),
+            let answer = match full.search_full(&req) {
+                Ok(answer) => answer,
+                Err(why) => return (StatusCode::BAD_REQUEST, why).into_response(),
             };
+            let body = if debug {
+                place_search::query::output::debug_line(&req, &answer, started.elapsed().as_secs_f64() * 1e6)
+            } else {
+                serde_json::Value::Array(answer.results.iter().map(|r| r.to_json(req.profile)).collect())
+            };
+            return json(StatusCode::OK, body.to_string());
         }
         let (found, stats) = match searcher.search(&req) {
             Ok(answer) => answer,
             Err(refused) => return (StatusCode::BAD_REQUEST, refused.to_string()).into_response(),
         };
-        let body = if matches!(output, SearchOutput::Native { debug: true }) {
+        let body = if debug {
             place_search::query::debug_line(&req.q, started.elapsed().as_secs_f64() * 1e6, &found, &stats).to_string()
         } else {
             place_search::query::results_json(&found)
