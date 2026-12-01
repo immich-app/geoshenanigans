@@ -1114,12 +1114,15 @@ End marker: 0xFFFFFFFF (u32)
 
 ### Island and Antarctic land directories (v26)
 
-Each region publishes `islands/{simplified,exact}/` and
-`antarctic-land/{simplified,exact}/`. Each patches independently with
+Each region publishes `islands/{simplified,exact,admin-minimal,admin}/`
+and `antarctic-land/{simplified,exact}/`. Each patches independently with
 the existing slot and arc merges (ids 6, 7, 26, 27), cell deltas (12, 13)
 and core strings (29). The client files list includes the string layout
 and attribution. The exact tier retains each layer's polygon and arc
-identity and fallback sidecars for tomorrow's build.
+identity and fallback sidecars for tomorrow's build; `islands/admin-minimal/`
+and `islands/admin/`, the small presets' outlines (island_presets.h), hold
+their own. An outline's polygon keeps the island's identity, so it keeps its
+slot while the island does.
 
 An island record stores the whole object's area and its kind in the
 country-code word (1 island, 2 islet, 3 archipelago). Antarctic land

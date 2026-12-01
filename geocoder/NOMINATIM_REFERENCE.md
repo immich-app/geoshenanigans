@@ -384,6 +384,16 @@ field carries the object's name, class `place` and OSM type. Its
 `landmark: true` lets the location line name an island where the answer
 has no local place. The field has no effect on the address or display name.
 
+With-addresses and max-quality (every mode but admin-minimal and admin, and
+every exact selection) hold every island. Smallest and immich-recommended
+(admin-minimal and admin, simplified) hold only the islands that can name
+the location line there: those with land where the mode's answer has no
+place of its own and its location line doesn't name the island already.
+Each is an outward outline that holds the whole island, adds at most a
+quarter of its area or 1 km², and never takes another island's land or the
+water next to a smaller one. So there the field may be missing where the
+answer has a place, and may name an island up to about 1 km offshore.
+
 On OSM land south of 60°S, the server extends Nominatim's address with
 country **Antarctica** and code **AQ** wherever no mapped country boundary
 covers the query. The country is the last part of `display_name`, and the

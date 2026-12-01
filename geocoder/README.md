@@ -471,6 +471,14 @@ Where the answer has no local place and the location line names the island,
 the field includes `"landmark": true`. At a station or in a town the island
 can still appear beside the address.
 
+With-addresses and max-quality hold every island. Smallest and
+immich-recommended hold only the islands that can be the landmark in their
+answers (somewhere on their land the answer has no place of its own), each
+in a coarse outward outline: it holds the whole island, adds at most a
+quarter of its area or 1 km², and stops at other islands. There the field
+is missing on an island that never names the location line, and may appear
+on the water up to about 1 km off an island's shore.
+
 ```json
 {
   "island": {"name": "Deception Island", "class": "place", "type": "island", "landmark": true}
