@@ -543,6 +543,35 @@
       ]
     },
     "islands.simplified": {
+      "description": "The islands beside simplified boundaries: in admin-minimal, and in admin with POIs, the islands that can name the location line there, in outward outlines; elsewhere every island, simplified.",
+      "variants": [
+        {
+          "when": {
+            "mode": "admin-minimal"
+          },
+          "component": "islands.admin-minimal"
+        },
+        {
+          "when": {
+            "mode": "admin",
+            "poi_tier": "none"
+          },
+          "component": "islands.all-simplified"
+        },
+        {
+          "when": {
+            "mode": "admin"
+          },
+          "component": "islands.admin"
+        },
+        {
+          "component": "islands.all-simplified"
+        }
+      ],
+      "extends": "antarctic-land.simplified"
+    },
+    "islands.all-simplified": {
+      "description": "Every named island, simplified.",
       "dir": "islands",
       "files": [
         "{region}/islands/simplified/admin_cells.bin",
@@ -554,8 +583,37 @@
         "{region}/islands/simplified/strings_core.bin",
         "{region}/islands/simplified/strings_layout.json",
         "{region}/islands/simplified/attribution.json"
-      ],
-      "extends": "antarctic-land.simplified"
+      ]
+    },
+    "islands.admin-minimal": {
+      "description": "The islands where admin-minimal's answers have no place of their own somewhere on their land, each in an outward outline.",
+      "dir": "islands",
+      "files": [
+        "{region}/islands/admin-minimal/admin_cells.bin",
+        "{region}/islands/admin-minimal/admin_entries.bin",
+        "{region}/islands/admin-minimal/admin_polygons.bin",
+        "{region}/islands/admin-minimal/admin_rings.bin",
+        "{region}/islands/admin-minimal/arc_index.bin",
+        "{region}/islands/admin-minimal/arc_vertices.bin",
+        "{region}/islands/admin-minimal/strings_core.bin",
+        "{region}/islands/admin-minimal/strings_layout.json",
+        "{region}/islands/admin-minimal/attribution.json"
+      ]
+    },
+    "islands.admin": {
+      "description": "The islands where admin's answers beside the major POI tier (or a larger one) have no place of their own somewhere on their land, each in an outward outline.",
+      "dir": "islands",
+      "files": [
+        "{region}/islands/admin/admin_cells.bin",
+        "{region}/islands/admin/admin_entries.bin",
+        "{region}/islands/admin/admin_polygons.bin",
+        "{region}/islands/admin/admin_rings.bin",
+        "{region}/islands/admin/arc_index.bin",
+        "{region}/islands/admin/arc_vertices.bin",
+        "{region}/islands/admin/strings_core.bin",
+        "{region}/islands/admin/strings_layout.json",
+        "{region}/islands/admin/attribution.json"
+      ]
     },
     "antarctic-land.simplified": {
       "dir": "antarctic-land",

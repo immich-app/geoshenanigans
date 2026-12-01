@@ -2850,7 +2850,8 @@ TEST(each_mode_dir_credits_the_sources_of_its_data) {
         for (const char* dir : {"admin-minimal", "admin-minimal-poi"})
             if (kRegionsHeld.count(region)) CHECK(credited(files, region + "/" + dir + "/attribution.json") == osm);
     }
-    // The three water dirs and both tiers of each land layer credit OSM.
+    // The three water dirs, both tiers of each land layer and the small
+    // presets' island dirs credit OSM.
     size_t credits = 0, layer_credits = 0;
     for (const std::string& name : names_of(files)) {
         if (fs::path(name).filename() != "attribution.json") continue;
@@ -2864,7 +2865,7 @@ TEST(each_mode_dir_credits_the_sources_of_its_data) {
         CHECK(name.find("/quality/") == std::string::npos && name.find("/poi/") == std::string::npos);
     }
     CHECK_EQ(credits, kRegions.size() * 3 + kRegionsHeld.size() * 2);
-    CHECK_EQ(layer_credits, kRegions.size() * (3 + 2 * std::size(land::kTiers)));
+    CHECK_EQ(layer_credits, kRegions.size() * (3 + 2 * std::size(land::kTiers) + std::size(land::kPresetModes)));
 
     // A GeoNames row whose pair OSM holds gives no centroid, so no credit.
     const auto taken = build("taken", {"--continents", "--multi-output", "--multi-quality", "--external-postcodes", zurich});

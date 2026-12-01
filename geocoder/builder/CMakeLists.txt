@@ -91,6 +91,8 @@ add_executable(build-index
     src/rank_address.cpp
     src/place_links.cpp
     src/land_areas.cpp
+    src/island_outlines.cpp
+    src/island_presets.cpp
     src/water_layer.cpp
     src/water_names_s2.cpp
 )
@@ -238,6 +240,8 @@ add_executable(geocoder-s2-tests
     src/admin_cover.cpp
     src/admin_links.cpp
     src/cell_index.cpp
+    src/island_outlines.cpp
+    src/island_presets.cpp
     src/s2_helpers.cpp
     src/ring_assembly.cpp
     src/water_layer.cpp

@@ -1583,6 +1583,11 @@ void write_land_dirs(const Layer& layer, const std::string& root, const std::str
     write_land_set(layer, dirs, tiers, previous);
 }
 
+void write_land_dir(const Layer& layer, const std::string& dir, const std::string& previous, size_t tier) {
+    ensure_dir(dir);
+    write_land_set(layer, {dir}, {{tier, dir}}, previous);
+}
+
 std::string write_water_dirs(const Layer& layer, const std::string& region_dir, const std::string& region_prev,
                              const std::string& region) {
     const std::string all_s = region_dir + "/" + kWaterArcTiers[0].dir, all_e = region_dir + "/" + kWaterArcTiers[1].dir;

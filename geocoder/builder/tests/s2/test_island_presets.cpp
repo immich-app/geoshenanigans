@@ -1,0 +1,248 @@
+// The small presets' island layers: which islands can name the location line
+// (island_presets.h) and their outward outlines (island_outlines.h).
+#include "island_outlines.h"
+#include "island_presets.h"
+
+#include <cmath>
+#include <string>
+#include <vector>
+
+#include <s2/s2latlng.h>
+#include <s2/s2loop.h>
+#include <s2/s2polygon.h>
+
+#include "exact_pip.h"
+#include "test_framework.h"
+
+namespace {
+
+using Ring = std::vector<PackedLocation>;
+
+PackedLocation at(double lat, double lng) { return point_e7(lat, lng); }
+
+Ring box(double s, double w, double n, double e) { return {at(s, w), at(s, e), at(n, e), at(n, w), at(s, w)}; }
+
+// A store of polygons, each its outer ring and holes.
+AdminExactRings store_of(const std::vector<std::vector<Ring>>& polygons) {
+    AdminExactRings store;
+    for (const auto& rings : polygons) store.append(rings[0], std::vector<Ring>(rings.begin() + 1, rings.end()));
+    return store;
+}
+
+// A cover of areas (each its rings, rank and whether its field is a place of
+// its own) and nodes, every area a candidate everywhere.
+std::unique_ptr<land::PlaceCover> cover_of(const std::vector<std::vector<Ring>>& rings,
+                                           std::vector<land::PlaceCover::Area> areas,
+                                           std::vector<land::PlaceCover::Node> nodes = {}, std::vector<Ring> landmarks = {}) {
+    std::vector<std::vector<NodeCoord>> polygons;
+    for (const Ring& ring : landmarks) {
+        polygons.emplace_back();
+        for (PackedLocation v : ring) polygons.back().push_back({static_cast<float>(v.lat()), static_cast<float>(v.lon())});
+    }
+    return std::make_unique<land::PlaceCover>(std::move(areas), nullptr, [rings](uint32_t id, AdminExactRings& store) {
+        store.append(rings[id][0], std::vector<Ring>(rings[id].begin() + 1, rings[id].end()));
+    }, std::move(nodes), std::move(polygons));
+}
+
+// An area of rank `rank` filling a field: a place of its own (`local`), or
+// the country, a state or a city (`anchors`).
+land::PlaceCover::Area area(uint8_t rank, bool local, bool anchors) {
+    land::PlaceCover::Area a;
+    a.rank = rank;
+    a.row = true;
+    a.local = local;
+    a.anchors = anchors;
+    return a;
+}
+
+const land::PlaceCover::Area kCountry = area(4, false, true), kCity = area(16, true, true), kCounty = area(12, false, false);
+
+std::vector<uint8_t> selection(const AdminExactRings& islands, const land::PlaceCover& cover) {
+    land::SelectionCounts counts;
+    return land::landmark_capable(islands, [&](uint32_t, PackedLocation p) { return cover.has_place(p); }, 2, counts);
+}
+
+double km2(const Ring& ring) {
+    std::vector<S2Point> points;
+    for (size_t i = 0; i + 1 < ring.size(); i++) points.push_back(S2LatLng::FromE7(ring[i].lat_e7, ring[i].lon_e7).ToPoint());
+    S2Loop loop(points, S2Debug::DISABLE);
+    loop.Normalize();
+    return loop.GetArea() * land::kEarthRadiusM * land::kEarthRadiusM / 1e6;
+}
+
+double km2(const std::vector<Ring>& rings) {
+    double a = km2(rings[0]);
+    for (size_t k = 1; k < rings.size(); k++) a -= km2(rings[k]);
+    return a;
+}
+
+bool covers(const std::vector<Ring>& rings, PackedLocation p) {
+    std::vector<NestedPolygon<PackedLocation>> polygons(1);
+    polygons[0].outer = rings[0];
+    polygons[0].holes.assign(rings.begin() + 1, rings.end());
+    return exact_polygons_cover(polygons, p);
+}
+
+bool inside(const std::vector<Ring>& rings, PackedLocation p) {
+    bool in = false;
+    for (const Ring& r : rings) in ^= exact_ring_contains(r.data(), static_cast<uint32_t>(r.size()), p);
+    return in;
+}
+
+}  // namespace
+
+TEST(a_big_island_is_sampled_all_over_and_a_small_one_densely) {
+    // 2 degrees square at the equator, about 49,000 km²: a point a km².
+    const AdminExactRings big = store_of({{box(0, 0, 2, 2)}});
+    size_t n = land::for_each_sample(big.vertices.data(), big.rings_of(0), 1, [](PackedLocation) { return true; });
+    CHECK(n > 45000 && n < 52000);
+    const AdminExactRings small = store_of({{box(0, 0, 0.001, 0.001)}});
+    n = land::for_each_sample(small.vertices.data(), small.rings_of(0), 1, [](PackedLocation) { return true; });
+    CHECK(n >= land::kSampleMinCount);
+    // Every sample on the island's land, none in its hole.
+    const AdminExactRings holed = store_of({{box(0, 0, 0.1, 0.1), box(0.04, 0.04, 0.06, 0.06)}});
+    std::vector<Ring> rings = {box(0, 0, 0.1, 0.1), box(0.04, 0.04, 0.06, 0.06)};
+    size_t outside = 0;
+    n = land::for_each_sample(holed.vertices.data(), holed.rings_of(0), 2, [&](PackedLocation p) {
+        outside += !inside(rings, p);
+        return true;
+    });
+    CHECK(n >= land::kSampleMinCount);
+    CHECK(outside == 0u);
+}
+
+TEST(islands_whose_land_all_has_a_place_are_left_out) {
+    // Island 0 lies in a municipality; island 1 half out of it; island 2 in
+    // a county alone.
+    const AdminExactRings islands = store_of({{box(0.1, 0.1, 0.2, 0.2)}, {box(0.8, 0.8, 1.2, 1.2)}, {box(3.1, 3.1, 3.2, 3.2)}});
+    const auto cover = cover_of({{box(-10, -10, 10, 10)}, {box(0, 0, 1, 1)}, {box(3, 3, 4, 4)}}, {kCountry, kCity, kCounty});
+    CHECK(selection(islands, *cover) == std::vector<uint8_t>({0, 1, 1}));
+    // A municipality of no country, state or city answers nothing there:
+    // the island names the location line.
+    const auto unanchored = cover_of({{box(0, 0, 1, 1)}}, {area(14, true, false)});
+    CHECK(selection(islands, *unanchored) == std::vector<uint8_t>({1, 1, 1}));
+}
+
+TEST(an_island_the_location_line_names_already_is_left_out) {
+    // Tasmania in the state of Tasmania; Bruny Island in it too.
+    const AdminExactRings islands = store_of({{box(-43, 145, -41, 148)}, {box(-43.4, 147.2, -43.1, 147.4)}});
+    land::PlaceCover::Area state = area(8, false, true);
+    state.line = land::PlaceCover::Line::State;
+    state.name = "Tasmania";
+    land::PlaceCover::Area country = kCountry;
+    country.line = land::PlaceCover::Line::Country;
+    country.name = "Australia";
+    const auto cover = cover_of({{box(-45, 140, -10, 155)}, {box(-44, 144, -40, 149)}}, {country, state});
+    land::SelectionCounts counts;
+    const std::vector<std::string> names = {land::fold_name("Tasmania"), land::fold_name("Bruny Island")};
+    const auto keep = land::landmark_capable(islands, [&](uint32_t p, PackedLocation s) { return cover->has_place(s, names[p]); },
+                                             2, counts);
+    CHECK(keep == std::vector<uint8_t>({0, 1}));
+    CHECK(land::same_folded_name(land::fold_name("Ireland"), land::fold_name("Northern Ireland")));
+    CHECK(!land::same_folded_name(land::fold_name("Hawaiʻi"), land::fold_name("Hawaii")));
+}
+
+TEST(great_britain_is_kept_for_a_small_stretch_without_a_place) {
+    // An island of some 74,000 km², a place everywhere but in a county's
+    // corner of 3 x 3 km: a sampler of a few hundred points misses it.
+    const Ring britain = box(50, -5, 53, 0);
+    const AdminExactRings islands = store_of({{britain}});
+    const Ring corner = box(51.5, -2.5, 51.527, -2.457);
+    const auto cover = cover_of({{box(40, -10, 60, 10)}, {box(49, -6, 54, 1), corner}, {corner}}, {kCountry, kCity, kCounty});
+    CHECK(selection(islands, *cover) == std::vector<uint8_t>({1}));
+    // Without the corner it has a place everywhere.
+    const auto whole = cover_of({{box(40, -10, 60, 10)}, {box(49, -6, 54, 1)}}, {kCountry, kCity});
+    CHECK(selection(islands, *whole) == std::vector<uint8_t>({0}));
+}
+
+TEST(a_place_node_names_an_island_only_from_inside_its_boundaries) {
+    // Two islands in counties of their own beside a village's fuzzy area
+    // (2 km each way): the village lies in the first county.
+    const AdminExactRings islands = store_of({{box(0.001, 0.001, 0.01, 0.01)}, {box(-0.01, 0.001, -0.001, 0.01)}});
+    const land::PlaceCover::Node village{0.005f, -0.0001f, land::kFuzzyHalfSideM[2], 16};
+    const auto cover = cover_of({{box(-5, -5, 5, 5)}, {box(0, -1, 1, 1)}, {box(-1, -1, 0, 1)}}, {kCountry, kCounty, kCounty},
+                                {village});
+    // The second island's county doesn't hold the village: the address walk
+    // passes it over there.
+    CHECK(selection(islands, *cover) == std::vector<uint8_t>({0, 1}));
+    // A node's fuzzy area reaches no farther than its side.
+    const AdminExactRings far = store_of({{box(0.05, 0.05, 0.06, 0.06)}});
+    CHECK(selection(far, *cover) == std::vector<uint8_t>({1}));
+    // Where no boundary holds the point, the node is the whole answer.
+    const auto nodes_only = cover_of({}, {}, {village});
+    CHECK(selection(islands, *nodes_only) == std::vector<uint8_t>({0, 0}));
+}
+
+TEST(a_major_poi_polygon_puts_a_landmark_in_an_anchored_answer) {
+    const AdminExactRings islands = store_of({{box(0.1, 0.1, 0.2, 0.2)}, {box(0.3, 0.3, 0.4, 0.4)}});
+    const auto cover = cover_of({{box(-5, -5, 5, 5)}}, {kCountry}, {}, {box(0.05, 0.05, 0.25, 0.25)});
+    CHECK(selection(islands, *cover) == std::vector<uint8_t>({0, 1}));
+    // Without a country the answer is empty, its landmark too.
+    const auto bare = cover_of({}, {}, {}, {box(0.05, 0.05, 0.25, 0.25)});
+    CHECK(selection(islands, *bare) == std::vector<uint8_t>({1, 1}));
+}
+
+TEST(outlines_hold_their_islands_add_little_and_never_overlap) {
+    // Two islands of different objects 300 m apart, an islet, and an island
+    // with a lagoon.
+    const std::vector<std::vector<Ring>> polygons = {
+        {box(10, 10, 10.05, 10.05)},
+        {box(10, 10.0527, 10.05, 10.1)},
+        {box(10.2, 10.2, 10.2001, 10.2001)},
+        {box(11, 11, 11.2, 11.2), box(11.05, 11.05, 11.15, 11.15)},
+    };
+    const AdminExactRings islands = store_of(polygons);
+    land::OutlineCounts counts;
+    const auto outlines = land::outward_outlines(islands, {0, 1, 2, 3}, {1, 1, 0.1, 2}, {1, 1, 1, 1}, 2, counts);
+    REQUIRE(outlines.size() == 4u);
+    for (size_t p = 0; p < 4; p++) {
+        // Containment: every vertex of the island in its outline.
+        for (const Ring& ring : polygons[p])
+            for (PackedLocation v : ring) CHECK(covers(outlines[p], v));
+        // The area cap.
+        const double island = km2(polygons[p]), added = km2(outlines[p]) - island;
+        CHECK(added >= -1e-6);
+        CHECK(added <= std::max(land::kOutlineAreaCapFraction * island, land::kOutlineAreaCapFloorM2 / 1e6) + 1e-3);
+        // Fewer vertices than the buffer's circle has.
+        CHECK(outlines[p][0].size() <= 40u);
+    }
+    // The islet's outline reaches out but not past the distance and the snap.
+    CHECK(km2(outlines[2]) > 0.1);
+    // No overlap: a grid of points over both of the near pair's outlines is
+    // in one of them at most, but on their islands.
+    size_t both = 0;
+    for (double lat = 9.98; lat <= 10.07; lat += 0.0005)
+        for (double lng = 9.98; lng <= 10.12; lng += 0.0005) {
+            const PackedLocation p = at(lat, lng);
+            both += inside(outlines[0], p) && inside(outlines[1], p);
+        }
+    CHECK(both == 0u);
+    // The lagoon stays open (it is far wider than twice the distance).
+    CHECK(!inside(outlines[3], at(11.1, 11.1)));
+    CHECK(counts.clipped >= 1u);
+}
+
+TEST(an_outline_never_takes_another_objects_island_and_the_smaller_object_wins_the_water) {
+    // A small island 500 m off a big one: the big one's outline would hold it.
+    const std::vector<std::vector<Ring>> polygons = {{box(20, 20, 20.3, 20.3)}, {box(20.1, 20.3045, 20.101, 20.305)}};
+    const AdminExactRings islands = store_of(polygons);
+    land::OutlineCounts counts;
+    const auto outlines = land::outward_outlines(islands, {0, 1}, {9, 0.001}, {1, 1}, 2, counts);
+    REQUIRE(outlines.size() == 2u);
+    const PackedLocation small = at(20.1005, 20.30475);
+    CHECK(!inside(outlines[0], small));
+    CHECK(inside(outlines[1], small));
+    // The water between them is the small one's next to it.
+    CHECK(inside(outlines[1], at(20.1005, 20.3043)));
+    CHECK(!inside(outlines[0], at(20.1005, 20.3043)));
+}
+
+TEST(an_island_at_the_antimeridian_keeps_its_rings) {
+    const std::vector<std::vector<Ring>> polygons = {{box(-17.5, 179.8, -17.4, 180)}};
+    const AdminExactRings islands = store_of(polygons);
+    land::OutlineCounts counts;
+    const auto outlines = land::outward_outlines(islands, {0}, {1}, {1}, 1, counts);
+    REQUIRE(outlines.size() == 1u);
+    CHECK(outlines[0] == polygons[0]);
+    CHECK(counts.at_edge == 1u);
+}

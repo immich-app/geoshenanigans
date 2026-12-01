@@ -80,6 +80,7 @@
 #include "write_schedule.h"
 #include "water_layer.h"
 #include "land_areas.h"
+#include "island_presets.h"
 #include "zlib_blob.h"
 
 // The POI writer reads PoiRecord as the logical record it encodes.
@@ -2156,6 +2157,9 @@ static int run(int argc, char* argv[]) {
     unsigned int num_threads = std::max(1u, std::thread::hardware_concurrency() - 1);
     const int rank_dump_fd = rank_dump.empty() ? -1 : create_rank_dump(rank_dump);
     BuildConfig cfg{num_threads, mode, multi_output, multi_quality, output_dir, prev_output_dir, rank_dump, rank_dump_fd};
+    // The island layer as the small presets' island layers start from it,
+    // which take the admin dirs' answers too, written last.
+    land::IslandSource island_source;
     {
         // Parse PBF files (always collect everything)
         if (input_files.empty()) {
@@ -4402,7 +4406,7 @@ static int run(int argc, char* argv[]) {
 
         island_way_bits = PagedBits(0);
         land::write_regions(land::assemble_islands(island_collected, num_threads), "islands", output_dir, prev_output_dir,
-                            generate_continents, multi_output, num_threads);
+                            generate_continents, multi_output, num_threads, multi_output ? &island_source : nullptr);
         land::write_regions(land::assemble_coast(std::move(coast)), "antarctic-land", output_dir, prev_output_dir,
                             generate_continents, multi_output, num_threads);
 
@@ -4622,6 +4626,11 @@ static int run(int argc, char* argv[]) {
     reorder_deterministically(data, std::move(poi_elevations), std::move(poi_qids), std::move(sitelinks_data));
 
     // --- Write index files ---
+    if (multi_output) {
+        land::write_island_presets(std::move(island_source), data, output_dir, prev_output_dir, generate_continents,
+                                   num_threads);
+        log_phase("Island presets", _pt, _cpu);
+    }
     write_all_index_files(data, cfg, generate_continents, _pt, _cpu);
 
     std::cerr << "Done." << std::endl;

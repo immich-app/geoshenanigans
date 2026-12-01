@@ -19,9 +19,20 @@ struct CoastWay {
     std::vector<PackedLocation> vertices;
 };
 
+struct IslandSource;  // island_presets.h
+
 water::Build assemble_islands(water::Collected& input, unsigned threads);
 water::Build assemble_coast(std::vector<CoastWay> ways);
+// Writes the layer's simplified and exact tiers (`multi`, else the exact
+// one alone) for the planet and, with `continents`, each continent. With
+// `source`, leaves there the objects, the simplified tier's rings and the
+// polygons' identities (island_presets.h).
 void write_regions(water::Build build, const char* layer, const std::string& output, const std::string& previous,
-                   bool continents, bool multi, unsigned threads);
+                   bool continents, bool multi, unsigned threads, IslandSource* source = nullptr);
+// Writes `build`'s polygons (`identities` theirs) in the outline tier
+// (kOutlineStage) at <region>/<layer>/ for the planet and, with
+// `continents`, each continent.
+void write_outline_layer(water::Build build, water::PolygonIdentities identities, const std::string& layer,
+                         const std::string& output, const std::string& previous, bool continents, unsigned threads);
 
 }  // namespace land

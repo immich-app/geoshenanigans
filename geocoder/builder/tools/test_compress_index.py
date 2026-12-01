@@ -1093,7 +1093,8 @@ class TemplateAttributionTest(unittest.TestCase):
         holding = {c: f for c, comp in self.components.items() for f in comp.get("files", [])
                    if os.path.basename(f) == "attribution.json"}
         self.assertEqual(set(holding), {"dir.admin-minimal", "dir.admin-minimal-poi", "mode.admin", "mode.full", "mode.no-addresses",
-                                        "water.all", "water.all-exact", "water.major", "islands.simplified", "islands.exact",
+                                        "water.all", "water.all-exact", "water.major", "islands.all-simplified", "islands.admin-minimal",
+                                        "islands.admin", "islands.exact",
                                         "antarctic-land.simplified", "antarctic-land.exact"})
         for c, f in holding.items():
             self.assertEqual({os.path.dirname(g) for g in self.components[c]["files"]}, {os.path.dirname(f)}, c)

@@ -1,6 +1,7 @@
 #include "land_areas.h"
 
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <functional>
 #include <iostream>
@@ -11,6 +12,8 @@
 #include <unordered_set>
 
 #include "cell_index.h"
+#include "island_outlines.h"
+#include "island_presets.h"
 #include "continent_boundaries.h"
 #include "continent_filter.h"
 #include "water_split.h"
@@ -408,7 +411,7 @@ void write_planet_and_continents(const water::Layer& planet, const std::string& 
 }  // namespace
 
 void write_regions(water::Build b, const char* layer, const std::string& output, const std::string& previous,
-                   bool continents, bool multi, unsigned threads) {
+                   bool continents, bool multi, unsigned threads, IslandSource* source) {
     const auto prev = previous_dir(previous, layer);
     for (size_t i = 0; i < b.object_of.size(); ++i) b.objects[b.object_of[i]].area_deg2 += b.rings.area(i);
     std::cerr << layer << ": " << b.objects.size() << " objects, " << b.rings.polygons.size() << " polygons, "
@@ -417,6 +420,14 @@ void write_regions(water::Build b, const char* layer, const std::string& output,
     auto arcs = build_arc_stage(kStage, b.rings, {}, prev("planet"), threads);
     b.rings.drop_way_runs();
     auto blocks = encode_admin_arcs(arcs, b.rings, threads);
+    if (source) {
+        source->build.objects = b.objects;
+        source->build.object_of = b.object_of;
+        source->build.outer_rank = b.outer_rank;
+        source->identities = ids;
+        for (uint32_t p = 0; p < b.rings.polygons.size(); ++p)
+            append_tier_rings(blocks, ArcSet::Full, kSimplified, p, source->build.rings);
+    }
     auto cells = compute_water_index_cells(arcs, b.rings, threads);
     std::vector<uint8_t> major(ids.ids.size());
     auto planet = water::planet_layer(b, {}, std::move(major), std::move(ids), std::move(blocks), std::move(cells));
@@ -428,6 +439,85 @@ void write_regions(water::Build b, const char* layer, const std::string& output,
                                 [multi](const water::Layer& part, const std::string& dir, const std::string& before) {
                                     water::write_land_dirs(part, dir, before, multi);
                                 });
+}
+
+void write_outline_layer(water::Build b, water::PolygonIdentities identities, const std::string& layer,
+                         const std::string& output, const std::string& previous, bool continents, unsigned threads) {
+    const auto prev = previous_dir(previous, layer);
+    auto arcs = build_arc_stage(kOutlineStage, b.rings, {}, prev("planet"), threads);
+    auto blocks = encode_admin_arcs(arcs, b.rings, threads);
+    auto cells = compute_water_index_cells(arcs, b.rings, threads);
+    std::vector<uint8_t> major(identities.ids.size());
+    auto planet = water::planet_layer(b, {}, std::move(major), std::move(identities), std::move(blocks), std::move(cells));
+    b = {};
+    arcs = {};
+    write_planet_and_continents(planet, layer, output, prev, continents, threads,
+                                [](const water::Layer& part, const std::string& dir, const std::string& before) {
+                                    water::write_land_dir(part, dir, before, kOutlineTier);
+                                });
+}
+
+void write_island_presets(IslandSource source, const ParsedData& data, const std::string& output,
+                          const std::string& previous, bool continents, unsigned threads) {
+    const water::Build& islands = source.build;
+    const IslandAnswers answers(islands.rings, islands.object_of, islands.objects);
+    std::vector<double> object_area(islands.objects.size());
+    std::vector<std::string> folded(islands.objects.size());
+    for (size_t o = 0; o < object_area.size(); o++) {
+        object_area[o] = islands.objects[o].area_deg2;
+        folded[o] = fold_name(islands.objects[o].tags.name);
+    }
+    for (const char* mode : kPresetModes) {
+        const auto started = std::chrono::steady_clock::now();
+        const auto cover = mode_place_cover(data, mode);
+        SelectionCounts selected;
+        const std::vector<uint8_t> keep = landmark_capable(islands.rings, [&](uint32_t polygon, PackedLocation p) {
+            return answers.before(polygon, p) || cover->has_place(p, folded[islands.object_of[polygon]]);
+        }, threads, selected);
+        OutlineCounts outlined;
+        auto outlines = outward_outlines(islands.rings, islands.object_of, object_area, keep, threads, outlined);
+        water::Build b;
+        b.objects = islands.objects;
+        water::PolygonIdentities ids;
+        size_t next = 0;
+        for (uint32_t p = 0; p < keep.size(); p++) {
+            if (!keep[p] || !islands.rings.polygons[p].ring_count) continue;
+            auto& rings = outlines[next++];
+            const Ring outer = std::move(rings[0]);
+            rings.erase(rings.begin());
+            b.rings.append(outer, rings);
+            b.object_of.push_back(islands.object_of[p]);
+            b.outer_rank.push_back(islands.outer_rank[p]);
+            ids.ids.push_back(source.identities.ids[p]);
+            ids.fallbacks.push_back(source.identities.fallbacks[p]);
+        }
+        std::vector<uint8_t> objects(islands.objects.size(), 0);
+        for (uint32_t o : b.object_of) objects[o] = 1;
+        // The biggest islands left out: none can name the location line.
+        std::vector<double> km2(islands.objects.size(), 0);
+        for (uint32_t p = 0; p < keep.size(); p++) km2[islands.object_of[p]] += polygon_km2(islands.rings, p);
+        std::vector<uint32_t> out;
+        for (uint32_t o = 0; o < objects.size(); o++)
+            if (!objects[o]) out.push_back(o);
+        std::sort(out.begin(), out.end(), [&](uint32_t a, uint32_t b) { return km2[a] != km2[b] ? km2[a] > km2[b] : a < b; });
+        std::cerr << "islands/" << mode << ": the biggest left out:";
+        for (size_t k = 0; k < std::min<size_t>(out.size(), kLoggedIslands); k++)
+            std::cerr << (k ? ", " : " ") << islands.objects[out[k]].tags.name << " (" << std::lround(km2[out[k]]) << " km2)";
+        std::cerr << std::endl;
+        std::cerr << "islands/" << mode << ": " << selected.kept << " of " << selected.polygons << " polygons ("
+                  << std::count(objects.begin(), objects.end(), 1) << " objects) name the location line somewhere, "
+                  << selected.samples << " samples; outlined at d, d/2, d/4, d/8:";
+        for (size_t h : outlined.at_halving) std::cerr << " " << h;
+        std::cerr << "; rings kept over the cap " << outlined.over_cap << ", refused " << outlined.refused
+                  << ", at an edge " << outlined.at_edge << ", uncontained " << outlined.uncontained << "; clipped "
+                  << outlined.clipped << ", parts dropped " << outlined.parts_dropped << "; island "
+                  << outlined.island_m2 / 1e6 << " km2, added " << outlined.added_m2 / 1e6 << " km2; vertices "
+                  << outlined.vertices_in << " -> " << outlined.vertices_out << " (" << outlined.vertices_kept
+                  << " in kept rings, " << outlined.vertices_clipped << " in clipped outlines); "
+                  << std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count() << " s" << std::endl;
+        write_outline_layer(std::move(b), std::move(ids), std::string("islands/") + mode, output, previous, continents,
+                            threads);
+    }
 }
 
 }  // namespace land
