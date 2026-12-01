@@ -152,11 +152,12 @@ void write_admin_tiers(const ParsedData& data, const std::string& region_dir);
 // tier's rings.
 void write_exact_admin_geometry(const ParsedData& data, const std::string& dir);
 
-// Writes nodes' place files into dir (place_files.h): the visible ones
-// stably sorted by their admin cell (at kAdminCellLevel), then the hidden ones
-// in their order.
-std::vector<uint32_t> place_file_order(const std::vector<PlaceNode>& nodes, std::vector<uint32_t>& keys);
-void write_place_files(const std::string& dir, const std::vector<PlaceNode>& nodes);
+// Writes the place files of mode's dir into dir (place_files.h): the visible
+// nodes of the types it keeps (mode_keeps_place) stably sorted by their admin
+// cell (at kAdminCellLevel), then every hidden one in their order.
+std::vector<uint32_t> place_file_order(const std::vector<PlaceNode>& nodes, std::vector<uint32_t>& keys,
+                                       IndexMode mode = IndexMode::Full);
+void write_place_files(const std::string& dir, const std::vector<PlaceNode>& nodes, IndexMode mode = IndexMode::Full);
 
 // Writes admin-minimal, the smallest useful set, in two dirs under
 // region_dir. Both hold the minimal arc set (admin_minimal_keeps' polygons:

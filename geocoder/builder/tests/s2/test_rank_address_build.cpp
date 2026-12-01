@@ -11,6 +11,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <set>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -77,9 +78,12 @@ std::vector<char> file_bytes(const std::string& path) {
 }
 
 // The rank_address of each admin level's records in a dir's admin_polygons.bin (tombstones
-// left out), and of each place type's visible rows in its place files.
+// left out), and of each place type's visible rows in its place files; the types of its hidden
+// rows, and its rows.
 struct DirRanks {
     std::multimap<uint8_t, uint8_t> by_level, by_place_type;
+    std::multiset<uint8_t> hidden_types;
+    size_t rows = 0;
 };
 
 DirRanks ranks_in(const std::string& dir) {
@@ -97,9 +101,20 @@ DirRanks ranks_in(const std::string& dir) {
     auto u8 = [](const std::vector<char>& v) { return reinterpret_cast<const uint8_t*>(v.data()); };
     place_files::decode(u8(cells), cells.size(), u8(nodes), nodes.size(), u8(hidden), hidden.size(),
                         [&](const place_files::LogicalPlace& p) {
+                            out.rows++;
                             if (place_files::is_visible(p.node)) out.by_place_type.insert({p.node.place_type, p.node.rank_address});
+                            else out.hidden_types.insert(p.node.place_type);
                         });
     return out;
+}
+
+// The rows of a side file (side_blocks.h), from its footer: a tag column's or a chain column's.
+size_t side_rows(const std::string& path) {
+    const std::vector<char> bytes = file_bytes(path);
+    if (bytes.size() < 8) return SIZE_MAX;
+    uint32_t rows;
+    std::memcpy(&rows, bytes.data() + bytes.size() - 8, sizeof rows);
+    return rows;
 }
 
 // Winsford (R1434434), a parish (admin_level 10) linked to its town node: 16, where its level
@@ -490,18 +505,56 @@ TEST(a_locality_area_answers_where_nothing_nearer_does) {
     CHECK(names(answers[2], "locality", "Clay Pit"));
 }
 
-TEST(the_full_place_file_includes_named_localities_dwellings_farms_squares_and_boroughs) {
+TEST(the_address_dirs_hold_localities_dwellings_farms_squares_and_boroughs_the_admin_dir_leaves_out) {
+    // full and no-addresses hold the five types' nodes; admin holds one only as a boundary's label,
+    // hidden as in every dir, and its tag rows are its own place rows. The chains, which only the
+    // full mode takes, are of the full dir's place rows.
     Fixture f;
     f.country(49, 13, 51, 16, "Czechia", "CZ");
     for (auto type : {"locality", "isolated_dwelling", "farm", "square", "borough"})
         f.node(50, 14, {{"place", type}, {"name", type}});
+    f.node(50.2, 14.2, {{"place", "village"}, {"name", "Vesnice"}});
+    const int64_t label = f.node(49.55, 15.05, {{"place", "borough"}, {"name", "Obvod"}});
+    f.boundary(49.5, 15.0, 49.6, 15.1, 9, "Obvod", {}, {{OsmType::Node, label, "label"}});
     const ScratchDir root("place-types");
     const auto pbf = root.path() + "/fixture.pbf", out = root.path() + "/out";
     write_test_pbf(pbf, f.objects(), 1000);
     REQUIRE(gctest::run({GEOCODER_BUILD_INDEX_BIN, out, pbf, "--continents", "--multi-output", "--multi-quality"}, root.path() + "/build.log"));
-    const std::multimap<uint8_t, uint8_t> expected{{7, 25}, {8, 25}, {9, 25}, {10, 26}, {11, 18}};
-    CHECK(ranks_in(out + "/planet/full").by_place_type == expected);
-    CHECK(ranks_in(out + "/planet/admin-minimal").by_place_type.empty());
+    const uint8_t village = uint8_t(PlaceType::VILLAGE), borough = uint8_t(PlaceType::BOROUGH);
+    const std::multimap<uint8_t, uint8_t> address{{village, 16}, {7, 25}, {8, 25}, {9, 25}, {10, 26}, {borough, 18}};
+    const std::multimap<uint8_t, uint8_t> villages{{village, 16}};
+    for (const char* region : {"planet", "europe"}) {
+        const std::string at = out + "/" + region + "/";
+        const DirRanks full = ranks_in(at + "full"), admin = ranks_in(at + "admin");
+        CHECK(full.by_place_type == address);
+        CHECK(ranks_in(at + "no-addresses").by_place_type == address);
+        CHECK(admin.by_place_type == villages);
+        CHECK(ranks_in(at + "admin-minimal").by_place_type == villages);
+        CHECK((full.hidden_types == std::multiset<uint8_t>{borough}));
+        CHECK(admin.hidden_types == full.hidden_types);
+        for (const char* names : {"names-all", "names-en"}) {
+            CHECK_EQ(side_rows(at + "full/" + names + "/place_tags.bin"), full.rows);
+            CHECK_EQ(side_rows(at + "admin/" + names + "/place_tags.bin"), admin.rows);
+        }
+        CHECK_EQ(side_rows(at + "chains/simplified/all/place_chains.bin"), full.rows);
+        CHECK_EQ(side_rows(at + "chains/exact/all/place_chains.bin"), full.rows);
+    }
+}
+
+TEST(a_borough_node_fills_the_address_in_the_full_mode_and_not_in_the_admin_mode) {
+    Fixture f;
+    f.country(49, 13, 51, 16, "Czechia", "CZ");
+    f.node(50.0, 14.0, {{"place", "town"}, {"name", "Mesto"}});
+    f.node(50.001, 14.001, {{"place", "borough"}, {"name", "Obvod"}});
+    const std::vector<std::pair<double, double>> at{{50.0005, 14.0005}};
+    const auto full = answers_of(f, "borough-full", at);
+    const auto admin = answers_of(f, "borough-admin", at, {}, {"--mode", "admin-only"});
+    REQUIRE(full.size() == 1);
+    REQUIRE(admin.size() == 1);
+    std::printf("    %s\n    %s\n", full[0].c_str(), admin[0].c_str());
+    CHECK(names(full[0], "borough", "Obvod"));
+    CHECK(names(admin[0], "town", "Mesto"));
+    CHECK(admin[0].find("Obvod") == std::string::npos);
 }
 
 TEST(a_square_competes_with_nearby_streets_and_a_locality_can_answer_in_an_area) {

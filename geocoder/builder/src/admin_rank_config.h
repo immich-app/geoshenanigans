@@ -299,6 +299,27 @@ inline bool admin_minimal_keeps(uint8_t admin_level, uint8_t place_type) {
     return rank > 0 && rank <= 16;
 }
 
+// Whether a mode's dir holds the visible place nodes of a type; it holds
+// every hidden one, a boundary's label point for place search, whatever its
+// type. The admin dir, the default download, leaves out the localities,
+// isolated dwellings, farms, squares and boroughs: they nearly double its
+// place rows, and of them only a borough can change one of its answers (the
+// others rank 25 and up, past what a place node gives an address without a
+// street).
+inline bool mode_keeps_place(IndexMode mode, uint8_t place_type) {
+    if (mode != IndexMode::AdminOnly) return true;
+    switch (static_cast<PlaceType>(place_type)) {
+    case PlaceType::LOCALITY:
+    case PlaceType::ISOLATED_DWELLING:
+    case PlaceType::FARM:
+    case PlaceType::SQUARE:
+    case PlaceType::BOROUGH:
+        return false;
+    default:
+        return true;
+    }
+}
+
 // Admin-minimal's place nodes: cities, towns, villages and hamlets; no
 // suburbs, neighbourhoods or quarters.
 inline bool admin_minimal_keeps_place(uint8_t place_type) {

@@ -1517,12 +1517,12 @@ static StringSubset admin_minimal_names(const ParsedData& data, const std::vecto
 
 // Holds the nodes' keys and order and the three files until they are written:
 // write_schedule.h's kPlaceWriterTimes counts them.
-std::vector<uint32_t> place_file_order(const std::vector<PlaceNode>& nodes, std::vector<uint32_t>& keys) {
+std::vector<uint32_t> place_file_order(const std::vector<PlaceNode>& nodes, std::vector<uint32_t>& keys, IndexMode mode) {
     keys.assign(nodes.size(), NO_DATA);
     std::vector<uint32_t> order;
     order.reserve(nodes.size());
     for (size_t i = 0; i < nodes.size(); i++) {
-        if (!place_files::is_visible(nodes[i])) continue;
+        if (!place_files::is_visible(nodes[i]) || !mode_keeps_place(mode, nodes[i].place_type)) continue;
         keys[i] = place_files::cell_key(
             S2CellId(S2LatLng::FromDegrees(nodes[i].lat, nodes[i].lng)).parent(kAdminCellLevel).id());
         order.push_back(static_cast<uint32_t>(i));
@@ -1533,9 +1533,9 @@ std::vector<uint32_t> place_file_order(const std::vector<PlaceNode>& nodes, std:
     return order;
 }
 
-void write_place_files(const std::string& dir, const std::vector<PlaceNode>& nodes) {
+void write_place_files(const std::string& dir, const std::vector<PlaceNode>& nodes, IndexMode mode) {
     std::vector<uint32_t> keys;
-    const auto order = place_file_order(nodes, keys);
+    const auto order = place_file_order(nodes, keys, mode);
     std::vector<uint8_t> cells, blocks, hidden;
     auto into = [](std::vector<uint8_t>& v) { return [&v](const uint8_t* p, size_t n) { v.insert(v.end(), p, p + n); }; };
     place_files::Encoder enc(into(cells), into(blocks), into(hidden));

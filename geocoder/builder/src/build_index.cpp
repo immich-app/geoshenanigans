@@ -1181,9 +1181,15 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
             timed_phase("    " + region + ": poi names in record order", [&] { order_poi_strings_by_record(d); });
         }
 
-        std::vector<uint32_t> place_keys;
-        const auto place_order = place_file_order(d.place_nodes, place_keys);
-        free_storage(place_keys);
+        // Each mode dir's place rows (place_file_order): full's and
+        // no-addresses', which the layout's tag tier and the chains follow,
+        // and admin's own.
+        auto rows_of = [&](IndexMode m) {
+            std::vector<uint32_t> keys;
+            return place_file_order(d.place_nodes, keys, m);
+        };
+        const auto place_order = rows_of(multi_output ? IndexMode::Full : mode);
+        const auto admin_place_order = multi_output ? rows_of(IndexMode::AdminOnly) : std::vector<uint32_t>{};
         const auto place = [&](size_t i) { return place_order[i]; };
         const auto admin = [](size_t i) { return uint32_t(i); };
         const auto core_tags = search_files::core(d, place_order.size(), place, d.admin_polygons.size(), admin);
@@ -1198,13 +1204,26 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
         auto mode_files = [&](const std::string& dir, IndexMode selected) {
             write_index(d, dir, selected, &layout);
             const auto all = multi_output ? search_files::names_dir(dir, ALL_NAMES_DIR) : dir;
-            search_files::write_core(all, core_tags, place_order.size());
-            search_files::write_core(search_files::names_dir(dir, EN_NAMES_DIR), core_en, place_order.size());
+            const auto en = search_files::names_dir(dir, EN_NAMES_DIR);
+            const bool own_rows = multi_output && selected == IndexMode::AdminOnly;
+            const auto& rows = own_rows ? admin_place_order : place_order;
+            const auto row = [&](size_t i) { return rows[i]; };
+            if (own_rows) {
+                // The admin dir's own tags, one tier at a time, in the
+                // layout's tag tier, which they end before.
+                search_files::write_core(all, search_files::core(d, rows.size(), row, d.admin_polygons.size(), admin), rows.size());
+                search_files::write_core(
+                    en, search_files::core<tag_bundles::Use::CoreEn>(d, rows.size(), row, d.admin_polygons.size(), admin),
+                    rows.size());
+            } else {
+                search_files::write_core(all, core_tags, rows.size());
+                search_files::write_core(en, core_en, rows.size());
+            }
             if (!multi_output || selected == CORE_SHIPPED_MODE || d.search_tags->host)
-                search_files::write_core_importance(d, dir, place_order.size(), place, d.admin_polygons.size(), admin);
+                search_files::write_core_importance(d, dir, rows.size(), row, d.admin_polygons.size(), admin);
             if (d.search_tags->host) {
                 std::vector<uint64_t> ids;
-                for (uint32_t i : place_order) ids.push_back(search_files::object(d.place_osm_ids, i));
+                for (uint32_t i : rows) ids.push_back(search_files::object(d.place_osm_ids, i));
                 emit_strategy2_sidecar(dir + "/place_nodes.osm_ids", {}, ids);
             }
         };
@@ -1229,19 +1248,21 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
         auto write_places = [&] {
             // The place files (place_files.h) in each mode directory.
             if (!d.place_nodes.empty()) {
-                auto write_places_in = [&](const std::string& dir) {
+                auto write_places_in = [&](const std::string& dir, IndexMode m) {
                     ensure_dir(dir);
-                    write_place_files(dir, d.place_nodes);
+                    write_place_files(dir, d.place_nodes, m);
                 };
 
                 if (multi_output) {
-                    write_places_in(base_dir + "/full");
-                    write_places_in(base_dir + "/no-addresses");
-                    write_places_in(base_dir + "/admin");
+                    write_places_in(base_dir + "/full", IndexMode::Full);
+                    write_places_in(base_dir + "/no-addresses", IndexMode::NoAddresses);
+                    write_places_in(base_dir + "/admin", IndexMode::AdminOnly);
                 } else {
-                    write_places_in(base_dir);
+                    write_places_in(base_dir, mode);
                 }
-                std::cerr << "  Place nodes: " << d.place_nodes.size() << " nodes" << std::endl;
+                std::cerr << "  Place nodes: " << d.place_nodes.size() << " nodes";
+                if (multi_output) std::cerr << ", " << admin_place_order.size() << " in admin";
+                std::cerr << std::endl;
             }
         };
         auto write_admin_minimal_set = [&] {

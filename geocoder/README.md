@@ -275,10 +275,11 @@ index uses local sidecars, hard-link the dataset's files into a `data/`
 directory under that index, add the sidecars there, and use `data/` as
 `<set>` when building the index.
 
-The planet's 28 datasets use 20 groups. Each `full` dataset has its own
+The planet's 28 datasets use 28 groups. Each `full` dataset has its own
 group. `admin` and `no-addresses` of the same precision and POI tier share
-a group when their search input hashes match. Each `admin-minimal` dataset
-has its own group. A group is named by its first dataset. `/datasets` names
+a group when their search input hashes match, which needs a region where
+the admin dir leaves out no place node. Each `admin-minimal` dataset has
+its own group. A group is named by its first dataset. `/datasets` names
 each dataset's (`search.index`, and `search.shipped` where the build
 publishes it), and `/health`'s `search` tells each group's datasets, its
 state (`queued`, `building`, `ready` or `failed` with its `reason`) and
@@ -616,7 +617,7 @@ to the same files ([builder/PATCHING.md](builder/PATCHING.md#transport-units)).
 | `arc_index.bin`, `arc_vertices.bin` | The boundary arcs those rings share, each border once (per boundary tier: `quality/simplified` or `quality/exact`) |
 | `admin_own_names.bin` | Beside the admin polygons: each polygon's own name where it goes by the English name of the place node it links (Sosnovka for Сосновка), as (slot, core string) pairs by slot, which the addr:city crosscheck and place search read beside the name it goes by |
 | `admin_parents.bin` | Per admin polygon: the next larger polygon containing it |
-| `place_cells.bin`, `place_nodes.bin`, `place_hidden.bin` | Place nodes (city, town, village, suburb, ...): the visible ones in admin cell order, bit-packed in blocks of 64, each marked where a relation of its rank promotes it, with each cell's first row; the ones a boundary hides (its label for place search) beside them (`builder/src/place_files.h`) |
+| `place_cells.bin`, `place_nodes.bin`, `place_hidden.bin` | Place nodes (city, town, village, suburb, ...): the visible ones in admin cell order, bit-packed in blocks of 64, each marked where a relation of its rank promotes it, with each cell's first row; the ones a boundary hides (its label for place search) beside them (`builder/src/place_files.h`). The admin dir leaves out the visible localities, isolated dwellings, farms, squares and boroughs (`mode_keeps_place`), and its tag files have its own rows |
 | `postcode_centroids.bin`, `postcode_centroid_cells.bin` | Postcode centroids in admin cell order, Rice-coded steps in blocks of 32 with a box per block (PCC1, `builder/src/postcode_files.h`), and each admin cell's rows of them |
 | `postcode_grid.bin` | In the United States, the postcode of each level-16 S2 cell: the one most of the address points and TIGER lines in it carry, or in a cell holding none the nearer such cell's along the curve within the country's extent (25 km), none past that (`builder/src/postcode_grid_build.h`); as runs of cells in cell order, Rice-coded steps in blocks of 128 with each block's postcodes as text (PGR1, `builder/src/postcode_grid.h`); the same bytes in every mode dir of a region, the planet's runs a query routed there reads |
 | `postal_cities.bin` | In the United States, the place name mail to each ZIP is addressed with: from five votes, the `addr:city` most of the ZIP's addresses carry, GeoNames' USPS place name and yesterday's name counting max(2, 10 %) more; below five, GeoNames' name; spelt as the ZIP's or its state's addresses spell it (`builder/src/postal_cities_build.h`); rows of country, code and name as text in blocks of 64 (PCY1, `builder/src/postal_cities.h`), the same bytes in every mode dir of a region holding the country |

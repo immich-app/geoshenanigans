@@ -1,5 +1,6 @@
 // Unit tests for admin_minimal_keeps (admin_rank_config.h): which admin
-// polygons the smallest set carries.
+// polygons the smallest set carries; and mode_keeps_place: which place nodes
+// each mode dir carries.
 #include "admin_rank_config.h"
 
 #include "test_framework.h"
@@ -113,4 +114,18 @@ TEST(boundary_ranks_follow_the_country_levels) {
     for (uint8_t level = 5; level <= 7; level++) CHECK_EQ(admin_rank_address(br, level), uint8_t(0));
     CHECK_EQ(admin_rank_address(br, 8), uint8_t(16));
     CHECK_EQ(admin_rank_address(pack_country_code('A', 'U'), 6), uint8_t(0));
+}
+
+TEST(the_admin_mode_leaves_out_the_visible_places_of_the_address_modes_alone) {
+    auto type = [](PlaceType t) { return static_cast<uint8_t>(t); };
+    for (PlaceType t : {PlaceType::LOCALITY, PlaceType::ISOLATED_DWELLING, PlaceType::FARM, PlaceType::SQUARE,
+                        PlaceType::BOROUGH}) {
+        CHECK(mode_keeps_place(IndexMode::Full, type(t)));
+        CHECK(mode_keeps_place(IndexMode::NoAddresses, type(t)));
+        CHECK(!mode_keeps_place(IndexMode::AdminOnly, type(t)));
+    }
+    for (PlaceType t : {PlaceType::CITY, PlaceType::TOWN, PlaceType::VILLAGE, PlaceType::SUBURB, PlaceType::HAMLET,
+                        PlaceType::NEIGHBOURHOOD, PlaceType::QUARTER})
+        for (IndexMode mode : {IndexMode::Full, IndexMode::NoAddresses, IndexMode::AdminOnly})
+            CHECK(mode_keeps_place(mode, type(t)));
 }
