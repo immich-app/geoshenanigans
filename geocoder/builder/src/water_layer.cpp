@@ -1552,9 +1552,25 @@ std::string write_set(const Layer& layer, const std::vector<uint32_t>& ids, cons
 
 }  // namespace
 
-void write_land_dirs(const Layer& layer, const std::string& root, const std::string& previous, bool multi) {
+namespace {
+
+// Writes the layer's tiers `tiers` (tier, dir) to `dirs`, its slots after
+// `previous`'s and the next build's sidecars in `home`, the first of them.
+void write_land_set(const Layer& layer, const std::vector<std::string>& dirs,
+                    const std::vector<std::pair<size_t, std::string>>& tiers, const std::string& previous) {
     std::vector<uint32_t> ids(layer.size());
     std::iota(ids.begin(), ids.end(), 0u);
+    const std::string& home = dirs.front();
+    const PolygonSlots slots = polygon_slots(layer, ids, previous, home);
+    std::cerr << "  " << home << ": " << write_set(layer, ids, layer.arcs, slots, dirs, tiers) << std::endl;
+    const auto& arcs = layer.arcs.set(ArcSet::Full);
+    gc::id_alloc::IdAllocator::write_sidecar(home + "/arc_index.osm_ids", arcs.sidecar);
+    write_arc_fallback_sidecar(home + "/arc_index.fallback.osm_ids", arcs);
+}
+
+}  // namespace
+
+void write_land_dirs(const Layer& layer, const std::string& root, const std::string& previous, bool multi) {
     const std::string exact = multi ? root + "/exact" : root;
     ensure_dir(exact);
     std::vector<std::string> dirs{exact};
@@ -1564,11 +1580,7 @@ void write_land_dirs(const Layer& layer, const std::string& root, const std::str
         ensure_dir(dirs.back());
         tiers.emplace_back(land::kSimplified, dirs.back());
     }
-    const PolygonSlots slots = polygon_slots(layer, ids, previous, exact);
-    std::cerr << "  " << root << ": " << write_set(layer, ids, layer.arcs, slots, dirs, tiers) << std::endl;
-    const auto& arcs = layer.arcs.set(ArcSet::Full);
-    gc::id_alloc::IdAllocator::write_sidecar(exact + "/arc_index.osm_ids", arcs.sidecar);
-    write_arc_fallback_sidecar(exact + "/arc_index.fallback.osm_ids", arcs);
+    write_land_set(layer, dirs, tiers, previous);
 }
 
 std::string write_water_dirs(const Layer& layer, const std::string& region_dir, const std::string& region_prev,

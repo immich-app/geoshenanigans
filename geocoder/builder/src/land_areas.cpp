@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <functional>
 #include <iostream>
 #include <map>
 #include <optional>
@@ -369,13 +370,46 @@ water::Build assemble_coast(std::vector<CoastWay> ways) {
     return b;
 }
 
-void write_regions(water::Build b, const char* layer, const std::string& output, const std::string& previous,
-                   bool continents, bool multi, unsigned threads) {
-    auto prev = [&](const std::string& region) -> std::string {
+namespace {
+
+// prev(region): the previous build's dir of the layer in region, its exact
+// tier's where it has tiers.
+std::function<std::string(const std::string&)> previous_dir(const std::string& previous, const std::string& layer) {
+    return [previous, layer](const std::string& region) -> std::string {
         if (previous.empty()) return {};
         const auto dir = previous + "/" + region + "/" + layer;
         return std::filesystem::is_directory(dir + "/exact") ? dir + "/exact" : dir;
     };
+}
+
+// Writes the planet's layer with write_dirs(layer, dir, previous dir), then
+// each continent's share with its own arc slots.
+void write_planet_and_continents(const water::Layer& planet, const std::string& layer, const std::string& output,
+                                 const std::function<std::string(const std::string&)>& prev, bool continents,
+                                 unsigned threads,
+                                 const std::function<void(const water::Layer&, const std::string&, const std::string&)>& write_dirs) {
+    write_dirs(planet, output + "/planet/" + layer, prev("planet"));
+    if (!continents) return;
+    const auto boundaries = get_continent_polygons();
+    std::vector<std::optional<PolygonIndex>> indexes(boundaries.size());
+    for (size_t i = 0; i < boundaries.size(); ++i)
+        if (!boundaries[i].vertices.empty()) indexes[i].emplace(boundaries[i].vertices);
+    const auto masks = water::routed_cell_masks(planet.cells, kContinentCount, [&](size_t i, uint64_t cell) {
+        return cell_in_continent(cell, kContinents[i], i < indexes.size() && indexes[i] ? &*indexes[i] : nullptr);
+    }, threads);
+    for (size_t i = 0; i < kContinentCount; ++i) {
+        const std::string region = kContinents[i].name;
+        auto part = water::subset_layer(planet, masks, uint8_t(1u << i), threads);
+        assign_region_arc_slots(part.arcs, prev(region), region, threads);
+        write_dirs(part, output + "/" + region + "/" + layer, prev(region));
+    }
+}
+
+}  // namespace
+
+void write_regions(water::Build b, const char* layer, const std::string& output, const std::string& previous,
+                   bool continents, bool multi, unsigned threads) {
+    const auto prev = previous_dir(previous, layer);
     for (size_t i = 0; i < b.object_of.size(); ++i) b.objects[b.object_of[i]].area_deg2 += b.rings.area(i);
     std::cerr << layer << ": " << b.objects.size() << " objects, " << b.rings.polygons.size() << " polygons, "
               << b.rings.rings.size() << " rings, " << b.rings.vertices.size() << " vertices\n";
@@ -390,20 +424,10 @@ void write_regions(water::Build b, const char* layer, const std::string& output,
     arcs = {};
     if (std::string_view(layer) == "antarctic-land")
         for (auto& record : planet.records) record.admin_level = kCountryLevel;
-    water::write_land_dirs(planet, output + "/planet/" + layer, prev("planet"), multi);
-    if (!continents) return;
-    const auto boundaries = get_continent_polygons();
-    std::vector<std::optional<PolygonIndex>> indexes(boundaries.size());
-    for (size_t i = 0; i < boundaries.size(); ++i)
-        if (!boundaries[i].vertices.empty()) indexes[i].emplace(boundaries[i].vertices);
-    const auto masks = water::routed_cell_masks(planet.cells, kContinentCount, [&](size_t i, uint64_t cell) {
-        return cell_in_continent(cell, kContinents[i], i < indexes.size() && indexes[i] ? &*indexes[i] : nullptr);
-    }, threads);
-    for (size_t i = 0; i < kContinentCount; ++i) {
-        const std::string region = kContinents[i].name;
-        auto part = water::subset_layer(planet, masks, uint8_t(1u << i), threads);
-        assign_region_arc_slots(part.arcs, prev(region), region, threads);
-        water::write_land_dirs(part, output + "/" + region + "/" + layer, prev(region), multi);
-    }
+    write_planet_and_continents(planet, layer, output, prev, continents, threads,
+                                [multi](const water::Layer& part, const std::string& dir, const std::string& before) {
+                                    water::write_land_dirs(part, dir, before, multi);
+                                });
 }
+
 }  // namespace land

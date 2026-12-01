@@ -401,6 +401,9 @@ void write_water_exact(const Layer& layer, const std::string& dir);
 // attribution list gives them, without their applies_to (attribution.h).
 std::string attribution_json(bool marine);
 
+// Writes a land layer (land_areas.h) at `root`: its exact tier there, or
+// with `multi` its exact and simplified tiers in exact/ and simplified/
+// under it, the next build's sidecars beside the exact one.
 void write_land_dirs(const Layer& layer, const std::string& root, const std::string& previous, bool multi);
 
 }  // namespace water
