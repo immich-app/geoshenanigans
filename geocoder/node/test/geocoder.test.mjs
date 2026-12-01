@@ -2,7 +2,8 @@
 // the dataset's water dir and nothing off the globe. Place search uses an index shipped beside its
 // dataset as is,
 // rebuilds one shipped for other files, builds a missing one on the device, and refuses files
-// replaced under a loaded geocoder. A transport unit streamed into its decoder becomes its files,
+// replaced under a loaded geocoder; a dataset holding the chain files searches with the
+// immich-profile core, any other with the format 2 index. A transport unit streamed into its decoder becomes its files,
 // each of its sha256, or leaves the dir as it was.
 //
 //   cargo build --release && node --test test/*.test.mjs
@@ -245,6 +246,16 @@ function writeWater(dir) {
   });
 }
 
+// The chain files the builder ships beside a selection of the immich-profile core
+// (builder/src/search_chains.cpp) of a dataset of writeDataset: one tuple, the country's slot 0,
+// which both places and the country itself lie in; each column SDB1 (server/src/side_blocks.rs)
+// of one block, FOR at width 0 from 0: every row of chain 0.
+function writeChains(dir) {
+  const column = (rows) => Buffer.concat([Buffer.from([0]), u32(0), Buffer.from([0]), u32(0), u32(rows), Buffer.from('SDB1')]);
+  writeFiles(dir, { 'search_chains.bin': Buffer.from([1, 0]), 'place_chains.bin': column(2), 'admin_chains.bin': column(1) });
+  return dir;
+}
+
 let datasets = 0;
 const dataset = (names, ring) => {
   const dir = join(root, `ds${datasets++}`);
@@ -483,6 +494,41 @@ test('place search options validate and reach the engine', async () => {
   ]) {
     await assert.rejects(async () => geocoder.searchPlaces('testville', 10, options), error);
   }
+});
+
+test('a dataset holding the chain files searches with the immich-profile core', async () => {
+  const dir = writeChains(dataset(['Testville', 'Otherton']));
+  const geocoder = Geocoder.load(dir);
+
+  assert.equal(await geocoder.openPlaceSearch(), 'built');
+
+  assert.ok(readdirSync(join(dir, 'search')).includes('core.ent'));
+  assert.deepEqual(await names(geocoder, 'testville'), ['Testville']);
+  // The core honours the options the format 2 index rejects: the place's own country keeps it.
+  const [testville] = JSON.parse(await geocoder.searchPlaces('testville'));
+  assert.deepEqual(Object.keys(testville).sort(),
+    ['admin1name', 'admin2name', 'country', 'country_code', 'latitude', 'longitude', 'name', 'type']);
+  const inCountry = await geocoder.searchPlaces('testville', 10, { countrycodes: testville.country_code });
+  assert.deepEqual(JSON.parse(inCountry).map((r) => r.name), ['Testville']);
+  assert.equal(await geocoder.searchPlaces('testville', 10, { countrycodes: 'de' }), '[]');
+  await assert.rejects(geocoder.searchPlaces('testville', 51), /Limit out of range/);
+  assert.equal(await Geocoder.load(dir).openPlaceSearch(), 'current');
+});
+
+test('a core shipped for these files is used as is, and one shipped for other files rebuilt', async () => {
+  const ci = writeChains(dataset(['Testville', 'Otherton']));
+  await Geocoder.load(ci).openPlaceSearch();
+  const same = writeChains(dataset(['Testville', 'Otherton']));
+  cpSync(join(ci, 'search'), join(same, 'search'), { recursive: true });
+  const other = writeChains(dataset(['Nestville', 'Otherton']));
+  cpSync(join(ci, 'search'), join(other, 'search'), { recursive: true });
+
+  assert.equal(await Geocoder.load(same).openPlaceSearch(), 'current');
+  const patched = Geocoder.load(other);
+  assert.equal(await patched.openPlaceSearch(), 'built');
+
+  assert.deepEqual(await names(patched, 'nestville'), ['Nestville']);
+  assert.deepEqual(await names(patched, 'testville'), []);
 });
 
 test('search before opening is refused', () => {

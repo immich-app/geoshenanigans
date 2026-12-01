@@ -8,6 +8,10 @@ export interface PlaceSearchOptions {
   profile?: 'immich';
 }
 
+/**
+ * Honoured where the dataset searches with the immich-profile core (a selection that ships it); the format 2
+ * index of the other selections rejects every option it is given.
+ */
 export interface SearchPlacesOptions {
   /** Language preferences in Accept-Language syntax. */
   lang?: string;

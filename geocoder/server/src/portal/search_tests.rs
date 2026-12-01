@@ -10,9 +10,9 @@ use std::sync::Condvar;
 
 use super::*;
 use place_search::constants::META_FILE;
-use place_search::dataset::{Origin, PlaceSearch, Stamps, DATASET_FILES};
+use place_search::dataset::{Engine, Origin, Stamps, DATASET_FILES};
+use place_search::multi::ImmichSearch;
 use place_search::profile::{Profile, SearchRequest};
-use place_search::query::{debug_line, results_json};
 
 /// A gate the opens of a test wait at (Gate::waiting) until the test opens
 /// it. It opens when it is dropped too, so that a test that fails before
@@ -65,11 +65,28 @@ fn opener(hook: impl Fn(&str, &Path) -> Result<(), String> + Send + Sync + 'stat
 }
 
 /// A loader of one dataset for every dataset dir: the country Testland and
-/// its town Testville (write_dataset), in a dir of `files`.
+/// its town Testville (write_dataset), in a dir of `files`; for a dataset of
+/// the full mode beside every POI, whose selection ships the immich-profile
+/// core, the copy holding the chain files that selection takes.
 fn testland(files: &ScratchDir) -> Loader {
-    let dir = files.path().join("testland");
-    write_dataset(&dir, "Testland");
-    Arc::new(move |_: &Path| load_dataset(&dir))
+    let (plain, core) = (files.path().join("testland"), files.path().join("testland-core"));
+    write_dataset(&plain, "Testland");
+    write_dataset(&core, "Testland");
+    write_chains(&core);
+    Arc::new(move |set: &Path| {
+        let id = set.file_name().unwrap().to_str().unwrap();
+        let axes: Vec<&str> = id.split('.').collect();
+        load_dataset(if axes[0] == "full" && axes[2] == "all" { &core } else { &plain })
+    })
+}
+
+/// The chain files of write_dataset's dataset as the builder ships them: its
+/// one tuple, the country's slot 0, which the town and the country lie in.
+fn write_chains(dir: &Path) {
+    std::fs::write(dir.join("search_chains.bin"), [1u8, 0]).unwrap();
+    for column in ["place_chains.bin", "admin_chains.bin"] {
+        std::fs::write(dir.join(column), query_server::side_blocks::encode(&[0])).unwrap();
+    }
 }
 
 /// The dir of the index of the group `group` of the build dir `build`.
@@ -184,11 +201,10 @@ async fn the_groups_of_the_shipped_selections_know_the_published_index() {
     let bucket = sharing().await;
     let t = template();
     let names: Vec<String> = t["search_index"]["files"].as_array().unwrap().iter()
-        .chain(t["search_index"]["optional_files"].as_array().unwrap())
         .map(|n| n.as_str().unwrap().to_string())
         .filter(|n| n != META_FILE)
         .collect();
-    let published = "planet/search/full/simplified/all/places.fst";
+    let published = "planet/search/full/simplified/all/core.fst";
 
     let plan = plan_edited(&bucket, |m| {
         m["files"][published] = serde_json::json!({ "size_zst": 10, "size_raw": 10, "sha256": "ab" });
@@ -207,7 +223,7 @@ async fn the_groups_of_the_shipped_selections_know_the_published_index() {
     assert_eq!(simplified.dir, "planet/search/full/simplified/all");
     assert_eq!(simplified.files.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>(), names);
     for (name, sha256) in &simplified.files {
-        assert_eq!(sha256.as_deref(), (name == "places.fst").then_some("ab"), "{name}");
+        assert_eq!(sha256.as_deref(), (name == "core.fst").then_some("ab"), "{name}");
     }
     let unread = plan_edited(&bucket, |m| m["search_index"] = "everything".into()).await.unwrap();
     assert!(unread.groups.iter().all(|g| g.shipped.is_none()));
@@ -248,12 +264,14 @@ fn an_index_is_compared_with_the_published_one_by_each_files_sha256() {
 }
 
 // A /search answers what the node binding's searchPlaces answers from the
-// same dataset and index, byte for byte (query::results_json), and with
-// debug=1 the line place-search query prints (query::debug_line), but the
-// time it took: for queries of a place, a country, a typo, a prefix, a
-// context after a comma, none found, spaces around, and each limit, without
-// one the binding's default. The index is the one the sync built in the
-// group's dir, which another opener finds built from these files.
+// same dataset and index, byte for byte (ImmichSearch::search_json), and
+// with debug=1 the line place-search query prints (ImmichSearch::debug_json),
+// but the time it took: for queries of a place, a country, a typo, a prefix,
+// a context after a comma, none found, spaces around, and each limit, without
+// one the binding's default; with-addresses on the immich-profile core its
+// chain files pick, the others on the format 2 index. The index is the one
+// the sync built in the group's dir, which another opener finds built from
+// these files.
 #[tokio::test]
 async fn a_search_answers_byte_for_byte_what_the_binding_answers_from_its_index() {
     let bucket = sharing().await;
@@ -265,26 +283,26 @@ async fn a_search_answers_byte_for_byte_what_the_binding_answers_from_its_index(
     let build = format!("{DATE}-1");
 
     let mut found = 0;
-    for (dataset, group) in [("with-addresses", "full.simplified.all.all"), ("admin.exact.major.all", "no-addresses.exact.major.en"), ("smallest", "admin-minimal.simplified.none.en")] {
+    for (dataset, group, engine) in [("with-addresses", "full.simplified.all.all", Engine::V3),
+                                     ("admin.exact.major.all", "no-addresses.exact.major.en", Engine::V2),
+                                     ("smallest", "admin-minimal.simplified.none.en", Engine::V2)] {
         let id = p.served().unwrap().plan.datasets[p.served().unwrap().plan.find(dataset).unwrap()].id.clone();
         let set = data.path().join(BUILDS).join(&build).join(SETS).join(&id);
         let loaded = load(&set).unwrap();
-        let dataset_dir = Path::new(&loaded.root_dir);
-        let geo = loaded.continents[0].index.load_full().unwrap();
-        let stamps = Stamps::of(dataset_dir).unwrap();
-        let (theirs, origin) = PlaceSearch::open(geo, &stamps, dataset_dir, &index_dir(data.path(), &build, group), &Default::default()).unwrap();
-        assert_eq!(origin, Origin::Current, "{dataset}");
+        let (theirs, origin) = ImmichSearch::open(&loaded, Some(&index_dir(data.path(), &build, group)), &Default::default()).unwrap();
+        assert_eq!((origin, theirs.engine()), (Origin::Current, engine), "{dataset}");
         for q in ["testville", "Testville", "testvile", "testland", "testv", "testville, testland", "nowhere at all", "  testville "] {
             for limit in [None, Some(1), Some(5), Some(50)] {
                 let wanted = limit.unwrap_or(Profile::Immich.policy().default_limit);
-                let (results, stats) = theirs.search(&SearchRequest { limit: wanted, ..SearchRequest::new(q, Profile::Immich) }).unwrap();
+                let req = SearchRequest { limit: wanted, ..SearchRequest::new(q, Profile::Immich) };
+                let results = theirs.search_json(&req).unwrap();
                 let encoded: String = q.bytes().map(|b| format!("%{b:02X}")).collect();
                 let at = format!("{url}/search?profile=immich&q={encoded}&dataset={dataset}&key=test{}", limit.map(|l| format!("&limit={l}")).unwrap_or_default());
 
                 let got = fetch(&at).await;
                 assert_eq!((got.status, got.content_type.as_deref()), (200, Some("application/json")), "{at}: {}", got.body);
-                assert_eq!(got.body, results_json(&results), "{at}");
-                found += results.len();
+                assert_eq!(got.body, results, "{at}");
+                found += got.json().as_array().unwrap().len();
                 assert_eq!((got.header("x-geocoder-dataset"), got.header("x-geocoder-search-index"), got.header("x-geocoder-build-dir")),
                            (Some(id.as_str()), Some(group), Some(build.as_str())), "{at}");
                 let exposed = got.header("access-control-expose-headers").unwrap_or_default().to_string();
@@ -295,7 +313,8 @@ async fn a_search_answers_byte_for_byte_what_the_binding_answers_from_its_index(
                 assert!(debug.json()["us"].as_f64().is_some_and(|us| us >= 0.0), "{}", debug.body);
                 // The line but its time, its last key.
                 let timeless = |line: &str| line[..line.rfind(",\"us\":").unwrap()].to_string();
-                assert_eq!(timeless(&debug.body), timeless(&debug_line(q, 0.0, &results, &stats).to_string()), "{at}");
+                let line = theirs.debug_json(&req, std::time::Instant::now()).unwrap().to_string();
+                assert_eq!(timeless(&debug.body), timeless(&line), "{at}");
             }
         }
     }
@@ -744,7 +763,6 @@ async fn datasets_and_health_tell_each_datasets_index() {
     assert!(group["since"].as_str().is_some() && group["seconds"].as_f64().is_some(), "{group}");
     let t = template();
     let published: Vec<serde_json::Value> = t["search_index"]["files"].as_array().unwrap().iter()
-        .chain(t["search_index"]["optional_files"].as_array().unwrap())
         .filter(|n| *n != META_FILE)
         .filter(|n| index_dir(data.path(), &format!("{DATE}-1"), "full.simplified.all.all").join(n.as_str().unwrap()).exists())
         .cloned()
@@ -791,7 +809,7 @@ async fn a_shipped_index_is_compared_with_the_one_built_here() {
     bucket.edit_build(DATE, |m| {
         for (group, files) in [("simplified", &simplified), ("exact", &exact)] {
             for (name, sha256, size) in files.iter() {
-                let sha256 = if group == "exact" && name == "places.bnd" { "00".to_string() } else { sha256.clone() };
+                let sha256 = if group == "exact" && name == "core.bounds" { "00".to_string() } else { sha256.clone() };
                 m["files"][format!("planet/search/full/{group}/all/{name}")] = serde_json::json!({ "size_zst": size, "size_raw": size, "sha256": sha256 });
             }
         }
@@ -803,7 +821,7 @@ async fn a_shipped_index_is_compared_with_the_one_built_here() {
     assert_eq!(state_of(&health, "full.simplified.all.all")["shipped"],
                serde_json::json!({ "dir": "planet/search/full/simplified/all", "same": true, "differ": [], "unpublished": [] }));
     assert_eq!(state_of(&health, "full.exact.all.all")["shipped"],
-               serde_json::json!({ "dir": "planet/search/full/exact/all", "same": false, "differ": ["places.bnd"], "unpublished": [] }));
+               serde_json::json!({ "dir": "planet/search/full/exact/all", "same": false, "differ": ["core.bounds"], "unpublished": [] }));
 }
 
 // A dataset's place search opens over the files its load stamped: one
@@ -868,6 +886,9 @@ async fn searches_have_places_of_their_own() {
     assert_eq!(p.searches.available_permits(), 2);
 }
 
+// Each option is parsed on any dataset; smallest's format 2 index refuses
+// every option it doesn't honour, and with-addresses' immich-profile core
+// (the default dataset's) answers them.
 #[tokio::test]
 async fn native_search_validates_each_option_and_refuses_unbuilt_searches() {
     let bucket = sharing().await;
@@ -913,12 +934,17 @@ async fn native_search_validates_each_option_and_refuses_unbuilt_searches() {
         ("&profile=immich&dedupe=0", "Option not supported: dedupe"),
         ("&profile=immich&dedupe=true", "dedupe must be 0 or 1"),
     ] {
-        let answer = fetch(&format!("{url}/search?q=testville&key=test{params}")).await;
+        let answer = fetch(&format!("{url}/search?q=testville&key=test&dataset=smallest{params}")).await;
         assert_eq!((answer.status, answer.body.as_str()), (400, message), "{params}");
     }
 
     let answer = fetch(&format!("{url}/search?q=testville&key=test&profile=immich&mode=photon&dedupe=1")).await;
     assert_eq!(answer.status, 200, "{}", answer.body);
+    for params in ["mode=nominatim", "lang=de", "lat=0&lon=0&zoom=18&location_bias_scale=1", "bbox=-180,-90,180,90",
+                   "countrycodes=DE,%20us", "layer=Address,%20poi", "dedupe=0"] {
+        let answer = fetch(&format!("{url}/search?q=testville&key=test&profile=immich&{params}")).await;
+        assert_eq!(answer.status, 200, "{params}: {}", answer.body);
+    }
 }
 
 #[tokio::test]
@@ -980,7 +1006,7 @@ async fn native_full_search_answers_from_the_host_index_of_the_loaded_dataset() 
     let served = p.served().unwrap();
     let group = served.search.index_of(served.plan.default);
     let full = index_dir(data.path(), &served.dir, group).join("full");
-    let loaded = load(files.path()).unwrap();
+    let loaded = load(&data.path().join(BUILDS).join(&served.dir).join(SETS).join(&served.plan.datasets[served.plan.default].id)).unwrap();
     let set = Path::new(&loaded.root_dir);
     let host = full.join(place_search::constants::HOST_SEARCH_DATA_DIR);
     std::fs::create_dir_all(&host).unwrap();

@@ -59,7 +59,7 @@ use query_server::{MultiIndex, WaterLayer, DEFAULT_ADMIN_CELL_LEVEL, DEFAULT_SEA
 /// configurations.template.json (a test here and
 /// builder/tools/test_build_search_indexes.py hold it to that): it syncs and
 /// serves builds of this version only.
-pub const BUILD_VERSION: u32 = 29;
+pub const BUILD_VERSION: u32 = 30;
 
 /// Where the builds are published: latest.json and each build's files
 /// under builds/.
@@ -722,7 +722,7 @@ async fn search_places(
                 Ok(full) => full,
                 Err(why) => return (StatusCode::SERVICE_UNAVAILABLE, why).into_response(),
             };
-            let answer = match full.search_full(&req) {
+            let answer = match full.search_ranked(&req) {
                 Ok(answer) => answer,
                 Err(why) => return (StatusCode::BAD_REQUEST, why).into_response(),
             };
@@ -733,16 +733,11 @@ async fn search_places(
             };
             return json(StatusCode::OK, body.to_string());
         }
-        let (found, stats) = match searcher.search(&req) {
-            Ok(answer) => answer,
-            Err(refused) => return (StatusCode::BAD_REQUEST, refused.to_string()).into_response(),
-        };
-        let body = if debug {
-            place_search::query::debug_line(&req.q, started.elapsed().as_secs_f64() * 1e6, &found, &stats).to_string()
-        } else {
-            place_search::query::results_json(&found)
-        };
-        json(StatusCode::OK, body)
+        let body = if debug { searcher.debug_json(&req, started).map(|line| line.to_string()) } else { searcher.search_json(&req) };
+        match body {
+            Ok(body) => json(StatusCode::OK, body),
+            Err(refused) => (StatusCode::BAD_REQUEST, refused).into_response(),
+        }
     })
     .await;
     let h = resp.headers_mut();

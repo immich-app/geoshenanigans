@@ -9,9 +9,8 @@ use napi::bindgen_prelude::*;
 use napi::Env;
 use napi_derive::napi;
 use place_search::dataset::{self, BuildOnDevice, Origin};
-use place_search::multi::MultiSearch;
+use place_search::multi::ImmichSearch;
 use place_search::profile::{Profile, SearchRequest};
-use place_search::query::results_json;
 use place_search::request_params::{self, LanguageInput};
 use query_server::transport::{self, ChunkReader, Expected};
 use std::path::{Path, PathBuf};
@@ -23,7 +22,7 @@ use std::thread::JoinHandle;
 #[napi]
 pub struct Geocoder {
     inner: Arc<query_server::MultiIndex>,
-    search: Arc<RwLock<Option<Arc<MultiSearch>>>>,
+    search: Arc<RwLock<Option<Arc<ImmichSearch>>>>,
 }
 
 pub struct QueryTask {
@@ -46,7 +45,7 @@ impl Task for QueryTask {
 }
 
 pub struct SearchTask {
-    search: Arc<MultiSearch>,
+    search: Arc<ImmichSearch>,
     request: SearchRequest,
 }
 
@@ -55,8 +54,7 @@ impl Task for SearchTask {
     type JsValue = String;
 
     fn compute(&mut self) -> Result<Self::Output> {
-        let (found, _) = self.search.search(&self.request).map_err(|e| Error::from_reason(e.to_string()))?;
-        Ok(results_json(&found))
+        self.search.search_json(&self.request).map_err(Error::from_reason)
     }
 
     fn resolve(&mut self, _env: Env, output: Self::JsValue) -> Result<Self::JsValue> {
@@ -144,9 +142,12 @@ impl Geocoder {
     /// Opens place search for this dataset: the index in `indexDir` when it was built from these
     /// files (the one a pack ships, or one built here before), else builds it there on this
     /// device first, on a thread of its own (seconds to minutes, its sort within
-    /// `buildMemoryMb`). After a patch, load the patched dataset and open place search on that
-    /// geocoder: this one rejects files replaced since it loaded them. Resolves to "built" if
-    /// any region needed a build, or "current" if all were reused. The binding offers 'immich'.
+    /// `buildMemoryMb`). A dataset holding the chain files (the selections that ship the
+    /// immich-profile core) searches with that core, any other with the format 2 index, which
+    /// answers no option of `searchPlaces`. After a patch, load the patched dataset and open place
+    /// search on that geocoder: this one rejects files replaced since it loaded them. Resolves to
+    /// "built" if any region needed a build, or "current" if all were reused. The binding offers
+    /// 'immich'.
     #[napi(ts_return_type = "Promise<'current' | 'built'>")]
     pub fn open_place_search<'env>(&self, env: &'env Env, options: Option<PlaceSearchOptions>) -> Result<Object<'env>> {
         let PlaceSearchOptions { index_dir, build_memory_mb, threads, profile } = options.unwrap_or_default();
@@ -166,7 +167,7 @@ impl Geocoder {
         let slot = self.search.clone();
         let (deferred, promise) = env.create_deferred()?;
         std::thread::spawn(move || {
-            let opened = MultiSearch::open(&dataset, index_dir.as_deref(), &on_device).map(|(search, origin)| {
+            let opened = ImmichSearch::open(&dataset, index_dir.as_deref(), &on_device).map(|(search, origin)| {
                 *slot.write().unwrap() = Some(Arc::new(search));
                 origin
             });

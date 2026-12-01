@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """Builds the place search index of each shipped selection, in every region of a build.
 
-Usage: build_search_indexes.py <output dir> <place-search binary> [--jobs N] [--threads T]
+Usage: build_search_indexes.py <output dir> <place-search binary> [--jobs N] [--threads T] [--mem-mb M]
 
 configurations.json's search_index block names the selections whose packs ship the index
 (`shipped`) and where it goes (`dir`). For each region of the output, a shipped selection's
 files (its mode, quality, POI tier and names components, as a client resolves them) are linked into
-one flat dir, the way a client holds them, and `place-search build` writes the index of that
-dir into `dir`. compress_index.py then publishes it with the rest. A client of the selection
-downloads it; any other selection builds it on the device. The index records the sha256 of
-every file it was built from (search_meta.json), so a client never reads it beside others.
+one flat dir, the way a client holds them, and `place-search build --profile immich` writes the
+immich-profile core of that dir into `dir`. compress_index.py then publishes it with the rest. A
+client of the selection downloads it; any other selection builds its index on the device. The index
+records the sha256 of every file it was built from (search_meta.json), so a client never reads it
+beside others.
 
 A failed build leaves no index dir behind (its clients build theirs on the device) and makes
 the exit status non-zero.
@@ -24,6 +25,12 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 AXES = ("mode", "quality", "poi_tier", "names")
+
+# The profile of the published index: Immich's.
+PROFILE = "immich"
+# Sort memory of each build in MiB. The index is the same at any budget; this one keeps the planet's
+# full selections near 160 s on four threads.
+SORT_MEMORY_MB = 1024
 
 # Prints the CPUs the nightly's tools size their threads by.
 CPU_BUDGET = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cpu_budget.sh")
@@ -95,7 +102,7 @@ def selections_of(out, cfg):
     return [dict(sel, region=region) for region in regions for sel in cfg["search_index"]["shipped"]]
 
 
-def build_one(out, cfg, sel, binary, threads, scratch):
+def build_one(out, cfg, sel, binary, threads, mem_mb, scratch):
     """Builds one selection's index; returns its label and the error, None when built."""
     search = cfg["search_index"]
     label = "/".join(sel[k] for k in ("region",) + AXES)
@@ -106,8 +113,8 @@ def build_one(out, cfg, sel, binary, threads, scratch):
     start = time.time()
     try:
         link_set(out, *resolve(cfg, sel), set_dir)
-        run = subprocess.run([binary, "build", set_dir, index_dir, "--threads", str(threads), "--tmp", tmp_dir],
-                             capture_output=True, text=True)
+        run = subprocess.run([binary, "build", set_dir, index_dir, "--profile", PROFILE, "--threads", str(threads),
+                              "--mem-mb", str(mem_mb), "--tmp", tmp_dir], capture_output=True, text=True)
         missing = [f for f in search["files"] if not os.path.exists(os.path.join(index_dir, f))]
         error = (f"place-search exited {run.returncode}: {run.stderr.strip()[-2000:]}" if run.returncode
                  else f"no {', '.join(missing)}" if missing else None)
@@ -129,6 +136,7 @@ def main():
     args.add_argument("out")
     args.add_argument("binary")
     args.add_argument("--threads", type=int, default=4)
+    args.add_argument("--mem-mb", type=int, default=SORT_MEMORY_MB, help="sort memory of each build")
     args.add_argument("--jobs", type=int, default=0, help="builds at once (default: the CPU budget / threads)")
     opts = args.parse_args()
     with open(os.path.join(opts.out, "configurations.json")) as f:
@@ -139,7 +147,7 @@ def main():
     print(f"Building {len(selections)} place search indexes, {workers} at once...", flush=True)
     try:
         with ThreadPoolExecutor(max_workers=workers) as ex:
-            results = list(ex.map(lambda sel: build_one(opts.out, cfg, sel, opts.binary, opts.threads, scratch), selections))
+            results = list(ex.map(lambda sel: build_one(opts.out, cfg, sel, opts.binary, opts.threads, opts.mem_mb, scratch), selections))
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
     failed = [(label, err) for label, err in results if err]
