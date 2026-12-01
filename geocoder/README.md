@@ -10,6 +10,8 @@ Based on the open source [Traccar Geocoder](https://github.com/traccar/traccar-g
 - Address point, street name, and address interpolation lookup (TIGER ranges in the US)
 - Administrative boundary resolution (country, state, county, city, postcode)
 - Points of interest in three tiers ([POI_OVERVIEW.md](POI_OVERVIEW.md))
+- Named island, islet and archipelago polygons in an `island` field beside the address
+- Antarctica as the country on OSM land south of 60°S where no mapped country covers the point
 - Bodies of water (seas, oceans, lakes, rivers, canals, bays, straits, wetlands, glaciers) in a `water` field beside the address, from an optional water dir
 - Sub-millisecond query latency with memory-mapped index files
 - Nightly indexes with daily patches ([PATCHING.md](PATCHING.md))
@@ -284,7 +286,8 @@ best first. With `debug=1` it returns the same format as the
 result scores. It names the dataset and build as the lookups do and the
 index it searched in `X-Geocoder-Search-Index`.
 
-`profile=full` searches a host index. Stage it with `place-search build
+`profile=full` searches the full index a dataset's selection takes (the
+everything preset's, in its `full-search/` dir), else a host index. Stage one with `place-search build
 <set> <build>/search/<group>/full --profile full --sub core`, using the
 same files as the portal's dataset.
 For a dataset split across continents, build each index under
@@ -526,8 +529,37 @@ preset carries it where the answer has a ZIP of a row: in with-addresses and
 max-quality the house's, the street's, a TIGER line's, a postal area's or
 the postcode grid's; in immich-recommended and smallest, mostly the grid's.
 
+Every preset includes the smallest named OSM island, islet or archipelago
+whose polygon contains the point. Its name uses `name:en`, then `name`.
+Where the answer has no local place and the location line names the island,
+the field includes `"landmark": true`. At a station or in a town the island
+can still appear beside the address.
+
+With-addresses and max-quality hold every island. Smallest and
+immich-recommended hold only the islands that can be the landmark in their
+answers (somewhere on their land the answer has no place of its own), each
+in a coarse outward outline: it holds the whole island, adds at most a
+quarter of its area or 1 km², and stops at other islands. A smaller island
+inside one of them, which the answer names first there, is held as it is.
+There the field is missing on an island that never names the location line,
+and may appear up to about 1 km off an island's shore, on the water or on a
+mainland shore that near.
+
+```json
+{
+  "island": {"name": "Deception Island", "class": "place", "type": "island", "landmark": true}
+}
+```
+
+On land south of 60°S, an answer with no OSM country boundary gets
+`address.country` **Antarctica** and `address.country_code` **AQ**. The
+builder joins the input PBF's directed coastline ways to map the mainland
+and offshore islands. Sea points have no Antarctic country. On land the
+country is the last part of `display_name`, giving `Antarctica` in the
+interior and `Main Street 136C, McMurdo Station, Antarctica` at McMurdo.
+
 Where the dataset has a water dir (a `water` value other than `none`), an
-answer whose point lies in a body of water carries it last, beside the
+answer whose point lies in a body of water carries its name beside the
 address, which it never changes (46.45, 6.55, in Lake Geneva):
 
 ```json
@@ -610,7 +642,7 @@ The project consists of four components:
 
 - **Builder** (`builder/`, C++) - `build-index` parses OSM PBF files and creates a compact binary index using S2 geometry cells for spatial lookup. `geocoder-diff` and `geocoder-patch` make and apply the daily patches ([builder/PATCHING.md](builder/PATCHING.md)), and `pbf-apply` applies OSM replication diffs to a PBF.
 - **Server** (`server/`, Rust) - Memory-maps the index files and serves queries via HTTP/HTTPS with sub-millisecond latency. It is also the `query_server` library the binding wraps.
-- **Node binding** (`node/`) - The native module Immich uses to geocode in-process: `Geocoder.load(dir)` (the dataset and its `water/` dir), then `reverseGeocode(lat, lng)` resolves to the response JSON as a string, `water` (and its `landmark` flag) among it. `openPlaceSearch()` opens the place search index of the dataset: the immich-profile core where the dataset holds the chain files (with-addresses and max-quality, which ship it), else the format 2 index, built on the device (see [builder/PATCHING.md](builder/PATCHING.md#place-search-index)), then `searchPlaces(query)` resolves to the results as a JSON string. `createTransportDecoder(dir, files)` decodes a downloading transport unit into the dir it is given, an existing one: the dataset dir for the units of the dataset's own dirs, `<dataset>/water/` for those of a water dir, whose files have the names of the boundary units' ([PATCHING.md](PATCHING.md#transport-units)).
+- **Node binding** (`node/`) - The native module Immich uses to geocode in-process: `Geocoder.load(dir)` (the dataset and its `water/` dir), then `reverseGeocode(lat, lng)` resolves to the response JSON as a string, `water` (and its `landmark` flag) among it. `openPlaceSearch()` opens the place search index of the dataset: the immich-profile core where the dataset holds the chain files (with-addresses and max-quality, which ship it), else the format 2 index, built on the device (see [builder/PATCHING.md](builder/PATCHING.md#place-search-index)); `openPlaceSearch({ profile: 'full' })` opens the full index the everything preset downloads into `full-search/`, which is never built on the device. Then `searchPlaces(query)` resolves to the results as a JSON string. `createTransportDecoder(dir, files)` decodes a downloading transport unit into the dir it is given, an existing one: the dataset dir for the units of the dataset's own dirs, `<dataset>/water/` for those of a water dir, whose files have the names of the boundary units' ([PATCHING.md](PATCHING.md#transport-units)).
 - **Test portal** (`test-portal/`) - The map page served at `/test`, and the image and compose file of `query-portal`, which serves every dataset of the published planet build without water for the page to compare side by side.
 
 ### Index Structure

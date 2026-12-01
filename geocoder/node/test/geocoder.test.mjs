@@ -3,7 +3,8 @@
 // dataset as is,
 // rebuilds one shipped for other files, builds a missing one on the device, and refuses files
 // replaced under a loaded geocoder; a dataset holding the chain files searches with the
-// immich-profile core, any other with the format 2 index. A transport unit streamed into its decoder becomes its files,
+// immich-profile core, any other with the format 2 index; the full profile opens only the full index the dataset
+// downloaded, and builds none. A transport unit streamed into its decoder becomes its files,
 // each of its sha256, or leaves the dir as it was.
 //
 //   cargo build --release && node --test test/*.test.mjs
@@ -430,11 +431,15 @@ test('files replaced under a loaded geocoder are refused', async () => {
   assert.deepEqual(await names(patched, 'nestville'), ['Nestville']);
 });
 
-test('place search opens the immich profile alone', async () => {
-  const geocoder = Geocoder.load(dataset(['Testville', 'Otherton']));
+test('place search opens the full profile only over the full index the dataset downloaded', async () => {
+  const dir = dataset(['Testville', 'Otherton']);
+  const geocoder = Geocoder.load(dir);
 
-  assert.throws(() => geocoder.openPlaceSearch({ profile: 'full' }), /Profile not offered: full/);
+  await assert.rejects(geocoder.openPlaceSearch({ profile: 'full' }),
+    /full-search holds no full place search index; the everything selection downloads one/);
+  assert.ok(!readdirSync(dir).includes('full-search'));
   assert.throws(() => geocoder.openPlaceSearch({ profile: 'hosted' }), /Unknown profile: hosted/);
+  assert.throws(() => geocoder.searchPlaces('testville'), /Place search is not open/);
   assert.equal(await geocoder.openPlaceSearch({ profile: 'immich' }), 'built');
 
   assert.deepEqual(await names(geocoder, 'testville'), ['Testville']);

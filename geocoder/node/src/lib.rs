@@ -9,7 +9,7 @@ use napi::bindgen_prelude::*;
 use napi::Env;
 use napi_derive::napi;
 use place_search::dataset::{self, BuildOnDevice, Origin};
-use place_search::multi::ImmichSearch;
+use place_search::multi::ProfileSearch;
 use place_search::profile::{Profile, SearchRequest};
 use place_search::request_params::{self, LanguageInput};
 use query_server::transport::{self, ChunkReader, Expected};
@@ -22,7 +22,7 @@ use std::thread::JoinHandle;
 #[napi]
 pub struct Geocoder {
     inner: Arc<query_server::MultiIndex>,
-    search: Arc<RwLock<Option<Arc<ImmichSearch>>>>,
+    search: Arc<RwLock<Option<Arc<ProfileSearch>>>>,
 }
 
 pub struct QueryTask {
@@ -45,7 +45,7 @@ impl Task for QueryTask {
 }
 
 pub struct SearchTask {
-    search: Arc<ImmichSearch>,
+    search: Arc<ProfileSearch>,
     request: SearchRequest,
 }
 
@@ -73,7 +73,8 @@ pub struct PlaceSearchOptions {
     pub build_memory_mb: Option<u32>,
     /// Build threads, one by default.
     pub threads: Option<f64>,
-    /// The search profile; 'immich' (the default) is the one the binding offers.
+    /// The search profile: 'immich' (the default), or 'full' over the full index the everything
+    /// selection downloads into the dataset's `full-search` dir (or `indexDir`), never built here.
     pub profile: Option<String>,
 }
 
@@ -93,8 +94,8 @@ pub struct SearchPlacesOptions {
 }
 
 impl SearchPlacesOptions {
-    fn into_request(self, query: String, limit: Option<u32>) -> Result<SearchRequest> {
-        let mut req = SearchRequest::new(query, Profile::Immich);
+    fn into_request(self, query: String, limit: Option<u32>, profile: Profile) -> Result<SearchRequest> {
+        let mut req = SearchRequest::new(query, profile);
         if let Some(limit) = limit {
             req.limit = limit as usize;
         }
@@ -130,10 +131,10 @@ impl Geocoder {
     }
 
     /// Lookup on the libuv worker pool — cold-cache page faults never
-    /// block the event loop. Resolves to the address JSON, `{}` for a point off the globe; its
-    /// `water` (last, `{name, class, type}`) names the water holding the point, where the
-    /// dataset's `water/` dir holds some, and carries `landmark: true` last where the location
-    /// line names that water in its landmark's place (geocoder/README.md).
+    /// block the event loop. Resolves to the address JSON, `{}` for a point off the globe.
+    /// The optional `water` and `island` fields name polygons containing the point.
+    /// Each has a name, class and type, with `landmark: true` when the location
+    /// line names it (geocoder/README.md).
     #[napi(ts_return_type = "Promise<string>")]
     pub fn reverse_geocode(&self, lat: f64, lng: f64) -> AsyncTask<QueryTask> {
         AsyncTask::new(QueryTask { inner: self.inner.clone(), lat, lng })
@@ -144,14 +145,18 @@ impl Geocoder {
     /// device first, on a thread of its own (seconds to minutes, its sort within
     /// `buildMemoryMb`). A dataset holding the chain files (the selections that ship the
     /// immich-profile core) searches with that core, any other with the format 2 index, which
-    /// answers no option of `searchPlaces`. After a patch, load the patched dataset and open place
-    /// search on that geocoder: this one rejects files replaced since it loaded them. Resolves to
-    /// "built" if any region needed a build, or "current" if all were reused. The binding offers
-    /// 'immich'.
+    /// answers no option of `searchPlaces`. The 'full' profile opens the full index the
+    /// everything selection downloads, in its `full-search` dir unless `indexDir` names another,
+    /// and builds none. After a patch, load the patched dataset and open place search on that
+    /// geocoder: this one rejects files replaced since it loaded them. Resolves to "built" if any
+    /// region needed a build, or "current" if all were reused.
     #[napi(ts_return_type = "Promise<'current' | 'built'>")]
     pub fn open_place_search<'env>(&self, env: &'env Env, options: Option<PlaceSearchOptions>) -> Result<Object<'env>> {
         let PlaceSearchOptions { index_dir, build_memory_mb, threads, profile } = options.unwrap_or_default();
-        require_immich(profile.as_deref())?;
+        let profile = match profile {
+            Some(profile) => profile.parse::<Profile>().map_err(|e| Error::from_reason(e.to_string()))?,
+            None => Profile::Immich,
+        };
         let mut on_device = BuildOnDevice::default();
         if let Some(threads) = threads {
             if !(1.0..=f64::from(u32::MAX)).contains(&threads) || threads.fract() != 0.0 {
@@ -167,7 +172,7 @@ impl Geocoder {
         let slot = self.search.clone();
         let (deferred, promise) = env.create_deferred()?;
         std::thread::spawn(move || {
-            let opened = ImmichSearch::open(&dataset, index_dir.as_deref(), &on_device).map(|(search, origin)| {
+            let opened = ProfileSearch::open(&dataset, index_dir.as_deref(), profile, &on_device).map(|(search, origin)| {
                 *slot.write().unwrap() = Some(Arc::new(search));
                 origin
             });
@@ -181,25 +186,13 @@ impl Geocoder {
 
     /// Place search on the libuv worker pool, once `openPlaceSearch` resolved. Resolves to a JSON
     /// array of { name, latitude, longitude, admin1name, admin2name, country, country_code, type },
-    /// best first, at most `limit` of them (1 to 50, 20 without one; another limit rejects).
+    /// best first, at most `limit` of them (1 to 50, 20 without one; another limit rejects). In
+    /// the full profile each result is Nominatim's jsonv2 answer and its kind, 10 without a limit.
     #[napi(ts_return_type = "Promise<string>")]
     pub fn search_places(&self, query: String, limit: Option<u32>, options: Option<SearchPlacesOptions>) -> Result<AsyncTask<SearchTask>> {
         let search = self.search.read().unwrap().clone().ok_or_else(|| Error::from_reason("Place search is not open"))?;
-        let request = options.unwrap_or_default().into_request(query, limit)?;
+        let request = options.unwrap_or_default().into_request(query, limit, search.profile())?;
         Ok(AsyncTask::new(SearchTask { search, request }))
-    }
-}
-
-/// Fails unless `profile` is none or the immich profile: the full profile's data never ships, so
-/// the binding searches with Immich's alone.
-fn require_immich(profile: Option<&str>) -> Result<()> {
-    let Some(profile) = profile else {
-        return Ok(());
-    };
-
-    match profile.parse::<Profile>().map_err(|e| Error::from_reason(e.to_string()))? {
-        Profile::Immich => Ok(()),
-        other => Err(Error::from_reason(format!("Profile not offered: {}", other.as_str()))),
     }
 }
 

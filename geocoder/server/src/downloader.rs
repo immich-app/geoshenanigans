@@ -1523,7 +1523,7 @@ mod tests {
         assert_eq!(not_offered(sel("europe", "ful", "simplified", "major")),
                    ("mode", "ful".to_string(), strings(&["admin", "admin-minimal", "full", "no-addresses"])));
         assert_eq!(not_offered(sel("europe", "full", "simplified", "majr")),
-                   ("poi_tier", "majr".to_string(), strings(&["all", "major", "none", "notable"])));
+                   ("poi_tier", "majr".to_string(), strings(&["all", "everything", "major", "none", "notable"])));
         assert_eq!(not_offered(wet("europe", "full", "simplified", "none", "lakes")),
                    ("water", "lakes".to_string(), strings(&["all", "all-exact", "major", "none"])));
     }
@@ -1716,7 +1716,11 @@ mod tests {
                 let files = resolve_files(&c, s).unwrap();
                 files.paths.iter().map(|path| (files.dest(path).to_string(), path.clone())).collect::<BTreeMap<_, _>>()
             };
-            let (all_files, en_files) = (placed(&all), placed(&en));
+            let (mut all_files, en_files) = (placed(&all), placed(&en));
+            // The full index is built of the everything tier's files of all names alone.
+            let index: Vec<String> = all_files.keys().filter(|name| name.starts_with("full-search/")).cloned().collect();
+            assert_eq!(index.is_empty(), all.poi_tier != "everything" || all.quality != "exact", "{all:?}");
+            all_files.retain(|name, _| !index.contains(name));
             assert!(all_files.keys().eq(en_files.keys()), "{all:?}");
             let mut changed = BTreeSet::from(["strings_tags_core.bin", "place_tags.bin", "admin_tags.bin"]);
             if all.poi_tier != "none" {
@@ -1766,10 +1770,47 @@ mod tests {
             assert_eq!(credits, [&credit], "{:?}", s);
             assert!(!resolved.optional.contains(credits[0].as_str()), "{:?}", s);
             let poi_credits: Vec<&String> = resolved.paths.iter().filter(|p| resolved.dest(p) == "poi_attribution.json").collect();
-            let poi_credit = format!("{}/poi/{}/poi_attribution.json", s.region, s.poi_tier);
+            // The everything tier's curated POIs are poi/all's, as their credit is.
+            let poi_dir = if s.poi_tier == "everything" { "all" } else { s.poi_tier.as_str() };
+            let poi_credit = format!("{}/poi/{poi_dir}/poi_attribution.json", s.region);
             assert_eq!(poi_credits, if s.poi_tier == "none" { vec![] } else { vec![&poi_credit] }, "{:?}", s);
             assert!(poi_credits.iter().all(|p| resolved.optional.contains(p.as_str())), "{:?}", s);
         }
+    }
+
+    // The everything selection takes the host files its full place search reads (the crate's
+    // host inputs), flat by name, and the full index in full-search/, which a build whose index
+    // step failed lacks; no other selection takes a host file or a full index.
+    #[test]
+    fn only_the_everything_selection_takes_the_host_files_and_the_full_index() {
+        use place_search::constants::{ADDR_FILES, ADDR_INPUTS, CORE_FILES, DATASET_FULL_SEARCH_DIR, META_FILE, OSM_ID_FILES, RASTER_FILES};
+        let (v, c) = template();
+        let host = |name: &str| name.ends_with(".host") || name.ends_with(".osm_ids");
+        let read: BTreeSet<&str> = ADDR_INPUTS.iter().chain(&RASTER_FILES).chain(&OSM_ID_FILES).copied().filter(|n| host(n)).collect();
+        let index: BTreeSet<String> = CORE_FILES.iter().chain(ADDR_FILES).chain([&META_FILE])
+            .map(|f| format!("{DATASET_FULL_SEARCH_DIR}/{f}"))
+            .collect();
+        let mut everything = 0;
+        for s in template_selections(&v) {
+            let resolved = resolve_files(&c, &s).unwrap();
+            let taken_host: BTreeSet<&str> = resolved.paths.iter().map(|p| resolved.dest(p)).filter(|n| host(n)).collect();
+            let taken_index: BTreeSet<String> = resolved.paths.iter().map(|p| resolved.dest(p))
+                .filter(|n| n.starts_with(&format!("{DATASET_FULL_SEARCH_DIR}/")))
+                .map(str::to_string)
+                .collect();
+            if s.poi_tier != "everything" {
+                assert!(taken_host.is_empty() && taken_index.is_empty(), "{s:?}");
+                continue;
+            }
+            everything += 1;
+            assert_eq!(taken_host, read, "{s:?}");
+            assert_eq!(taken_index, index, "{s:?}");
+            for path in resolved.paths.iter().filter(|p| resolved.dest(p).starts_with(DATASET_FULL_SEARCH_DIR)) {
+                assert!(resolved.optional.contains(path), "{path}");
+            }
+            assert!(resolved.paths.iter().filter(|p| host(p)).all(|p| !resolved.optional.contains(p)), "{s:?}");
+        }
+        assert_eq!(everything, 1);
     }
 
     // Index::load refuses a dir with some of the three address files and not all of them.
@@ -1797,7 +1838,8 @@ mod tests {
         let minimal: Vec<RegionSelection> = template_selections(&v).into_iter()
             .filter(|s| s.mode == "admin-minimal" && s.region == "europe" && s.names == "all")
             .collect();
-        assert_eq!(minimal.len(), axis_values(&v, "poi_tier").len() * axis_values(&v, "water").len());
+        let tiers = axis_values(&v, "poi_tier").into_iter().filter(|t| t != "everything").count();
+        assert_eq!(minimal.len(), tiers * axis_values(&v, "water").len());
         for s in minimal {
             let ResolvedFiles { paths, optional, .. } = resolve_files(&c, &s).unwrap();
             let (dir, other) = if s.poi_tier == "none" {
@@ -1922,20 +1964,7 @@ mod tests {
         assert_eq!(bucket.files_served(), 0);
     }
 
-    /// The files in a region dir and in its sub-dirs, by their place in it
-    /// (`water/arc_index.bin`), and their bytes.
-    fn held(dir: &Path) -> BTreeMap<String, Vec<u8>> {
-        let mut out = BTreeMap::new();
-        for e in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap()) {
-            let name = e.file_name().into_string().unwrap();
-            if e.file_type().unwrap().is_dir() {
-                out.extend(held(&e.path()).into_iter().map(|(n, b)| (format!("{name}/{n}"), b)));
-            } else {
-                out.insert(name, std::fs::read(e.path()).unwrap());
-            }
-        }
-        out
-    }
+    use crate::test_bucket::held;
 
     /// What a download of `s` should leave in its region dir: each file the
     /// bucket has, by its place (its name, under its component's dir), the
@@ -1979,6 +2008,34 @@ mod tests {
         assert!(units > 0);
     }
 
+    // An update of the everything selection fetches only the files whose
+    // bytes changed: a host file and a file of the full index, which no patch
+    // covers, as any other.
+    #[tokio::test]
+    async fn an_update_of_the_everything_selection_fetches_only_its_changed_host_and_index_files() {
+        let (v, _) = template();
+        let bucket = test_bucket::serve(v["components"].clone()).await;
+        let s = template_selections(&v).into_iter().find(|s| s.poi_tier == "everything").unwrap();
+        let root = ScratchDir::new();
+        let dir = root.path().join(&s.region);
+        download(&bucket, &s, root.path()).await.unwrap();
+        let changed = ["street_tags.host", "full-search/addr.post"];
+        let mut ledger = std::fs::read_to_string(dir.join(FILE_LEDGER)).unwrap();
+        for name in changed {
+            let older: Vec<u8> = std::fs::read(dir.join(name)).unwrap().iter().map(|b| b ^ 0x5a).collect();
+            ledger.push_str(&format!("{name} {}\n", sha256_of(&older)));
+            std::fs::write(dir.join(name), older).unwrap();
+        }
+        std::fs::write(dir.join(FILE_LEDGER), ledger).unwrap();
+        std::fs::write(dir.join(BUILD_STAMP), "2025-12-01").unwrap();
+        let served = bucket.files_served();
+
+        download(&bucket, &s, root.path()).await.unwrap();
+
+        assert_eq!(bucket.files_served() - served, changed.len());
+        assert!(held(&dir) == files_of(&bucket, &s));
+    }
+
     // A unit's files come down together, each to its sha256: the unit once
     // for all of them, counted once in the bytes.
     #[tokio::test]
@@ -1994,7 +2051,9 @@ mod tests {
             .filter(|p| bucket.manifest.files.contains_key(p)).collect();
         let units: BTreeSet<&str> = paths.iter().filter_map(|p| bucket.manifest.files[p].unit.as_deref()).collect();
         assert_eq!(units, BTreeSet::from(["europe/admin/places.tt.zst", "europe/poi/major/pois.tt.zst",
-                                          "europe/quality/simplified/admin_polygons.tt.zst", "europe/quality/simplified/arcs.tt.zst"]));
+                                          "europe/quality/simplified/admin_polygons.tt.zst", "europe/quality/simplified/arcs.tt.zst",
+                                          "europe/islands/admin/admin_polygons.tt.zst", "europe/islands/admin/arcs.tt.zst",
+                                          "europe/antarctic-land/simplified/admin_polygons.tt.zst", "europe/antarctic-land/simplified/arcs.tt.zst"]));
         let plain = paths.iter().filter(|p| bucket.manifest.files[*p].unit.is_none()).count();
         assert_eq!(bucket.files_served(), plain + units.len());
         let bytes: u64 = paths.iter().filter_map(|p| bucket.manifest.files[p].size_zst).sum::<u64>()
@@ -2162,14 +2221,10 @@ mod tests {
         let mut ledger = std::fs::OpenOptions::new().append(true).open(dir.join(FILE_LEDGER)).unwrap();
         write!(ledger, "admin_cells.bin -\nadmin_cells.bin {sha256}\n").unwrap();
         let entries = || -> Vec<(String, u64, std::time::SystemTime, Vec<u8>)> {
-            let mut v: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap())
-                .map(|e| {
-                    let meta = e.metadata().unwrap();
-                    (e.file_name().into_string().unwrap(), meta.ino(), meta.modified().unwrap(), std::fs::read(e.path()).unwrap())
-                })
-                .collect();
-            v.sort();
-            v
+            held(&dir).into_iter().map(|(name, bytes)| {
+                let meta = dir.join(&name).metadata().unwrap();
+                (name, meta.ino(), meta.modified().unwrap(), bytes)
+            }).collect()
         };
         let (before, served) = (entries(), bucket.files_served());
 
@@ -2919,15 +2974,15 @@ mod tests {
     // before leaves the dir holding the new selection only, its ledger a line
     // a file and its stamp. Admin-minimal beside poi tier major, then
     // without POIs: its dir has strings and polygon ids of its own, which the
-    // POI files' names and parents don't point into. Admin beside major, then
-    // without POIs: the new selection takes no file the one before lacked
-    // (neither takes chains). The first download stops
-    // once the pois unit is in (before the boundary files, which come after
-    // it), or completes.
+    // POI files' names and parents don't point into. No-addresses beside
+    // major, then without POIs: the new selection takes no file the one
+    // before lacked (neither takes chains; admin takes islands of its own
+    // beside POIs). The first download stops once the pois unit is in (before
+    // the boundary files, which come after it), or completes.
     #[tokio::test]
     async fn a_switch_leaves_none_of_the_files_of_the_selection_before_that_it_doesnt_take() {
         let bucket = test_bucket::serve(test_bucket::template_components()).await;
-        for (mode, stopped) in [("admin-minimal", true), ("admin-minimal", false), ("admin", true), ("admin", false)] {
+        for (mode, stopped) in [("admin-minimal", true), ("admin-minimal", false), ("no-addresses", true), ("no-addresses", false)] {
             let (before, after) = (sel("europe", mode, "simplified", "major"), sel("europe", mode, "simplified", "none"));
             let root = ScratchDir::new();
             if stopped {
@@ -2941,7 +2996,7 @@ mod tests {
             let case = format!("{mode}, stopped: {stopped}");
             assert_eq!(first.is_err(), stopped, "{case}: {first:?}");
             let fetched = bucket.files_served() - served;
-            if mode == "admin" && !stopped {
+            if mode == "no-addresses" && !stopped {
                 assert_eq!(fetched, 0, "{case}");
             } else {
                 assert!(fetched > 3, "{case}");
@@ -3113,11 +3168,11 @@ mod tests {
     // files to remove would stay, under the stamp. Poi tier all, then a
     // download of major killed once its poi_records.bin went in over all's;
     // then a switch to no POIs in admin-minimal, which decodes units, and in
-    // admin, which fetches nothing. Then the switch to admin once more, the
-    // kill come before major's file went in and the ledger lost since: no
-    // poi_records.bin is in the dir but the one the decode's dir holds, and
-    // the download lists only the files in the dir under the build's names.
-    // Each leaves its selection only.
+    // no-addresses, which fetches nothing. Then the switch to no-addresses
+    // once more, the kill come before major's file went in and the ledger
+    // lost since: no poi_records.bin is in the dir but the one the decode's
+    // dir holds, and the download lists only the files in the dir under the
+    // build's names. Each leaves its selection only.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_download_finishes_what_a_killed_decode_left_before_it_lists_the_files_to_remove() {
@@ -3129,11 +3184,11 @@ mod tests {
             }
         }
         let bucket = test_bucket::serve(components).await;
-        let (all, major) = (sel("europe", "admin", "simplified", "all"), sel("europe", "admin", "simplified", "major"));
+        let (all, major) = (sel("europe", "no-addresses", "simplified", "all"), sel("europe", "no-addresses", "simplified", "major"));
         let ours = files_of(&bucket, &major)["poi_records.bin"].clone();
         assert_ne!(files_of(&bucket, &all)["poi_records.bin"], ours);
         let mut got = Vec::new();
-        for (mode, lost) in [("admin-minimal", false), ("admin", false), ("admin", true)] {
+        for (mode, lost) in [("admin-minimal", false), ("no-addresses", false), ("no-addresses", true)] {
             let after = sel("europe", mode, "simplified", "none");
             let root = ScratchDir::new();
             let dir = root.path().join("europe");
@@ -3160,7 +3215,8 @@ mod tests {
             let differ = if left { Vec::new() } else { differing(&held(&dir), &files_of(&bucket, &after)) };
             got.push((mode, lost, bucket.files_served() > served, left, differ));
         }
-        assert_eq!(got, [("admin-minimal", false, true, false, Vec::new()), ("admin", false, false, false, Vec::new()), ("admin", true, true, false, Vec::new())]);
+        assert_eq!(got, [("admin-minimal", false, true, false, Vec::new()), ("no-addresses", false, false, false, Vec::new()),
+                         ("no-addresses", true, true, false, Vec::new())]);
     }
 
     // A killed decode's dir that can't be finished, which would put a file
@@ -3403,7 +3459,9 @@ mod tests {
         let (served, names) = (bucket.files_served(), held(&dir).into_keys().collect::<Vec<_>>());
         for (name, bytes) in held(&whole.path().join("europe")) {
             if name != DOWNLOAD_LOCK {
-                std::fs::write(dir.join(name), bytes).unwrap();
+                let path = dir.join(name);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, bytes).unwrap();
             }
         }
         drop(other);

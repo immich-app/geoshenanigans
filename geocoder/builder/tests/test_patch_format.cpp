@@ -418,15 +418,16 @@ TEST(patch_format_hashed_old_files_are_the_ones_a_replay_copies_unread_or_copies
 
 TEST(patch_format_magic_and_version) {
     // GCPATCH_VERSION is bound to the value actually emitted/checked by the
-    // diff/patch tools. v29 adds the search chain dictionary and columns,
-    // v28 the detached tag columns' row runs, v27 the sparse tag columns and
-    // v26 the tag tiers and search columns.
+    // diff/patch tools. v32 adds the land directories, v31 the eighth
+    // string tier, v30 the four place type bits, v29 the search chain
+    // dictionary and columns, v28 the detached tag columns' row runs, v27 the
+    // sparse tag columns and v26 the tag tiers and search columns.
     // v25 introduced the polygons' and place nodes' rank_address
     // (v24: a water dir's cut arcs under file id 39; v23: the postal cities'
     // logical stream; v22: the address points' addr:city side file; v20: the
     // postcode grid's logical stream; v19: the postcode centroids'). The
     // patcher accepts this version only.
-    CHECK_EQ(GCPATCH_VERSION, uint32_t(31));
+    CHECK_EQ(GCPATCH_VERSION, uint32_t(32));
     const char expect[8] = {'G','C','P','A','T','C','H','\0'};
     for (int i = 0; i < 8; i++) CHECK_EQ(GCPATCH_MAGIC[i], expect[i]);
 }

@@ -307,7 +307,7 @@ fn fold(name: &str) -> String {
 
 /// Whether two names name one thing: folded (`fold`), equal, or the shorter, of 4 characters or
 /// more, inside the longer ("Lake Titicaca (Peruvian sector)" and "Lake Titicaca").
-fn same_name(a: &str, b: &str) -> bool {
+pub(crate) fn same_name(a: &str, b: &str) -> bool {
     let (a, b) = (fold(a), fold(b));
     if a.is_empty() || b.is_empty() {
         return false;

@@ -7,6 +7,8 @@
 #include <vector>
 #include <string>
 
+#include "country_code.h"
+
 constexpr size_t US_ZIP_DIGITS = 5;
 constexpr uint32_t WIKIMEDIA_IMPORTANCE_SCALE = 655350000;
 constexpr uint32_t DEFAULT_SEARCH_IMPORTANCE_UNITS = 262146554;  // round(0.40001 * scale)
@@ -466,6 +468,99 @@ struct ArcStage {
 inline constexpr ArcStage kAdminArcStage{"Admin", "full", kArcTiers, kArcTierCount, ArcCuts::Junctions, "quality/exact"};
 inline constexpr ArcStage kWaterArcStage{"Water", "water", kWaterArcTiers, kWaterArcTierCount,
                                          ArcCuts::JunctionsAndWayEnds, "water/all/exact"};
+namespace land {
+inline constexpr int32_t kTreatyLatitudeE7 = -600000000;
+inline constexpr int32_t kSouthPoleE7 = -900000000;
+inline constexpr int64_t kDegreeE7 = 10000000, kFullTurnE7 = 360 * kDegreeE7;
+inline constexpr uint16_t kIsland = 1, kIslet = 2, kArchipelago = 3;
+inline constexpr uint8_t kCountryLevel = 2;
+inline constexpr uint16_t kAntarcticaCode = pack_country_code('A', 'Q');
+inline constexpr size_t kSimplified = 0, kExact = 1;
+inline constexpr ArcTier kTiers[] = {
+    {ArcSet::Full, "simplified", kArcSimplifyToleranceM, kArcCapFactor, kSimplifiedGridE7, kSimplifiedGridE7, true, true},
+    {ArcSet::Full, "exact", 0, 0, 1, 1, true},
+};
+inline constexpr ArcStage kStage{"Land", "land", kTiers, std::size(kTiers), ArcCuts::JunctionsAndWayEnds, "."};
+
+// The island layers of admin-minimal and admin (island_presets.h): the
+// islands where the mode's answers have no place of their own somewhere on
+// their land, each in an outward outline (island_outlines.h).
+inline constexpr const char* kPresetModes[] = {"admin-minimal", "admin"};
+// A landmark sample grid (island_samples): at least this many points in an
+// island's area, no farther apart than the most, no nearer than the least.
+inline constexpr double kSampleMinCount = 64;
+inline constexpr double kSampleMaxSpacingM = 1000;
+inline constexpr double kSampleMinSpacingM = 1;
+// The lowest rank_address of an area whose field puts a place of its own in
+// an answer (municipality to city_block).
+inline constexpr uint8_t kLocalRankMin = 14;
+// The ranks of the fields the server's rank_to_field gives (country to
+// city_block), and of the country, region, state, county and city ones.
+inline constexpr uint8_t kFieldRankMin = 4;
+inline constexpr uint8_t kCountryRanks[2] = {4, 5}, kRegionRanks[2] = {6, 7}, kStateRanks[2] = {8, 9},
+                         kCountyRanks[2] = {12, 13}, kCityRanks[2] = {16, 17};
+// The ranks of the areas the address walk takes but never gates a node
+// with (postcodes, rank 11), and the most an address area has (the
+// server's ADDRESS_AREA_RANKS; rank 25 answers only beside streets).
+inline constexpr uint8_t kUngatedRanks[] = {5, 11};
+inline constexpr uint8_t kAddressAreaRankMax = 24;
+// A place node's fuzzy area, half its side in metres by PlaceType, and the
+// metres in a degree it is measured with (the server's
+// place_fuzzy_half_side_m and METRES_PER_DEGREE).
+inline constexpr double kFuzzyHalfSideM[] = {15000, 4000, 2000, 2000, 1000, 500, 1000};
+inline constexpr double kMetresPerDegree = 111320;
+// The POI tier admin's island layer is read beside, at least (poi/major).
+inline constexpr uint8_t kMajorPoiTier = 1;
+// The biggest islands a small preset leaves out, which its log names.
+inline constexpr size_t kLoggedIslands = 12;
+// The shortest name the server's same_name finds inside a longer one.
+inline constexpr size_t kSameNameMinChars = 4;
+// Rings this long cast the cover's rays through an edge index (AdminRings').
+inline constexpr uint32_t kIndexedRingVertices = 64;
+// Outward outlines: the island buffered by the distance, then simplified
+// with S2Builder's snap radius at this fraction of it (its edges stay within
+// 1.1 times that of the buffer, inside the distance) onto the simplified
+// tiers' grid. A buffer that adds more than the area cap retries at half the
+// distance, up to the halvings; the island keeps its rings past them.
+inline constexpr double kOutlineDistanceM = 1000;
+inline constexpr int kOutlineHalvings = 3;
+inline constexpr double kOutlineSnapFraction = 0.8;
+inline constexpr double kOutlineCircleSegments = 16;
+inline constexpr double kOutlineAreaCapFraction = 0.25;
+inline constexpr double kOutlineAreaCapFloorM2 = 1e6;
+// 1e-5 degrees, kSimplifiedGridE7.
+inline constexpr int kOutlineGridExponent = 5;
+// An outline's longest edge: the reader's straight e7 lines stay within a
+// few metres of its geodesic edges up to 80 degrees of latitude.
+inline constexpr double kOutlineMaxEdgeM = 10000;
+// A smaller island's outline stops this far from a bigger neighbour's
+// island at most (on its guard, the island buffered by this much and
+// simplified like an outline), rather than along its every vertex.
+inline constexpr double kOutlineGuardM = 100;
+// An outline within this many degrees of the antimeridian or a pole keeps
+// the island's rings: the layer's rings stop at the antimeridian.
+inline constexpr double kOutlineEdgeMarginDeg = 0.5;
+// An island's e7 box grown by this many degrees holds its S2 polygon, whose
+// geodesic edges bow out of the reader's straight e7 lines.
+inline constexpr double kIslandBoxMarginDeg = 0.01;
+// An island neighbour of more vertices than this is cut by S2 cells into
+// pieces of this many at most, down to cells of the level, the cutting
+// starting from a covering of its box of this many cells.
+inline constexpr int kIslandPieceVertices = 512;
+inline constexpr int kIslandPieceMaxLevel = 14;
+inline constexpr int kIslandPieceCoverCells = 8;
+inline constexpr double kEarthRadiusM = 6371008.8;
+// The outline tier stores the outlines' vertices as they are, on the
+// simplified grid, but where a ring would collapse on it.
+inline constexpr double kOutlineStoreToleranceM = 0.001;
+inline constexpr ArcTier kOutlineTiers[] = {
+    {ArcSet::Full, "outline", kOutlineStoreToleranceM, 0, kSimplifiedGridE7, kSimplifiedGridE7, true, true},
+    {ArcSet::Full, "exact", 0, 0, 1, 1, true},
+};
+inline constexpr size_t kOutlineTier = 0;
+inline constexpr ArcStage kOutlineStage{"Island outline", "outline", kOutlineTiers, std::size(kOutlineTiers),
+                                        ArcCuts::Junctions, "."};
+}  // namespace land
 static_assert(kWaterArcTierCount <= kArcTierCount, "the encoded arcs hold kArcTierCount tiers at most");
 
 // The dir beside admin-minimal that holds the minimal set's arcs too, in the
@@ -488,7 +583,7 @@ static constexpr uint64_t kRefChunkCutMask = 7;
 // its arcs (half the 1e-4 degree grid, the coarsest a tier may take).
 static constexpr int32_t kChunkBoxSlackE7 = 500;
 constexpr bool every_tier_snaps_within_the_chunk_slack() {
-    for (const ArcStage* stage : {&kAdminArcStage, &kWaterArcStage})
+    for (const ArcStage* stage : {&kAdminArcStage, &kWaterArcStage, &land::kStage, &land::kOutlineStage})
         for (size_t t = 0; t < stage->tier_count; t++) {
             const ArcTier& tier = stage->tiers[t];
             if (tier.grid_e7 / 2 > kChunkBoxSlackE7 || tier.fine_grid_e7 > tier.grid_e7) return false;

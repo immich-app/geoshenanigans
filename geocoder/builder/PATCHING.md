@@ -620,6 +620,18 @@ below on the device and takes none of those files. The binding
 (`openPlaceSearch`) searches a dataset holding `search_chains.bin` with the
 core, and any other with the format 2 index.
 
+The everything preset searches with the full profile instead
+(`search_index.full`). That index has the `core` and `addr` sub-indexes,
+`CORE_FILES` and `ADDR_FILES` with `search_meta.json`, and is published
+under `search_index.dir` for the selection in its `shipped`. A host build
+makes it with `build_search_indexes.py --full`. That step builds it from the
+selection's files, including the host files that `compress_index.py
+--host-files` publishes, and drops the build's `dataset_hashes_full.json`.
+Clients download it as the component `full-search.everything` into
+`<dataset>/full-search/`. The binding's `openPlaceSearch({ profile: 'full' })`
+and the portal open it as it is. The nightly passes neither flag, so its
+outputs stay as they were.
+
 The place search index (`geocoder/search`) points into a selection's own
 files by record index and string offset, so it answers right only beside the
 exact files it was built from. Its `search_meta.json` records the sha256 of
@@ -822,7 +834,7 @@ build 23's unit of the old rows with their cells and entries files, and take
 257,858,727 B (245.91 MiB), and with-addresses and max-quality, whose full
 dir holds the same two files, 0.14 MiB more than above too.
 
-## Patch Format (.gcpatch, version 30)
+## Patch Format (.gcpatch, version 32)
 
 Tag row files (`place_tags.bin`, `admin_tags.bin` and `poi_tags.bin`, ids 44–46)
 use STG1 in the dataset and the existing u32 logical rows in the patch.
@@ -837,8 +849,9 @@ files, old file sizes and strings sections are read by position, everything
 after them by marker):
 
 ```
-Header: "GCPATCH\0" (8) + version=29 (u32) + flags=0 (u32)
-  (a v29 patcher accepts only v29 patches)
+Header: "GCPATCH\0" (8) + version=32 (u32) + flags=0 (u32)
+  (a v32 patcher accepts only v32 patches; the v8 to v32 changes are marked
+  below)
 
 Client Files: marker 0xFFFFFFF2 (u32) + n (u32)
   + n × {name_len:u16, name, size:u64, inline:u8, [bytes] if inline}
@@ -1202,6 +1215,23 @@ Cell Index Delta: marker 0xFFFFFFF7 (u32) + file_id (u32, the entries file)
 
 End marker: 0xFFFFFFFF (u32)
 ```
+
+### Island and Antarctic land directories (v26)
+
+Each region publishes `islands/{simplified,exact,admin-minimal,admin}/`
+and `antarctic-land/{simplified,exact}/`. Each patches independently with
+the existing slot and arc merges (ids 6, 7, 26, 27), cell deltas (12, 13)
+and core strings (29). The client files list includes the string layout
+and attribution. The exact tier retains each layer's polygon and arc
+identity and fallback sidecars for tomorrow's build; `islands/admin-minimal/`
+and `islands/admin/`, the small presets' outlines (island_presets.h), hold
+their own. An outline's polygon keeps the island's identity, so it keeps its
+slot while the island does.
+
+An island record stores the whole object's area and its kind in the
+country-code word (1 island, 2 islet, 3 archipelago). Antarctic land
+records carry admin level 2 and the packed country code AQ. Neither
+directory has pointers into an address tier.
 
 ### File ids (v14)
 

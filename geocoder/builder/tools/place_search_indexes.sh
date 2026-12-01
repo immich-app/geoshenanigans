@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: place_search_indexes.sh <output dir> <place-search> <its build's status file> <seconds>
+# Usage: place_search_indexes.sh <output dir> <place-search> <its build's status file> <seconds> [<option>...]
 #
 # The nightly's place search indexes (build_search_indexes.py), built in the
 # background from build-index's exit, beside compression and the patches.
@@ -18,7 +18,8 @@
 # ends: a stopped build_search_indexes.py removes none of its own. The exit
 # status is build_search_indexes.py's, 124 past <seconds>, 128 + the signal
 # that ended it, or 1 when place-search was not built or the scratch dir could
-# not be made.
+# not be made. Options after <seconds> go to build_search_indexes.py (a host
+# build's --full).
 set -uo pipefail
 
 out=$1
@@ -47,7 +48,7 @@ if ! scratch=$(mktemp -d "${TMPDIR:-/tmp}/place-search-indexes-XXXXXX"); then
 fi
 status=0
 # timeout leads a process group of its own: its pid.
-TMPDIR=$scratch timeout -k 60 "$limit" python3 "$(dirname "$0")/build_search_indexes.py" "$out" "$binary" &
+TMPDIR=$scratch timeout -k 60 "$limit" python3 "$(dirname "$0")/build_search_indexes.py" "$out" "$binary" "${@:5}" &
 group=$!
 wait "$group" || status=$?
 kill -KILL -- "-$group" 2> /dev/null || true

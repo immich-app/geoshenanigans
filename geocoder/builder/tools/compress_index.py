@@ -2,7 +2,7 @@
 """Compresses a build's index files for publishing.
 
 Usage: compress_index.py <output dir> --transport-bin PATH [--upload DEST --upload-cmd CMD [--upload-after FILE]]
-           [--late-search STATUS [--late-search-timeout SECONDS] [--late-search-taken FILE]]
+           [--late-search STATUS [--late-search-timeout SECONDS] [--late-search-taken FILE]] [--host-files]
 
 Writes <file>.zst next to every .bin file and load sidecar under the output
 dir (files with identical content share one .zst through hard links) and
@@ -50,6 +50,13 @@ every file still goes up (a run that fails sends none of them). The
 nightly's patch step compresses before yesterday's files are down, and gives
 it once they are and DEST is cleared: until then a build published under
 DEST stays as it is.
+
+--host-files: the host files (*.host, and the row maps among the *.osm_ids)
+that a component of configurations.json lists, which a build with
+--host-data writes, are published like the .bin files: the everything
+selection takes them. Without it no host file nor *.osm_ids is published,
+and the other *.osm_ids (the strategy-2 sidecars the next build reads) never
+are.
 
 --late-search: the place search indexes (every file under a region's
 search/ dir) are still being built beside this run. Everything else is
@@ -134,13 +141,27 @@ JSON_FILES = {"strings_layout.json", "poi_meta.json", "water_meta.json", "attrib
 # (build_search_indexes.py), published like the .bin files.
 SEARCH_DIR = "search"
 
+# The suffixes of the files a build with --host-data writes for the host's search, and of the row maps and
+# strategy-2 sidecars: none is published but with --host-files.
+HOST_SUFFIXES = (".host", ".osm_ids")
+
 # How often a late search's status, and the upload's --upload-after file, are looked for.
 LATE_SEARCH_POLL_SECONDS = 0.5
 
 
-def index_files(out, search=None):
+def host_files(cfg):
+    """The paths of the host files (HOST_SUFFIXES) the components of configurations.json list, in every region of
+    its region axis."""
+    regions = cfg.get("axes", {}).get("region", {}).get("values", {})
+    return {path.replace("{region}", region)
+            for component in cfg.get("components", {}).values()
+            for path in component.get("files", []) + component.get("optional_files", [])
+            if path.endswith(HOST_SUFFIXES) for region in regions}
+
+
+def index_files(out, search=None, host=frozenset()):
     """The files to publish, largest first: all of them, or (search True/False) only those under / outside the
-    search dirs."""
+    search dirs. Of the host files, only those at a path of `host` (host_files)."""
     found = []
     for root, _, names in os.walk(out):
         in_search = SEARCH_DIR in os.path.relpath(root, out).split(os.sep)
@@ -149,7 +170,9 @@ def index_files(out, search=None):
         for name in names:
             # Strategy-2 sidecars (*.osm_ids) stay uncompressed: they're cached
             # only and the next build's IdAllocator reads them directly.
-            if name.endswith((".host", ".osm_ids")):
+            if name.endswith(HOST_SUFFIXES):
+                if os.path.relpath(os.path.join(root, name), out) in host:
+                    found.append(os.path.join(root, name))
                 continue
             if name.endswith(".bin") or name in JSON_FILES or (in_search and not name.endswith(".zst")):
                 found.append(os.path.join(root, name))
@@ -465,6 +488,7 @@ def main():
     args.add_argument("--late-search", default="", help="the place search job's status file: its files come late")
     args.add_argument("--late-search-timeout", type=seconds, default=3600)
     args.add_argument("--late-search-taken", default="", help="gets the status the place search files were taken on")
+    args.add_argument("--host-files", action="store_true", help="publish the host files the components list")
     opts = args.parse_args()
     out = opts.out
     cpath = os.path.join(out, "configurations.json")
@@ -474,6 +498,7 @@ def main():
     start = time.monotonic()
     budget = cpu_budget()
     cpus = Cpus(budget)
+    host = host_files(cfg) if opts.host_files else frozenset()
 
     # Everything compressed or linked, as files come in: the files and their hashes, the units and the key a unit
     # of files alike shares, each content's and each unit key's first file or unit.
@@ -536,7 +561,8 @@ def main():
         with ThreadPoolExecutor(max_workers=budget) as ex:
             try:
                 late = opts.late_search
-                add(ex, [os.path.relpath(p, out) for p in index_files(out, search=False if late else None)], "files")
+                add(ex, [os.path.relpath(p, out) for p in index_files(out, search=False if late else None, host=host)],
+                    "files")
                 deadline = time.monotonic() + opts.late_search_timeout
                 while running or late:
                     if late and (os.path.exists(late) and os.path.getsize(late) or time.monotonic() > deadline):

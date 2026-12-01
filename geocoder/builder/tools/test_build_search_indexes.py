@@ -70,24 +70,22 @@ class BuildSearchIndexesTest(unittest.TestCase):
             self.cfg = json.load(f)
         self.binary = os.path.join(self.tmp.name, "place-search")
         with open(self.binary, "w") as f:
-            f.write(FAKE.format(python=sys.executable, files=self.cfg["search_index"]["files"]))
+            f.write(FAKE.format(python=sys.executable,
+                                files=self.cfg["search_index"]["files"] + self.cfg["search_index"]["full"]["files"]
+                                + [sut.FULL_HASH_CACHE]))
         os.chmod(self.binary, 0o755)
 
     def test_each_search_file_has_one_destination_in_every_selection(self):
-        axes = [self.cfg["axes"][a]["values"] for a in sut.AXES]
-        for values in itertools.product(*axes):
-            sel = dict(zip(sut.AXES, values), region="planet")
-            if sel["mode"] == "admin-minimal" and sel["quality"] != "simplified":
-                continue
+        for sel in selections(self.cfg):
             paths, _ = sut.resolve(self.cfg, sel)
             names = [os.path.basename(path) for path in paths]
             self.assertEqual(len(names), len(set(names)), sel)
             for kind in ("place", "admin", "poi"):
                 included = kind != "poi" or sel["poi_tier"] != "none"
                 self.assertEqual(f"{kind}_tags.bin" in names, included, sel)
-                # Only the immich-profile core reads importance, and a dir ships it where a selection of that core
-                # reads the dir: the full mode's and poi/all.
-                read = sel["mode"] == "full" if kind != "poi" else sel["poi_tier"] == "all"
+                # Only the immich-profile core and the full index read importance, and a dir ships it where a
+                # selection of either reads the dir: the full mode's, poi/all and poi/everything.
+                read = sel["mode"] == "full" if kind != "poi" else sel["poi_tier"] in ("all", "everything")
                 self.assertEqual(f"{kind}_imp.bin" in names, read, sel)
             self.assertIn("strings_tags_core.bin", names)
             self.assertEqual("strings_tags_poi.bin" in names, sel["poi_tier"] != "none", sel)
@@ -105,13 +103,15 @@ class BuildSearchIndexesTest(unittest.TestCase):
             }, sel)
 
     def write_output(self, regions):
-        """Every file of every component in `regions`, as the builder writes them."""
+        """Every file of every component in `regions`, as the builder writes them: all but the full index's."""
         os.makedirs(self.out)
         with open(os.path.join(self.out, "configurations.json"), "w") as f:
             json.dump(self.cfg, f)
         for region in regions:
             for cid, component in self.cfg["components"].items():
                 axis, value = cid.split(".", 1)
+                if axis == "full-search":
+                    continue
                 sel = {"region": region, axis: value}
                 for path in component.get("files", []):
                     path = os.path.join(self.out, sut.substitute(path, sel))
@@ -185,6 +185,51 @@ class BuildSearchIndexesTest(unittest.TestCase):
         os.remove(os.path.join(self.out, "planet", "poi", "all", "strings_poi.bin"))
 
         self.assertEqual(self.run_main(), 1)
+
+    def full_index_dir(self, sel):
+        return os.path.join(self.out, sut.substitute(self.cfg["search_index"]["dir"], sel))
+
+    def test_with_full_it_builds_the_full_index_of_the_everything_selection_from_its_files_and_host_files(self):
+        self.write_output(["planet", "europe"])
+
+        code = self.run_main("--full", "--threads", "3")
+
+        self.assertEqual(code, 0)
+        (sel,) = self.cfg["search_index"]["full"]["shipped"]
+        index_dir = self.full_index_dir(sel)
+        with open(os.path.join(index_dir, "call.json")) as f:
+            call = json.load(f)
+        paths, optional = sut.resolve(self.cfg, sel)
+        self.assertEqual(call["rest"][:6], ["--profile", "full", "--threads", "3", "--mem-mb", "1024"])
+        self.assertEqual(sorted(call["held"]), sorted({os.path.basename(p) for p in paths if p not in optional}))
+        for name, dir_ in (("street_tags.host", "full"), ("poi_rows.osm_ids", "poi/everything"),
+                           ("admin_polygons.osm_ids", "quality/exact"), ("poi_records.bin", "poi/everything"),
+                           ("strings_poi.bin", "poi/all"), ("strings_layout.json", "poi/everything")):
+            self.assertEqual(call["held"][name], os.path.join(self.out, "planet", dir_, name), name)
+        # The dataset hashes the build caches are no file of the index.
+        self.assertFalse(os.path.exists(os.path.join(index_dir, sut.FULL_HASH_CACHE)))
+        # The planet's alone, and the immich-profile cores as without it.
+        self.assertFalse(os.path.exists(self.full_index_dir(dict(sel, region="europe"))))
+        for region in ("planet", "europe"):
+            for shipped in self.cfg["search_index"]["shipped"]:
+                self.assertEqual(self.call(region, shipped)["rest"][:2], ["--profile", "immich"])
+
+    def test_without_full_it_builds_no_full_index(self):
+        self.write_output(["planet"])
+        (sel,) = self.cfg["search_index"]["full"]["shipped"]
+
+        self.assertEqual(self.run_main(), 0)
+
+        self.assertFalse(os.path.exists(self.full_index_dir(sel)))
+
+    def test_a_full_index_lacking_a_file_fails_the_run(self):
+        self.write_output(["planet"])
+        (sel,) = self.cfg["search_index"]["full"]["shipped"]
+        with open(self.binary, "w") as f:
+            f.write(FAKE.format(python=sys.executable, files=self.cfg["search_index"]["files"]))
+
+        self.assertEqual(self.run_main("--full"), 1)
+        self.assertFalse(os.path.exists(self.full_index_dir(sel)))
 
     def test_a_full_selection_holds_the_addresses_cities_where_the_region_has_them(self):
         # The builder writes addr_cities.bin beside a region's address points, an optional file
@@ -348,11 +393,13 @@ def ships_core(cfg, sel):
 
 
 def crate_constant(name):
-    """A string constant, or a list of them, of the search crate's constants file."""
+    """A string constant, or a list of them, of the search crate's constants file; a list item that names
+    another such constant is that one's value."""
     with open(os.path.join(SEARCH, "src", "constants.rs")) as f:
         text = f.read()
     value = re.search(rf"pub const {name}: [^=]+=\s*(.*?);", text, re.S).group(1)
-    return re.findall(r'"([^"]+)"', value)
+    items = re.findall(r'"([^"]+)"|\b([A-Z][A-Z0-9_]+)\b', value)
+    return [quoted or crate_constant(constant)[0] for quoted, constant in items]
 
 
 class TemplateTest(unittest.TestCase):
@@ -366,7 +413,8 @@ class TemplateTest(unittest.TestCase):
         # point into: beside a POI tier the mode takes admin-minimal-poi/, on the shared slots and strings.
         cfg = load_template()
         minimal = [sel for sel in selections(cfg) if sel["mode"] == "admin-minimal"]
-        self.assertEqual(len(minimal), len(cfg["axes"]["poi_tier"]["values"]) * len(cfg["axes"]["names"]["values"]))
+        tiers = [t for t in cfg["axes"]["poi_tier"]["values"] if t != "everything"]
+        self.assertEqual(len(minimal), len(tiers) * len(cfg["axes"]["names"]["values"]))
         for sel in minimal:
             paths, _ = sut.resolve(cfg, sel)
             own, poi = "planet/admin-minimal/", "planet/admin-minimal-poi/"
@@ -400,31 +448,41 @@ class TemplateTest(unittest.TestCase):
             gone = {"admin_vertices.bin", "postal_polygons.bin", "postal_vertices.bin"}
             self.assertEqual([n for n in names if n in gone], [], sel)
 
-    def test_only_a_selection_of_the_shipped_core_takes_the_chains_its_device_build_reads(self):
+    def test_only_a_selection_of_the_shipped_core_or_the_everything_tier_takes_the_chains_its_build_reads(self):
         cfg = load_template()
         for sel in selections(cfg):
             directory = f"planet/chains/{sel['quality']}/{sel['poi_tier']}"
             paths, optional = sut.resolve(cfg, sel)
-            names = ["search", "place", "admin", "poi"] if ships_core(cfg, sel) else []
+            reads = ships_core(cfg, sel) or sel["poi_tier"] == "everything"
+            names = ["search", "place", "admin", "poi"] if reads else []
             self.assertEqual({p for p in paths if p.endswith("_chains.bin")},
                              {f"{directory}/{name}_chains.bin" for name in names}, sel)
             self.assertFalse(any(p.endswith("_chains.bin") for p in optional), sel)
 
     def test_the_presets_ship_each_engine_where_it_is_used(self):
         # with-addresses and max-quality download the immich-profile core and the files its rebuild after a patch
-        # reads; smallest and recommended build the format 2 index on the device and take none of them.
+        # reads; smallest and recommended build the format 2 index on the device and take none of them; everything
+        # downloads the full index and the files it was built from.
         cfg = load_template()
         core = {p["id"]: ships_core(cfg, p["selections"]) for p in cfg["presets"]}
         self.assertEqual(core, {"smallest": False, "immich-recommended": False, "with-addresses": True,
-                                "max-quality": True})
+                                "max-quality": True, "everything": False})
+        full = {p["id"]: {k: p["selections"][k] for k in ("region",) + sut.AXES} in cfg["search_index"]["full"]["shipped"]
+                for p in cfg["presets"]}
+        self.assertEqual([p for p, ships in full.items() if ships], ["everything"])
         for preset in cfg["presets"]:
             sel = preset["selections"]
             names = {os.path.basename(p) for p in sut.resolve(cfg, sel)[0]}
             only_core = {n for n in names if n.endswith(("_chains.bin", "_imp.bin"))}
-            self.assertEqual(bool(only_core), core[preset["id"]], preset["id"])
+            self.assertEqual(bool(only_core), core[preset["id"]] or full[preset["id"]], preset["id"])
             published = {k: sel[k] for k in sut.AXES} in cfg["search_index"]["shipped"]
             self.assertEqual(published, core[preset["id"]], preset["id"])
         self.assertTrue(all(s["mode"] == "full" and s["poi_tier"] == "all" for s in cfg["search_index"]["shipped"]))
+
+    def test_the_full_index_is_the_full_profile_the_crate_writes(self):
+        files = crate_constant("CORE_FILES") + crate_constant("ADDR_FILES") + crate_constant("META_FILE")
+        self.assertEqual(load_template()["search_index"]["full"]["files"], files)
+        self.assertEqual(crate_constant("FULL_HASH_CACHE_FILE"), [sut.FULL_HASH_CACHE])
 
     def test_the_published_index_is_the_immich_profile_core_the_crate_writes(self):
         files = crate_constant("CORE_FILES") + crate_constant("POINT_BOUNDS_FILE") + crate_constant("META_FILE")
@@ -435,7 +493,8 @@ class TemplateTest(unittest.TestCase):
         # smallest: admin-minimal's own; recommended and with-addresses: simplified; max: exact.
         cfg = load_template()
         expected = {"smallest": "planet/admin-minimal", "immich-recommended": "planet/quality/simplified",
-                    "with-addresses": "planet/quality/simplified", "max-quality": "planet/quality/exact"}
+                    "with-addresses": "planet/quality/simplified", "max-quality": "planet/quality/exact",
+                    "everything": "planet/quality/exact"}
         got = {p["id"]: flat(sut.resolve(cfg, p["selections"])[0])["arc_vertices.bin"] for p in cfg["presets"]}
 
         self.assertEqual(got, expected)
