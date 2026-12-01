@@ -1778,6 +1778,41 @@ mod tests {
         }
     }
 
+    // The everything selection takes the host files its full place search reads (the crate's
+    // host inputs), flat by name, and the full index in full-search/, which a build whose index
+    // step failed lacks; no other selection takes a host file or a full index.
+    #[test]
+    fn only_the_everything_selection_takes_the_host_files_and_the_full_index() {
+        use place_search::constants::{ADDR_FILES, ADDR_INPUTS, CORE_FILES, DATASET_FULL_SEARCH_DIR, META_FILE, OSM_ID_FILES, RASTER_FILES};
+        let (v, c) = template();
+        let host = |name: &str| name.ends_with(".host") || name.ends_with(".osm_ids");
+        let read: BTreeSet<&str> = ADDR_INPUTS.iter().chain(&RASTER_FILES).chain(&OSM_ID_FILES).copied().filter(|n| host(n)).collect();
+        let index: BTreeSet<String> = CORE_FILES.iter().chain(ADDR_FILES).chain([&META_FILE])
+            .map(|f| format!("{DATASET_FULL_SEARCH_DIR}/{f}"))
+            .collect();
+        let mut everything = 0;
+        for s in template_selections(&v) {
+            let resolved = resolve_files(&c, &s).unwrap();
+            let taken_host: BTreeSet<&str> = resolved.paths.iter().map(|p| resolved.dest(p)).filter(|n| host(n)).collect();
+            let taken_index: BTreeSet<String> = resolved.paths.iter().map(|p| resolved.dest(p))
+                .filter(|n| n.starts_with(&format!("{DATASET_FULL_SEARCH_DIR}/")))
+                .map(str::to_string)
+                .collect();
+            if s.poi_tier != "everything" {
+                assert!(taken_host.is_empty() && taken_index.is_empty(), "{s:?}");
+                continue;
+            }
+            everything += 1;
+            assert_eq!(taken_host, read, "{s:?}");
+            assert_eq!(taken_index, index, "{s:?}");
+            for path in resolved.paths.iter().filter(|p| resolved.dest(p).starts_with(DATASET_FULL_SEARCH_DIR)) {
+                assert!(resolved.optional.contains(path), "{path}");
+            }
+            assert!(resolved.paths.iter().filter(|p| host(p)).all(|p| !resolved.optional.contains(p)), "{s:?}");
+        }
+        assert_eq!(everything, 1);
+    }
+
     // Index::load refuses a dir with some of the three address files and not all of them.
     #[test]
     fn template_selections_take_the_three_address_files_together() {
@@ -1971,6 +2006,34 @@ mod tests {
             units += resolve_files(&bucket.manifest, &s).unwrap().paths.iter().filter(|p| bucket.manifest.files.get(*p).is_some_and(|f| f.unit.is_some())).count();
         }
         assert!(units > 0);
+    }
+
+    // An update of the everything selection fetches only the files whose
+    // bytes changed: a host file and a file of the full index, which no patch
+    // covers, as any other.
+    #[tokio::test]
+    async fn an_update_of_the_everything_selection_fetches_only_its_changed_host_and_index_files() {
+        let (v, _) = template();
+        let bucket = test_bucket::serve(v["components"].clone()).await;
+        let s = template_selections(&v).into_iter().find(|s| s.poi_tier == "everything").unwrap();
+        let root = ScratchDir::new();
+        let dir = root.path().join(&s.region);
+        download(&bucket, &s, root.path()).await.unwrap();
+        let changed = ["street_tags.host", "full-search/addr.post"];
+        let mut ledger = std::fs::read_to_string(dir.join(FILE_LEDGER)).unwrap();
+        for name in changed {
+            let older: Vec<u8> = std::fs::read(dir.join(name)).unwrap().iter().map(|b| b ^ 0x5a).collect();
+            ledger.push_str(&format!("{name} {}\n", sha256_of(&older)));
+            std::fs::write(dir.join(name), older).unwrap();
+        }
+        std::fs::write(dir.join(FILE_LEDGER), ledger).unwrap();
+        std::fs::write(dir.join(BUILD_STAMP), "2025-12-01").unwrap();
+        let served = bucket.files_served();
+
+        download(&bucket, &s, root.path()).await.unwrap();
+
+        assert_eq!(bucket.files_served() - served, changed.len());
+        assert!(held(&dir) == files_of(&bucket, &s));
     }
 
     // A unit's files come down together, each to its sha256: the unit once
