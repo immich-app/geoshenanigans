@@ -265,7 +265,10 @@ pub const CATEGORY_BOX_HALF_SIDE: f64 = 0.05;
 pub const CATEGORY_BAND_SCALE: f32 = 16.;
 pub const CATEGORY_DIRECTORY: &str = "addr.xy.fst";
 pub const CATEGORY_POINTS: &str = "addr.xy";
-pub const CATEGORY_POINT_BYTES: usize = 3 * size_of::<u32>();
+/// Points of a category decoded from one directory row: its first point's ordered longitude and
+/// latitude and its byte offset.
+pub const CATEGORY_BLOCK_ROWS: usize = 64;
+pub const CATEGORY_DIRECTORY_ROW: usize = 3 * size_of::<u32>();
 /// N-grams a query's words are looked up as: at most this many nodes and characters
 /// (query.py:474-480).
 pub const NGRAM_MAX_NODES: usize = 20;

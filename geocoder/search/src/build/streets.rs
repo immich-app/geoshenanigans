@@ -694,7 +694,7 @@ fn write_categories(
 ) -> io::Result<u32> {
     use crate::index::{
         areas::AreaRanges,
-        category_points::{band, float_bits, ordered_float},
+        category_points::{band, ordered_float, PointWriter},
         number,
     };
     let records = CoreRecords::for_categories(geo, set)?;
@@ -746,18 +746,21 @@ fn write_categories(
         fst::MapBuilder::new(super::write::writer(&out.join(CATEGORY_DIRECTORY))?).map_err(io::Error::other)?;
     let (mut category, mut previous) = (Vec::new(), Vec::new());
     let mut partition = 0u64;
+    let mut writer = PointWriter::default();
     while let Some([_, lon, lat, id]) = points.next(&mut category)? {
         if category != previous {
+            if partition > 0 {
+                table.append(&writer.take())?;
+            }
             directory.insert(&category, partition).map_err(io::Error::other)?;
             table.begin(&[])?;
             previous.clone_from(&category);
             partition += 1;
         }
-        let mut bytes = [0; CATEGORY_POINT_BYTES];
-        for (b, v) in bytes.chunks_exact_mut(size_of::<u32>()).zip([id, float_bits(lat), float_bits(lon)]) {
-            b.copy_from_slice(&v.to_le_bytes());
-        }
-        table.append(&bytes)?;
+        writer.push(lon, lat, id);
+    }
+    if partition > 0 {
+        table.append(&writer.take())?;
     }
     directory.finish().map_err(io::Error::other)?;
     table.finish(&[], &tmp.join(format!("{CATEGORY_POINTS}.blob")))?;
