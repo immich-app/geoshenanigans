@@ -795,6 +795,44 @@ fn neighbouring_way_bounds_round_trip_across_zero_and_keep_unusual_highway_types
     assert!(dataset::open_full(&geo, &other, &set, &dir, &dataset::BuildOnDevice::default()).is_err());
 }
 
+#[test]
+fn a_way_without_area_exceptions_spends_no_byte_on_them() {
+    let tmp = TempDir::new("plain-ways");
+    let set = tmp.0.join("data");
+    let mut f = Geo::default();
+    let n = 20;
+    for i in 0..n {
+        let lat = 1. + 0.001 * i as f32;
+        f.street("Main", &[(lat, 1.), (lat, 1.001)]);
+    }
+    f.write(&set);
+    street_map(&set, n as u64);
+    blob(&set.join("street_tags.host"), &vec![&[("highway", "residential")][..]; n]);
+    let (geo, stamps) = dataset::load_full(&set, || {
+        query_server::Index::load(
+            set.to_str().unwrap(),
+            query_server::DEFAULT_STREET_CELL_LEVEL,
+            query_server::DEFAULT_ADMIN_CELL_LEVEL,
+            query_server::DEFAULT_SEARCH_DISTANCE,
+        )
+    })
+    .unwrap();
+    let dir = tmp.0.join("out");
+    let (full, _) = dataset::open_full(&geo, &stamps, &set, &dir, &dataset::BuildOnDevice::default()).unwrap();
+    let ways = full.addr.ways(EntityRef::new(EntityKind::Street, 0).unwrap());
+    assert_eq!(ways.len(), n);
+    for (i, w) in ways.iter().enumerate() {
+        let row = (i as u32, f64::from(1. + 0.001 * i as f32), 1.001f32.into());
+        assert_eq!((w.way, w.bbox.min_lat, w.bbox.max_lon), row);
+        assert!(w.exceptions.is_empty());
+    }
+    // The type code; the first way's slot, raw corner and two extents; then a byte for each
+    // sibling's slot, three for its corner (a lat step of ~8,400 f32 units, no lon step), and
+    // four for its extents.
+    let blob = fs::metadata(dir.join("addr.ways")).unwrap().len() as usize - 4 - 2 * size_of::<u32>();
+    assert!(blob <= 1 + 13 + 9 * (n - 1), "{blob} bytes for {n} ways");
+}
+
 pub(crate) fn filed_fixture(
     dir: &Path,
     f: Geo,

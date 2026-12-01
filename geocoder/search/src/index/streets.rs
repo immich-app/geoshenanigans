@@ -421,7 +421,8 @@ impl<'a> WayRows<'a> {
     fn next(&mut self) -> Option<StreetWay<'a>> {
         #[cfg(test)]
         GROUP_WAY_ROWS.with(|n| n.set(n.get() + 1));
-        self.way = self.way.checked_add(small(self.bytes, &mut self.at)?)?;
+        let slot = varint::try_get(self.bytes, &mut self.at)?;
+        self.way = self.way.checked_add(u32::try_from(slot >> 1).ok()?)?;
         let mut coords = [0.; 4];
         for (i, dst) in coords.iter_mut().enumerate() {
             let axis = i % self.origin.len();
@@ -439,7 +440,7 @@ impl<'a> WayRows<'a> {
             }
         }
         self.first = false;
-        let n = small(self.bytes, &mut self.at)? as usize;
+        let n = if slot & 1 != 0 { small(self.bytes, &mut self.at)? as usize } else { 0 };
         if n > self.bytes.len() - self.at {
             return None;
         }

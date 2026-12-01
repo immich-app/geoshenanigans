@@ -149,7 +149,9 @@ impl Roads {
             let size = roads.group_sizes.last_mut().unwrap();
             road.ordinal = *size;
             *size += 1;
-            varint::put(&mut buf, (w - previous_way).into());
+            let extra = roads.exceptions.get(&w).map(Vec::as_slice).unwrap_or_default();
+            // Few ways meet an area outside their chain: the slot's low bit says one does.
+            varint::put(&mut buf, (u64::from(w - previous_way) << 1) | u64::from(!extra.is_empty()));
             previous_way = w;
             for (i, coord) in road.bounds.into_iter().enumerate() {
                 let bits = coord.to_bits();
@@ -164,10 +166,11 @@ impl Roads {
                     origin[axis] = bits;
                 }
             }
-            let extra = roads.exceptions.get(&w).map(Vec::as_slice).unwrap_or_default();
-            varint::put(&mut buf, extra.len() as u64);
-            for &s in extra {
-                varint::put(&mut buf, s.into());
+            if !extra.is_empty() {
+                varint::put(&mut buf, extra.len() as u64);
+                for &s in extra {
+                    varint::put(&mut buf, s.into());
+                }
             }
             table.append(&buf)?;
         }
