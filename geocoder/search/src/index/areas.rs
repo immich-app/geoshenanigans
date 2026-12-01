@@ -95,6 +95,11 @@ thread_local! { pub(crate) static GEOGRAPHIC_LISTS: std::cell::Cell<usize> = con
 
 impl super::CoreIndex {
     pub(crate) fn geographic_entities<'a>(&'a self, list: PostingList<'a>) -> impl Iterator<Item = EntityRef> + 'a {
+        self.geographic_rows(list).map(|(_, e)| e)
+    }
+
+    /// The places and areas of a posting list, with their entity ids.
+    pub(crate) fn geographic_rows<'a>(&'a self, list: PostingList<'a>) -> impl Iterator<Item = (u32, EntityRef)> + 'a {
         #[cfg(test)]
         GEOGRAPHIC_LISTS.with(|n| n.set(n.get() + 1));
         let mut cursor = list.cursor();
@@ -107,7 +112,7 @@ impl super::CoreIndex {
             match self.entities.kind(id) {
                 Some(EntityKind::Place | EntityKind::Area) => {
                     if let Some(e) = rows.get(id) {
-                        return Some(e);
+                        return Some((id, e));
                     }
                 }
                 // POIs follow the geographic rows within each chain.
