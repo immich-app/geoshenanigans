@@ -205,8 +205,8 @@ class DownloadTest(unittest.TestCase):
 
 # The download step's tools as the step runs them. s5cmd lists the keys of $FAKE_CACHED (":"-separated, under the
 # cache bucket) and copies any to a local path, the PBF in $FAKE_PBF_SECONDS by the step's clock (date), and a fifth of
-# a second by the wall's, after which it logs "copied <path>"; curl answers the wikidata and TIGER lookups and
-# downloads, and the day's diff as $FAKE_DIFF says: "ok" (a gzip), "bad" (bytes that are no gzip), or "stall" (it
+# a second by the wall's, after which it logs "copied <path>"; curl answers the wikidata, TIGER, postal places and
+# importance lookups and downloads (none of the last with $FAKE_NO_IMPORTANCE), and the day's diff as $FAKE_DIFF says: "ok" (a gzip), "bad" (bytes that are no gzip), or "stall" (it
 # writes its pid to $FAKE_DIFF_PID and never ends); aria2c (the mirror) writes the PBF. Each call goes to $FAKE_CALLS.
 FAKE_S5CMD = r"""#!{python}
 import os, sys, time
@@ -270,6 +270,14 @@ elif url.endswith("/geocoder/geonames/latest.json"):
                       "sha256": hashlib.sha256(places).hexdigest(), "rows": 1}}))
 elif url.endswith("/geocoder/geonames/20261116/1-2/postal_places.tsv.gz"):
     put(b"US\t19026\tDrexel Hill\tPA\n")
+elif url.endswith("/geocoder/importance/latest.json") and os.environ.get("FAKE_NO_IMPORTANCE"):
+    sys.exit(22)
+elif url.endswith("/geocoder/importance/latest.json"):
+    table = gzip.compress(b"language\ttype\ttitle\timportance\twikidata_id\n", mtime=0)
+    print(json.dumps({{"wikimedia": {{"path": "importance/20261201/1-2/wikimedia-importance.csv.gz",
+                                     "size": len(table), "sha256": hashlib.sha256(table).hexdigest(), "rows": 0}}}}))
+elif url.endswith("/geocoder/importance/20261201/1-2/wikimedia-importance.csv.gz"):
+    put(gzip.compress(b"language\ttype\ttitle\timportance\twikidata_id\n", mtime=0))
 elif "/replication/day/" in url and os.environ["FAKE_DIFF"] == "stall":
     with open(os.environ["FAKE_DIFF_PID"], "w") as f:
         f.write(str(os.getpid()))
@@ -374,10 +382,12 @@ class DownloadStepTest(unittest.TestCase):
             if alive(pid):
                 os.kill(pid, 9)
 
-    def download(self, cached, diff, pbf_cache="geocoder-cache", pbf_seconds=0, no_postal=False, fails=False):
+    def download(self, cached, diff, pbf_cache="geocoder-cache", pbf_seconds=0, no_postal=False, no_importance=False,
+                 fails=False):
         """Runs the step with the cache holding `cached` (keys), the day's diff `diff`, a PBF that takes
-        `pbf_seconds` by the step's clock and, unless `no_postal`, the postal places' cache; returns its outputs,
-        its output lines and how long it took. `fails`: the step must fail, and gives no outputs."""
+        `pbf_seconds` by the step's clock and, unless `no_postal`, the postal places' cache and, unless
+        `no_importance`, the importance mirror's latest.json; returns its outputs, its output lines and how long
+        it took. `fails`: the step must fail, and gives no outputs."""
         output = os.path.join(self.root, "output")
         # The step reads two files of the workspace: the diff fetcher, and the marine areas' pin, which here
         # pins none, so these runs don't depend on the version the repo pins (test_nightly_marine covers that).
@@ -397,7 +407,7 @@ class DownloadStepTest(unittest.TestCase):
                "GITHUB_WORKSPACE": ws, "FAKE_CALLS": self.calls,
                "FAKE_CACHED": ":".join(cached), "FAKE_DIFF": diff, "FAKE_DIFF_PID": self.diff_pid,
                "FAKE_CLOCK": os.path.join(self.root, "clock"), "FAKE_PBF_SECONDS": str(pbf_seconds),
-               "FAKE_NO_POSTAL": "1" if no_postal else ""}
+               "FAKE_NO_POSTAL": "1" if no_postal else "", "FAKE_NO_IMPORTANCE": "1" if no_importance else ""}
         start = time.time()
         try:
             done = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step_script("Download PBF and previous indexes")],
@@ -439,6 +449,14 @@ class DownloadStepTest(unittest.TestCase):
         self.assertIn("::error::[postal] No postal places", stdout)
         outputs, _, _ = self.download(["geocoder-cache/planet-2026-11-21.osm.pbf"], "ok")
         self.assertIn("postal_places", outputs)
+
+    # The Wikipedia importance comes down in the background too: a bucket whose importance latest.json names
+    # none fails the whole step.
+    def test_a_missing_importance_pin_fails_the_download_step(self):
+        _, stdout, _ = self.download(["geocoder-cache/planet-2026-11-21.osm.pbf"], "ok", no_importance=True, fails=True)
+        self.assertIn("::error::[importance] No Wikipedia importance", stdout)
+        outputs, _, _ = self.download(["geocoder-cache/planet-2026-11-21.osm.pbf"], "ok")
+        self.assertEqual(outputs["wikimedia_importance"], os.path.join(self.work, "wikimedia-importance.csv.gz"))
 
     # A run that has today's PBF from the cache needs no diff, and a stalled server can't hold its step (up to its
     # 60-minute timeout, a cancelled step the watchdog doesn't retry): it never asks for one.

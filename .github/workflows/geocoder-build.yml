@@ -778,6 +778,40 @@ jobs:
           ) &
           MARINE_PID=$!
 
+          # ── Background: Nominatim's Wikipedia importance ──
+          # The importance build-index gives the places, boundaries and POIs
+          # that link a Wikipedia article or Wikidata item, which the shipped
+          # place search ranks by: Nominatim's table, which Update Importance
+          # Inputs mirrors weekly and geocoder/importance/latest.json names
+          # with its size and sha256. The night never reads nominatim.org, and
+          # a latest.json that names no table, or a table that doesn't come
+          # down as it says, fails the step, as GeoNames' postal places do.
+          # The mirror's raster is for host builds alone.
+          (
+          echo "[importance] Checking for the Wikipedia importance..."
+          IMP_LATEST=$(curl -sL --fail --connect-timeout 30 --max-time 60 "$S3_PUBLIC_URL/geocoder/importance/latest.json" 2>/dev/null || echo '{}')
+          IMP_PATH=$(echo "$IMP_LATEST" | jq -r '.wikimedia.path // ""' 2>/dev/null || echo "")
+          IMP_SIZE=$(echo "$IMP_LATEST" | jq -r '.wikimedia.size // 0' 2>/dev/null || echo 0)
+          IMP_SHA=$(echo "$IMP_LATEST" | jq -r '.wikimedia.sha256 // ""' 2>/dev/null || echo "")
+          if ! [[ "$IMP_PATH" =~ ^importance/[0-9]{8}/[0-9]+-[0-9]+/wikimedia-importance\.csv\.gz$ && "$IMP_SHA" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::[importance] No Wikipedia importance named by $S3_PUBLIC_URL/geocoder/importance/latest.json (path '$IMP_PATH') — refusing to build the place search without Nominatim's importance; run Update Importance Inputs"
+            exit 1
+          fi
+          # As the marine areas' fetch: no retry starts after 30 minutes.
+          curl -sL --fail --connect-timeout 30 --max-time 900 --retry 3 --retry-delay 10 --retry-max-time 1800 \
+            -o "$WORKDIR/wikimedia-importance.csv.gz" "$S3_PUBLIC_URL/geocoder/$IMP_PATH" || true
+          IMP_GOT=$(stat -c%s "$WORKDIR/wikimedia-importance.csv.gz" 2>/dev/null || echo 0)
+          IMP_GOT_SHA=$(sha256sum "$WORKDIR/wikimedia-importance.csv.gz" 2>/dev/null | cut -d' ' -f1 || true)
+          if [ "$IMP_GOT" != "$IMP_SIZE" ] || [ "$IMP_GOT_SHA" != "$IMP_SHA" ]; then
+            echo "::error::[importance] Wikipedia importance $IMP_PATH missing or not the file latest.json names: got $IMP_GOT bytes, sha256 '$IMP_GOT_SHA'; latest.json says $IMP_SIZE, $IMP_SHA"
+            rm -f "$WORKDIR/wikimedia-importance.csv.gz"
+            exit 1
+          fi
+          echo "[importance] Downloaded $IMP_PATH: $(echo "$IMP_LATEST" | jq -r '.wikimedia.rows // 0') rows"
+          echo "wikimedia_importance=$WORKDIR/wikimedia-importance.csv.gz" >> "$GITHUB_OUTPUT"
+          ) &
+          IMPORTANCE_PID=$!
+
           # ── Foreground: download PBF ──
           download_pbf_from_cache() {
             local SRC="$1" DEST="$2" LABEL="$3"
@@ -857,14 +891,15 @@ jobs:
             fi
           fi
 
-          # Wait for the sidecars and the small downloads (wikidata, TIGER or
-          # the marine areas fail the step), then the diff.
+          # Wait for the sidecars and the small downloads (wikidata, TIGER,
+          # the marine areas or the importance fail the step), then the diff.
           if [ "$HAS_PREVIOUS" = "true" ]; then
             echo "Waiting for the sidecar download..."
             wait $IDX_PID
           fi
           wait $EXTRAS_PID
           wait $MARINE_PID
+          wait $IMPORTANCE_PID
           if [ -n "${DIFF_PID:-}" ]; then
             wait "$DIFF_PID" || true
             cat "$WORKDIR/diff-today.log"
@@ -1034,6 +1069,7 @@ jobs:
           POSTAL_PLACES_FILE: ${{ steps.download.outputs.postal_places }}
           PREV_POSTAL_CITIES: ${{ steps.download.outputs.prev_postal_cities }}
           MARINE_FILE: ${{ steps.download.outputs.marine_areas }}
+          WIKIMEDIA_IMPORTANCE_FILE: ${{ steps.download.outputs.wikimedia_importance }}
           PBF_CACHE: ${{ steps.setup.outputs.pbf_cache }}
           RUNNER_TEMP: ${{ runner.temp }}
         run: |
@@ -1099,6 +1135,13 @@ jobs:
             BUILD_ARGS="$BUILD_ARGS --marine $MARINE_FILE"
             echo "Using the pinned marine areas"
           fi
+          # Nominatim's Wikipedia importance (the download fails without it),
+          # which the place search the full presets ship ranks by.
+          if ! [ -s "$WIKIMEDIA_IMPORTANCE_FILE" ]; then
+            echo "::error::No Wikipedia importance for the place search's ranking"
+            exit 1
+          fi
+          BUILD_ARGS="$BUILD_ARGS --wikimedia-importance $WIKIMEDIA_IMPORTANCE_FILE"
           # Strategy-2: pass the previous build's output root so the
           # IdAllocator can stabilize dense IDs against yesterday's
           # *.osm_ids sidecars. Empty / missing dir → first-build

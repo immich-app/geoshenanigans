@@ -1358,8 +1358,11 @@ compression.
 `build-index --wikimedia-importance FILE` accepts Nominatim's
 `wikimedia-importance.csv.gz` or its decompressed TSV, and refuses a file it
 cannot open or that lacks the table's header before it reads the PBF. The
-builder uses the file's first Wikidata row for each item and matches
-Wikipedia titles in Nominatim's language order. It writes the importance columns beside their
+nightly passes the copy that Update Importance Inputs
+(`geocoder-importance.yml`) mirrors from nominatim.org and names in
+`geocoder/importance/latest.json`, and fails without it. The builder uses the
+file's first Wikidata row for each item and matches Wikipedia titles in
+Nominatim's language order. It writes the importance columns beside their
 records in the dirs of the selections that ship the immich-profile core, the
 only reader: the full mode's `place_imp.bin` and `admin_imp.bin` and
 `poi/all/poi_imp.bin`; with `--host-data`, in every mode and POI dir (and
@@ -1373,7 +1376,8 @@ SDB1 columns follow the street and address row order and use the same
 units and zero convention.
 
 `--host-data --secondary-importance FILE` accepts the published
-`wikimedia-secondary-importance.sql.gz` or its decompressed SQL dump.
+`wikimedia-secondary-importance.sql.gz` or its decompressed SQL dump, which
+the same workflow mirrors beside the table.
 It writes SDB1 `place_raster.host`, `admin_raster.host`,
 `poi_raster.host`, `street_raster.host` and `addr_raster.host`.
 Values are unsigned raster pixels. The admin column also stores the

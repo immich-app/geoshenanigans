@@ -24,6 +24,20 @@ variant, with a patch from the previous day, to Tigris:
 [PATCHING.md](PATCHING.md) describes the layout, the variants (mode, boundary
 quality, POI tier, water) and how a client downloads and patches them.
 
+The nightly reads its other inputs from the bucket under `geocoder/`, never
+from their sources: Wikidata's sitelinks, TIGER, GeoNames' postal places, the
+marine areas `builder/data/marine.json` pins and Nominatim's Wikipedia
+importance, each published by a workflow of its own. A night without one
+fails. Update Importance Inputs (`geocoder-importance.yml`) checks
+nominatim.org's `wikimedia-importance.csv.gz`, which `build-index
+--wikimedia-importance` reads, and its secondary importance raster, which only
+host builds read, every week. It mirrors them under a run's own key and names
+them with their size and sha256 in `geocoder/importance/latest.json`, and the
+nightly downloads the table that file names and checks both. After the merge
+that makes the nightly read the importance, dispatch Update Importance Inputs
+once before the next nightly at 06:17 UTC: until a run publishes
+`geocoder/importance/latest.json`, every night fails.
+
 ## Monitoring
 
 The nightly reports every run on `main` to FUTO o11y (project
