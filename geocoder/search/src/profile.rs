@@ -118,6 +118,19 @@ pub enum Paging {
     Sparse,
 }
 
+/// Which words a photon-mode search that finds nothing may leave out, one at a time (two from
+/// LENIENT_TWO_WORDS words on).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lenience {
+    /// A word in no place or area name, as Photon's minimum-should-match.
+    NonPlaceWords,
+    /// Those first; then, if that finds nothing, one place word outside the query's frame: the
+    /// largest set of its place names that nest inside one another. A word naming only places
+    /// outside the frame cannot hold an answer inside it, so no word that constrains the answer
+    /// is left out.
+    StrayWords,
+}
+
 /// What a profile reads and how it answers.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Policy {
@@ -125,8 +138,7 @@ pub struct Policy {
     pub subs: &'static [Sub],
     pub kinds: &'static [ResultKind],
     pub default_mode: MatchMode,
-    /// Whether a photon-mode search that finds nothing tries again with a word left out.
-    pub lenient_retry: bool,
+    pub lenience: Lenience,
     /// Whether importance takes the secondary-importance raster (host data).
     pub raster_importance: bool,
     pub membership: Membership,
@@ -145,7 +157,7 @@ pub const PROFILES: [Policy; 2] = [
         subs: &[Sub::Core],
         kinds: &[ResultKind::Place, ResultKind::Area, ResultKind::Poi],
         default_mode: MatchMode::Photon,
-        lenient_retry: true,
+        lenience: Lenience::StrayWords,
         raster_importance: false,
         membership: Membership::Point,
         default_limit: IMMICH_DEFAULT_LIMIT,
@@ -160,7 +172,7 @@ pub const PROFILES: [Policy; 2] = [
         subs: &[Sub::Core, Sub::Addr, Sub::AddrX],
         kinds: &ResultKind::ALL,
         default_mode: MatchMode::Photon,
-        lenient_retry: true,
+        lenience: Lenience::NonPlaceWords,
         raster_importance: true,
         membership: Membership::Vertices,
         default_limit: FULL_DEFAULT_LIMIT,
@@ -391,8 +403,8 @@ mod tests {
         assert_eq!(immich.subs, [Sub::Core]);
         assert_eq!(immich.kinds, [ResultKind::Place, ResultKind::Area, ResultKind::Poi]);
         assert_eq!(
-            (immich.lenient_retry, immich.raster_importance, immich.membership),
-            (true, false, Membership::Point)
+            (immich.lenience, immich.raster_importance, immich.membership),
+            (Lenience::StrayWords, false, Membership::Point)
         );
         assert_eq!(
             (immich.dedupe, immich.default_name, immich.output),
@@ -406,6 +418,7 @@ mod tests {
 
         assert_eq!(full.subs, [Sub::Core, Sub::Addr, Sub::AddrX]);
         assert_eq!(full.kinds, ResultKind::ALL);
+        assert_eq!(full.lenience, Lenience::NonPlaceWords);
     }
 
     #[test]

@@ -1205,6 +1205,40 @@ fn compact_routes_rank_completions_by_individual_key_count_with_a_bounded_prefix
 }
 
 #[test]
+fn a_prefix_range_reads_at_most_its_key_cap() {
+    use crate::constants::PREFIX_RANGE_SCAN_KEYS;
+    use crate::index::dictionary::HEADER_READS;
+    let tmp = TempDir::new("range-cap");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    for i in 0..=PREFIX_RANGE_SCAN_KEYS {
+        f.poi(&format!("Zzrange{i:05}"), 1., 1., 0);
+    }
+    for _ in 0..3 {
+        f.poi("Zzrange00095", 1., 1., 0);
+    }
+    // The heaviest completion is the first key past the cap.
+    for _ in 0..6 {
+        f.poi(&format!("Zzrange{PREFIX_RANGE_SCAN_KEYS:05}"), 1., 1., 0);
+    }
+    let geo = f.load(&set);
+    build_core(
+        &geo,
+        &crate::dataset::core_stamps(&set).unwrap(),
+        &set,
+        &tmp.0,
+        Profile::Immich,
+        &BuildOpts::new(tmp.0.join("runs")),
+    )
+    .unwrap();
+    let core = CoreIndex::open(&tmp.0).unwrap();
+    HEADER_READS.with(|n| n.set(0));
+    let terms = core.terms.prefix_range(TermKind::Word, "zz", 1);
+    assert_eq!(terms.iter().map(|t| (t.token.as_str(), t.count)).collect::<Vec<_>>(), [("zzrange00095", 4)]);
+    assert!(HEADER_READS.with(|n| n.get()) <= PREFIX_RANGE_SCAN_KEYS + 1);
+}
+
+#[test]
 fn compact_candidate_ranking_uses_the_same_linked_importance_as_the_result() {
     use crate::constants::IMP_UNIT;
     use crate::index::entities::EntityRef;

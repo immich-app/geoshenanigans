@@ -363,6 +363,7 @@ fn is_complete(geo: &Index, index: &Path) -> bool {
 /// and no build moves files in while one is read, or has its stage cleared.
 pub fn open<'g>(geo: &'g Index, loaded: &Stamps, dir: &Path, index: &Path, on_device: &BuildOnDevice) -> Result<(SearchIndex<'g>, Origin), String> {
     let held = HeldIndexDir::take(index, Contended::Wait)?;
+    remove_index_of(Engine::V3, index, &held);
     let cache = index.join(HASH_CACHE_FILE);
     let mut hashes = HashCache::load(&cache);
     let search_files = Arc::new(SearchFiles::open(dir, geo)?);
@@ -465,6 +466,7 @@ pub fn open_core(
 ) -> Result<(crate::index::CoreIndex, Origin), String> {
     use crate::index::CoreIndex;
     let held = HeldIndexDir::take(index, Contended::Wait)?;
+    remove_index_of(Engine::V2, index, &held);
     let cache = index.join(HASH_CACHE_FILE);
     let mut hashes = HashCache::load(&cache);
     let have = core_fingerprint(dir, loaded, &mut hashes, profile)?;
@@ -568,6 +570,87 @@ impl FullPlaceSearch {
             return Err(changed());
         }
         Ok((Self { searcher, _index: index, _geo: geo }, Origin::Current))
+    }
+
+    pub(crate) fn search(&self, req: &SearchRequest) -> Result<crate::query::exec::Answer<'_>, String> {
+        self.searcher.search(req)
+    }
+}
+
+/// The engine that answers Immich's queries over a dataset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Engine {
+    /// The format 2 index, which the device builds.
+    V2,
+    /// The immich-profile core.
+    V3,
+}
+
+impl Engine {
+    /// The selections that ship the immich-profile core alone take the chain files its device build
+    /// reads, so a dataset holding them searches with the core.
+    pub fn of(dir: &Path) -> Result<Engine, String> {
+        let shipped = dir.join(CHAIN_DICTIONARY).try_exists().map_err(|e| format!("{}: {e}", dir.display()))?;
+        Ok(if shipped { Engine::V3 } else { Engine::V2 })
+    }
+
+    /// The files of the engine's index in an index dir, besides the META_FILE and HASH_CACHE_FILE
+    /// of either.
+    pub fn index_files(self) -> Vec<String> {
+        match self {
+            Engine::V2 => PLACES_SUB_INDEXES.iter().flat_map(|s| sub_index_files(s)).chain([BOUNDARY_FILE.to_string()]).collect(),
+            Engine::V3 => CORE_FILES.iter().chain([&POINT_BOUNDS_FILE]).map(|f| f.to_string()).collect(),
+        }
+    }
+}
+
+/// Removes the index of `other` from `index`, held by an open of the other engine's. The two
+/// share the dataset's index dir but no file name: a dataset switched to a selection of the other
+/// engine would keep the first's index beside the one built or shipped there for good. Only the
+/// space is at stake, so a file that stays (a read-only dir) fails no open.
+fn remove_index_of(other: Engine, index: &Path, _held: &HeldIndexDir) {
+    for name in other.index_files() {
+        let _ = std::fs::remove_file(index.join(name));
+    }
+}
+
+/// The immich-profile core of a dataset, held with the geocoder index its entities point into: the
+/// one in its index dir when it was built from these files (the one a pack ships, or one built here
+/// before), else one built there from them first.
+pub struct CorePlaceSearch {
+    // Fields drop in order: the searcher borrows the core and the geocoder index.
+    searcher: crate::query::exec::CoreSearch<'static>,
+    _index: Arc<crate::index::CoreIndex>,
+    _geo: Arc<Index>,
+}
+
+impl CorePlaceSearch {
+    /// The core in `index` for `geo`, the dataset in `dir` loaded from files stamped `loaded`.
+    pub fn open(
+        geo: Arc<Index>,
+        loaded: &Stamps,
+        dir: &Path,
+        index: &Path,
+        on_device: &BuildOnDevice,
+    ) -> Result<(Self, Origin), String> {
+        let reverse_files = |stamps: &Stamps| {
+            let mut stamps = stamps.clone();
+            stamps.0.retain(|name, _| DATASET_FILES.contains(&name.as_str()));
+            stamps
+        };
+        // The core also reads the chain and raster files, which the geocoder index never loads.
+        let stamps = core_stamps(dir).map_err(|e| e.to_string())?;
+        if reverse_files(&stamps) != reverse_files(loaded) {
+            return Err(format!("The dataset in {} changed since it was loaded: load it again", dir.display()));
+        }
+        // SAFETY: the borrows point into the two Arcs' shared allocations, which never move and
+        // are held by this struct until after the searcher that borrows them drops.
+        let geo_ref: &'static Index = unsafe { &*Arc::as_ptr(&geo) };
+        let (core, origin) = open_core(geo_ref, &stamps, dir, index, Profile::Immich, on_device)?;
+        let core = Arc::new(core);
+        let core_ref: &'static crate::index::CoreIndex = unsafe { &*Arc::as_ptr(&core) };
+        let searcher = crate::query::exec::CoreSearch::new(core_ref, geo_ref, dir).map_err(|e| e.to_string())?;
+        Ok((Self { searcher, _index: core, _geo: geo }, origin))
     }
 
     pub(crate) fn search(&self, req: &SearchRequest) -> Result<crate::query::exec::Answer<'_>, String> {

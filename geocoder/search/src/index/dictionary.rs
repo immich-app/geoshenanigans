@@ -126,21 +126,35 @@ impl Dictionary {
     }
 
     fn common<A: Automaton>(&self, aut: A, anchor: &[u8], max: usize, scan_limit: usize) -> Vec<Term> {
+        self.common_by(aut, anchor, max, scan_limit, |count, _| count)
+    }
+
+    /// The `max` terms of the first `scan_limit` keys `aut` accepts that weigh most by `weight`
+    /// of their counts (count, addr_count).
+    fn common_by<A: Automaton>(
+        &self,
+        aut: A,
+        anchor: &[u8],
+        max: usize,
+        scan_limit: usize,
+        weight: impl Fn(u32, u32) -> u32,
+    ) -> Vec<Term> {
         use std::{cmp::Reverse, collections::BinaryHeap};
         if max == 0 {
             return Vec::new();
         }
-        // The stream is lexical. At equal frequency an earlier key wins the last seat.
-        let mut best = BinaryHeap::new();
+        // The stream is lexical. At equal weight an earlier key wins the last seat.
+        let mut best = BinaryHeap::<(Reverse<u32>, Vec<u8>, u64, u32, u32)>::new();
         let mut scanned = 0;
         self.visit(aut, anchor, |key, value| {
             scanned += 1;
             if let Some(list) = self.posting(PostingRef { sub: self.sub, offset: value }) {
-                if best.len() < max || best.peek().is_some_and(|(Reverse(count), _, _, _)| list.count > *count) {
+                let w = weight(list.count, list.addr_count);
+                if best.len() < max || best.peek().is_some_and(|(Reverse(heaviest), ..)| w > *heaviest) {
                     if best.len() == max {
                         best.pop();
                     }
-                    best.push((Reverse(list.count), key.to_vec(), value, list.addr_count));
+                    best.push((Reverse(w), key.to_vec(), value, list.count, list.addr_count));
                 }
             }
             scanned < scan_limit
@@ -148,7 +162,7 @@ impl Dictionary {
         let mut kept = best.into_vec();
         kept.sort_unstable_by(|a, b| a.1.cmp(&b.1));
         kept.into_iter()
-            .filter_map(|(Reverse(count), key, offset, addr_count)| {
+            .filter_map(|(_, key, offset, count, addr_count)| {
                 Self::term(&key, count, addr_count, vec![PostingRef { sub: self.sub, offset }])
             })
             .collect()
@@ -360,6 +374,15 @@ impl TermSource for Dictionary {
         }
         let key = format!("{}{prefix}", kind as u8 as char);
         self.common(Prefix(key.as_bytes()), key.as_bytes(), max, crate::constants::PREFIX_SCAN_KEYS)
+    }
+    fn prefix_range(&self, kind: TermKind, prefix: &str, max: usize) -> Vec<Term> {
+        if prefix.contains('\0') {
+            return Vec::new();
+        }
+        // The word only restricts: as a name or as an address word, as often as either.
+        let key = format!("{}{prefix}", kind as u8 as char);
+        let range = crate::constants::PREFIX_RANGE_SCAN_KEYS;
+        self.common_by(Prefix(key.as_bytes()), key.as_bytes(), max, range, |count, addr| count.max(addr))
     }
     fn fuzzy_compiled(&self, kind: TermKind, word: &FuzzyWord, max: usize) -> Vec<Term> {
         self.fuzzy_words(kind, &[word], max)

@@ -195,6 +195,11 @@ impl Geo {
         (p.category, p.tier, p.flags) = (category, tier, flags);
     }
 
+    /// POI `poi` as hanging from the street named `street`.
+    pub fn poi_parent_street(&mut self, poi: u32, street: &str) {
+        self.pois[poi as usize].parent_street_id = self.string(street);
+    }
+
     pub fn unnamed_poi(&mut self, lat: f32, lng: f32) -> u32 {
         let id = self.poi("", lat, lng, 0);
         self.classify_poi(id, 0, query_server::POI_EVERYTHING_TIER, query_server::POI_FLAG_UNNAMED);

@@ -5,10 +5,11 @@ use std::sync::Arc;
 use query_server::{Continent, Index, MultiIndex};
 
 use crate::constants::DATASET_SEARCH_DIR;
-use crate::dataset::{self, BuildOnDevice, FullPlaceSearch, Origin, PlaceSearch, Stamps};
+use crate::dataset::{self, BuildOnDevice, CorePlaceSearch, Engine, FullPlaceSearch, Origin, PlaceSearch, Stamps};
 use crate::index::entities::BBox;
-use crate::profile::{RequestError, SearchRequest, Viewbox};
-use crate::query::{Found, QueryStats, SameName};
+use crate::profile::{Profile, RequestError, SearchRequest, Viewbox};
+use crate::query::exec::Answer;
+use crate::query::{results_json, Found, QueryStats, SameName};
 
 pub struct MultiSearch<T = PlaceSearch> {
     regions: Vec<(Option<&'static Continent>, T)>,
@@ -111,26 +112,42 @@ impl MultiSearch<FullPlaceSearch> {
     pub fn open_full(index: &MultiIndex, index_dir: &Path) -> Result<Self, String> {
         Self::open_regions(index, Some(index_dir), FullPlaceSearch::open).map(|(search, _)| search)
     }
+}
 
-    pub fn search_full(&self, req: &SearchRequest) -> Result<crate::query::exec::Answer<'_>, String> {
-        use crate::query::{
-            exec::Answer,
-            output::{compare_matches, dedupe_and_limit},
-        };
+/// A region's search by the format 3 engine, whose answers carry their ranking.
+pub trait RankedSearch {
+    fn answer(&self, req: &SearchRequest) -> Result<Answer<'_>, String>;
+}
+
+impl RankedSearch for FullPlaceSearch {
+    fn answer(&self, req: &SearchRequest) -> Result<Answer<'_>, String> {
+        self.search(req)
+    }
+}
+
+impl RankedSearch for CorePlaceSearch {
+    fn answer(&self, req: &SearchRequest) -> Result<Answer<'_>, String> {
+        self.search(req)
+    }
+}
+
+impl<T: RankedSearch> MultiSearch<T> {
+    pub fn search_ranked(&self, req: &SearchRequest) -> Result<Answer<'_>, String> {
+        use crate::query::output::{compare_matches, dedupe_and_limit};
 
         let mut regions = self.regions.iter().filter(|(boundary, _)| matches_region(*boundary, req.viewbox));
         let empty = Answer { results: Vec::new(), plan: Default::default(), rounds: 0, searches: 0 };
         let Some((_, first)) = regions.next() else { return Ok(empty) };
-        let Some(second) = regions.next() else { return first.search(req) };
+        let Some(second) = regions.next() else { return first.answer(req) };
 
         let per_region = SearchRequest {
             dedupe: false,
             limit: req.fetch_limit().min(req.policy().max_limit),
             ..req.clone()
         };
-        let mut answer = first.search(&per_region)?;
+        let mut answer = first.answer(&per_region)?;
         for (_, region) in std::iter::once(second).chain(regions) {
-            let next = region.search(&per_region)?;
+            let next = region.answer(&per_region)?;
             if answer.results.is_empty() && !next.results.is_empty() {
                 answer.plan = next.plan;
             }
@@ -141,6 +158,110 @@ impl MultiSearch<FullPlaceSearch> {
         answer.results.sort_by(compare_matches);
         dedupe_and_limit(req, &mut answer.results);
         Ok(answer)
+    }
+}
+
+/// One region's Immich search, on the engine its dataset ships (Engine::of).
+pub enum RegionSearch {
+    V2(PlaceSearch),
+    V3(CorePlaceSearch),
+}
+
+impl RegionSearch {
+    /// The region's search over the index in `index` for `geo`, the dataset in `dir` loaded from
+    /// files stamped `loaded`: the one there when it was built from these files, else one built there.
+    pub fn open(
+        geo: Arc<Index>,
+        loaded: &Stamps,
+        dir: &Path,
+        index: &Path,
+        on_device: &BuildOnDevice,
+    ) -> Result<(Self, Origin), String> {
+        match Engine::of(dir)? {
+            Engine::V2 => PlaceSearch::open(geo, loaded, dir, index, on_device).map(|(s, o)| (Self::V2(s), o)),
+            Engine::V3 => CorePlaceSearch::open(geo, loaded, dir, index, on_device).map(|(s, o)| (Self::V3(s), o)),
+        }
+    }
+}
+
+/// Immich's place search over the installed regions, all on the engine their selection ships.
+pub enum ImmichSearch {
+    V2(MultiSearch<PlaceSearch>),
+    V3(MultiSearch<CorePlaceSearch>),
+}
+
+impl ImmichSearch {
+    /// Open the current snapshot of the loaded regions, as MultiSearch::open does, each on its engine.
+    pub fn open(index: &MultiIndex, index_dir: Option<&Path>, options: &BuildOnDevice) -> Result<(Self, Origin), String> {
+        Self::open_with(index, index_dir, |geo, stamps, dataset, output| RegionSearch::open(geo, stamps, dataset, output, options))
+    }
+
+    /// Fails for regions of different engines: their answers have no ranking in common.
+    pub fn open_with(
+        index: &MultiIndex,
+        index_dir: Option<&Path>,
+        open: impl Fn(Arc<Index>, &Stamps, &Path, &Path) -> Result<(RegionSearch, Origin), String>,
+    ) -> Result<(Self, Origin), String> {
+        let (opened, origin) = MultiSearch::open_regions(index, index_dir, open)?;
+        let (mut v2, mut v3) = (Vec::new(), Vec::new());
+        for (boundary, search) in opened.regions {
+            match search {
+                RegionSearch::V2(search) => v2.push((boundary, search)),
+                RegionSearch::V3(search) => v3.push((boundary, search)),
+            }
+        }
+        let search = match (v2.is_empty(), v3.is_empty()) {
+            (false, true) => Self::V2(MultiSearch { regions: v2 }),
+            (true, false) => Self::V3(MultiSearch { regions: v3 }),
+            _ => return Err("The installed regions ship different place search engines".to_string()),
+        };
+        Ok((search, origin))
+    }
+
+    pub fn engine(&self) -> Engine {
+        match self {
+            Self::V2(_) => Engine::V2,
+            Self::V3(_) => Engine::V3,
+        }
+    }
+
+    /// Fails for a request the engine can't honour: the format 2 index answers the query and the
+    /// limit alone, the core every option of the immich profile.
+    pub fn require_supported(&self, req: &SearchRequest) -> Result<(), RequestError> {
+        match self {
+            Self::V2(search) => search.require_supported(req),
+            Self::V3(_) if req.profile != Profile::Immich => Err(RequestError::ProfileNotBuilt(req.profile)),
+            Self::V3(_) => req.require_limit(),
+        }
+    }
+
+    /// The results as Immich reads them: a JSON array of its eight fields, best first.
+    pub fn search_json(&self, req: &SearchRequest) -> Result<String, String> {
+        self.require_supported(req).map_err(|e| e.to_string())?;
+        match self {
+            Self::V2(search) => search.search(req).map(|(found, _)| results_json(&found)).map_err(|e| e.to_string()),
+            Self::V3(search) => {
+                let answer = search.search_ranked(req)?;
+                let results: Vec<String> = answer.results.iter().map(|r| r.to_json(Profile::Immich).to_string()).collect();
+                Ok(format!("[{}]", results.join(",")))
+            }
+        }
+    }
+
+    /// The line `place-search query` prints for the search, timed from `started`.
+    pub fn debug_json(&self, req: &SearchRequest, started: std::time::Instant) -> Result<serde_json::Value, String> {
+        self.require_supported(req).map_err(|e| e.to_string())?;
+        let us = |started: std::time::Instant| started.elapsed().as_secs_f64() * 1e6;
+        match self {
+            Self::V2(search) => {
+                let (found, stats) = search.search(req).map_err(|e| e.to_string())?;
+                Ok(crate::query::debug_line(&req.q, us(started), &found, &stats))
+            }
+            Self::V3(search) => {
+                let answer = search.search_ranked(req)?;
+                Ok(crate::query::output::debug_line(req, &answer, us(started)))
+            }
+        }
     }
 }
 
@@ -158,6 +279,150 @@ mod tests {
 
     fn load(dir: &Path) -> MultiIndex {
         MultiIndex::load(dir.to_str().unwrap(), DEFAULT_STREET_CELL_LEVEL, DEFAULT_ADMIN_CELL_LEVEL, DEFAULT_SEARCH_DISTANCE).unwrap()
+    }
+
+    /// Testland around (10.5, 20.5) and its places, written into `dir`.
+    fn testland(dir: &Path, places: &[(&str, f32)]) {
+        let mut geo = Geo::default();
+        let country = geo.boundary("Testland", 2, [10.0, 20.0, 11.0, 21.0]);
+        geo.country(country, *b"tl");
+        for &(name, lat) in places {
+            geo.place(name, 1, lat, 20.5);
+        }
+        geo.write(dir);
+    }
+
+    /// Writes the chain files into the dataset in `dir`, as the builder ships them beside a
+    /// selection of the immich-profile core.
+    fn ship_chains(dir: &Path) {
+        use crate::constants::{CHAIN_DICTIONARY, CORE_CHAIN_FILES};
+        let scratch = TempDir::new("ship-chains");
+        let (poi, out) = (scratch.0.join("poi"), scratch.0.join("out"));
+        std::fs::create_dir_all(poi.join("all")).unwrap();
+        let geo = Index::load(dir.to_str().unwrap(), DEFAULT_STREET_CELL_LEVEL, DEFAULT_ADMIN_CELL_LEVEL, DEFAULT_SEARCH_DISTANCE).unwrap();
+        crate::build::chain_export::export(geo, &poi, &out, &["all"], true, 1).unwrap();
+        for file in CORE_CHAIN_FILES.into_iter().chain([CHAIN_DICTIONARY]) {
+            std::fs::copy(out.join("all").join(file), dir.join(file)).unwrap();
+        }
+    }
+
+    fn countries(q: &str, codes: &str) -> SearchRequest {
+        SearchRequest { countries: crate::request_params::countries(codes).unwrap(), ..new_request(q, 5) }
+    }
+
+    #[test]
+    fn a_dataset_with_the_chain_files_searches_with_the_core_and_one_without_them_with_v2() {
+        let dir = TempDir::new("engine-of-dataset");
+        let (v2, v3) = (dir.0.join("v2"), dir.0.join("v3"));
+        for set in [&v2, &v3] {
+            testland(set, &[("Testville", 10.5)]);
+        }
+        ship_chains(&v3);
+
+        let (old, origin) = ImmichSearch::open(&load(&v2), None, &BuildOnDevice::default()).unwrap();
+        assert_eq!((old.engine(), origin), (Engine::V2, Origin::Built));
+        assert_eq!(old.search_json(&countries("Testville", "tl")).unwrap_err(), "Option not supported: countries");
+        let (core, origin) = ImmichSearch::open(&load(&v3), None, &BuildOnDevice::default()).unwrap();
+        assert_eq!((core.engine(), origin), (Engine::V3, Origin::Built));
+        assert!(v3.join(DATASET_SEARCH_DIR).join(crate::constants::CORE_FILES[0]).is_file());
+        assert!(!v3.join(DATASET_SEARCH_DIR).join(crate::constants::BOUNDARY_FILE).exists());
+
+        let found: serde_json::Value = serde_json::from_str(&core.search_json(&countries("Testville", "tl")).unwrap()).unwrap();
+        assert!(old.search_json(&new_request("Testville", 5)).unwrap().contains("Testville"));
+        assert_eq!(found.as_array().unwrap().len(), 1);
+        assert_eq!(found[0].as_object().unwrap().len(), 8);
+        assert_eq!((&found[0]["name"], &found[0]["country"]), (&"Testville".into(), &"Testland".into()));
+        assert_eq!(core.search_json(&countries("Testville", "de")).unwrap(), "[]");
+        let (_, again) = ImmichSearch::open(&load(&v3), None, &BuildOnDevice::default()).unwrap();
+        assert_eq!(again, Origin::Current);
+    }
+
+    fn index_files(set: &Path) -> std::collections::BTreeSet<String> {
+        let entries = std::fs::read_dir(set.join(DATASET_SEARCH_DIR)).unwrap();
+        entries.map(|e| e.unwrap().file_name().into_string().unwrap()).collect()
+    }
+
+    #[test]
+    fn a_dataset_switched_to_the_other_engine_keeps_only_that_engines_index() {
+        use crate::constants::{CHAIN_DICTIONARY, CORE_CHAIN_FILES, CORE_FILES, META_FILE, POINT_BOUNDS_FILE};
+        use std::path::PathBuf;
+        let dir = TempDir::new("engine-switch");
+        let (switched, v2, v3, pack) = (dir.0.join("switched"), dir.0.join("v2"), dir.0.join("v3"), dir.0.join("pack"));
+        for set in [&switched, &v2, &v3] {
+            testland(set, &[("Testville", 10.5)]);
+        }
+        let open = |set: &Path| ImmichSearch::open(&load(set), None, &BuildOnDevice::default()).unwrap();
+        ship_chains(&v3);
+        assert_eq!((open(&v2).0.engine(), open(&v3).0.engine()), (Engine::V2, Engine::V3));
+        let opens = |want: (Engine, Origin), like: &Path| {
+            let (search, origin) = open(&switched);
+            assert_eq!((search.engine(), origin), want);
+            assert_eq!(index_files(&switched), index_files(like));
+            assert!(search.search_json(&new_request("Testville", 1)).unwrap().contains("Testville"));
+        };
+        let chains: Vec<PathBuf> = CORE_CHAIN_FILES.into_iter().chain([CHAIN_DICTIONARY]).map(PathBuf::from).collect();
+        let core: Vec<PathBuf> =
+            CORE_FILES.iter().copied().chain([POINT_BOUNDS_FILE, META_FILE]).map(|f| Path::new(DATASET_SEARCH_DIR).join(f)).collect();
+        let copy = |files: &[PathBuf], from: &Path, to: &Path| {
+            for file in files {
+                std::fs::create_dir_all(to.join(file).parent().unwrap()).unwrap();
+                std::fs::copy(from.join(file), to.join(file)).unwrap();
+            }
+        };
+        let drop_chains = || chains.iter().for_each(|file| std::fs::remove_file(switched.join(file)).unwrap());
+
+        ship_chains(&switched);
+        opens((Engine::V3, Origin::Built), &v3);
+        // As a selection of the core ships them: the chain files and the core built from them.
+        copy(&chains, &switched, &pack);
+        copy(&core, &switched, &pack);
+        drop_chains();
+        opens((Engine::V2, Origin::Built), &v2);
+        copy(&chains, &pack, &switched);
+        copy(&core, &pack, &switched);
+        opens((Engine::V3, Origin::Current), &v3);
+        drop_chains();
+        opens((Engine::V2, Origin::Built), &v2);
+        copy(&chains, &pack, &switched);
+        opens((Engine::V3, Origin::Built), &v3);
+    }
+
+    #[test]
+    fn a_patched_dataset_of_the_core_rebuilds_it_and_files_replaced_after_the_load_are_refused() {
+        let dir = TempDir::new("core-after-patch");
+        testland(&dir.0, &[("Oldtown", 10.5)]);
+        ship_chains(&dir.0);
+        let index = load(&dir.0);
+        ImmichSearch::open(&index, None, &BuildOnDevice::default()).unwrap();
+
+        testland(&dir.0, &[("Newtown", 10.5)]);
+        ship_chains(&dir.0);
+        let err = ImmichSearch::open(&index, None, &BuildOnDevice::default()).err().expect("the files changed");
+        assert!(err.contains("changed since it was loaded"), "{err}");
+        let (patched, origin) = ImmichSearch::open(&load(&dir.0), None, &BuildOnDevice::default()).unwrap();
+        assert_eq!((patched.engine(), origin), (Engine::V3, Origin::Built));
+        assert!(patched.search_json(&new_request("Newtown", 1)).unwrap().contains("Newtown"));
+        assert_eq!(patched.search_json(&new_request("Oldtown", 1)).unwrap(), "[]");
+    }
+
+    #[test]
+    fn continents_of_the_core_merge_by_ranking_and_continents_of_two_engines_are_refused() {
+        let dir = TempDir::new("core-continents");
+        for (name, lat) in [("europe", 10.2), ("asia", 10.8)] {
+            testland(&dir.0.join(name), &[("Testville", lat)]);
+            ship_chains(&dir.0.join(name));
+        }
+        let (search, _) = ImmichSearch::open(&load(&dir.0), None, &BuildOnDevice::default()).unwrap();
+        assert_eq!(search.engine(), Engine::V3);
+        let found: serde_json::Value = serde_json::from_str(&search.search_json(&new_request("Testville", 5)).unwrap()).unwrap();
+        let mut lats: Vec<f64> = found.as_array().unwrap().iter().map(|r| r["latitude"].as_f64().unwrap()).collect();
+        lats.sort_by(f64::total_cmp);
+        assert_eq!(lats.iter().map(|v| (v * 10.0).round() as i32).collect::<Vec<_>>(), [102, 108]);
+        assert_eq!(search.search_json(&new_request("Testville", 1)).unwrap().matches("Testville").count(), 1);
+
+        std::fs::remove_file(dir.0.join("asia").join(crate::constants::CHAIN_DICTIONARY)).unwrap();
+        let err = ImmichSearch::open(&load(&dir.0), None, &BuildOnDevice::default()).err().expect("two engines");
+        assert_eq!(err, "The installed regions ship different place search engines");
     }
 
     #[test]
@@ -223,15 +488,15 @@ mod tests {
         let search = MultiSearch::open_full(&load(&dir.0), &output).unwrap();
         let mut req = SearchRequest::new("Testville", Profile::Full);
         req.mode = MatchMode::Nominatim;
-        assert_eq!(search.search_full(&req).unwrap().results.len(), 1);
+        assert_eq!(search.search_ranked(&req).unwrap().results.len(), 1);
         req.dedupe = false;
-        assert_eq!(search.search_full(&req).unwrap().results.len(), 2);
+        assert_eq!(search.search_ranked(&req).unwrap().results.len(), 2);
         req.viewbox = Some(Viewbox::Bounded(BBox { min_lat: 30., max_lat: 40., min_lon: 85., max_lon: 95. }));
-        let results = search.search_full(&req).unwrap().results;
+        let results = search.search_ranked(&req).unwrap().results;
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].result.point, (35., 90.));
         req.viewbox = Some(Viewbox::Bounded(BBox { min_lat: -80., max_lat: -70., min_lon: -50., max_lon: -40. }));
-        assert!(search.search_full(&req).unwrap().results.is_empty());
+        assert!(search.search_ranked(&req).unwrap().results.is_empty());
     }
 
     #[test]
@@ -265,7 +530,7 @@ mod tests {
             dedupe: false,
             ..SearchRequest::new("Testville", Profile::Full)
         };
-        let answer = search.search_full(&req).unwrap();
+        let answer = search.search_ranked(&req).unwrap();
         let [a, b] = answer.results.as_slice() else { panic!("expected one result per region") };
         assert_eq!(a.result.ranking, b.result.ranking);
         assert_eq!(a.result.bbox.unwrap().min_lon, f64::from(large[1]));

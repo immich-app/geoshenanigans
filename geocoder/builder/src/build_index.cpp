@@ -1200,7 +1200,8 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
             const auto all = multi_output ? search_files::names_dir(dir, ALL_NAMES_DIR) : dir;
             search_files::write_core(all, core_tags, place_order.size());
             search_files::write_core(search_files::names_dir(dir, EN_NAMES_DIR), core_en, place_order.size());
-            search_files::write_core_importance(d, dir, place_order.size(), place, d.admin_polygons.size(), admin);
+            if (!multi_output || selected == CORE_SHIPPED_MODE || d.search_tags->host)
+                search_files::write_core_importance(d, dir, place_order.size(), place, d.admin_polygons.size(), admin);
             if (d.search_tags->host) {
                 std::vector<uint64_t> ids;
                 for (uint32_t i : place_order) ids.push_back(search_files::object(d.place_osm_ids, i));
@@ -1379,7 +1380,8 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
                     }
                     search_files::write_poi(search_files::names_dir(poi_dir, ALL_NAMES_DIR), poi_tags, tier_var.max_tier, selected);
                     search_files::write_poi(search_files::names_dir(poi_dir, EN_NAMES_DIR), poi_en, tier_var.max_tier, selected);
-                    search_files::write_poi_importance(d, poi_dir, selected);
+                    if (!multi_output || tier_var.max_tier == CORE_SHIPPED_POI_TIER || d.search_tags->host)
+                        search_files::write_poi_importance(d, poi_dir, selected);
                     if (d.search_tags->host) search_files::write_host_poi(d, poi_dir, selected);
                     write_strings_layout(poi_dir, layout);
                     // Wikidata's credit, where its sitelinks ranked a live POI
@@ -4938,7 +4940,7 @@ static int run(int argc, char* argv[]) {
     auto chains = [&](const std::string& region) {
         timed_phase(region + ": search chains", [&] {
             write_search_chains(std::filesystem::path(output_dir) / region, multi_output, num_threads,
-                                kStreetCellLevel, kAdminCellLevel, region == "planet" && cfg.everything);
+                                kStreetCellLevel, kAdminCellLevel, region == "planet" && cfg.everything, host_data);
         });
     };
     chains("planet");

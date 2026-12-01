@@ -122,22 +122,43 @@ impl Descriptions {
 }
 
 pub(super) fn name<'a>(req: &SearchRequest, row: &EntityRecord<'a>) -> Cow<'a, str> {
-    localized(req, row.name.clone(), row.tags.as_ref())
+    localized(req, row.name.clone(), row.tags.as_ref(), row.country_code)
 }
 
-fn localized<'a>(req: &SearchRequest, fallback: Cow<'a, str>, tags: Option<&crate::tags::TagBundle>) -> Cow<'a, str> {
+/// The language Nominatim takes as the default of `country` (either case), if it has one.
+fn default_language(country: Option<[u8; 2]>) -> Option<&'static str> {
+    let cc = country?.map(|b| b.to_ascii_lowercase());
+    let pair = COUNTRY_DEFAULT_LANGUAGES.split(' ').find(|pair| pair.as_bytes().starts_with(&cc))?;
+    pair.split_once(':').map(|(_, language)| language)
+}
+
+/// The name Nominatim shows of an object in `country` by its names `tags`, in the request's
+/// languages (Locales.display_name). Its names hold their own in the country's default language
+/// where they have a name and none in it, and the reverse (add_default_place_name).
+fn localized<'a>(
+    req: &SearchRequest,
+    fallback: Cow<'a, str>,
+    tags: Option<&crate::tags::TagBundle>,
+    country: Option<[u8; 2]>,
+) -> Cow<'a, str> {
     let Some(tags) = tags else { return fallback };
     if req.langs.is_empty() && req.policy().default_name == DefaultName::Stored {
         return fallback;
     }
+    let default = default_language(country);
+    let own = |lang: &str| {
+        tags.get(&format!("name:{lang}")).or_else(|| (default == Some(lang)).then(|| tags.get("name")).flatten())
+    };
     for lang in &req.langs {
-        for key in [format!("name:{lang}"), format!("_place_name:{lang}")] {
-            if let Some(n) = tags.get(&key) {
-                return Cow::Owned(n.into());
-            }
+        if let Some(n) = own(lang).or_else(|| tags.get(&format!("_place_name:{lang}"))) {
+            return Cow::Owned(n.into());
         }
     }
-    tags.get("name").or_else(|| tags.get("_place_name")).map(|s| Cow::Owned(s.to_owned())).unwrap_or(fallback)
+    tags.get("name")
+        .or_else(|| default.and_then(|lang| tags.get(&format!("name:{lang}"))))
+        .or_else(|| tags.get("_place_name"))
+        .map(|s| Cow::Owned(s.to_owned()))
+        .unwrap_or(fallback)
 }
 
 fn grow(bbox: &mut Option<BBox>, (lat, lon): (f64, f64)) {
@@ -250,7 +271,7 @@ pub(super) fn describe<'a>(
             return stored;
         }
         let tags = EntityRef::new(EntityKind::Area, p.slot).and_then(|e| records.tags(e));
-        localized(req, stored, tags.as_ref())
+        localized(req, stored, tags.as_ref(), query_server::country_code_bytes(p.poly.country_code).or(r.country_code))
     };
     if req.profile == Profile::Full || !req.langs.is_empty() {
         for line in &mut admin.rows {
@@ -303,13 +324,24 @@ pub(super) fn describe<'a>(
     let mut rows = admin.rows;
     rows.retain(|line| line.rank < rank);
     if rank > query_server::CurrentBoundaries::CITY {
-        let gates = geo.find_current_boundaries(&mut scan, r.country_code, point);
+        // A street way's place nodes are those round its own line (insert_addresslines on its
+        // geometry), so two ways of one street can differ by them.
+        let mut line = Vec::new();
+        let near = match r.target {
+            Target::Way { way, .. }
+                if geo.streets.as_ref().is_some_and(|s| s.way(way, &mut line)) && line.len() > 1 =>
+            {
+                PlaceFeature::Line(&line)
+            }
+            _ => point,
+        };
+        let gates = geo.find_current_boundaries(&mut scan, r.country_code, near);
         let places = if req.profile == Profile::Immich && req.langs.is_empty() {
-            geo.find_places(point, &gates, admin.boundary_ranks, None)
+            geo.find_places(near, &gates, admin.boundary_ranks, None)
         } else {
-            geo.find_places_with_names(point, &gates, admin.boundary_ranks, None, |slot, id| {
+            geo.find_places_with_names(near, &gates, admin.boundary_ranks, None, |slot, id| {
                 let tags = EntityRef::new(EntityKind::Place, slot).and_then(|e| records.tags(e));
-                localized(req, geo.get_string(id), tags.as_ref())
+                localized(req, geo.get_string(id), tags.as_ref(), r.country_code)
             })
         };
         rows.extend(places.rows.into_iter().filter(|line| line.rank < rank));
@@ -321,9 +353,12 @@ pub(super) fn describe<'a>(
     }
     use crate::index::streets::{FiledParent, NumberTarget};
     let filing = entity.and_then(|e| addr_index?.filing(e));
+    // A house the index filed on no street (a coordinate answer off every street group) is shown
+    // from its own record: its addr:street and its postcode.
+    let unfiled = entity.filter(|e| e.kind() == EntityKind::Address && filing.is_none()).map(|e| e.record());
     let a = match r.target {
         Target::House { target: NumberTarget::Address(i), .. } => Some(i),
-        _ => filing.and_then(|f| f.address),
+        _ => filing.and_then(|f| f.address).or(unfiled),
     }
     .and_then(|i| Some((i, geo.addrs.as_ref()?.record(i)?)));
     if r.bbox.is_none() {
@@ -352,7 +387,8 @@ pub(super) fn describe<'a>(
         .as_ref()
         .and_then(|(_, w)| string(w.name))
         .or_else(|| value("addr:street"))
-        .or_else(|| poi.as_ref().and_then(|p| string(p.parent_street_id)));
+        .or_else(|| poi.as_ref().and_then(|p| string(p.parent_street_id)))
+        .or_else(|| a.as_ref().filter(|_| unfiled.is_some()).and_then(|(_, a)| string(a.street_id)));
     let house_number = r
         .housenumber
         .clone()

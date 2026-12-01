@@ -609,6 +609,17 @@ components' raw and wire bytes.
 
 ## Place search index
 
+Each engine ships only where it is used. The selections in
+`search_index.shipped` (the full mode beside every POI: with-addresses and
+max-quality) search with the immich-profile core, format 3 (`core.ent`,
+`core.chn`, `core.area`, `core.fst`, `core.post`, `core.pfx.fst`,
+`core.pfx`, `core.bounds` and `search_meta.json`). They download it, and the
+chain and importance files its rebuild after a patch reads. Every other
+selection (smallest, immich-recommended) builds the format 2 index described
+below on the device and takes none of those files. The binding
+(`openPlaceSearch`) searches a dataset holding `search_chains.bin` with the
+core, and any other with the format 2 index.
+
 The place search index (`geocoder/search`) points into a selection's own
 files by record index and string offset, so it answers right only beside the
 exact files it was built from. Its `search_meta.json` records the sha256 of
@@ -630,17 +641,40 @@ holds a labelled boundary as its polygon and label node, whose point
 surface.
 
 - **Shipped**: the selections in `search_index.shipped` of
-  `configurations.template.json` publish their index in every region under
-  `{region}/search/{mode}/{quality}/{poi_tier}/`, with size and sha256 like
-  every other file; a client downloads it into `<dataset>/search/`.
+  `configurations.template.json` publish their immich-profile core in every
+  region under `{region}/search/{mode}/{quality}/{poi_tier}/`, with size and
+  sha256 like every other file; a client downloads it into
+  `<dataset>/search/`.
 - **Built on the device**: every other selection, the first time place search
-  opens.
+  opens: the core where the selection takes the chain files, else the format
+  2 index.
 - **Never patched**: the index sits outside the variant dirs (the patcher
   never lists a dir, and `generate_patches.sh` only diffs dirs holding `.bin`
   files), and a patched dataset no longer matches the hashes, so the next
   open rebuilds it beside the patched files. The patcher writes into an
   empty dir, so `search/` stays with the old files: moved beside the new
   ones or not, the next open builds the index.
+
+Shipping each engine only where it is used, measured on the planet-b
+nightly replay (2026-12-01) against main (eafe1b7b) and the branch before
+it (every selection took chains and importance, the full presets the
+format 2 index):
+
+| Preset | Download MiB, main / before / after | On disk MiB, main / before / after | b→c patch bytes, main / before / after |
+|--------|------|------|------|
+| smallest | 87.87 / 92.28 / 88.21 | 188.17 / 201.41 / 191.27 | 68,467 / 76,319 / 71,071 |
+| immich-recommended | 250.41 / 289.20 / 278.19 | 466.34 / 534.39 / 509.03 | 258,006 / 301,559 / 288,245 |
+| with-addresses | 6,476.71 / 6,812.04 / 7,023.04 | 9,959.06 / 10,781.33 / 11,388.14 | 3,504,644 / 3,855,077 / 3,855,077 |
+| max-quality | 6,925.55 / 7,260.87 / 7,471.78 | 10,413.46 / 11,235.72 / 11,842.35 | 3,902,110 / 4,252,306 / 4,252,306 |
+
+A download counts the published index: 364.5 MiB (main) and 456.6 MiB
+(before) of format 2, then the core, 667.6 MiB (1,420.6 MiB on disk). On
+disk counts the device's format 2 index of smallest and recommended (main's
+from the table below). Every other file is byte-identical to the build
+before; 90 chain dirs and their patches are gone (369 patched dirs to
+279). The nightly's index step builds the 18 cores in 166 s, the planet's
+two in 164 and 166 s on four threads with 1 GiB of sort each (3.3 GB peak
+RSS).
 
 The index meets the shipping size target when it adds at most 5% (zstd) to
 the selection's planet pack. The nightly publishes the two full-mode
@@ -1206,15 +1240,21 @@ own names beside the admin polygons.
 | 50 | `search_chains.bin` | tuple source runs, inserted tuples and polygon slot edits |
 | 51–53 | `place_chains.bin`, `admin_chains.bin`, `poi_chains.bin` | SDB1 chain ids, remapped row merges |
 
-Each selection takes its dictionary and columns from
-`chains/{simplified,exact,minimal}/{none,major,notable,all}` under its region.
-The geometry determines membership. Admin-minimal alone has its own polygon
-slots. With POIs it uses the minimal boundaries in shared slots. Each chain
-directory patches independently. POI tiers on the same geometry share identical
-dictionary, place and admin bytes. A standalone build keeps one dictionary
-in the base directory and each POI tier's column beside its records.
-With `--poi-everything`, the planet also has an `everything` directory
-for each geometry quality with its own dictionary and columns.
+Only the immich-profile core's device build reads chains, so only the
+selections that ship that core take them: the full mode beside every POI
+takes its dictionary and columns from `chains/{simplified,exact}/all` under
+its region, by its boundary precision, and every other selection takes none.
+The builder writes those two dirs alone. With `--host-data` it keeps
+`chains/{simplified,exact,minimal}/{none,major,notable,all}`, for the host's
+indexes of every selection. The geometry determines membership. Admin-minimal
+alone has its own polygon slots. With POIs it uses the minimal boundaries in
+shared slots. Each chain directory patches independently. POI tiers on the
+same geometry share identical dictionary, place and admin bytes, so `all`
+written alone holds the bytes it holds beside the other tiers. A standalone
+build keeps one dictionary in the base directory and each POI tier's column
+beside its records. With `--poi-everything`, the planet also has an
+`everything` directory for each geometry quality with its own dictionary and
+columns.
 
 Dictionary rows follow lexicographic level-tuple order. Each is an unsigned
 varint count followed by that many absolute varint polygon slots. Columns
@@ -1298,7 +1338,10 @@ compression.
 `wikimedia-importance.csv.gz` or its decompressed TSV. The builder uses the
 file's first Wikidata row for each item and matches Wikipedia titles in
 Nominatim's language order. It writes the importance columns beside their
-records in every selection. A wiki score uses units of 1/655,350,000.
+records in the dirs of the selections that ship the immich-profile core, the
+only reader: the full mode's `place_imp.bin` and `admin_imp.bin` and
+`poi/all/poi_imp.bin`; with `--host-data`, in every mode and POI dir (and
+the standalone layout always). A wiki score uses units of 1/655,350,000.
 Zero means the record uses the default rank formula. Bit 30 alone
 represents an actual zero wiki score. Bit 31 marks a fallback rank
 override in the low byte, or a one-rank capital promotion when bit 29

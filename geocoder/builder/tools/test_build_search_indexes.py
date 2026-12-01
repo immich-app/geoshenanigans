@@ -21,6 +21,7 @@ from test_cpu_budget import fake_cpus  # noqa: E402
 TEMPLATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "configurations.template.json")
 PORTAL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "test-portal")
 SERVER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "server")
+SEARCH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "search")
 # The files a dir's admin geometry is read from (server/src/admin_geometry.rs, ADMIN_GEOMETRY_FILES).
 ADMIN_GEOMETRY = ["admin_polygons.bin", "admin_rings.bin", "arc_index.bin", "arc_vertices.bin"]
 
@@ -83,8 +84,11 @@ class BuildSearchIndexesTest(unittest.TestCase):
             self.assertEqual(len(names), len(set(names)), sel)
             for kind in ("place", "admin", "poi"):
                 included = kind != "poi" or sel["poi_tier"] != "none"
-                for suffix in ("tags", "imp"):
-                    self.assertEqual(f"{kind}_{suffix}.bin" in names, included, sel)
+                self.assertEqual(f"{kind}_tags.bin" in names, included, sel)
+                # Only the immich-profile core reads importance, and a dir ships it where a selection of that core
+                # reads the dir: the full mode's and poi/all.
+                read = sel["mode"] == "full" if kind != "poi" else sel["poi_tier"] == "all"
+                self.assertEqual(f"{kind}_imp.bin" in names, read, sel)
             self.assertIn("strings_tags_core.bin", names)
             self.assertEqual("strings_tags_poi.bin" in names, sel["poi_tier"] != "none", sel)
 
@@ -156,7 +160,7 @@ class BuildSearchIndexesTest(unittest.TestCase):
                 call = self.call(region, sel)
                 paths, optional = sut.resolve(self.cfg, dict(sel, region=region))
                 self.assertEqual(call["cmd"], "build")
-                self.assertEqual(call["rest"][:2], ["--threads", "3"])
+                self.assertEqual(call["rest"][:6], ["--profile", "immich", "--threads", "3", "--mem-mb", "1024"])
                 # The fixture writes no optional file.
                 self.assertEqual(sorted(call["held"]), sorted({os.path.basename(p) for p in paths if p not in optional}))
                 self.assertEqual(call["held"]["arc_vertices.bin"],
@@ -337,10 +341,24 @@ def flat(paths):
     return {os.path.basename(p): os.path.dirname(p) for p in sorted(paths)}
 
 
+def ships_core(cfg, sel):
+    """Whether the selection's mode, quality and POI tier are those of a selection that ships the immich-profile
+    core: its names value changes the core's bytes, not which engine reads them."""
+    return any(all(sel[axis] == s[axis] for axis in ("mode", "quality", "poi_tier")) for s in cfg["search_index"]["shipped"])
+
+
+def crate_constant(name):
+    """A string constant, or a list of them, of the search crate's constants file."""
+    with open(os.path.join(SEARCH, "src", "constants.rs")) as f:
+        text = f.read()
+    value = re.search(rf"pub const {name}: [^=]+=\s*(.*?);", text, re.S).group(1)
+    return re.findall(r'"([^"]+)"', value)
+
+
 class TemplateTest(unittest.TestCase):
-    MINIMAL_FILES = ["admin_cells.bin", "admin_entries.bin", "admin_imp.bin", "admin_own_names.bin", "admin_polygons.bin",
+    MINIMAL_FILES = ["admin_cells.bin", "admin_entries.bin", "admin_own_names.bin", "admin_polygons.bin",
                      "admin_rings.bin", "admin_tags.bin", "arc_index.bin", "arc_vertices.bin", "attribution.json",
-                     "place_cells.bin", "place_hidden.bin", "place_imp.bin", "place_nodes.bin", "place_tags.bin",
+                     "place_cells.bin", "place_hidden.bin", "place_nodes.bin", "place_tags.bin",
                      "postal_cities.bin", "postcode_grid.bin", "strings_core.bin", "strings_layout.json", "strings_tags_core.bin"]
 
     def test_admin_minimal_takes_its_poi_dir_beside_a_poi_tier(self):
@@ -382,17 +400,36 @@ class TemplateTest(unittest.TestCase):
             gone = {"admin_vertices.bin", "postal_polygons.bin", "postal_vertices.bin"}
             self.assertEqual([n for n in names if n in gone], [], sel)
 
-    def test_each_selection_takes_one_chain_dictionary_and_its_row_columns(self):
+    def test_only_a_selection_of_the_shipped_core_takes_the_chains_its_device_build_reads(self):
         cfg = load_template()
         for sel in selections(cfg):
-            tier = sel["poi_tier"]
-            geometry = "minimal" if sel["mode"] == "admin-minimal" else sel["quality"]
-            directory = f"planet/chains/{geometry}/{tier}"
+            directory = f"planet/chains/{sel['quality']}/{sel['poi_tier']}"
             paths, optional = sut.resolve(cfg, sel)
-            names = ["search", "place", "admin"] + (["poi"] if tier != "none" else [])
+            names = ["search", "place", "admin", "poi"] if ships_core(cfg, sel) else []
             self.assertEqual({p for p in paths if p.endswith("_chains.bin")},
                              {f"{directory}/{name}_chains.bin" for name in names}, sel)
             self.assertFalse(any(p.endswith("_chains.bin") for p in optional), sel)
+
+    def test_the_presets_ship_each_engine_where_it_is_used(self):
+        # with-addresses and max-quality download the immich-profile core and the files its rebuild after a patch
+        # reads; smallest and recommended build the format 2 index on the device and take none of them.
+        cfg = load_template()
+        core = {p["id"]: ships_core(cfg, p["selections"]) for p in cfg["presets"]}
+        self.assertEqual(core, {"smallest": False, "immich-recommended": False, "with-addresses": True,
+                                "max-quality": True})
+        for preset in cfg["presets"]:
+            sel = preset["selections"]
+            names = {os.path.basename(p) for p in sut.resolve(cfg, sel)[0]}
+            only_core = {n for n in names if n.endswith(("_chains.bin", "_imp.bin"))}
+            self.assertEqual(bool(only_core), core[preset["id"]], preset["id"])
+            published = {k: sel[k] for k in sut.AXES} in cfg["search_index"]["shipped"]
+            self.assertEqual(published, core[preset["id"]], preset["id"])
+        self.assertTrue(all(s["mode"] == "full" and s["poi_tier"] == "all" for s in cfg["search_index"]["shipped"]))
+
+    def test_the_published_index_is_the_immich_profile_core_the_crate_writes(self):
+        files = crate_constant("CORE_FILES") + crate_constant("POINT_BOUNDS_FILE") + crate_constant("META_FILE")
+        self.assertEqual(load_template()["search_index"]["files"], files)
+        self.assertNotIn("optional_files", load_template()["search_index"])
 
     def test_presets_take_their_boundaries_from_the_tier_they_name(self):
         # smallest: admin-minimal's own; recommended and with-addresses: simplified; max: exact.

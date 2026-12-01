@@ -218,7 +218,115 @@ fn a_literal_special_phrase_can_match_on_a_device_and_lenience_keeps_address_wor
             .results
             .iter()
             .any(|r| r.result.name == "Cafe" && r.result.accuracy >= crate::constants::LENIENT_PENALTY);
-        assert_eq!(recovered, profile.policy().lenient_retry);
+        assert!(recovered);
+    }
+}
+
+#[test]
+fn an_immich_reading_drops_a_word_that_names_only_places_outside_the_querys_other_places() {
+    let tmp = TempDir::new("stray-place-word");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    let ch = f.boundary("Switzerland", 2, [0., 0., 2., 2.]);
+    f.country(ch, *b"CH");
+    f.place("Gerlafingen", 2, 1., 1.);
+    f.place_area("Holiday", 5, [10., 10., 11., 11.]);
+    let geo = f.load(&set);
+    for profile in Profile::ALL {
+        build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs")))
+            .unwrap();
+        let index = CoreIndex::open(&tmp.0).unwrap();
+        let engine = CoreSearch::new(&index, &geo, &set).unwrap();
+        let strict = engine.search(&SearchRequest::new("Gerlafingen, Switzerland", profile)).unwrap();
+        assert_eq!(strict.results.first().map(|r| r.result.name.as_ref()), Some("Gerlafingen"));
+        let expected = (profile == Profile::Immich).then_some("Gerlafingen");
+        for q in [
+            "Gerlafingen, Switzerland holiday",
+            "Gerlafingen Switzerland holiday",
+            "holiday Gerlafingen, Switzerland",
+        ] {
+            let answer = engine.search(&SearchRequest::new(q, profile)).unwrap();
+            assert_eq!(answer.results.first().map(|r| r.result.name.as_ref()), expected, "{profile:?} {q}");
+        }
+    }
+}
+
+#[test]
+fn an_immich_reading_keeps_every_place_word_that_nests_with_the_querys_first_places() {
+    let tmp = TempDir::new("nested-place-words");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    f.boundary("Texas", 4, [0., 0., 4., 4.]);
+    f.place_area("Austin", 1, [0., 0., 1., 1.]);
+    f.place("Paris", 1, 2.5, 2.5);
+    f.place_area("Holiday", 5, [3., 3., 3.5, 3.5]);
+    f.poi("Bakery", 2., 2., 0);
+    let geo = f.load(&set);
+    let profile = Profile::Immich;
+    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    let index = CoreIndex::open(&tmp.0).unwrap();
+    let engine = CoreSearch::new(&index, &geo, &set).unwrap();
+    for (q, name) in [
+        ("Paris, Texas holiday", Some("Paris")),
+        ("Paris Texas holiday", Some("Paris")),
+        ("Bakery, Texas Austin", None),
+        ("Bakery, Austin Texas", None),
+        ("Bakery, Texas holiday", None),
+    ] {
+        let answer = engine.search(&SearchRequest::new(q, profile)).unwrap();
+        assert_eq!(answer.results.first().map(|r| r.result.name.as_ref()), name, "{q}");
+    }
+}
+
+#[test]
+fn an_immich_reading_leaves_out_one_place_word_at_most() {
+    use super::exec::SUBSETS_READ;
+    let tmp = TempDir::new("one-place-word");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    let ch = f.boundary("Switzerland", 2, [0., 0., 2., 2.]);
+    f.country(ch, *b"CH");
+    f.boundary("Kanton Zug Mitte", 4, [0.5, 0.5, 1.5, 1.5]);
+    f.place_area("Holiday", 5, [10., 10., 11., 11.]);
+    f.place_area("Summer", 5, [12., 12., 13., 13.]);
+    f.poi("Turm", 1., 1., 0);
+    let geo = f.load(&set);
+    let profile = Profile::Immich;
+    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    let index = CoreIndex::open(&tmp.0).unwrap();
+    let engine = CoreSearch::new(&index, &geo, &set).unwrap();
+    let found = |q| !engine.search(&SearchRequest::new(q, profile)).unwrap().results.is_empty();
+    assert!(found("Turm, Kanton Zug Mitte Switzerland summer"));
+    SUBSETS_READ.with(|n| n.set(0));
+    assert!(!found("Turm, Kanton Zug Mitte Switzerland holiday summer"));
+    assert_eq!(SUBSETS_READ.with(|n| n.get()), 2);
+}
+
+#[test]
+fn an_immich_reading_leaves_out_a_place_word_only_when_no_other_word_will_do() {
+    use super::exec::SUBSETS_READ;
+    let tmp = TempDir::new("place-words-last");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    f.place_area("Austin", 1, [0., 0., 1., 1.]);
+    f.place_area("Holiday", 5, [10., 10., 11., 11.]);
+    f.poi("Cafe Luna", 0.5, 0.5, 0);
+    f.poi("Luna Holiday", 0.6, 0.6, 0);
+    f.poi("Cafe Mia", 0.7, 0.7, 0);
+    let geo = f.load(&set);
+    let profile = Profile::Immich;
+    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    let index = CoreIndex::open(&tmp.0).unwrap();
+    let engine = CoreSearch::new(&index, &geo, &set).unwrap();
+    for (q, names, reads) in [
+        ("Cafe Luna holiday, Austin", ["Luna Holiday"], 2),
+        ("Cafe Mia holiday, Austin", ["Cafe Mia"], 3),
+    ] {
+        SUBSETS_READ.with(|n| n.set(0));
+        let answer = engine.search(&SearchRequest::new(q, profile)).unwrap();
+        let found: Vec<_> = answer.results.iter().map(|r| r.result.name.as_ref()).collect();
+        assert_eq!(found, names, "{q}");
+        assert_eq!(SUBSETS_READ.with(|n| n.get()), reads, "{q}");
     }
 }
 
@@ -1005,4 +1113,46 @@ fn a_typo_does_not_open_blocks_of_impossible_spellings() {
         assert_eq!(found.iter().map(|t| t.token.as_str()).collect::<Vec<_>>(), ["padero"]);
         assert!(BLOCK_READS.with(|n| n.get()) <= 1, "{} spelling blocks", BLOCK_READS.with(|n| n.get()));
     });
+}
+
+#[test]
+fn a_name_counts_as_the_name_in_its_countrys_language() {
+    // Nominatim gives a named object without a name in its country's language its name there
+    // (add_default_place_name), which an English answer shows before a linked node's English
+    // name: "Bowie County" over the county node's "Bowie" in the United States, not in Germany.
+    let tmp = TempDir::new("default-language-name");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    for (country, code, west) in [("United States", *b"US", 0.), ("Deutschland", *b"DE", 2.)] {
+        let c = f.boundary(country, 2, [0., west, 1., west + 1.]);
+        f.country(c, code);
+        let county = f.boundary("Bowie County", 6, [0.1, west + 0.1, 0.9, west + 0.9]);
+        f.area_tags(county, &[("name", "Bowie County"), ("_place_name", "Bowie"), ("_place_name:en", "Bowie")]);
+        f.poi("Bakery", 0.5, west + 0.5, 0);
+    }
+    let geo = f.load(&set);
+    let profile = Profile::Full;
+    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    let core = CoreIndex::open(&tmp.0).unwrap();
+    let engine = CoreSearch::new(&core, &geo, &set).unwrap();
+    let req = SearchRequest { langs: vec!["en".into()], dedupe: false, ..SearchRequest::new("Bowie County", profile) };
+    let mut names: Vec<_> = engine
+        .search(&req)
+        .unwrap()
+        .results
+        .iter()
+        .map(|r| (r.result.country_code, r.result.name.to_string()))
+        .collect();
+    names.sort();
+    assert_eq!(names, [(Some(*b"de"), "Bowie".to_string()), (Some(*b"us"), "Bowie County".to_string())]);
+    let req = SearchRequest { langs: vec!["en".into()], dedupe: false, ..SearchRequest::new("Bakery", profile) };
+    let mut shown: Vec<_> = engine
+        .search(&req)
+        .unwrap()
+        .results
+        .iter()
+        .map(|r| (r.result.country_code, r.full.address["county"].as_str().unwrap_or("").to_string()))
+        .collect();
+    shown.sort();
+    assert_eq!(shown, [(Some(*b"de"), "Bowie".to_string()), (Some(*b"us"), "Bowie County".to_string())]);
 }

@@ -1640,7 +1640,7 @@ void write_admin_minimal_dir(const ParsedData& data, const std::string& dir, con
     }
     search_files::write_core(search_files::names_dir(dir, ALL_NAMES_DIR), tags, places.size());
     search_files::write_core(search_files::names_dir(dir, EN_NAMES_DIR), en, places.size());
-    search_files::write_core_importance(data, dir, places.size(), place, slots.count, admin);
+    if (data.search_tags->host) search_files::write_core_importance(data, dir, places.size(), place, slots.count, admin);
     if (data.search_tags->host) {
         std::vector<uint64_t> ids;
         for (size_t i = 0; i < order.size(); ++i) ids.push_back(search_files::object(data.place_osm_ids, place(i)));
