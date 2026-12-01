@@ -391,8 +391,12 @@ the location line there: those with land where the mode's answer has no
 place of its own and its location line doesn't name the island already.
 Each is an outward outline that holds the whole island, adds at most a
 quarter of its area or 1 km², and never takes another island's land or the
-water next to a smaller one. So there the field may be missing where the
-answer has a place, and may name an island up to about 1 km offshore.
+water next to a smaller one. A smaller island that comes first inside one
+of them (an island of an archipelago, an islet in a lake) is held too, as it
+is, so the bigger one never answers on its land. So there the field may be
+missing where the answer has a place, and may name an island up to about
+1 km beyond its shore: on the water, or on a mainland shore that near, as
+the builder assembles OSM's coastline only south of 60°S.
 
 On OSM land south of 60°S, the server extends Nominatim's address with
 country **Antarctica** and code **AQ** wherever no mapped country boundary

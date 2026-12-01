@@ -475,9 +475,11 @@ With-addresses and max-quality hold every island. Smallest and
 immich-recommended hold only the islands that can be the landmark in their
 answers (somewhere on their land the answer has no place of its own), each
 in a coarse outward outline: it holds the whole island, adds at most a
-quarter of its area or 1 km², and stops at other islands. There the field
-is missing on an island that never names the location line, and may appear
-on the water up to about 1 km off an island's shore.
+quarter of its area or 1 km², and stops at other islands. A smaller island
+inside one of them, which the answer names first there, is held as it is.
+There the field is missing on an island that never names the location line,
+and may appear up to about 1 km off an island's shore, on the water or on a
+mainland shore that near.
 
 ```json
 {
