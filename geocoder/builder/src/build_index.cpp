@@ -1123,15 +1123,21 @@ static void compute_s2_and_poi_cells(ParsedData& data, const BuildConfig& cfg,
     }
 }
 
-// Write all index files (full + multi-output variants + qualities + continents).
+// Write all index files (full + multi-output variants + qualities + continents),
+// and from `islands` the small presets' island layers.
 static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool generate_continents,
-                std::chrono::steady_clock::time_point& _pt, CpuTicks& _cpu) {
+                land::IslandSource* islands, std::chrono::steady_clock::time_point& _pt, CpuTicks& _cpu) {
     const std::string& output_dir = cfg.output_dir;
     const std::string& prev_output_dir = cfg.prev_output_dir;
     bool multi_output = cfg.multi_output;
     bool multi_quality = cfg.multi_quality;
     IndexMode mode = cfg.mode;
     log_phase("Deterministic ordering", _pt, _cpu);
+    if (islands) {
+        land::write_island_presets(std::move(*islands), data, output_dir, prev_output_dir, generate_continents,
+                                   cfg.num_threads);
+        log_phase("Island presets", _pt, _cpu);
+    }
     std::cerr << "Writing index files to " << output_dir << "..." << std::endl;
 
     enum class RegionRun { Planet, Continent };
@@ -4626,12 +4632,7 @@ static int run(int argc, char* argv[]) {
     reorder_deterministically(data, std::move(poi_elevations), std::move(poi_qids), std::move(sitelinks_data));
 
     // --- Write index files ---
-    if (multi_output) {
-        land::write_island_presets(std::move(island_source), data, output_dir, prev_output_dir, generate_continents,
-                                   num_threads);
-        log_phase("Island presets", _pt, _cpu);
-    }
-    write_all_index_files(data, cfg, generate_continents, _pt, _cpu);
+    write_all_index_files(data, cfg, generate_continents, multi_output ? &island_source : nullptr, _pt, _cpu);
 
     std::cerr << "Done." << std::endl;
     return 0;
