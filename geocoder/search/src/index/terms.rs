@@ -146,8 +146,8 @@ pub trait TermSource {
     }
     /// The terms of `kind` whose token starts with `prefix`.
     fn prefix(&self, kind: TermKind, prefix: &str, max: usize) -> Vec<Term>;
-    /// `prefix` over the whole prefix range (PREFIX_RANGE_SCAN_KEYS) where a source bounds its
-    /// scan of a prefix.
+    /// `prefix` over the first PREFIX_RANGE_SCAN_KEYS keys of the prefix range, more than
+    /// PREFIX_SCAN_KEYS, where a source bounds its scan of a prefix.
     fn prefix_range(&self, kind: TermKind, prefix: &str, max: usize) -> Vec<Term> {
         self.prefix(kind, prefix, max)
     }

@@ -353,9 +353,12 @@ pub(super) fn describe<'a>(
     }
     use crate::index::streets::{FiledParent, NumberTarget};
     let filing = entity.and_then(|e| addr_index?.filing(e));
+    // A house the index filed on no street (a coordinate answer off every street group) is shown
+    // from its own record: its addr:street and its postcode.
+    let unfiled = entity.filter(|e| e.kind() == EntityKind::Address && filing.is_none()).map(|e| e.record());
     let a = match r.target {
         Target::House { target: NumberTarget::Address(i), .. } => Some(i),
-        _ => filing.and_then(|f| f.address),
+        _ => filing.and_then(|f| f.address).or(unfiled),
     }
     .and_then(|i| Some((i, geo.addrs.as_ref()?.record(i)?)));
     if r.bbox.is_none() {
@@ -384,7 +387,8 @@ pub(super) fn describe<'a>(
         .as_ref()
         .and_then(|(_, w)| string(w.name))
         .or_else(|| value("addr:street"))
-        .or_else(|| poi.as_ref().and_then(|p| string(p.parent_street_id)));
+        .or_else(|| poi.as_ref().and_then(|p| string(p.parent_street_id)))
+        .or_else(|| a.as_ref().filter(|_| unfiled.is_some()).and_then(|(_, a)| string(a.street_id)));
     let house_number = r
         .housenumber
         .clone()

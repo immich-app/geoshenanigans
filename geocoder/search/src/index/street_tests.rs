@@ -1184,7 +1184,7 @@ fn coordinates_alone_answer_the_house_street_or_poi_the_reverse_lookup_finds() {
     for y in [0.05, 0.15] {
         f.street("Liberty Park Drive", &[(y, 0.02), (y, 0.04)]);
     }
-    f.street("Mill Road", &[(0.07, 0.05), (0.07, 0.07)]);
+    let mill = f.street("Mill Road", &[(0.07, 0.05), (0.07, 0.07)]);
     f.street("Oak Lane", &[(0.12, 0.05), (0.12, 0.06)]);
     f.street("Oak Lane", &[(0.12, 0.06), (0.12, 0.07)]);
     let building = f.address("1044", 0.05, 0.03, Some("Liberty Park Drive"), None);
@@ -1214,25 +1214,97 @@ fn coordinates_alone_answer_the_house_street_or_poi_the_reverse_lookup_finds() {
         assert!(answer.plan.reverse, "{q}");
         answer.results
     };
+    let records = super::streets::AddrRecords::open(&geo, &set, &full.addr).unwrap();
     let house = ask("0.05, 0.03");
     assert_eq!((house.len(), house[0].result.kind, house[0].result.name.as_ref()), (1, ResultKind::House, "FUTO"));
     assert_eq!(house[0].full.address["house_number"], "1044");
     assert_eq!(house[0].full.address["road"], "Liberty Park Drive");
+    // A coordinate answer carries the object's own importance, not its distance from the point.
+    assert_eq!(house[0].result.importance, records.address(building).unwrap().importance);
     let poi = ask("0.0702, 0.06");
     assert_eq!((poi[0].result.kind, poi[0].result.name.as_ref()), (ResultKind::Poi, "Cafe"));
+    assert!(poi[0].result.importance > 0.);
     let street = ask("0.0703, 0.052");
     assert_eq!((street[0].result.kind, street[0].result.name.as_ref()), (ResultKind::Street, "Mill Road"));
+    assert_eq!(street[0].result.importance, records.way(mill).unwrap().importance);
+    // A line answers with its point nearest the query (reverse.py:45-46), not its middle.
+    let (lat, lon) = street[0].result.point;
+    assert!((lat - 0.07).abs() < 1e-6 && (lon - 0.052).abs() < 1e-6, "{lat}, {lon}");
     let tiger = ask("0.1501, 0.03");
     assert_eq!(tiger[0].result.kind, ResultKind::Tiger);
+    assert!(tiger[0].result.importance > 0.);
     let number: u32 = tiger[0].result.housenumber.as_deref().unwrap().parse().unwrap();
     assert!((1040..=1048).contains(&number));
     assert_eq!(tiger[0].full.address["road"], "Liberty Park Drive");
     // The range is the first Oak Lane way's: the second way, nearest the point, is the answer.
     let unnumbered = ask("0.1201, 0.0603");
     assert_eq!((unnumbered[0].result.kind, unnumbered[0].result.target.way()), (ResultKind::Street, Some(4)));
+    let (lat, lon) = unnumbered[0].result.point;
+    assert!((lat - 0.12).abs() < 1e-6 && (lon - 0.0603).abs() < 1e-6, "{lat}, {lon}");
     let area = ask("0.6, 0.6");
     assert_eq!((area[0].result.kind, area[0].result.name.as_ref()), (ResultKind::Area, "United States"));
     assert!(ask("5.0, 5.0").is_empty());
+}
+
+/// Dutch houses on two Markt streets, a German Markt street and a house on an unnamed way: the
+/// first coordinate answer at `point` (its kind, way and address), and the Grave Markt way.
+fn coordinate_house(point: &str) -> ((crate::result::ResultKind, Option<u32>, serde_json::Value), u32) {
+    use crate::{
+        profile::{MatchMode, Profile, SearchRequest},
+        query::exec::CoreSearch,
+    };
+    let tmp = TempDir::new("coordinate-houses");
+    let mut f = Geo::default();
+    let nl = f.boundary("Nederland", 2, [0., 0., 1., 1.]);
+    f.country(nl, *b"NL");
+    let de = f.boundary("Deutschland", 2, [0., 2., 1., 3.]);
+    f.country(de, *b"DE");
+    f.place_area("Grave", 1, [0.01, 0.01, 0.08, 0.08]);
+    f.place_area("Kunrade", 1, [0.11, 0.01, 0.18, 0.08]);
+    f.place_area("Zossen", 1, [0.01, 2.01, 0.08, 2.08]);
+    // Markt varies to "mkt" in Dutch and in German alike, each its own posting: the German one,
+    // the rarest of the Dutch ways' words, holds only the German street.
+    let grave = f.street("Markt", &[(0.05, 0.02), (0.05, 0.04)]);
+    f.street("Markt", &[(0.15, 0.02), (0.15, 0.04)]);
+    f.street("Markt", &[(0.05, 2.02), (0.05, 2.04)]);
+    let lane = f.street("", &[(0.12, 0.02), (0.12, 0.04)]);
+    let market = f.address("1", 0.0502, 0.03, None, Some(grave));
+    f.addr_postcode(market, "5361 GH");
+    let bare = f.address("15", 0.1202, 0.03, Some("Mergelweg"), Some(lane));
+    f.addr_postcode(bare, "6367 TP");
+    let full = filed_fixture(&tmp.0, f, &[&[("highway", "pedestrian")][..]; 4], &[&[], &[]]);
+    let set = tmp.0.join("data");
+    let geo = query_server::Index::load(
+        set.to_str().unwrap(),
+        query_server::DEFAULT_STREET_CELL_LEVEL,
+        query_server::DEFAULT_ADMIN_CELL_LEVEL,
+        query_server::DEFAULT_SEARCH_DISTANCE,
+    )
+    .unwrap();
+    let engine = CoreSearch::full(&full, &geo, &set).unwrap();
+    let req = SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new(point, Profile::Full) };
+    let answer = engine.search(&req).unwrap();
+    assert!(answer.plan.reverse);
+    let first = &answer.results[0];
+    ((first.result.kind, first.result.target.way(), first.full.address.clone()), grave)
+}
+
+#[test]
+fn coordinates_find_a_house_street_past_a_rarer_spelling_of_another_street() {
+    let ((kind, way, address), grave) = coordinate_house("0.0502, 0.03");
+    assert_eq!((kind, way), (crate::result::ResultKind::House, Some(grave)));
+    assert_eq!(address["house_number"], "1");
+    assert_eq!(address["road"], "Markt");
+    assert_eq!(address["postcode"], "5361 GH");
+}
+
+#[test]
+fn coordinates_show_a_house_off_any_street_with_its_own_street_and_postcode() {
+    let ((kind, way, address), _) = coordinate_house("0.1202, 0.03");
+    assert_eq!((kind, way), (crate::result::ResultKind::House, None));
+    assert_eq!(address["house_number"], "15");
+    assert_eq!(address["road"], "Mergelweg");
+    assert_eq!(address["postcode"], "6367 TP");
 }
 
 #[test]
@@ -1273,7 +1345,7 @@ fn a_postcode_completes_its_parent_outside_the_global_spelling_limit() {
 }
 
 #[test]
-fn a_short_last_word_another_word_drives_reads_the_whole_prefix_range() {
+fn a_short_last_word_another_word_drives_reads_further_into_its_prefix_range() {
     use crate::{
         constants::PREFIX_SCAN_KEYS,
         profile::{MatchMode, Profile, SearchRequest},
@@ -1307,7 +1379,7 @@ fn a_short_last_word_another_word_drives_reads_the_whole_prefix_range() {
         let req = SearchRequest { mode: MatchMode::Photon, ..SearchRequest::new(q, Profile::Full) };
         engine.search(&req).unwrap().results
     };
-    for q in ["Lambright Road, Hous", "Lambright Road Hou"] {
+    for q in ["Lambright Road, Hous", "Lambright Road Hou", "Lambright Road, Ho"] {
         let hits = ask(q);
         assert_eq!(
             hits.first().map(|h| (h.result.kind, h.result.name.as_ref())),
@@ -1315,8 +1387,9 @@ fn a_short_last_word_another_word_drives_reads_the_whole_prefix_range() {
             "{q}"
         );
     }
-    // A prefix alone keeps the bounded scan.
+    // A prefix alone, and a last word of one character, keep the bounded scan.
     assert!(ask("Hous").iter().all(|h| h.result.name != "Houston"));
+    assert!(ask("Lambright Road, H").first().is_none_or(|h| h.result.name != "Lambright Road"));
 }
 
 #[test]

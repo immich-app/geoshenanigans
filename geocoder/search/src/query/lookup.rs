@@ -445,8 +445,8 @@ impl QueryGraph {
             }
         }
         // Another word drives the search: the short last word only restricts its candidates, so it
-        // reads every completion of its prefix, not the first keys of the range.
-        let range = slots > 1 && last_word.chars().count() <= PREFIX_TABLE_MAX_CHARS;
+        // reads its completions from further into its prefix range than a longer word.
+        let range = slots > 1 && (PREFIX_RANGE_MIN_CHARS..=PREFIX_TABLE_MAX_CHARS).contains(&last_word.chars().count());
         let last_word = last_word.clone();
         let lookup = |phrases: &mut PhraseLookups, kind, word: &str| -> Vec<Term> {
             if range && word == last_word {

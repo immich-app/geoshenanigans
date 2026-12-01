@@ -133,11 +133,12 @@ impl<'a> CoreSearch<'a> {
         output::describe(&self.records, self.full.as_ref().map(|(f, _)| &f.addr), &self.boxes, req, r)
     }
 
-    /// The street group of street way `way`, found by the rarest word of the way's names.
+    /// The street group of street way `way`: the first holding it of the postings of the way's
+    /// names, the rarest first.
     fn street_of_way(&self, way: u32) -> Option<crate::index::entities::EntityRef> {
         use crate::index::streets::StreetIndex;
         let (full, records) = self.full.as_ref()?;
-        let words: Vec<_> = records
+        let mut words: Vec<_> = records
             .way_name_keys(way)?
             .iter()
             .filter(|k| k[0] == TermKind::Word as u8)
@@ -145,12 +146,14 @@ impl<'a> CoreSearch<'a> {
             .flat_map(|t| t.postings)
             .filter_map(|p| full.posting(p))
             .collect();
-        let rarest = words.into_iter().min_by_key(|p| p.df)?;
-        let group = rarest
-            .ids()
-            .filter_map(|id| full.addr.entities.get(id))
-            .find(|&e| full.addr.ways(e).iter().any(|w| w.way == way));
-        group
+        // A token's postings split by the word it was made from: a rarer one can be another
+        // country's spelling of the name, without this way's group.
+        words.sort_by_key(|p| p.df);
+        words.into_iter().find_map(|list| {
+            list.ids()
+                .filter_map(|id| full.addr.entities.get(id))
+                .find(|&e| full.addr.ways(e).iter().any(|w| w.way == way))
+        })
     }
 
     fn terms(&self) -> &dyn TermSource {
@@ -1227,7 +1230,13 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                 hit
             }
             (F::Street(_) | F::Tiger { .. }, Some(street)) => {
-                self.resolved(req, records.way(way)?, Target::Way { street, way }, ResultKind::Street, 0.)
+                // A line answers at its point nearest the query (reverse.py:45-46).
+                let mut row = records.way(way)?;
+                let (near, mut line) = (self.plan.near?, Vec::new());
+                if self.engine.records.geo.streets.as_ref().is_some_and(|s| s.way(way, &mut line)) {
+                    row.point = query_server::closest_point_on_line(&line, near.lat, near.lon).unwrap_or(row.point);
+                }
+                self.resolved(req, row, Target::Way { street, way }, ResultKind::Street, 0.)
             }
             (F::Poi(_) | F::Interpolation { .. }, Some(_)) => return None,
         };

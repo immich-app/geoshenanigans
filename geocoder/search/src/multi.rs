@@ -337,6 +337,56 @@ mod tests {
         assert_eq!(again, Origin::Current);
     }
 
+    fn index_files(set: &Path) -> std::collections::BTreeSet<String> {
+        let entries = std::fs::read_dir(set.join(DATASET_SEARCH_DIR)).unwrap();
+        entries.map(|e| e.unwrap().file_name().into_string().unwrap()).collect()
+    }
+
+    #[test]
+    fn a_dataset_switched_to_the_other_engine_keeps_only_that_engines_index() {
+        use crate::constants::{CHAIN_DICTIONARY, CORE_CHAIN_FILES, CORE_FILES, META_FILE, POINT_BOUNDS_FILE};
+        use std::path::PathBuf;
+        let dir = TempDir::new("engine-switch");
+        let (switched, v2, v3, pack) = (dir.0.join("switched"), dir.0.join("v2"), dir.0.join("v3"), dir.0.join("pack"));
+        for set in [&switched, &v2, &v3] {
+            testland(set, &[("Testville", 10.5)]);
+        }
+        let open = |set: &Path| ImmichSearch::open(&load(set), None, &BuildOnDevice::default()).unwrap();
+        ship_chains(&v3);
+        assert_eq!((open(&v2).0.engine(), open(&v3).0.engine()), (Engine::V2, Engine::V3));
+        let opens = |want: (Engine, Origin), like: &Path| {
+            let (search, origin) = open(&switched);
+            assert_eq!((search.engine(), origin), want);
+            assert_eq!(index_files(&switched), index_files(like));
+            assert!(search.search_json(&new_request("Testville", 1)).unwrap().contains("Testville"));
+        };
+        let chains: Vec<PathBuf> = CORE_CHAIN_FILES.into_iter().chain([CHAIN_DICTIONARY]).map(PathBuf::from).collect();
+        let core: Vec<PathBuf> =
+            CORE_FILES.iter().copied().chain([POINT_BOUNDS_FILE, META_FILE]).map(|f| Path::new(DATASET_SEARCH_DIR).join(f)).collect();
+        let copy = |files: &[PathBuf], from: &Path, to: &Path| {
+            for file in files {
+                std::fs::create_dir_all(to.join(file).parent().unwrap()).unwrap();
+                std::fs::copy(from.join(file), to.join(file)).unwrap();
+            }
+        };
+        let drop_chains = || chains.iter().for_each(|file| std::fs::remove_file(switched.join(file)).unwrap());
+
+        ship_chains(&switched);
+        opens((Engine::V3, Origin::Built), &v3);
+        // As a selection of the core ships them: the chain files and the core built from them.
+        copy(&chains, &switched, &pack);
+        copy(&core, &switched, &pack);
+        drop_chains();
+        opens((Engine::V2, Origin::Built), &v2);
+        copy(&chains, &pack, &switched);
+        copy(&core, &pack, &switched);
+        opens((Engine::V3, Origin::Current), &v3);
+        drop_chains();
+        opens((Engine::V2, Origin::Built), &v2);
+        copy(&chains, &pack, &switched);
+        opens((Engine::V3, Origin::Built), &v3);
+    }
+
     #[test]
     fn a_patched_dataset_of_the_core_rebuilds_it_and_files_replaced_after_the_load_are_refused() {
         let dir = TempDir::new("core-after-patch");

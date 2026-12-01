@@ -655,6 +655,27 @@ surface.
   empty dir, so `search/` stays with the old files: moved beside the new
   ones or not, the next open builds the index.
 
+Shipping each engine only where it is used, measured on the planet-b
+nightly replay (2026-12-01) against main (eafe1b7b) and the branch before
+it (every selection took chains and importance, the full presets the
+format 2 index):
+
+| Preset | Download MiB, main / before / after | On disk MiB, main / before / after | b→c patch bytes, main / before / after |
+|--------|------|------|------|
+| smallest | 87.87 / 92.28 / 88.21 | 188.17 / 201.41 / 191.27 | 68,467 / 76,319 / 71,071 |
+| immich-recommended | 250.41 / 289.20 / 278.19 | 466.34 / 534.39 / 509.03 | 258,006 / 301,559 / 288,245 |
+| with-addresses | 6,476.71 / 6,812.04 / 7,023.04 | 9,959.06 / 10,781.33 / 11,388.14 | 3,504,644 / 3,855,077 / 3,855,077 |
+| max-quality | 6,925.55 / 7,260.87 / 7,471.78 | 10,413.46 / 11,235.72 / 11,842.35 | 3,902,110 / 4,252,306 / 4,252,306 |
+
+A download counts the published index: 364.5 MiB (main) and 456.6 MiB
+(before) of format 2, then the core, 667.6 MiB (1,420.6 MiB on disk). On
+disk counts the device's format 2 index of smallest and recommended (main's
+from the table below). Every other file is byte-identical to the build
+before; 90 chain dirs and their patches are gone (369 patched dirs to
+279). The nightly's index step builds the 18 cores in 166 s, the planet's
+two in 164 and 166 s on four threads with 1 GiB of sort each (3.3 GB peak
+RSS).
+
 The index meets the shipping size target when it adds at most 5% (zstd) to
 the selection's planet pack. The nightly publishes the two full-mode
 selections in `search_index.shipped`. The planet-b measurements compare
