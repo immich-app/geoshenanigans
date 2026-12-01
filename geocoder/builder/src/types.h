@@ -475,6 +475,12 @@ inline constexpr double kOutlineEdgeMarginDeg = 0.5;
 // An island's e7 box grown by this many degrees holds its S2 polygon, whose
 // geodesic edges bow out of the reader's straight e7 lines.
 inline constexpr double kIslandBoxMarginDeg = 0.01;
+// An island neighbour of more vertices than this is cut by S2 cells into
+// pieces of this many at most, down to cells of the level, the cutting
+// starting from a covering of its box of this many cells.
+inline constexpr int kIslandPieceVertices = 512;
+inline constexpr int kIslandPieceMaxLevel = 14;
+inline constexpr int kIslandPieceCoverCells = 8;
 inline constexpr double kEarthRadiusM = 6371008.8;
 // The outline tier stores the outlines' vertices as they are, on the
 // simplified grid, but where a ring would collapse on it.

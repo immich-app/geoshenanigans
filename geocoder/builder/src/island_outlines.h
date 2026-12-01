@@ -28,14 +28,58 @@
 // lines between e7 points) keeps its rings.
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <mutex>
 #include <vector>
+
+#include <s2/s2latlng_rect.h>
 
 #include "packed_location.h"
 #include "parsed_data.h"
 
+class S2Polygon;
+
 namespace land {
+
+// A piece of a big polygon cut by S2 cells, of kIslandPieceVertices vertices
+// at most, and its bound: an outline near the polygon gives up only the
+// pieces it reaches.
+struct ShapePiece {
+    S2LatLngRect bound;
+    std::unique_ptr<S2Polygon> polygon;
+};
+
+// Each island polygon as S2 takes it, made once, on first use, on any
+// thread, for every preset's layer: its rings as they are, else rebuilt by
+// S2Builder; what stands for it beside its neighbours, the island or else
+// its hull, and that cut into pieces where it is big. With each polygon's
+// box: its outer ring's, grown by kIslandBoxMarginDeg, within the map.
+class IslandShapes {
+public:
+    // The store must outlive this.
+    explicit IslandShapes(const AdminExactRings& islands);
+    ~IslandShapes();
+    // None where S2 takes neither.
+    const S2Polygon* island(uint32_t p) const;
+    const S2Polygon* cover(uint32_t p) const;
+    // None where the cover has kIslandPieceVertices vertices or fewer.
+    const std::vector<ShapePiece>& pieces(uint32_t p) const;
+    const S2LatLngRect& box(uint32_t p) const { return box_[p]; }
+    // The islands taken as their hulls so far.
+    size_t hulls() const { return hulls_; }
+
+private:
+    void make(uint32_t p) const;
+    const AdminExactRings& islands_;
+    std::vector<S2LatLngRect> box_;
+    std::unique_ptr<std::once_flag[]> once_, pieces_once_;
+    mutable std::vector<std::unique_ptr<S2Polygon>> islands_of_, hulls_of_;
+    mutable std::vector<std::vector<ShapePiece>> pieces_;
+    mutable std::atomic<size_t> hulls_{0};
+};
 
 // A polygon's part in a small preset's island layer.
 enum IslandPart : uint8_t { kLeftOut = 0, kOutlined = 1, kBlocker = 2 };
@@ -48,7 +92,7 @@ struct OutlineCounts {
     // rings S2 refuses, at the antimeridian or a pole, an outline that
     // would leave the island.
     size_t over_cap = 0, refused = 0, at_edge = 0, uncontained = 0;
-    // Islands S2 takes only as their hulls.
+    // Islands S2 takes only as their hulls, of the shapes' so far.
     size_t hulls = 0;
     // Outlines that gave something up to a neighbour, and the parts of them
     // left apart from the island.
@@ -66,9 +110,11 @@ struct OutlineCounts {
 // marking them on the way in (kOutlined, else kLeftOut; parallel to its
 // polygons) and on the way out (the blockers kBlocker): each its rings, the
 // outer first, closed, in polygon order, an outline for a kept polygon and
-// its own rings for a blocker. `object_of` names each polygon's object and
-// `object_rank` each object's place in the server's order.
+// its own rings for a blocker. `shapes` are the store's, `object_of` names
+// each polygon's object and `object_rank` each object's place in the
+// server's order.
 std::vector<std::vector<std::vector<PackedLocation>>> outward_outlines(const AdminExactRings& islands,
+                                                                       const IslandShapes& shapes,
                                                                        const std::vector<uint32_t>& object_of,
                                                                        const std::vector<uint32_t>& object_rank,
                                                                        std::vector<uint8_t>& keep, unsigned threads,
