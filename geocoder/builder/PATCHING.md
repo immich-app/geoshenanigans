@@ -676,6 +676,25 @@ before; 90 chain dirs and their patches are gone (369 patched dirs to
 two in 164 and 166 s on four threads with 1 GiB of sort each (3.3 GB peak
 RSS).
 
+The admin dir leaves out the visible localities, isolated dwellings, farms,
+squares and boroughs that the full and no-addresses dirs hold
+(`mode_keeps_place`); a hidden one, a boundary's label, stays. Measured on
+the same replay against main and the branch before it:
+
+| Preset | Download MiB, main / before / after | On disk MiB, main / before / after |
+|--------|------|------|
+| immich-recommended | 250.41 / 278.19 / 259.27 | 466.34 / 509.03 / 485.54 |
+
+The admin dir's place files hold 4,149,760 rows (6,932,636 before), and its
+places unit downloads 30,960,687 B (50,789,269 before, 30,462,904 on main).
+Every other file is byte-identical, so the other presets download and take
+what they did. Three of the 7,115 photo-like points and one of the 421
+loc-to-city points (the same point in Libreville) lose the borough Nominatim
+names; the format 2 index gives the 32,152 Immich queries the same results.
+strings_core.bin still holds the five types' names: 17,519,267 B as `.zst`,
+11,681,413 on main. The build has one core tier, whose offsets the boundary
+tiers and the POI tiers name, so admin and admin-minimal-poi carry it whole.
+
 The index meets the shipping size target when it adds at most 5% (zstd) to
 the selection's planet pack. The nightly publishes the two full-mode
 selections in `search_index.shipped`. The planet-b measurements compare
