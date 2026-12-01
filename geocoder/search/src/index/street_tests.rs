@@ -672,7 +672,8 @@ fn consecutive_rows_filed_to_one_street_store_their_parent_once() {
     let n = 3 * FILING_BLOCK_ROWS + 5;
     for i in 0..n {
         // Two rows filed to another street break the run inside the second block.
-        let (way, lat) = if i == FILING_BLOCK_ROWS + 3 || i == FILING_BLOCK_ROWS + 4 { (other, 0.002) } else { (main, 0.) };
+        let (way, lat) =
+            if i == FILING_BLOCK_ROWS + 3 || i == FILING_BLOCK_ROWS + 4 { (other, 0.002) } else { (main, 0.) };
         f.address(&(i + 1).to_string(), lat, 0.005, None, Some(way));
     }
     f.write(&set);
