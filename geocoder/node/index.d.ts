@@ -5,7 +5,11 @@ export interface PlaceSearchOptions {
   buildMemoryMb?: number;
   /** Build threads. Defaults to 1. */
   threads?: number;
-  profile?: 'immich';
+  /**
+   * 'immich' (the default), or 'full': the full index the everything selection downloads into the dataset's
+   * full-search directory (or `indexDir`), opened as it is and never built on the device.
+   */
+  profile?: 'immich' | 'full';
 }
 
 /**
