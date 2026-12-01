@@ -464,7 +464,6 @@ void write_island_presets(IslandSource source, const ParsedData& data, const std
     const IslandAnswers answers(islands.rings, islands.object_of, object_rank);
     std::vector<std::string> folded(islands.objects.size());
     for (size_t o = 0; o < folded.size(); o++) folded[o] = fold_name(islands.objects[o].tags.name);
-    const IslandShapes shapes(islands.rings);
     for (const char* mode : kPresetModes) {
         const auto started = std::chrono::steady_clock::now();
         const auto cover = mode_place_cover(data, mode);
@@ -473,7 +472,7 @@ void write_island_presets(IslandSource source, const ParsedData& data, const std
             return answers.before(polygon, p) || cover->has_place(p, folded[islands.object_of[polygon]]);
         }, threads, selected);
         OutlineCounts outlined;
-        auto outlines = outward_outlines(islands.rings, shapes, islands.object_of, object_rank, keep, threads, outlined);
+        auto outlines = outward_outlines(islands.rings, islands.object_of, object_rank, keep, threads, outlined);
         water::Build b;
         b.objects = islands.objects;
         water::PolygonIdentities ids;
