@@ -1,0 +1,186 @@
+name: Update Importance Inputs
+
+# Nominatim's importance inputs, as nominatim.org publishes them for its own imports
+# (https://nominatim.org/data/):
+# - wikimedia-importance.csv.gz, the importance of Wikipedia articles and Wikidata items, which build-index
+#   gives the places, boundaries and POIs that link one (--wikimedia-importance). The nightly passes it, so the
+#   place search with-addresses and max-quality ship ranks as Nominatim does.
+# - wikimedia-secondary-importance.sql.gz, the raster that breaks ties between places of no Wikipedia link,
+#   which build-index reads for host builds alone (--host-data --secondary-importance): no shipped file holds it.
+# Each is checked in the form the builder reads (builder/tools/importance_inputs.py) and mirrored unchanged under
+# a run's own key, geocoder/importance/<date>/<run>-<attempt>/, which geocoder/importance/latest.json then names
+# with each file's size and sha256. The nightly reads the table latest.json names, never nominatim.org, and fails
+# without it, as without GeoNames' postal places.
+#
+# The first run: dispatch this workflow once right after the merge that makes the nightly read the table, before
+# the next nightly at 06:17 UTC. Until a run publishes latest.json, every night fails.
+
+on:
+  schedule:
+    - cron: '47 3 * * 2'  # Weekly on Tuesday at 3:47 UTC
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Mirror the files again even if latest.json names the ones nominatim.org serves'
+        required: false
+        type: boolean
+        default: false
+
+# One run at a time: each decides from the latest.json it reads whether to mirror, which only holds while no
+# other run can replace it in between.
+concurrency:
+  group: geocoder-importance
+  cancel-in-progress: false
+
+env:
+  S3_BUCKET: geoshenanigans-reverse-geocoding
+  S3_ENDPOINT: https://t3.storage.dev
+  WIKIMEDIA_URL: https://nominatim.org/data/wikimedia-importance.csv.gz
+  SECONDARY_URL: https://nominatim.org/data/wikimedia-secondary-importance.sql.gz
+  # nominatim.org refuses curl's own User-Agent (403): the mirror names itself.
+  USER_AGENT: geocoder-importance-mirror
+  # The fewest rows and tiles a mirrored file may hold. nominatim.org's table of 2025-11 holds 19,008,548 rows and
+  # its raster of 2024-05 4,901 tiles; fewer means a file read in part, which is not mirrored.
+  MIN_WIKIMEDIA_ROWS: 15000000
+  MIN_SECONDARY_TILES: 4000
+
+permissions:
+  contents: read
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install tools
+        run: |
+          set -euo pipefail
+          curl -sSfL "https://github.com/peak/s5cmd/releases/download/v2.3.0/s5cmd_2.3.0_Linux-64bit.tar.gz" \
+            -o "$RUNNER_TEMP/s5cmd.tar.gz"
+          # The tarball's sha256, from the release's s5cmd_checksums.txt.
+          echo "de0fdbfa3aceae55e069ba81a0fc17b2026567637603734a387b2fca06c299b4  $RUNNER_TEMP/s5cmd.tar.gz" | sha256sum -c --quiet -
+          sudo tar xzf "$RUNNER_TEMP/s5cmd.tar.gz" -C /usr/local/bin s5cmd
+
+      # Only the two steps that read and write the bucket hold its write key, in their own env: the download and
+      # the check, which parse the files from outside, run without it.
+      - name: Find the published files
+        id: find
+        env:
+          FORCE: ${{ inputs.force || false }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.TIGRIS_WRITE_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.TIGRIS_WRITE_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          IMP="$RUNNER_TEMP/importance"
+          mkdir -p "$IMP"
+          # What nominatim.org serves now: each file's Last-Modified and size, a tab between them.
+          head_of() {
+            curl -sSfLI -A "$USER_AGENT" --connect-timeout 30 --max-time 60 --retry 3 --retry-delay 20 --retry-all-errors \
+              -o /dev/null -w '%header{last-modified}\t%header{content-length}' "$1"
+          }
+          SERVED_WIKIMEDIA=$(head_of "$WIKIMEDIA_URL")
+          SERVED_SECONDARY=$(head_of "$SECONDARY_URL")
+          echo "nominatim.org serves the table of ${SERVED_WIKIMEDIA%%$'\t'*} (${SERVED_WIKIMEDIA##*$'\t'} bytes) and the raster of ${SERVED_SECONDARY%%$'\t'*} (${SERVED_SECONDARY##*$'\t'} bytes)"
+          # The files latest.json names, read from the bucket itself (the public URL may serve an older copy).
+          # Only a bucket that holds no latest.json is a first run; a read that fails fails the run, and a
+          # latest.json of anything else is mirrored over.
+          S5="s5cmd --endpoint-url $S3_ENDPOINT --retry-count 3"
+          if $S5 cat "s3://$S3_BUCKET/geocoder/importance/latest.json" > "$IMP/latest.json" 2> "$IMP/latest.err"; then
+            HELD_WIKIMEDIA=$(jq -r '[.wikimedia.last_modified, .wikimedia.size] | map(tostring) | join("\t")' "$IMP/latest.json" 2> /dev/null || true)
+            HELD_SECONDARY=$(jq -r '[.secondary.last_modified, .secondary.size] | map(tostring) | join("\t")' "$IMP/latest.json" 2> /dev/null || true)
+          elif grep -q "given object .* not found" "$IMP/latest.err"; then
+            HELD_WIKIMEDIA=""
+            HELD_SECONDARY=""
+          else
+            echo "::error::Could not read geocoder/importance/latest.json ($(tr '\n' ' ' < "$IMP/latest.err"))"
+            exit 1
+          fi
+          if [ "$FORCE" = "true" ]; then
+            echo "Mirroring again on request"
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          elif [ -n "${SERVED_WIKIMEDIA%%$'\t'*}" ] && [ -n "${SERVED_SECONDARY%%$'\t'*}" ] \
+              && [ "$HELD_WIKIMEDIA" = "$SERVED_WIKIMEDIA" ] && [ "$HELD_SECONDARY" = "$SERVED_SECONDARY" ]; then
+            echo "Already mirrored: $(jq -r '.wikimedia.path' "$IMP/latest.json") and $(jq -r '.secondary.path' "$IMP/latest.json")"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Mirroring: latest.json names the table of '${HELD_WIKIMEDIA%%$'\t'*}' and the raster of '${HELD_SECONDARY%%$'\t'*}'"
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download
+        if: steps.find.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          IMP="$RUNNER_TEMP/importance"
+          # Each file's Last-Modified, as the download that brought its bytes gave it, for latest.json.
+          fetch() {
+            curl -sSfL -A "$USER_AGENT" --connect-timeout 30 --max-time 1800 --retry 3 --retry-delay 30 --retry-all-errors \
+              -o "$2" -w '%header{last-modified}' "$1"
+          }
+          WIKIMEDIA_LAST_MODIFIED=$(fetch "$WIKIMEDIA_URL" "$IMP/wikimedia-importance.csv.gz")
+          SECONDARY_LAST_MODIFIED=$(fetch "$SECONDARY_URL" "$IMP/wikimedia-secondary-importance.sql.gz")
+          echo "WIKIMEDIA_LAST_MODIFIED=$WIKIMEDIA_LAST_MODIFIED" >> "$GITHUB_ENV"
+          echo "SECONDARY_LAST_MODIFIED=$SECONDARY_LAST_MODIFIED" >> "$GITHUB_ENV"
+          for f in wikimedia-importance.csv.gz wikimedia-secondary-importance.sql.gz; do
+            echo "$f: $(stat -c%s "$IMP/$f") bytes, sha256 $(sha256sum "$IMP/$f" | cut -c1-64)"
+          done
+
+      - name: Check
+        if: steps.find.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          IMP="$RUNNER_TEMP/importance"
+          python3 -I geocoder/builder/tools/importance_inputs.py \
+            --wikimedia "$IMP/wikimedia-importance.csv.gz" --secondary "$IMP/wikimedia-secondary-importance.sql.gz" \
+            --min-rows "$MIN_WIKIMEDIA_ROWS" --min-tiles "$MIN_SECONDARY_TILES" > "$IMP/summary.json"
+          jq . "$IMP/summary.json"
+
+      - name: Upload to Tigris
+        if: steps.find.outputs.skip != 'true'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.TIGRIS_WRITE_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.TIGRIS_WRITE_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          IMP="$RUNNER_TEMP/importance"
+          S5="s5cmd --endpoint-url $S3_ENDPOINT --retry-count 5"
+          # A run's own key, never overwritten: a nightly reading the file the latest.json before this run named
+          # still finds it. latest.json goes up last, once both files are there.
+          DATE=$(date -u +%Y%m%d)
+          KEY="importance/$DATE/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          $S5 cp "$IMP/wikimedia-importance.csv.gz" "s3://$S3_BUCKET/geocoder/$KEY/wikimedia-importance.csv.gz"
+          $S5 cp "$IMP/wikimedia-secondary-importance.sql.gz" "s3://$S3_BUCKET/geocoder/$KEY/wikimedia-secondary-importance.sql.gz"
+          jq -n \
+            --arg date "$DATE" \
+            --arg key "$KEY" \
+            --arg wikimedia_url "$WIKIMEDIA_URL" \
+            --arg wikimedia_last_modified "$WIKIMEDIA_LAST_MODIFIED" \
+            --arg secondary_url "$SECONDARY_URL" \
+            --arg secondary_last_modified "$SECONDARY_LAST_MODIFIED" \
+            --arg commit "$GITHUB_SHA" \
+            --arg updated_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --slurpfile summary "$IMP/summary.json" \
+            '{date: $date,
+              wikimedia: ($summary[0].wikimedia + {path: ($key + "/wikimedia-importance.csv.gz"), url: $wikimedia_url,
+                                                   last_modified: $wikimedia_last_modified}),
+              secondary: ($summary[0].secondary + {path: ($key + "/wikimedia-secondary-importance.sql.gz"),
+                                                   url: $secondary_url, last_modified: $secondary_last_modified}),
+              commit: $commit, updated_at: $updated_at}' > "$IMP/latest-new.json"
+          $S5 cp "$IMP/latest-new.json" "s3://$S3_BUCKET/geocoder/importance/latest.json"
+          $S5 cat "s3://$S3_BUCKET/geocoder/importance/latest.json" | jq .
+          {
+            echo "## Importance inputs"
+            echo "- Key: geocoder/$KEY"
+            echo "- Wikipedia importance of $WIKIMEDIA_LAST_MODIFIED: $(jq -r .wikimedia.rows "$IMP/summary.json") rows"
+            echo "- Secondary importance of $SECONDARY_LAST_MODIFIED: $(jq -r .secondary.tiles "$IMP/summary.json") tiles"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Summary
+        if: steps.find.outputs.skip == 'true'
+        run: |
+          echo "## Importance inputs" >> "$GITHUB_STEP_SUMMARY"
+          echo "Already mirrored: latest.json names the files nominatim.org serves" >> "$GITHUB_STEP_SUMMARY"
