@@ -436,10 +436,14 @@ async fn a_builds_objects_cover_every_selection_it_serves_and_its_sync_fetches_e
         let dataset = plan.datasets.iter().find(|d| d.id == catalog::dataset_id(s)).unwrap_or_else(|| panic!("{s:?}"));
         assert_eq!(dataset.files.iter().collect::<Vec<_>>(), files, "{s:?}");
         let links = dataset.links();
-        for layer in ["islands", "antarctic-land"] {
-            let name = format!("{layer}/arc_vertices.bin");
-            assert_eq!(links[&name], format!("planet/{layer}/{}/arc_vertices.bin", s.quality));
-        }
+        // With simplified boundaries admin-minimal, and admin beside POIs, take islands of their own.
+        let islands = match (s.quality.as_str(), s.mode.as_str(), s.poi_tier.as_str()) {
+            ("simplified", "admin-minimal", _) => "admin-minimal",
+            ("simplified", "admin", poi) if poi != "none" => "admin",
+            (quality, _, _) => quality,
+        };
+        assert_eq!(links["islands/arc_vertices.bin"], format!("planet/islands/{islands}/arc_vertices.bin"), "{s:?}");
+        assert_eq!(links["antarctic-land/arc_vertices.bin"], format!("planet/antarctic-land/{}/arc_vertices.bin", s.quality));
     }
     assert_eq!(plan.datasets.len(), allowed.len());
     // Beside them, each water value's files, those its selection puts in the

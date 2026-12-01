@@ -1937,7 +1937,7 @@ mod tests {
         let units: BTreeSet<&str> = paths.iter().filter_map(|p| bucket.manifest.files[p].unit.as_deref()).collect();
         assert_eq!(units, BTreeSet::from(["europe/admin/places.tt.zst", "europe/poi/major/pois.tt.zst",
                                           "europe/quality/simplified/admin_polygons.tt.zst", "europe/quality/simplified/arcs.tt.zst",
-                                          "europe/islands/simplified/admin_polygons.tt.zst", "europe/islands/simplified/arcs.tt.zst",
+                                          "europe/islands/admin/admin_polygons.tt.zst", "europe/islands/admin/arcs.tt.zst",
                                           "europe/antarctic-land/simplified/admin_polygons.tt.zst", "europe/antarctic-land/simplified/arcs.tt.zst"]));
         let plain = paths.iter().filter(|p| bucket.manifest.files[*p].unit.is_none()).count();
         assert_eq!(bucket.files_served(), plain + units.len());
@@ -2836,15 +2836,17 @@ mod tests {
     // before leaves the dir holding the new selection only, its ledger a line
     // a file and its stamp. Admin-minimal beside poi tier major, then
     // without POIs: its dir has strings and polygon ids of its own, which the
-    // POI files' names and parents don't point into. Admin beside major, then
-    // without POIs: once the first download is complete the dir holds all of
-    // the new selection, and nothing is fetched. The first download stops
-    // once the pois unit is in (before the boundary files, which come after
-    // it), or completes.
+    // POI files' names and parents don't point into. No-addresses beside
+    // major, then without POIs: once the first download is complete the dir
+    // holds all of the new selection, and nothing is fetched. (Admin takes
+    // islands of its own beside POIs.) The first download stops once the pois
+    // unit is in (before the boundary files, which come after it), or
+    // completes.
     #[tokio::test]
     async fn a_switch_leaves_none_of_the_files_of_the_selection_before_that_it_doesnt_take() {
         let bucket = test_bucket::serve(test_bucket::template_components()).await;
-        for (mode, stopped, fetches) in [("admin-minimal", true, true), ("admin-minimal", false, true), ("admin", true, true), ("admin", false, false)] {
+        for (mode, stopped, fetches) in [("admin-minimal", true, true), ("admin-minimal", false, true), ("no-addresses", true, true),
+                                         ("no-addresses", false, false)] {
             let (before, after) = (sel("europe", mode, "simplified", "major"), sel("europe", mode, "simplified", "none"));
             let root = ScratchDir::new();
             if stopped {
@@ -3022,20 +3024,20 @@ mod tests {
     // files to remove would stay, under the stamp. Poi tier all, then a
     // download of major killed once its poi_records.bin went in over all's;
     // then a switch to no POIs in admin-minimal, which decodes units, and in
-    // admin, which fetches nothing. Then the switch to admin once more, the
-    // kill come before major's file went in and the ledger lost since: no
-    // poi_records.bin is in the dir but the one the decode's dir holds, and
-    // the download lists only the files in the dir under the build's names.
-    // Each leaves its selection only.
+    // no-addresses, which fetches nothing. Then the switch to no-addresses
+    // once more, the kill come before major's file went in and the ledger
+    // lost since: no poi_records.bin is in the dir but the one the decode's
+    // dir holds, and the download lists only the files in the dir under the
+    // build's names. Each leaves its selection only.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_download_finishes_what_a_killed_decode_left_before_it_lists_the_files_to_remove() {
         let bucket = test_bucket::serve(test_bucket::template_components()).await;
-        let (all, major) = (sel("europe", "admin", "simplified", "all"), sel("europe", "admin", "simplified", "major"));
+        let (all, major) = (sel("europe", "no-addresses", "simplified", "all"), sel("europe", "no-addresses", "simplified", "major"));
         let ours = files_of(&bucket, &major)["poi_records.bin"].clone();
         assert_ne!(files_of(&bucket, &all)["poi_records.bin"], ours);
         let mut got = Vec::new();
-        for (mode, lost) in [("admin-minimal", false), ("admin", false), ("admin", true)] {
+        for (mode, lost) in [("admin-minimal", false), ("no-addresses", false), ("no-addresses", true)] {
             let after = sel("europe", mode, "simplified", "none");
             let root = ScratchDir::new();
             let dir = root.path().join("europe");
@@ -3062,7 +3064,8 @@ mod tests {
             let differ = if left { Vec::new() } else { differing(&held(&dir), &files_of(&bucket, &after)) };
             got.push((mode, lost, bucket.files_served() > served, left, differ));
         }
-        assert_eq!(got, [("admin-minimal", false, true, false, Vec::new()), ("admin", false, false, false, Vec::new()), ("admin", true, true, false, Vec::new())]);
+        assert_eq!(got, [("admin-minimal", false, true, false, Vec::new()), ("no-addresses", false, false, false, Vec::new()),
+                         ("no-addresses", true, true, false, Vec::new())]);
     }
 
     // A killed decode's dir that can't be finished, which would put a file
