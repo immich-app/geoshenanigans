@@ -363,6 +363,7 @@ fn is_complete(geo: &Index, index: &Path) -> bool {
 /// and no build moves files in while one is read, or has its stage cleared.
 pub fn open<'g>(geo: &'g Index, loaded: &Stamps, dir: &Path, index: &Path, on_device: &BuildOnDevice) -> Result<(SearchIndex<'g>, Origin), String> {
     let held = HeldIndexDir::take(index, Contended::Wait)?;
+    remove_index_of(Engine::V3, index, &held);
     let cache = index.join(HASH_CACHE_FILE);
     let mut hashes = HashCache::load(&cache);
     let search_files = Arc::new(SearchFiles::open(dir, geo)?);
@@ -465,6 +466,7 @@ pub fn open_core(
 ) -> Result<(crate::index::CoreIndex, Origin), String> {
     use crate::index::CoreIndex;
     let held = HeldIndexDir::take(index, Contended::Wait)?;
+    remove_index_of(Engine::V2, index, &held);
     let cache = index.join(HASH_CACHE_FILE);
     let mut hashes = HashCache::load(&cache);
     let have = core_fingerprint(dir, loaded, &mut hashes, profile)?;
@@ -590,6 +592,25 @@ impl Engine {
     pub fn of(dir: &Path) -> Result<Engine, String> {
         let shipped = dir.join(CHAIN_DICTIONARY).try_exists().map_err(|e| format!("{}: {e}", dir.display()))?;
         Ok(if shipped { Engine::V3 } else { Engine::V2 })
+    }
+
+    /// The files of the engine's index in an index dir, besides the META_FILE and HASH_CACHE_FILE
+    /// of either.
+    pub fn index_files(self) -> Vec<String> {
+        match self {
+            Engine::V2 => PLACES_SUB_INDEXES.iter().flat_map(|s| sub_index_files(s)).chain([BOUNDARY_FILE.to_string()]).collect(),
+            Engine::V3 => CORE_FILES.iter().chain([&POINT_BOUNDS_FILE]).map(|f| f.to_string()).collect(),
+        }
+    }
+}
+
+/// Removes the index of `other` from `index`, held by an open of the other engine's. The two
+/// share the dataset's index dir but no file name: a dataset switched to a selection of the other
+/// engine would keep the first's index beside the one built or shipped there for good. Only the
+/// space is at stake, so a file that stays (a read-only dir) fails no open.
+fn remove_index_of(other: Engine, index: &Path, _held: &HeldIndexDir) {
+    for name in other.index_files() {
+        let _ = std::fs::remove_file(index.join(name));
     }
 }
 
