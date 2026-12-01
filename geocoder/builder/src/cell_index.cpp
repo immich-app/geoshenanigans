@@ -1640,8 +1640,6 @@ void write_admin_minimal_dir(const ParsedData& data, const std::string& dir, con
     }
     search_files::write_core(search_files::names_dir(dir, ALL_NAMES_DIR), tags, places.size());
     search_files::write_core(search_files::names_dir(dir, EN_NAMES_DIR), en, places.size());
-    const uint8_t importance_sources =
-        data.search_tags->host ? search_files::core_importance_sources(data, places.size(), place, slots.count, admin) : 0;
     if (data.search_tags->host) search_files::write_core_importance(data, dir, places.size(), place, slots.count, admin);
     if (data.search_tags->host) {
         std::vector<uint64_t> ids;
@@ -1657,11 +1655,10 @@ void write_admin_minimal_dir(const ParsedData& data, const std::string& dir, con
     if (!data.postal_cities_file.empty())
         write_binary_file(dir + "/" + postal_cities::FILE_NAME, reinterpret_cast<const char*>(data.postal_cities_file.data()),
                           data.postal_cities_file.size());
-    // OpenStreetMap's data, the sources of the postcode grid's votes and of
-    // the postal cities' names, and the importance's: admin-minimal holds no
-    // postcode centroids.
+    // OpenStreetMap's data, and the sources of the postcode grid's votes and
+    // of the postal cities' names: admin-minimal holds no postcode centroids.
     write_attribution(dir, ATTRIBUTION_OSM | (data.postcode_grid_file.empty() ? 0 : data.postcode_grid_sources) |
-                               (data.postal_cities_file.empty() ? 0 : data.postal_cities_sources) | importance_sources);
+                               (data.postal_cities_file.empty() ? 0 : data.postal_cities_sources));
 
     size_t kept = 0;
     for (uint32_t p : records.polygon_of) kept += p != NO_DATA;

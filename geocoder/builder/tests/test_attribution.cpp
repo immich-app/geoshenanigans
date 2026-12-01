@@ -156,7 +156,8 @@ TEST(attribution_of_wikipedia_importance_follows_wikidata_and_says_how_the_datas
              R"(https://nominatim.org/data/wikimedia-importance.csv.gz)",
              R"("Wikipedia's text is available under CC BY-SA 4.0; Wikidata's structured data is available under CC0 )"
              R"(1.0.")",
-             R"("Changes: )"}) {
+             R"("Changes: )", R"(https://nominatim.org/data/wikimedia-secondary-importance.sql.gz)",
+             R"(https://github.com/osm-search/secondary-importance)"}) {
         if (wikipedia.find(line) == std::string::npos) std::printf("    %s\n", line);
         CHECK(wikipedia.find(line) != std::string::npos);
     }

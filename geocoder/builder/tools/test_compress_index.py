@@ -1081,8 +1081,12 @@ class TemplateAttributionTest(unittest.TestCase):
         # Wikidata's sitelinks rank the POIs of the tiers that hold any, and of the index of the everything tier.
         self.assertEqual(self.applies(self.entries[4]),
                          index + ["poi_tier.all", "poi_tier.everything", "poi_tier.major", "poi_tier.notable"])
-        # Nominatim's Wikipedia importance is in the importance files of the full mode dir and poi/all.
-        self.assertEqual(self.applies(self.entries[5]), ["mode.full", "poi_tier.all"])
+        # Nominatim's Wikipedia importance is in the importance files, its secondary importance raster in the
+        # host files, and both in the index of the everything tier.
+        importance = sorted(set().union(*(holding(f) for f in ("place_imp.bin", "poi_imp.bin", "street_imp.host",
+                                                                 "place_raster.host", "poi_raster.host"))))
+        self.assertEqual(importance, ["host.everything", "host.full", "mode.full", "poi_tier.all", "poi_tier.everything"])
+        self.assertEqual(self.applies(self.entries[5]), sorted(importance + index))
         # Marine Regions' seas and oceans are in the water dirs alone.
         self.assertEqual(self.applies(self.entries[6]), ["water.all", "water.all-exact", "water.major"])
 

@@ -227,7 +227,7 @@ TEST(secondary_importance_samples_geometry_and_keeps_client_files_identical) {
     f.country(-1, -1, 1, 1, "Country", "US");
     const auto label = f.node(-0.2, -0.2, {{"place", "city"}, {"name", "Seat"}});
     f.boundary(-0.4, -0.4, 0.9, 0.9, 8, "District", {}, {{OsmType::Node, label, "label"}});
-    f.node(0.5, -0.5, {{"place", "town"}, {"name", "Northern Town"}});
+    f.node(0.5, -0.5, {{"place", "town"}, {"name", "Northern Town"}, {"wikipedia", "en:Northern Town"}});
     f.node(0.7, 0.7, {{"tourism", "museum"}, {"name", "Gallery"}});
     f.node(-0.8, 0.7, {{"addr:housenumber", "1"}, {"addr:street", "Curve"}});
     f.line({{-0.6, -0.9}, {-0.6, 0.8}, {-0.7, -0.8}}, {{"highway", "residential"}, {"name", "Curve"}});
@@ -235,7 +235,10 @@ TEST(secondary_importance_samples_geometry_and_keeps_client_files_identical) {
     ScratchDir scratch("secondary-importance");
     const auto pbf = scratch.path() + "/fixture.pbf";
     const auto sql = scratch.path() + "/secondary.sql";
+    const auto wiki = scratch.path() + "/wikimedia.tsv";
     write_test_pbf(pbf, f.objects(), 1000);
+    // A table that scores a place, so the credit files name it, in both builds alike.
+    std::ofstream(wiki) << "language\ttype\ttitle\timportance\twikidata_id\n" << "en\ta\tNorthern_Town\t0.3\tQ5\n";
     auto dump = std::ofstream(sql);
     auto tile = [&](const char* west) {
         dump << "COPY \"public\".\"secondary_importance\" (\"rast\") FROM stdin;\n"
@@ -250,12 +253,13 @@ TEST(secondary_importance_samples_geometry_and_keeps_client_files_identical) {
     const auto host = scratch.path() + "/host";
     auto run = [&](const std::string& dir, bool host_data) {
         std::vector<std::string> args{GEOCODER_BUILD_INDEX_BIN, dir, pbf, "--multi-output", "--multi-quality",
-                                      "--secondary-importance", sql};
+                                      "--secondary-importance", sql, "--wikimedia-importance", wiki};
         if (host_data) args.push_back("--host-data");
         REQUIRE(gctest::run(args, dir + ".log"));
     };
     run(client, false);
     run(host, true);
+    CHECK(credits_wikipedia(client + "/planet/full/attribution.json"));
     for (const auto& entry : std::filesystem::recursive_directory_iterator(client)) {
         if (!entry.is_regular_file()) continue;
         const auto rel = entry.path().lexically_relative(client);

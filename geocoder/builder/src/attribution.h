@@ -113,10 +113,12 @@ inline constexpr AttributionEntry kAttribution[] = {
      "https://creativecommons.org/publicdomain/zero/1.0/",
      {{"POI importance from the sitelink counts of the POIs' Wikidata items; Wikidata's structured data is available "
        "under CC0 1.0."}}},
-    // Neither nominatim.org nor the project that makes the table states a
-    // licence for it: it is credited under the licence of the Wikipedia
-    // articles whose links it counts, with Wikidata's, whose items it keys
-    // by, and the changes CC BY-SA 4.0 asks a distributor to indicate.
+    // Neither nominatim.org nor the projects that make the table and the
+    // raster state a licence for them: they are credited under the licence
+    // of the Wikipedia articles whose links the table counts, with
+    // Wikidata's, whose items it keys by, and the changes CC BY-SA 4.0 asks
+    // a distributor to indicate. The raster, sampled only into host files,
+    // has its notice here, as no shared credit file names host files.
     {ATTRIBUTION_WIKIPEDIA, "wikipedia-importance",
      "Wikipedia importance by Nominatim, from Wikipedia and Wikidata",
      "https://github.com/osm-search/wikipedia-wikidata", "CC BY-SA 4.0",
@@ -127,7 +129,11 @@ inline constexpr AttributionEntry kAttribution[] = {
       {"Wikipedia's text is available under CC BY-SA 4.0; Wikidata's structured data is available under CC0 1.0."},
       {"Changes: this dataset holds the importance of each such record, the larger of its own and its linked "
        "place's for a boundary, in units of 1/655,350,000, in its own format; it holds none of the table's titles "
-       "or other fields."}}},
+       "or other fields."},
+      {"The host files of a host build also hold, in its own format, the value at each record's point of "
+       "Nominatim's secondary importance raster https://nominatim.org/data/wikimedia-secondary-importance.sql.gz, "
+       "which https://github.com/osm-search/secondary-importance makes from the Wikipedia importance of "
+       "OpenStreetMap's areas."}}},
     // The changes CC BY 4.0 asks a distributor to indicate, as GeoNames's:
     // what tools/marine_import.py and the water layer make of the sea areas.
     {ATTRIBUTION_MARINE, "marine-regions",

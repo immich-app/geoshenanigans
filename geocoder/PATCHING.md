@@ -420,7 +420,7 @@ The data is owed credit, and the dataset carries it in two places:
   | `codepoint-open` | Ordnance Survey Code-Point Open, which GB_full is derived from, with the Ordnance Survey, Royal Mail and National Statistics statements of its licence | OGL v3.0 | the dirs of `full`, `no-addresses` and `admin`, beside `geonames` where a GB centroid is there |
   | `tiger` | US Census Bureau TIGER/Line: US address ranges and ZIPs, postcode centroids where OSM has none, and the postcode grid's votes of the ranges' ZIPs | Public domain, credited as a courtesy | the dirs of `full`, `no-addresses` and `admin`, and the admin-minimal dirs, which hold the postcode grid |
   | `wikidata` | Wikidata: the sitelink counts of the POIs' items, which their importance takes (`--wikidata-sitelinks`, which the nightly passes) | CC0 1.0 | the POI tier dirs holding a POI whose importance took one |
-  | `wikipedia-importance` | Nominatim's Wikipedia importance (`wikimedia-importance.csv.gz`, made by osm-search/wikipedia-wikidata from Wikimedia's dumps): the importance of the places, boundaries and POIs that link a Wikipedia article or Wikidata item (`--wikimedia-importance`, which the nightly passes), with the licences of the Wikipedia and Wikidata data it was made of and the changes the dataset made (CC BY-SA 4.0 section 3(a)(1)(B)). Neither nominatim.org nor that project states a licence for the table | CC BY-SA 4.0 | the dirs whose importance files took a score from it: `full/` and `poi/all/` (every mode and POI tier dir of a `--host-data` build) |
+  | `wikipedia-importance` | Nominatim's Wikipedia importance (`wikimedia-importance.csv.gz`, made by osm-search/wikipedia-wikidata from Wikimedia's dumps): the importance of the places, boundaries and POIs that link a Wikipedia article or Wikidata item (`--wikimedia-importance`, which the nightly passes), with the licences of the Wikipedia and Wikidata data it was made of and the changes the dataset made (CC BY-SA 4.0 section 3(a)(1)(B)). A notice names the secondary importance raster (`wikimedia-secondary-importance.sql.gz`, made by osm-search/secondary-importance from the Wikipedia importance of OpenStreetMap's areas), which a host build samples into its host files. Neither nominatim.org nor those projects state a licence for either file | CC BY-SA 4.0 | the dirs whose shipped importance files took a score from it, `full/` and `poi/all/`, in a host build too; and in the template the everything tier, the host files and the full place search index |
   | `marine-regions` | Marine Regions (Flanders Marine Institute): the seas and oceans, its intersect of the EEZs and IHO sea areas, with the changes the dataset made (cut to OpenStreetMap's land, which makes them part of its ODbL derivative database) | CC BY 4.0 | the water dirs holding a sea or ocean (`--marine`, in builds that pin the marine areas) |
 
 - **`attribution.json`** in every mode dir (`full/`, `no-addresses/`,
@@ -438,16 +438,17 @@ The data is owed credit, and the dataset carries it in two places:
   `north-america/full/` TIGER and GeoNames, and the admin-minimal dirs,
   which hold no postcode centroids, OSM alone, and TIGER and GeoNames beside
   it where they hold the grid and the postal cities); the Wikipedia
-  importance's where the dir's `place_imp.bin` or `admin_imp.bin` took a
-  score from it; Marine Regions' where
+  importance's where the full dir's `place_imp.bin` or `admin_imp.bin` took
+  a score from it (a host build's extra importance files leave its credit
+  files as they are); Marine Regions' where
   a water dir holds a sea or ocean (OpenStreetMap's alone in a build without
   the marine areas). The quality dirs hold OpenStreetMap data only, which the
   mode dir's OSM entry covers.
 - **`poi_attribution.json`** in each POI tier dir (`poi/major/`,
   `poi/notable/`, `poi/all/`) holding a POI whose importance took the
-  sitelink count of its Wikidata item, or whose `poi_imp.bin` took a score
-  from the Wikipedia importance: Wikidata's entry, the Wikipedia
-  importance's, or both, in the same form. Their other data is
+  sitelink count of its Wikidata item, or whose shipped `poi_imp.bin`
+  (`poi/all/`'s) took a score from the Wikipedia importance: Wikidata's
+  entry, the Wikipedia importance's, or both, in the same form. Their other data is
   OpenStreetMap's, which the mode dir's OSM entry covers, so a dataset with a
   POI tier credits the union of the two files. It has a name of its own as a
   dataset's files land in one dir by name. The template lists it among the
