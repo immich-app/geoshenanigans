@@ -109,8 +109,9 @@ POI files: `poi_records.bin`, `poi_vertices.bin`, `poi_cells.bin`, `poi_entries.
 Every selection includes one island dir and `{region}/antarctic-land/{quality}/`.
 The island dir is `{region}/islands/exact/` with exact boundaries; with
 simplified ones, `{region}/islands/admin-minimal/` in admin-minimal mode,
-`{region}/islands/admin/` in admin mode and `{region}/islands/simplified/`
-in the others. Install their files under `islands/` and `antarctic-land/`
+`{region}/islands/admin/` in admin mode with a POI tier, and
+`{region}/islands/simplified/` in admin mode without POIs and in the other
+modes. Install their files under `islands/` and `antarctic-land/`
 respectively. Apply the patch for each selected dir inside that directory.
 Each has its own admin polygons, rings, arcs, cell index, core strings,
 string layout and OSM attribution.
