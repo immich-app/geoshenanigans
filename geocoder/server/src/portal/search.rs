@@ -202,7 +202,7 @@ impl Searches {
         }
 
         // Host-built indexes are staged separately from the index the portal builds for Immich.
-        let search = Arc::new(MultiSearch::open_full(&self.datasets[at].index, &self.full_dir(at))?);
+        let search = Arc::new(MultiSearch::open_full(&self.datasets[at].index, Some(&self.full_dir(at)))?);
         *ready = Some(search.clone());
         Ok(search)
     }

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use query_server::{Continent, Index, MultiIndex};
 
-use crate::constants::DATASET_SEARCH_DIR;
+use crate::constants::{DATASET_FULL_SEARCH_DIR, DATASET_SEARCH_DIR, META_FILE};
 use crate::dataset::{self, BuildOnDevice, CorePlaceSearch, Engine, FullPlaceSearch, Origin, PlaceSearch, Stamps};
 use crate::index::entities::BBox;
 use crate::profile::{Profile, RequestError, SearchRequest, Viewbox};
@@ -27,7 +27,7 @@ impl MultiSearch {
         index_dir: Option<&Path>,
         open: impl Fn(Arc<Index>, &Stamps, &Path, &Path) -> Result<(PlaceSearch, Origin), String>,
     ) -> Result<(Self, Origin), String> {
-        Self::open_regions(index, index_dir, open)
+        Self::open_regions(index, index_dir, DATASET_SEARCH_DIR, open)
     }
 
     pub fn require_supported(&self, req: &SearchRequest) -> Result<(), RequestError> {
@@ -71,9 +71,12 @@ impl MultiSearch {
 }
 
 impl<T> MultiSearch<T> {
+    /// Each region's search over its index: in `index_dir` (a region's under its name there in a
+    /// regional layout), else in the dir `default` names inside the region's dataset dir.
     fn open_regions(
         index: &MultiIndex,
         index_dir: Option<&Path>,
+        default: &str,
         open: impl Fn(Arc<Index>, &Stamps, &Path, &Path) -> Result<(T, Origin), String>,
     ) -> Result<(Self, Origin), String> {
         let root = Path::new(&index.root_dir);
@@ -88,7 +91,7 @@ impl<T> MultiSearch<T> {
             let output = match (index_dir, slot.continent) {
                 (Some(dir), Some(_)) => dir.join(slot.name),
                 (Some(dir), None) => dir.to_path_buf(),
-                (None, _) => dataset.join(DATASET_SEARCH_DIR),
+                (None, _) => dataset.join(default),
             };
             let (search, opened) = geo
                 .search_stamps
@@ -109,8 +112,53 @@ impl<T> MultiSearch<T> {
 }
 
 impl MultiSearch<FullPlaceSearch> {
-    pub fn open_full(index: &MultiIndex, index_dir: &Path) -> Result<Self, String> {
-        Self::open_regions(index, Some(index_dir), FullPlaceSearch::open).map(|(search, _)| search)
+    /// The full profile's search over the index in `index_dir`, else in each region's
+    /// DATASET_FULL_SEARCH_DIR, where the everything selection downloads it. It is never built here.
+    pub fn open_full(index: &MultiIndex, index_dir: Option<&Path>) -> Result<Self, String> {
+        let open = |geo, stamps: &Stamps, dataset: &Path, output: &Path| {
+            if !output.join(META_FILE).try_exists().map_err(|e| format!("{}: {e}", output.display()))? {
+                return Err(format!("{} holds no full place search index; the everything selection downloads one", output.display()));
+            }
+            FullPlaceSearch::open(geo, stamps, dataset, output)
+        };
+        Self::open_regions(index, index_dir, DATASET_FULL_SEARCH_DIR, open).map(|(search, _)| search)
+    }
+}
+
+/// A dataset's place search in the profile it was opened in: Immich's, or the full one over the
+/// index the everything selection downloads beside the host files it reads.
+pub enum ProfileSearch {
+    Immich(ImmichSearch),
+    Full(MultiSearch<FullPlaceSearch>),
+}
+
+impl ProfileSearch {
+    /// Immich's as ImmichSearch::open opens it, or the full one as MultiSearch::open_full does.
+    pub fn open(index: &MultiIndex, index_dir: Option<&Path>, profile: Profile, options: &BuildOnDevice) -> Result<(Self, Origin), String> {
+        match profile {
+            Profile::Immich => ImmichSearch::open(index, index_dir, options).map(|(search, origin)| (Self::Immich(search), origin)),
+            Profile::Full => MultiSearch::open_full(index, index_dir).map(|search| (Self::Full(search), Origin::Current)),
+        }
+    }
+
+    pub fn profile(&self) -> Profile {
+        match self {
+            Self::Immich(_) => Profile::Immich,
+            Self::Full(_) => Profile::Full,
+        }
+    }
+
+    /// The results as a JSON array, best first: Immich's eight fields, or the full profile's
+    /// answer (QueryResult::to_json).
+    pub fn search_json(&self, req: &SearchRequest) -> Result<String, String> {
+        match self {
+            Self::Immich(search) => search.search_json(req),
+            Self::Full(search) => {
+                req.require_limit().map_err(|e| e.to_string())?;
+                let answer = search.search_ranked(req)?;
+                Ok(serde_json::Value::Array(answer.results.iter().map(|r| r.to_json(Profile::Full)).collect()).to_string())
+            }
+        }
     }
 }
 
@@ -202,7 +250,7 @@ impl ImmichSearch {
         index_dir: Option<&Path>,
         open: impl Fn(Arc<Index>, &Stamps, &Path, &Path) -> Result<(RegionSearch, Origin), String>,
     ) -> Result<(Self, Origin), String> {
-        let (opened, origin) = MultiSearch::open_regions(index, index_dir, open)?;
+        let (opened, origin) = MultiSearch::open_regions(index, index_dir, DATASET_SEARCH_DIR, open)?;
         let (mut v2, mut v3) = (Vec::new(), Vec::new());
         for (boundary, search) in opened.regions {
             match search {
@@ -485,7 +533,7 @@ mod tests {
             dataset::open_core(&geo, &stamps, &set, &output.join(region), Profile::Full, &Default::default()).unwrap();
         }
 
-        let search = MultiSearch::open_full(&load(&dir.0), &output).unwrap();
+        let search = MultiSearch::open_full(&load(&dir.0), Some(&output)).unwrap();
         let mut req = SearchRequest::new("Testville", Profile::Full);
         req.mode = MatchMode::Nominatim;
         assert_eq!(search.search_ranked(&req).unwrap().results.len(), 1);
@@ -497,6 +545,59 @@ mod tests {
         assert_eq!(results[0].result.point, (35., 90.));
         req.viewbox = Some(Viewbox::Bounded(BBox { min_lat: -80., max_lat: -70., min_lon: -50., max_lon: -40. }));
         assert!(search.search_ranked(&req).unwrap().results.is_empty());
+    }
+
+    #[test]
+    fn full_search_opens_the_index_in_the_datasets_full_search_dir_by_default() {
+        use crate::profile::{MatchMode, Profile};
+
+        let dir = TempDir::new("full-search-dir");
+        let mut geo = Geo::default();
+        geo.place("Testville", 1, 50., 14.);
+        geo.write(&dir.0);
+        let (built, stamps) = dataset::load(&dir.0, || {
+            Index::load(dir.0.to_str().unwrap(), DEFAULT_STREET_CELL_LEVEL, DEFAULT_ADMIN_CELL_LEVEL, DEFAULT_SEARCH_DISTANCE)
+        })
+        .unwrap();
+        let req = SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new("Testville", Profile::Full) };
+        let missing = MultiSearch::open_full(&load(&dir.0), None).err().unwrap();
+        assert!(missing.ends_with("full-search holds no full place search index; the everything selection downloads one"), "{missing}");
+        dataset::open_core(&built, &stamps, &dir.0, &dir.0.join(DATASET_FULL_SEARCH_DIR), Profile::Full, &Default::default()).unwrap();
+
+        let search = MultiSearch::open_full(&load(&dir.0), None).unwrap();
+
+        assert_eq!(search.search_ranked(&req).unwrap().results.len(), 1);
+        assert!(!dir.0.join(DATASET_SEARCH_DIR).exists());
+    }
+
+    #[test]
+    fn a_profile_search_answers_in_the_profile_it_was_opened_in() {
+        use crate::profile::{MatchMode, Profile};
+
+        let dir = TempDir::new("profile-search");
+        testland(&dir.0, &[("Testville", 10.2)]);
+        let (built, stamps) = dataset::load(&dir.0, || {
+            Index::load(dir.0.to_str().unwrap(), DEFAULT_STREET_CELL_LEVEL, DEFAULT_ADMIN_CELL_LEVEL, DEFAULT_SEARCH_DISTANCE)
+        })
+        .unwrap();
+        dataset::open_core(&built, &stamps, &dir.0, &dir.0.join(DATASET_FULL_SEARCH_DIR), Profile::Full, &Default::default()).unwrap();
+        let index = load(&dir.0);
+
+        let (full, origin) = ProfileSearch::open(&index, None, Profile::Full, &BuildOnDevice::default()).unwrap();
+        let (immich, _) = ProfileSearch::open(&index, None, Profile::Immich, &BuildOnDevice::default()).unwrap();
+
+        assert_eq!((full.profile(), immich.profile(), origin), (Profile::Full, Profile::Immich, Origin::Current));
+        let req = SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new("Testville", Profile::Full) };
+        let answer: serde_json::Value = serde_json::from_str(&full.search_json(&req).unwrap()).unwrap();
+        let MultiSearch { regions } = match &full { ProfileSearch::Full(search) => search, _ => unreachable!() };
+        let want: Vec<serde_json::Value> = regions[0].1.search(&req).unwrap().results.iter().map(|r| r.to_json(Profile::Full)).collect();
+        assert_eq!(answer, serde_json::Value::Array(want));
+        assert_eq!(answer.as_array().unwrap().len(), 1);
+        let req = SearchRequest { limit: 51, ..req };
+        assert!(full.search_json(&req).unwrap_err().contains("51"));
+        let immich_answer: Vec<serde_json::Value> = serde_json::from_str(&immich.search_json(&new_request("Testville", 1)).unwrap()).unwrap();
+        assert_eq!(immich_answer[0]["name"], "Testville");
+        assert!(dir.0.join(DATASET_SEARCH_DIR).exists());
     }
 
     #[test]
@@ -524,7 +625,7 @@ mod tests {
             dataset::open_core(&geo, &stamps, &set, &output.join(region), Profile::Full, &Default::default()).unwrap();
         }
 
-        let search = MultiSearch::open_full(&load(&dir.0), &output).unwrap();
+        let search = MultiSearch::open_full(&load(&dir.0), Some(&output)).unwrap();
         let req = SearchRequest {
             mode: MatchMode::Nominatim,
             dedupe: false,

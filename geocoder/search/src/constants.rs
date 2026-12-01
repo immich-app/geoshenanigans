@@ -75,6 +75,9 @@ pub const BOUNDARY_MAX_LEVEL: u8 = 8;
 // ---- files
 /// The index's dir inside the dataset dir it belongs to (where packs that ship one put it).
 pub const DATASET_SEARCH_DIR: &str = "search";
+/// The full profile's index inside the dataset dir: the everything selection downloads it there
+/// (its component full-search.everything), beside the host files it reads.
+pub const DATASET_FULL_SEARCH_DIR: &str = "full-search";
 /// What an index was built from (options, sub-index stats, the dataset's file hashes); written last.
 pub const META_FILE: &str = "search_meta.json";
 /// The layout of the index files (the lists and their offsets, the boundary slots), recorded in
