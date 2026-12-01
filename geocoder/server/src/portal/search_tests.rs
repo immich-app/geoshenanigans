@@ -970,6 +970,46 @@ async fn a_portal_dataset_with_continents_searches_all_loaded_regions() {
     assert_eq!(answer.json().as_array().unwrap().len(), 1);
 }
 
+// A host-built full index in a group's dir opens with the group, before any request.
+#[tokio::test]
+async fn a_host_built_full_index_opens_with_its_group() {
+    let bucket = sharing().await;
+    let (data, files) = (ScratchDir::new(), ScratchDir::new());
+    let load = testland(&files);
+    let p = portal(data.path(), config(&bucket, load.clone()));
+    p.round(true).await.unwrap();
+    let served = p.served().unwrap();
+    let group = served.search.index_of(served.plan.default);
+    let full = index_dir(data.path(), &served.dir, group).join("full");
+    let loaded = load(files.path()).unwrap();
+    let set = Path::new(&loaded.root_dir);
+    let host = full.join(place_search::constants::HOST_SEARCH_DATA_DIR);
+    std::fs::create_dir_all(&host).unwrap();
+    for entry in std::fs::read_dir(set).unwrap() {
+        let entry = entry.unwrap();
+        std::fs::hard_link(entry.path(), host.join(entry.file_name())).unwrap();
+    }
+    let (geo, stamps) =
+        place_search::dataset::load(&host, || Ok(loaded.continents[0].index.load_full().unwrap())).unwrap();
+    place_search::dataset::open_core(&geo, &stamps, &host, &full, Profile::Full, &Default::default()).unwrap();
+    let url = serve(router(p.clone(), db())).await;
+    bucket.add_build(NEXT, BUILD_VERSION);
+    bucket.set_latest(NEXT, Some(BUILD_VERSION));
+    assert_eq!(p.round(false).await, Ok(format!("build {NEXT} is served ({NEXT}-1)")));
+    bucket.set_latest(DATE, Some(BUILD_VERSION));
+    assert_eq!(p.round(false).await, Ok(format!("build {DATE} is served ({DATE}-1)")));
+
+    // A full search opened at a request would now refuse the changed files.
+    let nodes = host.join(place_files::NODES_FILE);
+    let changed_nodes = full.join("changed-nodes");
+    std::fs::copy(&nodes, &changed_nodes).unwrap();
+    std::fs::File::open(&changed_nodes).unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
+    std::fs::rename(&changed_nodes, &nodes).unwrap();
+    let found = fetch(&format!("{url}/search?key=test&q=Testville&mode=nominatim")).await;
+    assert_eq!(found.status, 200, "{}", found.body);
+    assert_eq!(found.json()[0]["name"], "Testville");
+}
+
 #[tokio::test]
 async fn native_full_search_answers_from_the_host_index_of_the_loaded_dataset() {
     let bucket = sharing().await;

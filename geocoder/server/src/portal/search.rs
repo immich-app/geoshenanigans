@@ -278,6 +278,15 @@ impl Searches {
         let state = match opened {
             Ok(Ok((searches, origin))) => {
                 let shipped = group.shipped.as_ref().map(|s| check_shipped(&dir, s));
+                // A host-built full index opens with its group, so that no request waits for it.
+                // One that fails to open is opened again by the first request that wants it.
+                for &d in &group.datasets {
+                    if self.has_full_search(d).unwrap_or(false) {
+                        if let Err(why) = self.full_search(d) {
+                            eprintln!("portal search: {} full: {why}", group.name);
+                        }
+                    }
+                }
                 eprintln!("portal search: {} open ({}) in {seconds:.1} s", group.name, if origin == Origin::Built { "built" } else { "current" });
                 State::Ready { searches, origin, seconds, since: now(), shipped }
             }
