@@ -51,7 +51,7 @@ pub(super) fn key(kind: TermKind, token: &str, word: &str, lookup: &str, cc: Opt
             b.extend_from_slice(&word.as_bytes()[shared..]);
         }
     }
-    let default = word.split(TERM_WORD_LANGUAGE_MARK).next().unwrap();
+    let default = crate::index::terms::default_lookup(kind, word);
     if lookup != default || cc.is_some() {
         b.push(0);
         if lookup != default {
@@ -832,5 +832,31 @@ mod name_order_tests {
         let e = EntityRef::new(EntityKind::Area, 0).unwrap();
         let input = NameInput { country_term: true, poi: false, country: *b"  ", own: None, bundle: None, ..input };
         assert!(NameInput::from_row(input.sort_row(e, 0, 0)).0 == input);
+    }
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::*;
+    use crate::index::Dictionary;
+
+    #[test]
+    fn a_house_number_key_leaves_out_its_all_spaces_lookup_word() {
+        let canonical = "1\u{2423}ri\u{2423}2";
+        for (token, lookup) in [("1ri2", "1 ri 2"), ("1 ri 2", "1 ri 2"), ("1 ri2", "1ri2")] {
+            let key = key(TermKind::HouseNumber, token, canonical, lookup, None);
+            let term = Dictionary::term(&key, 1, 0, Vec::new()).unwrap();
+            assert_eq!((term.token.as_str(), term.word.as_str(), term.lookup_word.as_str()), (token, canonical, lookup));
+            // The word sorts after each spelling and shares its leading "1".
+            let mut bare = vec![TermKind::HouseNumber as u8];
+            bare.extend(token.as_bytes());
+            bare.extend([0, WORD_AFTER, 0xff, 0xfe]);
+            bare.extend("\u{2423}ri\u{2423}2".as_bytes());
+            assert_eq!(key == bare, lookup == "1 ri 2", "{key:?}");
+        }
+        // A name's word still leaves out only itself without its language.
+        let key = key(TermKind::Word, "main st", "main street@en", "main street", None);
+        assert!(!key.ends_with(b"main street"));
+        assert_eq!(Dictionary::term(&key, 1, 0, Vec::new()).unwrap().lookup_word, "main street");
     }
 }

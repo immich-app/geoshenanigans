@@ -75,11 +75,10 @@ impl Dictionary {
             return None;
         }
         let lookup = match fields.next() {
-            None | Some([]) => word.split(crate::constants::TERM_WORD_LANGUAGE_MARK).next()?,
-            Some([crate::constants::LOOKUP_IS_TOKEN]) => token,
-            Some(s) => std::str::from_utf8(s).ok()?,
-        }
-        .to_owned();
+            None | Some([]) => default_lookup(kind, &word).into_owned(),
+            Some([crate::constants::LOOKUP_IS_TOKEN]) => token.to_owned(),
+            Some(s) => std::str::from_utf8(s).ok()?.to_owned(),
+        };
         let info = if matches!(kind, TermKind::Country | TermKind::Postcode) {
             TermInfo::Country(fields.next()?.try_into().ok()?)
         } else {

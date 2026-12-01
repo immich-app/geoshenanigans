@@ -53,6 +53,16 @@ impl TermKind {
     }
 }
 
+/// The lookup word a key leaves out: a house number's all-spaces spelling, which is the lookup
+/// word of each of its spellings; for other kinds the word without its language.
+pub(crate) fn default_lookup(kind: TermKind, word: &str) -> std::borrow::Cow<'_, str> {
+    if kind == TermKind::HouseNumber {
+        word.replace(crate::text::housenumber::OPTIONAL_SPACE, " ").into()
+    } else {
+        word.split(crate::constants::TERM_WORD_LANGUAGE_MARK).next().unwrap_or(word).into()
+    }
+}
+
 /// What a term stands for beyond its words, as Nominatim's `word.info` holds it
 /// (icu_tokenizer.py:45-51).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
