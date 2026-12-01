@@ -12,7 +12,9 @@
 // datasets are the selections of water none, and each water value of the
 // build with files (major, all, all-exact) is one water dir of its own,
 // whose layer the portal loads once and answers beside any dataset's
-// address, as a dataset with that water dir would (water=).
+// address, as a dataset with that water dir would (water=). A preset with
+// water (everything) names the dataset of its selection without water and
+// answers with its water dir where water= names none.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -20,6 +22,7 @@ use serde::Deserialize;
 
 use crate::downloader::{self, basename, Configurations, RegionSelection};
 use query_server::WATER_DIR;
+use place_search::constants::DATASET_FULL_SEARCH_DIR;
 use place_search::dataset::DATASET_FILES;
 use query_server::ADMIN_GEOMETRY_FILES;
 
@@ -423,6 +426,9 @@ pub fn plan(cfg: &Configurations, manifest: &Manifest, regions: &[String]) -> Re
                         if !id.split('/').all(plain_name) {
                             return Err(format!("the dataset id {id:?} is not a plain name"));
                         }
+                        if !tier_built(cfg, region, tier) {
+                            continue;
+                        }
                         if let Some(c) = broken(manifest, &sel) {
                             excluded.push(Excluded {
                                 id, selection: sel, constraint: c.id.clone(), message: c.message.clone(), requires: c.requires.clone(),
@@ -457,14 +463,23 @@ pub fn plan(cfg: &Configurations, manifest: &Manifest, regions: &[String]) -> Re
         }
     }
 
+    // The page offers a POI tier the build made in a region served, and no other.
+    if let Some((_, axis)) = axes.iter_mut().find(|(name, _)| name == "poi_tier") {
+        axis.values.retain(|tier, _| regions.iter().any(|region| tier_built(cfg, region, tier)));
+    }
+
     let (water_axis, water) = water(cfg, manifest, regions, &datasets, &mut objects)?;
 
     let mut presets = Vec::new();
     for preset in &manifest.presets {
-        if !preset.selections.get("region").is_some_and(|r| regions.contains(r)) {
+        let Some(region) = preset.selections.get("region").filter(|r| regions.contains(r)) else {
+            continue;
+        };
+        // A preset of a POI tier or a water dir the build didn't make names nothing it serves.
+        if preset.selections.get("poi_tier").is_some_and(|tier| !tier_built(cfg, region, tier)) {
             continue;
         }
-        if preset.selections.get("water").is_some_and(|w| w != NO_WATER) {
+        if preset.selections.get("water").is_some_and(|w| w != NO_WATER && !water.iter().any(|d| &d.region == region && &d.id == w)) {
             continue;
         }
         let at = datasets.iter().position(|d| {
@@ -539,6 +554,17 @@ pub fn plan(cfg: &Configurations, manifest: &Manifest, regions: &[String]) -> Re
         water_axis,
         water,
     })
+}
+
+/// Whether the build made the POI tier `tier` in `region`: its component (poi_tier.<tier>) lists
+/// no file in the tier's dir (`<region>/poi/<tier>/`), or the manifest has one of those. The
+/// nightly makes no everything tier: as of a water value it has no files of, the portal serves no
+/// dataset or preset of it, and the page offers no such value.
+fn tier_built(cfg: &Configurations, region: &str, tier: &str) -> bool {
+    let Some(component) = cfg.components.get(&format!("poi_tier.{tier}")) else { return true };
+    let dir = format!("{region}/poi/{tier}/");
+    let own: Vec<String> = component.files.iter().map(|f| f.replace("{region}", region)).filter(|p| p.starts_with(&dir)).collect();
+    own.is_empty() || own.iter().any(|p| cfg.files.contains_key(p))
 }
 
 /// The files of `paths` (of `resolved`) the manifest has, each at a path
@@ -696,6 +722,13 @@ impl Plan {
         }
     }
 
+    /// The water of the preset `wanted` names, where it takes a water dir:
+    /// what its lookups answer with without water=.
+    pub fn preset_water(&self, wanted: Option<&str>) -> Option<&str> {
+        let (preset, _) = self.presets.iter().find(|(p, _)| Some(p.id.as_str()) == wanted)?;
+        preset.selections.get(WATER_AXIS).map(String::as_str).filter(|w| *w != NO_WATER)
+    }
+
     /// The dataset `wanted` names: a preset's id, or a dataset's. Else why
     /// not, for a 400: the constraint's message for a selection it rules
     /// out, or what the build offers.
@@ -764,6 +797,7 @@ impl Plan {
             "axes": axes,
             "presets": self.presets.iter().map(|(p, at)| serde_json::json!({
                 "id": p.id, "label": p.label, "description": p.description, "dataset": self.datasets[*at].id,
+                "water": p.selections.get(WATER_AXIS).map_or(NO_WATER, String::as_str),
             })).collect::<Vec<_>>(),
             "datasets": self.datasets.iter().map(|d| serde_json::json!({
                 "id": d.id,
@@ -773,7 +807,11 @@ impl Plan {
                 "selection": selection(&d.selection),
                 "size_disk": d.size_disk,
                 "size_download": d.size_download,
-                "search": { "index": self.groups[d.group].name, "shipped": self.groups[d.group].shipped.is_some() },
+                "search": {
+                    "index": self.groups[d.group].name,
+                    "shipped": self.groups[d.group].shipped.is_some(),
+                    "full": d.takes_full_search(),
+                },
             })).collect::<Vec<_>>(),
             "excluded": self.excluded.iter().map(|x| serde_json::json!({
                 "id": x.id,
@@ -789,6 +827,12 @@ impl Plan {
 }
 
 impl Dataset {
+    /// Whether it takes a full place search index, which its dir holds in
+    /// DATASET_FULL_SEARCH_DIR (the everything selection's).
+    pub fn takes_full_search(&self) -> bool {
+        self.links().keys().any(|name| name.split('/').next() == Some(DATASET_FULL_SEARCH_DIR))
+    }
+
     /// The path of each file its dir holds, by its name: of two of one name,
     /// the later.
     pub fn links(&self) -> BTreeMap<String, String> {

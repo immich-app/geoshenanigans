@@ -227,7 +227,7 @@ async fn the_groups_of_the_shipped_selections_know_the_published_index() {
     for (name, sha256) in &simplified.files {
         assert_eq!(sha256.as_deref(), (name == "core.fst").then_some("ab"), "{name}");
     }
-    let unread = plan_edited(&bucket, |m| m["search_index"] = "everything".into()).await.unwrap();
+    let unread = plan_edited(&bucket, |m| m["search_index"] = "nowhere".into()).await.unwrap();
     assert!(unread.groups.iter().all(|g| g.shipped.is_none()));
 }
 
@@ -343,9 +343,9 @@ async fn a_search_names_its_dataset_as_a_lookup_does() {
     let got = fetch(&search("")).await;
     assert_eq!((got.status, got.header("x-geocoder-dataset")), (200, Some("full.simplified.all.all")));
     assert_eq!(got.body, fetch(&search("&dataset=with-addresses")).await.body);
-    let unknown = fetch(&search("&dataset=everything")).await;
+    let unknown = fetch(&search("&dataset=nowhere")).await;
     assert_eq!(unknown.status, 400);
-    assert!(unknown.body.starts_with("unknown dataset \"everything\": this build offers the presets "), "{}", unknown.body);
+    assert!(unknown.body.starts_with("unknown dataset \"nowhere\": this build offers the presets "), "{}", unknown.body);
     let excluded = fetch(&search("&dataset=admin-minimal.exact.none.en")).await;
     assert_eq!((excluded.status, excluded.body.as_str()),
                (400, format!("dataset admin-minimal.exact.none.en is not offered: {}", template()["constraints"][0]["message"].as_str().unwrap()).as_str()));
@@ -420,7 +420,7 @@ async fn a_search_checks_its_key_query_limit_and_rate() {
     assert_eq!((over.status, over.body.as_str()), (400, "q must be at most 256 bytes"));
     assert_eq!(fetch(&format!("{url}/search?profile=immich&q=testville&key=test&limit=50")).await.status, 200);
 
-    for dataset in ["everything", "admin-minimal.exact.none.en", "full.exact.none.en"] {
+    for dataset in ["nowhere", "admin-minimal.exact.none.en", "full.exact.none.en"] {
         assert_ne!(fetch(&format!("{url}/search?profile=immich&q=testville&key=daily&dataset={dataset}")).await.status, 200, "{dataset}");
     }
     let unsupported = fetch(&format!("{url}/search?q=testville&key=daily&profile=full")).await;
@@ -755,7 +755,7 @@ async fn datasets_and_health_tell_each_datasets_index() {
         assert_eq!(d["search"]["shipped"], shipped, "{d}");
         assert!(names.iter().any(|n| d["search"]["index"] == n.as_str()), "{d}");
     }
-    assert_eq!(datasets["datasets"][0]["search"], serde_json::json!({ "index": "full.exact.none.en", "shipped": false }));
+    assert_eq!(datasets["datasets"][0]["search"], serde_json::json!({ "index": "full.exact.none.en", "shipped": false, "full": false }));
     let health = health_search(&url).await;
     assert_eq!((&health["ready"], &health["datasets"]), (&60.into(), &60.into()));
     assert_eq!(health["groups"].as_array().unwrap().iter().map(|g| g["index"].as_str().unwrap().to_string()).collect::<Vec<_>>(), names);

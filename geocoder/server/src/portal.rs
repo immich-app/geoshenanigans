@@ -618,7 +618,7 @@ async fn reverse(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<Soc
         Ok(found) => found,
         Err(resp) => return resp,
     };
-    let water = match served.plan.water_of(at, p.water.as_deref()) {
+    let water = match served.plan.water_of(at, p.water.as_deref().or_else(|| served.plan.preset_water(p.dataset.as_deref()))) {
         Ok(water) => water,
         Err(why) => return (StatusCode::BAD_REQUEST, why).into_response(),
     };

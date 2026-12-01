@@ -594,6 +594,11 @@ async fn water_is_none_or_a_water_dir_of_the_build_and_all_by_default() {
             assert_eq!(got.json(), want, "{water}{dataset}");
         }
     }
+    // A preset with water answers with its water without water=.
+    for (water, named) in [("", "all-exact"), ("&water=none", "none"), ("&water=major", "major")] {
+        let got = fetch(&format!("{url}/reverse?lat=47.005&lon=8.002&key=test&dataset=everything{water}")).await;
+        assert_eq!((got.status, got.header("x-geocoder-water")), (200, Some(named)), "{water}");
+    }
     for key in ["&key=test", "", "&key=nope"] {
         let got = fetch(&format!("{url}/reverse?lat=47.005&lon=8.002{key}&water=rivers")).await;
         assert_eq!((got.status, got.body.as_str()), (400, "unknown water \"rivers\": this build offers water none, major, all, all-exact"), "{key}");
@@ -644,6 +649,51 @@ async fn a_build_lacking_a_water_values_files_serves_no_water_dir_of_it() {
     assert_eq!(got, Err(format!("water major: {meta} is not in the manifest")));
 }
 
+// The everything tier is a POI tier of the builds that made it (a host
+// build's), as a water value is of those that have its files: the nightly
+// makes none, and the portal serves no dataset, exclusion or preset of it
+// then, and offers no such value, where it would fail to plan the build
+// otherwise. A build that made it serves the full mode's datasets of it, and
+// the everything preset names the one of exact boundaries and all names,
+// with its water, which answers its lookups without water=, and with the
+// full index its selection takes.
+#[tokio::test]
+async fn the_everything_tier_is_served_only_by_a_build_that_made_it() {
+    let bucket = test_bucket::serve(test_bucket::template_components()).await;
+    let built = plan_edited(&bucket, |_| {}).await.unwrap();
+    let ids = |plan: &catalog::Plan| -> Vec<String> {
+        plan.datasets.iter().filter(|d| d.selection.poi_tier == "everything").map(|d| d.id.clone()).collect()
+    };
+    assert_eq!(ids(&built), ["full.exact.everything.en", "full.exact.everything.all", "full.simplified.everything.en", "full.simplified.everything.all"]);
+    let at = built.find("everything").unwrap();
+    assert_eq!(built.datasets[at].id, "full.exact.everything.all");
+    assert_eq!(built.datasets[at].preset.as_deref(), Some("everything"));
+    assert_eq!((built.preset_water(Some("everything")), built.preset_water(Some("max-quality")), built.preset_water(None)),
+               (Some("all-exact"), None, None));
+    let listed = built.json("id", "dir");
+    let preset = listed["presets"].as_array().unwrap().iter().find(|p| p["id"] == "everything").unwrap();
+    assert_eq!((preset["dataset"].as_str(), preset["water"].as_str()), (Some("full.exact.everything.all"), Some("all-exact")));
+    let full: Vec<&str> = listed["datasets"].as_array().unwrap().iter()
+        .filter(|d| d["search"]["full"] == true)
+        .map(|d| d["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(full, ["full.exact.everything.all"]);
+    assert!(built.datasets[at].links().contains_key("full-search/addr.post"));
+    assert!(built.excluded.iter().any(|x| x.id == "admin.exact.everything.all"));
+
+    let nightly = plan_edited(&bucket, |m| m["files"].as_object_mut().unwrap().retain(|path, _| !path.contains("/poi/everything/"))).await.unwrap();
+    assert_eq!(ids(&nightly), Vec::<String>::new());
+    assert!(nightly.excluded.iter().all(|x| x.selection.poi_tier != "everything"));
+    assert!(nightly.presets.iter().all(|(p, _)| p.id != "everything"));
+    assert!(nightly.find("everything").unwrap_err().starts_with("unknown dataset \"everything\": this build offers the presets smallest, immich-recommended, with-addresses, max-quality and "));
+    let tiers: Vec<String> = nightly.json("id", "dir")["axes"].as_array().unwrap().iter()
+        .find(|a| a["id"] == "poi_tier").unwrap()["values"].as_array().unwrap().iter()
+        .map(|v| v["id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(tiers, ["none", "major", "notable", "all"]);
+    assert_eq!(nightly.datasets.len() + 4, built.datasets.len());
+}
+
 // The portal's datasets are the selections without water
 // (catalog::NO_WATER): no dataset takes a file of the build's water dirs,
 // which the sync fetches as the water dirs beside them; a preset of a
@@ -674,7 +724,19 @@ async fn the_datasets_are_the_selections_without_water_and_the_water_dirs_sit_be
     .await
     .unwrap();
     let presets = |plan: &catalog::Plan| plan.presets.iter().map(|(p, at)| (p.id.clone(), *at)).collect::<Vec<_>>();
-    assert_eq!(presets(&wet), presets(&plan));
+    let smallest = plan.find("smallest").unwrap();
+    assert_eq!(presets(&wet), [presets(&plan), vec![("wet".to_string(), smallest)]].concat());
+    assert_eq!((wet.preset_water(Some("wet")), wet.preset_water(Some("smallest"))), (Some("all"), None));
+    assert_eq!(wet.datasets[smallest].preset.as_deref(), Some("smallest"));
+    let dry = plan_edited(&bucket, |m| {
+        let mut wet = m["presets"][0].clone();
+        wet["id"] = "wet".into();
+        wet["selections"]["water"] = "rivers".into();
+        m["presets"].as_array_mut().unwrap().push(wet);
+    })
+    .await
+    .unwrap();
+    assert_eq!(presets(&dry), presets(&plan));
 }
 
 // A build of another build version is refused once its manifest says so,
@@ -1785,7 +1847,8 @@ async fn datasets_lists_the_offered_and_the_combinations_the_constraints_exclude
     assert_eq!(datasets.len(), 60);
     let presets: Vec<(&str, &str)> = json["presets"].as_array().unwrap().iter().map(|p| (p["id"].as_str().unwrap(), p["dataset"].as_str().unwrap())).collect();
     assert_eq!(presets, [("smallest", "admin-minimal.simplified.none.en"), ("immich-recommended", "admin.simplified.major.en"),
-                         ("with-addresses", "full.simplified.all.all"), ("max-quality", "full.exact.all.all")]);
+                         ("with-addresses", "full.simplified.all.all"), ("max-quality", "full.exact.all.all"),
+                         ("everything", "full.exact.everything.all")]);
     for (got, want) in json["presets"].as_array().unwrap().iter().zip(t["presets"].as_array().unwrap()) {
         assert_eq!((&got["label"], &got["description"]), (&want["label"], &want["description"]), "preset {}", want["id"]);
         assert!(want["label"].is_string() && want["description"].is_string(), "preset {}", want["id"]);
@@ -1999,9 +2062,9 @@ async fn a_request_without_a_dataset_answers_with_addresses() {
     let excluded = fetch(&format!("{url}/reverse?lat=10.5&lon=20.5&key=test&dataset=admin-minimal.exact.none.en")).await;
     assert_eq!((excluded.status, excluded.body.as_str()),
                (400, format!("dataset admin-minimal.exact.none.en is not offered: {}", template()["constraints"][0]["message"].as_str().unwrap()).as_str()));
-    let unknown = fetch(&format!("{url}/reverse?lat=10.5&lon=20.5&key=test&dataset=everything")).await;
+    let unknown = fetch(&format!("{url}/reverse?lat=10.5&lon=20.5&key=test&dataset=nowhere")).await;
     assert_eq!(unknown.status, 400);
-    assert!(unknown.body.starts_with("unknown dataset \"everything\": this build offers the presets smallest, immich-recommended, with-addresses, max-quality and "), "{}", unknown.body);
+    assert!(unknown.body.starts_with("unknown dataset \"nowhere\": this build offers the presets smallest, immich-recommended, with-addresses, max-quality, everything and "), "{}", unknown.body);
 }
 
 // A /reverse the portal can't answer (no build served yet, a dataset it
@@ -2022,7 +2085,7 @@ async fn a_reverse_the_portal_cant_answer_takes_nothing_of_the_keys_allowance() 
 
     assert_eq!(fetch(&reverse("")).await.status, 503);
     p.round(true).await.unwrap();
-    for dataset in ["&dataset=everything", "&dataset=admin-minimal.exact.none.en"] {
+    for dataset in ["&dataset=nowhere", "&dataset=admin-minimal.exact.none.en"] {
         assert_eq!(fetch(&reverse(dataset)).await.status, 400, "{dataset}");
     }
 

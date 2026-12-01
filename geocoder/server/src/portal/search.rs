@@ -23,6 +23,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime};
 
+use place_search::constants::DATASET_FULL_SEARCH_DIR;
 use place_search::dataset::{Engine, FullPlaceSearch, Origin, Stamps};
 use place_search::multi::{ImmichSearch, MultiSearch, RegionSearch};
 use query_server::{Index, MultiIndex};
@@ -187,7 +188,14 @@ impl Searches {
         }
     }
 
+    /// The full index of the dataset `at`: the one its selection takes, in
+    /// its dir (the everything selection's), else one a host staged in its
+    /// group's dir.
     fn full_dir(&self, at: usize) -> PathBuf {
+        let published = Path::new(&self.datasets[at].index.root_dir).join(DATASET_FULL_SEARCH_DIR);
+        if published.is_dir() {
+            return published;
+        }
         self.root.join(self.index_of(at)).join(FULL_INDEX_DIR)
     }
 

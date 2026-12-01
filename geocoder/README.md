@@ -267,7 +267,8 @@ best first. With `debug=1` it returns the same format as the
 result scores. It names the dataset and build as the lookups do and the
 index it searched in `X-Geocoder-Search-Index`.
 
-`profile=full` searches a host index. Stage it with `place-search build
+`profile=full` searches the full index a dataset's selection takes (the
+everything preset's, in its `full-search/` dir), else a host index. Stage one with `place-search build
 <set> <build>/search/<group>/full --profile full --sub core`, using the
 same files as the portal's dataset.
 For a dataset split across continents, build each index under
