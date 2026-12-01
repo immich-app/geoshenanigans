@@ -1129,6 +1129,56 @@ fn interpolation_sources_keep_their_individual_parent_ways() {
 }
 
 #[test]
+fn consecutive_ranges_of_a_street_store_their_ends_as_differences() {
+    use super::streets::{InterpolationRow, RangeSource};
+    let tmp = TempDir::new("range-differences");
+    let set = tmp.0.join("data");
+    let mut f = Geo::default();
+    let us = f.boundary("United States", 2, [0., 0., 0.5, 0.5]);
+    f.country(us, *b"US");
+    let main = f.street("Liberty Park Drive", &[(0.05, 0.02), (0.05, 0.04)]);
+    let n = 20;
+    let lines: Vec<u32> = (0..n)
+        .map(|i| {
+            let start = 20_000 + 100 * i;
+            f.interpolation("Liberty Park Dr", (start, start + 48, 2), &[(0.0501, 0.02), (0.0501, 0.04)])
+        })
+        .collect();
+    f.write(&set);
+    street_map(&set, 1);
+    blob(&set.join("street_tags.host"), &[&[("highway", "residential")]]);
+    osm(&set.join("addr_points.osm_ids"), &[]);
+    blob(&set.join("addr_tags.host"), &[]);
+    blob(&set.join("interp_tags.host"), &vec![&[][..]; n as usize]);
+    osm(&set.join("interp_ways.osm_ids"), &(1..=u64::from(n)).map(|i| (5, i)).collect::<Vec<_>>());
+    let (geo, stamps) = dataset::load_full(&set, || {
+        query_server::Index::load(
+            set.to_str().unwrap(),
+            query_server::DEFAULT_STREET_CELL_LEVEL,
+            query_server::DEFAULT_ADMIN_CELL_LEVEL,
+            query_server::DEFAULT_SEARCH_DISTANCE,
+        )
+    })
+    .unwrap();
+    let out = tmp.0.join("index");
+    let (full, _) = dataset::open_full(&geo, &stamps, &set, &out, &dataset::BuildOnDevice::default()).unwrap();
+    let group = EntityRef::new(EntityKind::Street, 0).unwrap();
+    let rows: Vec<_> = lines
+        .iter()
+        .zip(0..)
+        .map(|(&interpolation, i)| {
+            let start = 20_000 + 100 * i;
+            InterpolationRow { interpolation, way: main, source: RangeSource::Tiger, start, end: start + 48, step: 2 }
+        })
+        .collect();
+    assert_eq!(full.addr.interpolations(group), rows);
+    // A group's directory row and the closing one, then seven bytes a range: its way ordinal, a
+    // one-byte line difference, a three-byte start, a one-byte length and its type.
+    let blob = fs::metadata(out.join("addr.ip")).unwrap().len() as usize - 4 - 2 * 2 * size_of::<u32>();
+    assert!(blob <= 7 * n as usize, "{blob} bytes for {n} ranges");
+}
+
+#[test]
 fn interpolation_fallbacks_respect_rank_and_the_first_parallel_radius() {
     use crate::constants::OSM_INTERPOLATION_FLAG;
 

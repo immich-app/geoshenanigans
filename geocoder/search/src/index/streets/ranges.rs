@@ -94,11 +94,14 @@ impl AddrIndex {
         let bytes = self.ranges.slice(lo)?;
         let mut at = 0;
         let mut result = Vec::new();
+        let mut interpolation = 0u32;
         while at < bytes.len() {
             let way = ways.get(small(bytes, &mut at)? as usize)?;
-            let interpolation = small(bytes, &mut at)?;
+            let line = crate::varint::from_signed(crate::varint::try_get(bytes, &mut at)?)?;
+            interpolation = u32::try_from(i64::from(interpolation).checked_add(line)?).ok()?;
             let start = small(bytes, &mut at)?;
-            let end = small(bytes, &mut at)?;
+            let length = crate::varint::from_signed(crate::varint::try_get(bytes, &mut at)?)?;
+            let end = u32::try_from(i64::from(start).checked_add(length)?).ok()?;
             let (source, step) = range_type(small(bytes, &mut at)?)?;
             result.push(InterpolationRow { interpolation, way, source, start, end, step });
         }

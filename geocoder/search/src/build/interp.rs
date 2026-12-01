@@ -92,16 +92,22 @@ pub(super) fn build<'a, 'b>(
     let mut group = None;
     let mut key = Vec::new();
     let mut bytes = Vec::new();
-    while let Some([g, fields @ ..]) = merged.next(&mut key)? {
+    let mut previous = 0;
+    while let Some([g, ordinal, line, start, end, kind]) = merged.next(&mut key)? {
         if group != Some(g) {
             table.begin(&[g])?;
             group = Some(g);
+            previous = 0;
         }
+        // A street's lines are sorted, and a range is short beside its numbers.
         bytes.clear();
-        for field in fields {
-            varint::put(&mut bytes, field.into());
-        }
+        varint::put(&mut bytes, ordinal.into());
+        varint::put(&mut bytes, varint::signed(i64::from(line) - i64::from(previous)));
+        varint::put(&mut bytes, start.into());
+        varint::put(&mut bytes, varint::signed(i64::from(end) - i64::from(start)));
+        varint::put(&mut bytes, kind.into());
         table.append(&bytes)?;
+        previous = line;
     }
     table.finish(&[NO_DATA], &tmp.join("addr.ip.blob"))?;
     let [osm, tiger] = counts;
