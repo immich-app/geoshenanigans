@@ -1235,6 +1235,58 @@ fn coordinates_alone_answer_the_house_street_or_poi_the_reverse_lookup_finds() {
     assert!(ask("5.0, 5.0").is_empty());
 }
 
+/// Dutch houses on two Markt streets, a German Markt street and a house on an unnamed way: the
+/// first coordinate answer at `point` (its kind, way and address), and the Grave Markt way.
+fn coordinate_house(point: &str) -> ((crate::result::ResultKind, Option<u32>, serde_json::Value), u32) {
+    use crate::{
+        profile::{MatchMode, Profile, SearchRequest},
+        query::exec::CoreSearch,
+    };
+    let tmp = TempDir::new("coordinate-houses");
+    let mut f = Geo::default();
+    let nl = f.boundary("Nederland", 2, [0., 0., 1., 1.]);
+    f.country(nl, *b"NL");
+    let de = f.boundary("Deutschland", 2, [0., 2., 1., 3.]);
+    f.country(de, *b"DE");
+    f.place_area("Grave", 1, [0.01, 0.01, 0.08, 0.08]);
+    f.place_area("Kunrade", 1, [0.11, 0.01, 0.18, 0.08]);
+    f.place_area("Zossen", 1, [0.01, 2.01, 0.08, 2.08]);
+    // Markt varies to "mkt" in Dutch and in German alike, each its own posting: the German one,
+    // the rarest of the Dutch ways' words, holds only the German street.
+    let grave = f.street("Markt", &[(0.05, 0.02), (0.05, 0.04)]);
+    f.street("Markt", &[(0.15, 0.02), (0.15, 0.04)]);
+    f.street("Markt", &[(0.05, 2.02), (0.05, 2.04)]);
+    let lane = f.street("", &[(0.12, 0.02), (0.12, 0.04)]);
+    let market = f.address("1", 0.0502, 0.03, None, Some(grave));
+    f.addr_postcode(market, "5361 GH");
+    let bare = f.address("15", 0.1202, 0.03, Some("Mergelweg"), Some(lane));
+    f.addr_postcode(bare, "6367 TP");
+    let full = filed_fixture(&tmp.0, f, &[&[("highway", "pedestrian")][..]; 4], &[&[], &[]]);
+    let set = tmp.0.join("data");
+    let geo = query_server::Index::load(
+        set.to_str().unwrap(),
+        query_server::DEFAULT_STREET_CELL_LEVEL,
+        query_server::DEFAULT_ADMIN_CELL_LEVEL,
+        query_server::DEFAULT_SEARCH_DISTANCE,
+    )
+    .unwrap();
+    let engine = CoreSearch::full(&full, &geo, &set).unwrap();
+    let req = SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new(point, Profile::Full) };
+    let answer = engine.search(&req).unwrap();
+    assert!(answer.plan.reverse);
+    let first = &answer.results[0];
+    ((first.result.kind, first.result.target.way(), first.full.address.clone()), grave)
+}
+
+#[test]
+fn coordinates_find_a_house_street_past_a_rarer_spelling_of_another_street() {
+    let ((kind, way, address), grave) = coordinate_house("0.0502, 0.03");
+    assert_eq!((kind, way), (crate::result::ResultKind::House, Some(grave)));
+    assert_eq!(address["house_number"], "1");
+    assert_eq!(address["road"], "Markt");
+    assert_eq!(address["postcode"], "5361 GH");
+}
+
 #[test]
 fn a_postcode_completes_its_parent_outside_the_global_spelling_limit() {
     use crate::{
