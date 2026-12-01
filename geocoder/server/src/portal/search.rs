@@ -275,7 +275,7 @@ impl Searches {
             Ok((searches, origin))
         }));
         let seconds = started.elapsed().as_secs_f64();
-        let state = match opened {
+        let (state, line) = match opened {
             Ok(Ok((searches, origin))) => {
                 let shipped = group.shipped.as_ref().map(|s| check_shipped(&dir, s));
                 // A host-built full index opens with its group, so that no request waits for it.
@@ -287,19 +287,23 @@ impl Searches {
                         }
                     }
                 }
-                eprintln!("portal search: {} open ({}) in {seconds:.1} s", group.name, if origin == Origin::Built { "built" } else { "current" });
-                State::Ready { searches, origin, seconds, since: now(), shipped }
+                let line = format!("{} open ({}) in {seconds:.1} s", group.name, if origin == Origin::Built { "built" } else { "current" });
+                (State::Ready { searches, origin, seconds, since: now(), shipped }, line)
             }
-            Ok(Err(reason)) => State::Failed { since: now(), reason },
+            Ok(Err(reason)) => {
+                let line = format!("{} failed: {reason}", group.name);
+                (State::Failed { since: now(), reason }, line)
+            }
             Err(panic) => {
                 let why = panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()));
-                State::Failed { since: now(), reason: format!("its open panicked: {}", why.unwrap_or_default()) }
+                let reason = format!("its open panicked: {}", why.unwrap_or_default());
+                let line = format!("{} failed: {reason}", group.name);
+                (State::Failed { since: now(), reason }, line)
             }
         };
-        if let State::Failed { reason, .. } = &state {
-            eprintln!("portal search: {} failed: {reason}", group.name);
-        }
+        // A request that follows the line finds the group in the state it tells.
         self.set(g, state);
+        eprintln!("portal search: {line}");
     }
 
     /// Makes each index file of a group's dir that holds the bytes of the
