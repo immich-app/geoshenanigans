@@ -55,7 +55,7 @@ http-body = "1"
 query-server = { path = ".", features = ["fixtures"] }
 place-search = { path = "../search" }
 # The self-signed certificate of the acceptor's tests (src/acme.rs).
-rcgen = { version = "0.13", default-features = false, features = ["aws_lc_rs"] }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
 
 [profile.release]
 opt-level = 3
