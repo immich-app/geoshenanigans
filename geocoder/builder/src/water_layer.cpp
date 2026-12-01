@@ -1507,12 +1507,15 @@ std::string write_set(const Layer& layer, const std::vector<uint32_t>& ids, cons
     }
     const size_t ring_bytes = write_ring_files(dirs, blocks, ArcSet::Full, at_slot, polygon_of);
     for (const auto& [t, dir] : tier_dirs) write_arc_files(dir, blocks.set(ArcSet::Full), blocks.tiers[t]);
-    const std::vector<uint32_t> cuts = cut_arc_words(layer, ids, blocks);
+    const bool water = blocks.stage == &kWaterArcStage;
     size_t cut_arcs = 0;
-    for (uint32_t w : cuts) cut_arcs += static_cast<size_t>(__builtin_popcount(w));
-    for (const std::string& dir : dirs)
-        write_binary_file(dir + "/water_cut_arcs.bin", reinterpret_cast<const char*>(cuts.data()),
-                          cuts.size() * sizeof(uint32_t));
+    if (water) {
+        const auto cuts = cut_arc_words(layer, ids, blocks);
+        for (uint32_t w : cuts) cut_arcs += static_cast<size_t>(__builtin_popcount(w));
+        for (const auto& dir : dirs)
+            write_binary_file(dir + "/water_cut_arcs.bin", reinterpret_cast<const char*>(cuts.data()),
+                              cuts.size() * sizeof(uint32_t));
+    }
 
     std::vector<CellItemPair> cells = parallel_collect<CellItemPair>(layer.cells.size(),
         [&](size_t i, std::vector<CellItemPair>& out) {
@@ -1523,7 +1526,7 @@ std::string write_set(const Layer& layer, const std::vector<uint32_t>& ids, cons
     parallel_sort(cells.begin(), cells.end(), cell_item_less);
     bool marine = false;
     for (uint32_t id : ids) marine |= layer.marine[id] != 0;
-    const std::string meta = meta_json(*layer.types, codes), credit = attribution_json(marine);
+    const std::string meta = water ? meta_json(*layer.types, codes) : "", credit = attribution_json(water && marine);
     std::array<uint32_t, STR_TIER_COUNT + 1> bases;
     bases.fill(static_cast<uint32_t>(names.bytes().size()));
     bases[0] = 0;
@@ -1534,7 +1537,7 @@ std::string write_set(const Layer& layer, const std::vector<uint32_t>& ids, cons
     for (const std::string& dir : dirs) {
         string_files::write_file(dir + "/" + STR_TIER_FILENAMES[0], names.bytes().data(), names.bytes().size());
         write_strings_layout(dir, bases);
-        write_text(dir + "/water_meta.json", meta);
+        if (water) write_text(dir + "/water_meta.json", meta);
         write_text(dir + "/attribution.json", credit);
     }
     size_t arc_bytes = 0;
@@ -1548,6 +1551,42 @@ std::string write_set(const Layer& layer, const std::vector<uint32_t>& ids, cons
 }
 
 }  // namespace
+
+namespace {
+
+// Writes the layer's tiers `tiers` (tier, dir) to `dirs`, its slots after
+// `previous`'s and the next build's sidecars in `home`, the first of them.
+void write_land_set(const Layer& layer, const std::vector<std::string>& dirs,
+                    const std::vector<std::pair<size_t, std::string>>& tiers, const std::string& previous) {
+    std::vector<uint32_t> ids(layer.size());
+    std::iota(ids.begin(), ids.end(), 0u);
+    const std::string& home = dirs.front();
+    const PolygonSlots slots = polygon_slots(layer, ids, previous, home);
+    std::cerr << "  " << home << ": " << write_set(layer, ids, layer.arcs, slots, dirs, tiers) << std::endl;
+    const auto& arcs = layer.arcs.set(ArcSet::Full);
+    gc::id_alloc::IdAllocator::write_sidecar(home + "/arc_index.osm_ids", arcs.sidecar);
+    write_arc_fallback_sidecar(home + "/arc_index.fallback.osm_ids", arcs);
+}
+
+}  // namespace
+
+void write_land_dirs(const Layer& layer, const std::string& root, const std::string& previous, bool multi) {
+    const std::string exact = multi ? root + "/exact" : root;
+    ensure_dir(exact);
+    std::vector<std::string> dirs{exact};
+    std::vector<std::pair<size_t, std::string>> tiers{{land::kExact, exact}};
+    if (multi) {
+        dirs.push_back(root + "/simplified");
+        ensure_dir(dirs.back());
+        tiers.emplace_back(land::kSimplified, dirs.back());
+    }
+    write_land_set(layer, dirs, tiers, previous);
+}
+
+void write_land_dir(const Layer& layer, const std::string& dir, const std::string& previous, size_t tier) {
+    ensure_dir(dir);
+    write_land_set(layer, {dir}, {{tier, dir}}, previous);
+}
 
 std::string write_water_dirs(const Layer& layer, const std::string& region_dir, const std::string& region_prev,
                              const std::string& region) {

@@ -375,6 +375,39 @@ with `amenity=fountain`).
 | `layer=natural` water bodies | The `water` field beside the address, from an optional water dir: the smallest area holding the point, then rank; river and canal areas named by their waterway; seas and oceans from Marine Regions; `water.landmark` where a location line names the water (see "Water" above) | ℹ️ Extension — Nominatim's default answer has no body of water, and its `layer=natural` area order is rank first |
 | Name localisation | Not implemented — we store one name per feature, `name:en` where present, else `name` | ❌ Deferred — Nominatim supports `accept-language` header to return locale-specific names (e.g., `name:en=Borough of Luton` instead of `name=Luton`). Builder would need to store `name:en`, `name:fr`, etc. in the string pool (or a separate name table), and server would need to select based on client language preference. |
 
+## Islands and Antarctica
+
+Every preset answers the smallest named containing polygon tagged
+`place=island`, `place=islet` or `place=archipelago`. Closed ways and
+multipolygon relations supply the geometry, including holes. The `island`
+field carries the object's name, class `place` and OSM type. Its
+`landmark: true` lets the location line name an island where the answer
+has no local place. The field has no effect on the address or display name.
+
+With-addresses and max-quality (every mode but admin-minimal and admin, and
+every exact selection) hold every island. Smallest and immich-recommended
+(admin-minimal and admin, simplified) hold only the islands that can name
+the location line there: those with land where the mode's answer has no
+place of its own and its location line doesn't name the island already.
+Each is an outward outline that holds the whole island, adds at most a
+quarter of its area or 1 km², and never takes another island's land or the
+water next to a smaller one. A smaller island that comes first inside one
+of them (an island of an archipelago, an islet in a lake) is held too, as it
+is, so the bigger one never answers on its land. So there the field may be
+missing where the answer has a place, and may name an island up to about
+1 km beyond its shore: on the water, or on a mainland shore that near, as
+the builder assembles OSM's coastline only south of 60°S.
+
+On OSM land south of 60°S, the server extends Nominatim's address with
+country **Antarctica** and code **AQ** wherever no mapped country boundary
+covers the query. The country is the last part of `display_name`, and the
+whole display name where the country is the only address part. The builder
+joins coastline ways wholly south of 60°S in their mapped direction, with land
+on the left. OSM marks the artificial Mercator limit with
+`coastline=bogus`. The builder omits those ways and joins the mainland
+shoreline across the antimeridian so the country extends to the geographic
+South Pole.
+
 ## Water (an extension)
 
 ### Nominatim's approach

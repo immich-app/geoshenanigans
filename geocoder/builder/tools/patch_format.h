@@ -312,7 +312,9 @@ static constexpr char GCPATCH_MAGIC[8] = {'G','C','P','A','T','C','H','\0'};
 // v30: place files use four type bits in visible and hidden rows. A hidden
 // label's polygon identifies it without spending a bit of its type.
 // v31: the optional eighth string tier uses file id 43.
-static constexpr uint32_t GCPATCH_VERSION = 31;
+// v32: an islands or antarctic-land directory patches independently with
+// the admin polygon, arc, cell and core string families under their own ids.
+static constexpr uint32_t GCPATCH_VERSION = 32;
 // The zstd window a patch is compressed with (8 MiB, level 19's own): a decoder that runs the zstd
 // command holds the window, so the diff pins it and the patcher refuses a larger one.
 static constexpr int PATCH_ZSTD_WINDOW_LOG = 23;

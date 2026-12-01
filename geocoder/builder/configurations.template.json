@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "build": {
-    "version": 30,
-    "patch_version": 31
+    "version": 31,
+    "patch_version": 32
   },
   "attribution": [
     {
@@ -22,7 +22,9 @@
         "poi_tier.*",
         "water.*",
         "names.*",
-        "name-files.*"
+        "name-files.*",
+        "islands.*",
+        "antarctic-land.*"
       ]
     },
     {
@@ -450,7 +452,8 @@
         "{region}/quality/simplified/admin_rings.bin",
         "{region}/quality/simplified/arc_index.bin",
         "{region}/quality/simplified/arc_vertices.bin"
-      ]
+      ],
+      "extends": "islands.simplified"
     },
     "quality.exact": {
       "files": [
@@ -459,7 +462,8 @@
         "{region}/quality/exact/admin_rings.bin",
         "{region}/quality/exact/arc_index.bin",
         "{region}/quality/exact/arc_vertices.bin"
-      ]
+      ],
+      "extends": "islands.exact"
     },
     "poi_tier.none": {
       "files": []
@@ -572,6 +576,122 @@
         "{region}/water/all/exact/water_cut_arcs.bin",
         "{region}/water/all/exact/water_meta.json",
         "{region}/water/all/exact/attribution.json"
+      ]
+    },
+    "islands.simplified": {
+      "description": "The islands beside simplified boundaries: in admin-minimal, and in admin with POIs, the islands that can name the location line there, in outward outlines; elsewhere every island, simplified.",
+      "variants": [
+        {
+          "when": {
+            "mode": "admin-minimal"
+          },
+          "component": "islands.admin-minimal"
+        },
+        {
+          "when": {
+            "mode": "admin",
+            "poi_tier": "none"
+          },
+          "component": "islands.all-simplified"
+        },
+        {
+          "when": {
+            "mode": "admin"
+          },
+          "component": "islands.admin"
+        },
+        {
+          "component": "islands.all-simplified"
+        }
+      ],
+      "extends": "antarctic-land.simplified"
+    },
+    "islands.all-simplified": {
+      "description": "Every named island, simplified.",
+      "dir": "islands",
+      "files": [
+        "{region}/islands/simplified/admin_cells.bin",
+        "{region}/islands/simplified/admin_entries.bin",
+        "{region}/islands/simplified/admin_polygons.bin",
+        "{region}/islands/simplified/admin_rings.bin",
+        "{region}/islands/simplified/arc_index.bin",
+        "{region}/islands/simplified/arc_vertices.bin",
+        "{region}/islands/simplified/strings_core.bin",
+        "{region}/islands/simplified/strings_layout.json",
+        "{region}/islands/simplified/attribution.json"
+      ]
+    },
+    "islands.admin-minimal": {
+      "description": "The islands where admin-minimal's answers have no place of their own somewhere on their land, each in an outward outline.",
+      "dir": "islands",
+      "files": [
+        "{region}/islands/admin-minimal/admin_cells.bin",
+        "{region}/islands/admin-minimal/admin_entries.bin",
+        "{region}/islands/admin-minimal/admin_polygons.bin",
+        "{region}/islands/admin-minimal/admin_rings.bin",
+        "{region}/islands/admin-minimal/arc_index.bin",
+        "{region}/islands/admin-minimal/arc_vertices.bin",
+        "{region}/islands/admin-minimal/strings_core.bin",
+        "{region}/islands/admin-minimal/strings_layout.json",
+        "{region}/islands/admin-minimal/attribution.json"
+      ]
+    },
+    "islands.admin": {
+      "description": "The islands where admin's answers beside the major POI tier (or a larger one) have no place of their own somewhere on their land, each in an outward outline.",
+      "dir": "islands",
+      "files": [
+        "{region}/islands/admin/admin_cells.bin",
+        "{region}/islands/admin/admin_entries.bin",
+        "{region}/islands/admin/admin_polygons.bin",
+        "{region}/islands/admin/admin_rings.bin",
+        "{region}/islands/admin/arc_index.bin",
+        "{region}/islands/admin/arc_vertices.bin",
+        "{region}/islands/admin/strings_core.bin",
+        "{region}/islands/admin/strings_layout.json",
+        "{region}/islands/admin/attribution.json"
+      ]
+    },
+    "antarctic-land.simplified": {
+      "dir": "antarctic-land",
+      "files": [
+        "{region}/antarctic-land/simplified/admin_cells.bin",
+        "{region}/antarctic-land/simplified/admin_entries.bin",
+        "{region}/antarctic-land/simplified/admin_polygons.bin",
+        "{region}/antarctic-land/simplified/admin_rings.bin",
+        "{region}/antarctic-land/simplified/arc_index.bin",
+        "{region}/antarctic-land/simplified/arc_vertices.bin",
+        "{region}/antarctic-land/simplified/strings_core.bin",
+        "{region}/antarctic-land/simplified/strings_layout.json",
+        "{region}/antarctic-land/simplified/attribution.json"
+      ]
+    },
+    "islands.exact": {
+      "dir": "islands",
+      "files": [
+        "{region}/islands/exact/admin_cells.bin",
+        "{region}/islands/exact/admin_entries.bin",
+        "{region}/islands/exact/admin_polygons.bin",
+        "{region}/islands/exact/admin_rings.bin",
+        "{region}/islands/exact/arc_index.bin",
+        "{region}/islands/exact/arc_vertices.bin",
+        "{region}/islands/exact/strings_core.bin",
+        "{region}/islands/exact/strings_layout.json",
+        "{region}/islands/exact/attribution.json"
+      ],
+      "extends": "antarctic-land.exact"
+    },
+    "antarctic-land.exact": {
+      "dir": "antarctic-land",
+      "files": [
+        "{region}/antarctic-land/exact/admin_cells.bin",
+        "{region}/antarctic-land/exact/admin_entries.bin",
+        "{region}/antarctic-land/exact/admin_polygons.bin",
+        "{region}/antarctic-land/exact/admin_rings.bin",
+        "{region}/antarctic-land/exact/arc_index.bin",
+        "{region}/antarctic-land/exact/arc_vertices.bin",
+        "{region}/antarctic-land/exact/strings_core.bin",
+        "{region}/antarctic-land/exact/strings_layout.json",
+        "{region}/antarctic-land/exact/attribution.json"
       ]
     },
     "chains.exact.all": {

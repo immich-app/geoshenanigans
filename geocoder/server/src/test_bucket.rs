@@ -502,3 +502,18 @@ pub fn with_test_ca(dir: &std::path::Path) {
     std::fs::write(&file, TEST_CA).unwrap();
     std::env::set_var("SSL_CERT_FILE", file);
 }
+
+/// The files in a region dir and in its sub-dirs, by their place in it
+/// (`water/arc_index.bin`), and their bytes.
+pub fn held(dir: &std::path::Path) -> BTreeMap<String, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    for e in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap()) {
+        let name = e.file_name().into_string().unwrap();
+        if e.file_type().unwrap().is_dir() {
+            out.extend(held(&e.path()).into_iter().map(|(n, b)| (format!("{name}/{n}"), b)));
+        } else {
+            out.insert(name, std::fs::read(e.path()).unwrap());
+        }
+    }
+    out
+}

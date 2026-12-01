@@ -58,10 +58,48 @@ class WaterAxisTest(unittest.TestCase):
             self.assertEqual(component["dir"], "water", value)
             self.assertEqual(component["files"], [f"{{region}}/{d}/{name}" for name in WATER_DIR_FILES], value)
             self.assertNotIn("variants", component, value)
-        # Only the water components land in a dir of their own.
+        # Geometry layers have their own arcs and names.
         for cid, component in cfg["components"].items():
-            if not cid.startswith("water."):
+            if not cid.startswith(("water.", "islands.", "antarctic-land.")):
                 self.assertNotIn("dir", component, cid)
+
+    def test_each_boundary_precision_installs_both_land_layers_in_their_own_dirs(self):
+        cfg = load_template()
+        land_files = [name for name in WATER_DIR_FILES if name not in ("water_meta.json", "water_cut_arcs.bin")]
+        for quality in cfg["axes"]["quality"]["values"]:
+            islands = cfg["components"]["quality." + quality]["extends"]
+            self.assertEqual(islands, f"islands.{quality}")
+            land = cfg["components"][islands]["extends"]
+            self.assertEqual(land, f"antarctic-land.{quality}")
+            component = cfg["components"][land]
+            self.assertEqual(component["dir"], "antarctic-land")
+            self.assertEqual(component["files"], [f"{{region}}/antarctic-land/{quality}/{name}" for name in land_files])
+        exact = cfg["components"]["islands.exact"]
+        self.assertEqual(exact["dir"], "islands")
+        self.assertEqual(exact["files"], [f"{{region}}/islands/exact/{name}" for name in land_files])
+
+    def test_simplified_boundaries_take_the_island_layer_of_their_mode(self):
+        cfg = load_template()
+        chooser = cfg["components"]["islands.simplified"]
+        self.assertNotIn("files", chooser)
+        self.assertNotIn("dir", chooser)
+        land_files = [name for name in WATER_DIR_FILES if name not in ("water_meta.json", "water_cut_arcs.bin")]
+        # admin's islands are those its answers beside the major POI tier name: without POIs it takes every island.
+        expected = {("admin-minimal", "none"): "admin-minimal", ("admin-minimal", "major"): "admin-minimal",
+                    ("admin", "major"): "admin", ("admin", "all"): "admin", ("admin", "none"): "simplified",
+                    ("full", "all"): "simplified", ("no-addresses", "none"): "simplified"}
+        for (mode, poi), d in expected.items():
+            sel = {"mode": mode, "poi_tier": poi}
+            variant = next(v for v in chooser["variants"] if all(sel.get(k) == x for k, x in v.get("when", {}).items()))
+            component = cfg["components"][variant["component"]]
+            self.assertEqual(component["dir"], "islands", mode)
+            self.assertEqual(component["files"], [f"{{region}}/islands/{d}/{name}" for name in land_files], mode)
+        # The presets: the small ones take their modes' islands, the big ones every island.
+        presets = {p["id"]: p["selections"] for p in cfg["presets"]}
+        self.assertEqual((presets["smallest"]["mode"], presets["smallest"]["quality"]), ("admin-minimal", "simplified"))
+        self.assertEqual((presets["immich-recommended"]["mode"], presets["immich-recommended"]["quality"]), ("admin", "simplified"))
+        self.assertEqual((presets["with-addresses"]["mode"], presets["with-addresses"]["quality"]), ("full", "simplified"))
+        self.assertEqual(presets["max-quality"]["quality"], "exact")
 
     def test_the_water_axis_offers_its_dirs_files_answered_in_a_water_field(self):
         description = load_template()["axes"]["water"]["description"]

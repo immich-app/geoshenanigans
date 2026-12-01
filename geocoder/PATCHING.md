@@ -119,6 +119,18 @@ indexes derive their names from the installed files. The mode and POI tier
 select the `name-files.<value>-<variant>` components whose sizes appear in
 `component_sizes`.
 
+### Island and Antarctic land directories
+
+Every selection includes one island dir and `{region}/antarctic-land/{quality}/`.
+The island dir is `{region}/islands/exact/` with exact boundaries; with
+simplified ones, `{region}/islands/admin-minimal/` in admin-minimal mode,
+`{region}/islands/admin/` in admin mode with a POI tier, and
+`{region}/islands/simplified/` in admin mode without POIs and in the other
+modes. Install their files under `islands/` and `antarctic-land/`
+respectively. Apply the patch for each selected dir inside that directory.
+Each has its own admin polygons, rings, arcs, cell index, core strings,
+string layout and OSM attribution.
+
 ### Water directory (optional, pick one)
 
 | Water | Files | Description |

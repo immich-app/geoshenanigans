@@ -62,6 +62,9 @@ def resolve(cfg, sel):
         seen.add(cid)
         if component.get("extends"):
             visit(component["extends"], seen)
+        # Reverse-only layers live in separate directories and do not feed place search.
+        if component.get("dir"):
+            return
         files.extend(substitute(f, sel) for f in component.get("files", []))
         for f in component.get("optional_files", []):
             optional.add(substitute(f, sel))

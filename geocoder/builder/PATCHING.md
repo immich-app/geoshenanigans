@@ -822,7 +822,7 @@ build 23's unit of the old rows with their cells and entries files, and take
 257,858,727 B (245.91 MiB), and with-addresses and max-quality, whose full
 dir holds the same two files, 0.14 MiB more than above too.
 
-## Patch Format (.gcpatch, version 30)
+## Patch Format (.gcpatch, version 32)
 
 Tag row files (`place_tags.bin`, `admin_tags.bin` and `poi_tags.bin`, ids 44–46)
 use STG1 in the dataset and the existing u32 logical rows in the patch.
@@ -837,8 +837,9 @@ files, old file sizes and strings sections are read by position, everything
 after them by marker):
 
 ```
-Header: "GCPATCH\0" (8) + version=29 (u32) + flags=0 (u32)
-  (a v29 patcher accepts only v29 patches)
+Header: "GCPATCH\0" (8) + version=32 (u32) + flags=0 (u32)
+  (a v32 patcher accepts only v32 patches; the v8 to v32 changes are marked
+  below)
 
 Client Files: marker 0xFFFFFFF2 (u32) + n (u32)
   + n × {name_len:u16, name, size:u64, inline:u8, [bytes] if inline}
@@ -1202,6 +1203,23 @@ Cell Index Delta: marker 0xFFFFFFF7 (u32) + file_id (u32, the entries file)
 
 End marker: 0xFFFFFFFF (u32)
 ```
+
+### Island and Antarctic land directories (v26)
+
+Each region publishes `islands/{simplified,exact,admin-minimal,admin}/`
+and `antarctic-land/{simplified,exact}/`. Each patches independently with
+the existing slot and arc merges (ids 6, 7, 26, 27), cell deltas (12, 13)
+and core strings (29). The client files list includes the string layout
+and attribution. The exact tier retains each layer's polygon and arc
+identity and fallback sidecars for tomorrow's build; `islands/admin-minimal/`
+and `islands/admin/`, the small presets' outlines (island_presets.h), hold
+their own. An outline's polygon keeps the island's identity, so it keeps its
+slot while the island does.
+
+An island record stores the whole object's area and its kind in the
+country-code word (1 island, 2 islet, 3 archipelago). Antarctic land
+records carry admin level 2 and the packed country code AQ. Neither
+directory has pointers into an address tier.
 
 ### File ids (v14)
 

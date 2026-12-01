@@ -10,6 +10,8 @@ Based on the open source [Traccar Geocoder](https://github.com/traccar/traccar-g
 - Address point, street name, and address interpolation lookup (TIGER ranges in the US)
 - Administrative boundary resolution (country, state, county, city, postcode)
 - Points of interest in three tiers ([POI_OVERVIEW.md](POI_OVERVIEW.md))
+- Named island, islet and archipelago polygons in an `island` field beside the address
+- Antarctica as the country on OSM land south of 60°S where no mapped country covers the point
 - Bodies of water (seas, oceans, lakes, rivers, canals, bays, straits, wetlands, glaciers) in a `water` field beside the address, from an optional water dir
 - Sub-millisecond query latency with memory-mapped index files
 - Nightly indexes with daily patches ([PATCHING.md](PATCHING.md))
@@ -507,8 +509,37 @@ preset carries it where the answer has a ZIP of a row: in with-addresses and
 max-quality the house's, the street's, a TIGER line's, a postal area's or
 the postcode grid's; in immich-recommended and smallest, mostly the grid's.
 
+Every preset includes the smallest named OSM island, islet or archipelago
+whose polygon contains the point. Its name uses `name:en`, then `name`.
+Where the answer has no local place and the location line names the island,
+the field includes `"landmark": true`. At a station or in a town the island
+can still appear beside the address.
+
+With-addresses and max-quality hold every island. Smallest and
+immich-recommended hold only the islands that can be the landmark in their
+answers (somewhere on their land the answer has no place of its own), each
+in a coarse outward outline: it holds the whole island, adds at most a
+quarter of its area or 1 km², and stops at other islands. A smaller island
+inside one of them, which the answer names first there, is held as it is.
+There the field is missing on an island that never names the location line,
+and may appear up to about 1 km off an island's shore, on the water or on a
+mainland shore that near.
+
+```json
+{
+  "island": {"name": "Deception Island", "class": "place", "type": "island", "landmark": true}
+}
+```
+
+On land south of 60°S, an answer with no OSM country boundary gets
+`address.country` **Antarctica** and `address.country_code` **AQ**. The
+builder joins the input PBF's directed coastline ways to map the mainland
+and offshore islands. Sea points have no Antarctic country. On land the
+country is the last part of `display_name`, giving `Antarctica` in the
+interior and `Main Street 136C, McMurdo Station, Antarctica` at McMurdo.
+
 Where the dataset has a water dir (a `water` value other than `none`), an
-answer whose point lies in a body of water carries it last, beside the
+answer whose point lies in a body of water carries its name beside the
 address, which it never changes (46.45, 6.55, in Lake Geneva):
 
 ```json
