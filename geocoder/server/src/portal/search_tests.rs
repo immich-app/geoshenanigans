@@ -1007,7 +1007,7 @@ async fn a_host_built_full_index_opens_with_its_group() {
     let served = p.served().unwrap();
     let group = served.search.index_of(served.plan.default);
     let full = index_dir(data.path(), &served.dir, group).join("full");
-    let loaded = load(files.path()).unwrap();
+    let loaded = load(&data.path().join(BUILDS).join(&served.dir).join(SETS).join(&served.plan.datasets[served.plan.default].id)).unwrap();
     let set = Path::new(&loaded.root_dir);
     let host = full.join(place_search::constants::HOST_SEARCH_DATA_DIR);
     std::fs::create_dir_all(&host).unwrap();
