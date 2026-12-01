@@ -49,6 +49,9 @@ private:
     std::vector<uint64_t> capitals_;
 };
 
+// Throws unless the file at path opens and starts with the table's header,
+// so a bad --wikimedia-importance fails the build before the PBF passes.
+void check_wiki_file(const std::string& path);
 uint32_t packed_raster(unsigned rank, uint16_t sample);
 uint8_t poi_rank(std::string_view key, std::string_view value, bool area, bool capital);
 Admin linked(uint32_t own_wiki, unsigned own_rank, uint16_t own_raster,

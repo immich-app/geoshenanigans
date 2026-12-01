@@ -23,11 +23,13 @@
 // Nominatim's does.
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <map>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include "pbf_fixture.h"
@@ -151,6 +153,26 @@ TEST(wikimedia_importance_uses_tag_precedence_and_the_linked_place_maximum) {
     auto pois = values("poi/all/poi_imp.bin");
     std::sort(pois.begin(), pois.end());
     CHECK((pois == std::vector<uint32_t>{9 * tenth, IMPORTANCE_RANK_FLAG | 18}));
+}
+
+TEST(build_index_refuses_a_wikimedia_importance_file_it_cannot_read_before_it_reads_the_pbf) {
+    Fixture f;
+    f.country(-2, -2, 2, 2, "Test Country", "US");
+    ScratchDir scratch("wikimedia-refused");
+    const auto pbf = scratch.path() + "/fixture.pbf", wiki = scratch.path() + "/wikimedia.tsv";
+    write_test_pbf(pbf, f.objects(), 1000);
+    std::ofstream(wiki) << "language\ttitle\timportance\twikidata_id\n" << "en\tMain_Article\t0.4\tQ3\n";
+    for (const auto& [path, why] : {std::pair<std::string, std::string>{wiki, "invalid Wikimedia header"},
+                                    {scratch.path() + "/missing.tsv", "cannot open"}}) {
+        const auto log = scratch.path() + "/build.log";
+        CHECK(!gctest::run({GEOCODER_BUILD_INDEX_BIN, scratch.path() + "/out", pbf, "--multi-output", "--multi-quality",
+                            "--wikimedia-importance", path},
+                           log));
+        const auto text = file_bytes(log);
+        const std::string said(text.begin(), text.end());
+        CHECK(said.find(path + ": " + why) != std::string::npos);
+        CHECK(said.find("Processing " + pbf) == std::string::npos);
+    }
 }
 
 TEST(secondary_importance_samples_geometry_and_keeps_client_files_identical) {

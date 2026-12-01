@@ -1356,9 +1356,10 @@ These host files are excluded from client selections, patches and
 compression.
 
 `build-index --wikimedia-importance FILE` accepts Nominatim's
-`wikimedia-importance.csv.gz` or its decompressed TSV. The builder uses the
-file's first Wikidata row for each item and matches Wikipedia titles in
-Nominatim's language order. It writes the importance columns beside their
+`wikimedia-importance.csv.gz` or its decompressed TSV, and refuses a file it
+cannot open or that lacks the table's header before it reads the PBF. The
+builder uses the file's first Wikidata row for each item and matches
+Wikipedia titles in Nominatim's language order. It writes the importance columns beside their
 records in the dirs of the selections that ship the immich-profile core, the
 only reader: the full mode's `place_imp.bin` and `admin_imp.bin` and
 `poi/all/poi_imp.bin`; with `--host-data`, in every mode and POI dir (and

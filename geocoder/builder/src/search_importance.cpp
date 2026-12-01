@@ -53,6 +53,12 @@ private:
 
 using Fields = std::array<std::string, 5>;
 
+void read_wiki_header(Lines& input) {
+    std::string line;
+    if (!input.read(line) || line != "language\ttype\ttitle\timportance\twikidata_id")
+        input.fail("invalid Wikimedia header");
+}
+
 void split_wikimedia_row(Lines& input, std::string& line, Fields& fields) {
     size_t at = 0;
     for (auto& field : fields) {
@@ -216,9 +222,8 @@ void Data::load_wiki(const std::string& path, const tag_bundles::Store& tags, un
                        [&](std::string key) { items.try_emplace(std::move(key)); return 0; });
 
     Lines input(path);
+    read_wiki_header(input);
     std::string line, key;
-    if (!input.read(line) || line != "language\ttype\ttitle\timportance\twikidata_id")
-        input.fail("invalid Wikimedia header");
     Fields fields;
     while (input.read(line)) {
         split_wikimedia_row(input, line, fields);
@@ -247,6 +252,11 @@ void Data::load_wiki(const std::string& path, const tag_bundles::Store& tags, un
     }, threads);
     for (size_t i = 0; i < entries.size(); ++i)
         if (scores[i]) wiki_.emplace_back(entries[i].key, scores[i]);
+}
+
+void check_wiki_file(const std::string& path) {
+    Lines input(path);
+    read_wiki_header(input);
 }
 
 uint32_t Data::wiki(uint64_t id) const {

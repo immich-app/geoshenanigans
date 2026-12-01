@@ -2169,6 +2169,7 @@ static int run(int argc, char* argv[]) {
     }
     require_new_or_empty_output_dir(output_dir);
     if (!marine_path.empty()) marine::check_file(marine_path);
+    if (!wikimedia_importance_path.empty()) search_importance::check_wiki_file(wikimedia_importance_path);
 
     ParsedData data;
     std::vector<SectionPostcodeNodes> section_postcode_nodes;
