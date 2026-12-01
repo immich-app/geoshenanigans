@@ -279,6 +279,30 @@ fn an_immich_reading_keeps_every_place_word_that_nests_with_the_querys_first_pla
 }
 
 #[test]
+fn an_immich_reading_leaves_out_one_place_word_at_most() {
+    use super::exec::SUBSETS_READ;
+    let tmp = TempDir::new("one-place-word");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    let ch = f.boundary("Switzerland", 2, [0., 0., 2., 2.]);
+    f.country(ch, *b"CH");
+    f.boundary("Kanton Zug Mitte", 4, [0.5, 0.5, 1.5, 1.5]);
+    f.place_area("Holiday", 5, [10., 10., 11., 11.]);
+    f.place_area("Summer", 5, [12., 12., 13., 13.]);
+    f.poi("Turm", 1., 1., 0);
+    let geo = f.load(&set);
+    let profile = Profile::Immich;
+    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    let index = CoreIndex::open(&tmp.0).unwrap();
+    let engine = CoreSearch::new(&index, &geo, &set).unwrap();
+    let found = |q| !engine.search(&SearchRequest::new(q, profile)).unwrap().results.is_empty();
+    assert!(found("Turm, Kanton Zug Mitte Switzerland summer"));
+    SUBSETS_READ.with(|n| n.set(0));
+    assert!(!found("Turm, Kanton Zug Mitte Switzerland holiday summer"));
+    assert_eq!(SUBSETS_READ.with(|n| n.get()), 2);
+}
+
+#[test]
 fn an_immich_reading_leaves_out_a_place_word_only_when_no_other_word_will_do() {
     use super::exec::SUBSETS_READ;
     let tmp = TempDir::new("place-words-last");

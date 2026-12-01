@@ -124,7 +124,7 @@ pub enum Paging {
 pub enum Lenience {
     /// A word in no place or area name, as Photon's minimum-should-match.
     NonPlaceWords,
-    /// Those first; then, if that finds nothing, a place word outside the query's frame: the
+    /// Those first; then, if that finds nothing, one place word outside the query's frame: the
     /// largest set of its place names that nest inside one another. A word naming only places
     /// outside the frame cannot hold an answer inside it, so no word that constrains the answer
     /// is left out.

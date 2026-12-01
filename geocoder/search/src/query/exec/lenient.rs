@@ -65,7 +65,7 @@ struct Budget {
 impl<'g> CoreSearch<'g> {
     /// Retries a search that found nothing with one optional word left out (two from
     /// LENIENT_TWO_WORDS words on): first a word in no place or area name, then where the profile
-    /// allows and that found nothing a place word outside the query's frame.
+    /// allows and that found nothing one place word outside the query's frame.
     pub(super) fn lenient<'s>(
         &'s self,
         req: &SearchRequest,
@@ -81,8 +81,8 @@ impl<'g> CoreSearch<'g> {
         let lenience = req.policy().lenience;
         let mut budget = Budget::default();
         for group in 0.. {
-            let optional = match (lenience, group) {
-                (_, 0) => words.outside(&words.places),
+            let (optional, pairs) = match (lenience, group) {
+                (_, 0) => (words.outside(&words.places), true),
                 (Lenience::StrayWords, 1) => {
                     let mut kept = self.frame(&words);
                     for (kept, places) in kept.iter_mut().zip(&words.places) {
@@ -90,11 +90,11 @@ impl<'g> CoreSearch<'g> {
                             *k |= !place;
                         }
                     }
-                    words.outside(&kept)
+                    (words.outside(&kept), false)
                 }
                 _ => break,
             };
-            let plans = self.omissions(req, &phrases, &optional, lookups, &mut budget)?;
+            let plans = self.omissions(req, &phrases, &optional, pairs, lookups, &mut budget)?;
             if plans.is_empty() {
                 continue;
             }
@@ -220,12 +220,13 @@ impl<'g> CoreSearch<'g> {
     }
 
     /// The readings of the query with one optional word left out, then (from LENIENT_TWO_WORDS
-    /// words on) two, each keeping a word in every phrase.
+    /// words on, where `pairs`) two, each keeping a word in every phrase.
     fn omissions(
         &self,
         req: &SearchRequest,
         phrases: &[Vec<&str>],
         optional: &[Slot],
+        pairs: bool,
         lookups: &mut PhraseLookups,
         budget: &mut Budget,
     ) -> Result<Vec<plan::SearchPlan>, String> {
@@ -233,9 +234,10 @@ impl<'g> CoreSearch<'g> {
         // Try one omission first, starting at the end where appended context words occur.
         let optional: Vec<_> = optional.iter().rev().copied().collect();
         let singles = optional.iter().copied().map(|a| (a, None));
+        let two = pairs && total >= LENIENT_TWO_WORDS;
         let pairs = optional.iter().enumerate().flat_map(|(i, &a)| optional[..i].iter().map(move |&b| (a, Some(b))));
         let mut plans = Vec::new();
-        for (a, b) in singles.chain(pairs.take_while(|_| total >= LENIENT_TWO_WORDS)) {
+        for (a, b) in singles.chain(pairs.take_while(|_| two)) {
             if budget.reads == LENIENT_SUBSETS_MAX || budget.searches >= SEARCHES_MAX {
                 break;
             }
