@@ -154,6 +154,7 @@ pub struct Dataset {
     /// the manifest has, in path order: of two of one name, the later is the
     /// one it reads, as a client's flat download keeps it.
     pub files: Vec<String>,
+    destinations: BTreeMap<String, String>,
     /// The bytes of the files its dir holds (links): one of each name, as a
     /// client's flat download keeps them.
     pub size_disk: u64,
@@ -413,6 +414,7 @@ pub fn plan(cfg: &Configurations, manifest: &Manifest) -> Result<Plan, String> {
                         preset: None,
                         size_disk: 0,
                         size_download: fetches,
+                        destinations: resolved.dest,
                         files,
                         group: 0,
                     };
@@ -747,7 +749,10 @@ impl Dataset {
     /// The path of each file its dir holds, by its name: of two of one name,
     /// the later.
     pub fn links(&self) -> BTreeMap<String, String> {
-        links(&self.files)
+        self.files.iter().map(|path| {
+            let dest = self.destinations.get(path).map(String::as_str).unwrap_or_else(|| basename(path));
+            (dest.to_string(), path.clone())
+        }).collect()
     }
 }
 

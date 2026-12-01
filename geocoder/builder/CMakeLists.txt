@@ -90,6 +90,9 @@ add_executable(build-index
     src/interpolation.cpp
     src/rank_address.cpp
     src/place_links.cpp
+    src/land_areas.cpp
+    src/island_outlines.cpp
+    src/island_presets.cpp
     src/water_layer.cpp
     src/water_names_s2.cpp
 )
@@ -237,6 +240,8 @@ add_executable(geocoder-s2-tests
     src/admin_cover.cpp
     src/admin_links.cpp
     src/cell_index.cpp
+    src/island_outlines.cpp
+    src/island_presets.cpp
     src/s2_helpers.cpp
     src/ring_assembly.cpp
     src/water_layer.cpp
@@ -245,8 +250,9 @@ add_executable(geocoder-s2-tests
 target_include_directories(geocoder-s2-tests PRIVATE src tools tests)
 # tests/s2/test_admin_dirs_build.cpp runs build-index on a PBF it writes.
 target_compile_definitions(geocoder-s2-tests PRIVATE GEOCODER_BUILD_INDEX_BIN="$<TARGET_FILE:build-index>"
+    GEOCODER_DIFF_BIN="$<TARGET_FILE:geocoder-diff>" GEOCODER_PATCH_BIN="$<TARGET_FILE:geocoder-patch>"
     GEOCODER_TESTDATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../testdata")
-add_dependencies(geocoder-s2-tests build-index)
+add_dependencies(geocoder-s2-tests build-index geocoder-diff geocoder-patch)
 # It loads what build-index writes with the server's read path too: the
 # query-server crate's grid_query example, which cargo builds here (with the
 # server's Cargo.lock, into this build dir). Without cargo that test fails.

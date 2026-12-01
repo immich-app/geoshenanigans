@@ -55,7 +55,7 @@ use query_server::{MultiIndex, WaterLayer, DEFAULT_ADMIN_CELL_LEVEL, DEFAULT_SEA
 /// configurations.template.json (a test here and
 /// builder/tools/test_build_search_indexes.py hold it to that): it syncs and
 /// serves builds of this version only.
-pub const BUILD_VERSION: u32 = 25;
+pub const BUILD_VERSION: u32 = 26;
 
 /// Where the builds are published: latest.json and each build's files
 /// under builds/.
@@ -590,10 +590,7 @@ pub fn reverse_with_water(index: &MultiIndex, water: Option<&WaterLayer>, lat: f
         // bbox-matches the point.
         let arcs = index.loaded_matches(lat, lon);
         let Some(idx) = arcs.first() else { return handlers::reverse_answer(index, lat, lon, debug) };
-        let mut address = idx.query(lat, lon);
-        if address.water.is_none() {
-            address.water = water.at(lat, lon);
-        }
+        let address = idx.query_with_water(lat, lon, Some(water));
         let combined = serde_json::json!({
             "result": serde_json::to_value(&address).unwrap_or_default(),
             "admin_polygons": idx.debug_admin(lat, lon),

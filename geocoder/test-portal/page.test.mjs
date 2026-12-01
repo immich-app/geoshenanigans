@@ -461,6 +461,18 @@ test('answers differ by display name, a field, or the places and their distances
   assert.equal(answersDiffer([paris, { ...paris, places: [{ name: 'Louvre', category: 'museum', distance_m: 40 }] }]), true);
 });
 
+test('answers differ by the island or water the location line names', () => {
+  const { answersDiffer } = core();
+  const island = (name, landmark) => ({ name, class: 'place', type: 'island', ...(landmark ? { landmark } : {}) });
+  const at = (extra) => ({ display_name: 'Antarctica', address: { country: 'Antarctica' }, ...extra });
+  assert.equal(answersDiffer([at({ island: island('Ross Island', true) }), at({ island: island('Ross Island', true) })]), false);
+  assert.equal(answersDiffer([at({ island: island('Ross Island', true) }), at({ island: island('Beaufort Island', true) })]), true);
+  assert.equal(answersDiffer([at({ island: island('Ross Island', true) }), at({})]), true);
+  assert.equal(answersDiffer([at({ island: island('Ross Island', false) }), at({})]), false);
+  const sea = { name: 'Ross Sea', class: 'place', type: 'sea', landmark: true };
+  assert.equal(answersDiffer([at({ water: sea }), at({ water: { ...sea, landmark: undefined } })]), true);
+});
+
 test('the detail shows per answer its dataset, build, sizes and time, and flags another build', () => {
   const { detailHtml } = core();
   const c = catalog();
@@ -2409,4 +2421,14 @@ test('each column shows its answer\'s water, which a row of the field table comp
   const hostileWater = { name: '<img src=x onerror=alert(1)>', class: '<b>c</b>', type: '<em>t</em>' };
   const escaped = detailHtml([{ ...views[0], answer: answer(hostileWater, { water: '<u>w</u>' }) }], ID) + cardHtml({ id: 1, lat: 0, lng: 0 }, [{ ...views[0], answer: answer(hostileWater) }], false);
   assertEscaped(escaped);
+});
+
+test('In Immich uses the island only where it is the landmark', () => {
+  const island = { name: 'Deception Island', class: 'place', type: 'island', landmark: true };
+  const address = { country: 'Antarctica', country_code: 'AQ' };
+  const shown = (data) => shownRows([data])['In Immich'].values[0];
+  assert.equal(shown({ island, address }), 'Deception Island, Antarctica');
+  assert.equal(shown({ island, address: {} }), 'Deception Island');
+  assert.equal(shown({ island: { ...island, landmark: false }, address: { ...address, landmark: 'McMurdo Station' } }),
+    'McMurdo Station, Antarctica');
 });

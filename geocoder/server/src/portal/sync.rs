@@ -300,10 +300,19 @@ fn in_place(root: &Path, cfg: &Configurations, plan: &Plan) -> Result<(), String
     let file = |at: &str| std::fs::symlink_metadata(root.join(at)).ok().filter(|m| m.is_file()).map(|m| (m.dev(), m.ino()));
     for (set, links) in sets(plan) {
         let dir = format!("{SETS}/{set}");
-        for entry in std::fs::read_dir(root.join(&dir)).map_err(|e| format!("{dir}: {e}"))? {
-            let name = entry.map_err(|e| format!("{dir}: {e}"))?.file_name().to_string_lossy().into_owned();
-            if !links.contains_key(&name) {
-                return Err(format!("{dir}/{name} is none of its dataset's files"));
+        let mut dirs = vec![String::new()];
+        while let Some(prefix) = dirs.pop() {
+            let parent = root.join(&dir).join(&prefix);
+            for entry in std::fs::read_dir(&parent).map_err(|e| format!("{}: {e}", parent.display()))? {
+                let entry = entry.map_err(|e| format!("{}: {e}", parent.display()))?;
+                let name = format!("{prefix}{}", entry.file_name().to_string_lossy());
+                if links.contains_key(&name) { continue; }
+                let nested = format!("{name}/");
+                if entry.file_type().map_err(|e| e.to_string())?.is_dir() && links.keys().any(|f| f.starts_with(&nested)) {
+                    dirs.push(nested);
+                } else {
+                    return Err(format!("{dir}/{name} is none of its dataset's files"));
+                }
             }
         }
         for (name, path) in &links {

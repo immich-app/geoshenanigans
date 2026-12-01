@@ -34,6 +34,7 @@ struct WayTags {
     const char* amenity = nullptr;
     const char* leisure = nullptr;
     const char* natural = nullptr;
+    const char* coastline = nullptr;
     const char* aeroway = nullptr;
     const char* railway = nullptr;
     const char* man_made = nullptr;
@@ -105,7 +106,10 @@ inline WayTags parse_way_tags(const uint32_t* tag_keys, const uint32_t* tag_vals
                 if (k == "boundary") t.boundary = v;
                 else if (k == "building") t.building = v;
                 break;
-            case 'c': if (k == "craft") t.craft = v; break;
+            case 'c':
+                if (k == "craft") t.craft = v;
+                else if (k == "coastline") t.coastline = v;
+                break;
             case 'e':
                 if (k == "ele") t.ele = v;
                 else if (k == "emergency") t.emergency = v;

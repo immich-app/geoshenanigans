@@ -99,10 +99,10 @@ impl Geocoder {
     }
 
     /// Lookup on the libuv worker pool — cold-cache page faults never
-    /// block the event loop. Resolves to the address JSON, `{}` for a point off the globe; its
-    /// `water` (last, `{name, class, type}`) names the water holding the point, where the
-    /// dataset's `water/` dir holds some, and carries `landmark: true` last where the location
-    /// line names that water in its landmark's place (geocoder/README.md).
+    /// block the event loop. Resolves to the address JSON, `{}` for a point off the globe.
+    /// The optional `water` and `island` fields name polygons containing the point.
+    /// Each has a name, class and type, with `landmark: true` when the location
+    /// line names it (geocoder/README.md).
     #[napi(ts_return_type = "Promise<string>")]
     pub fn reverse_geocode(&self, lat: f64, lng: f64) -> AsyncTask<QueryTask> {
         AsyncTask::new(QueryTask { inner: self.inner.clone(), lat, lng })
