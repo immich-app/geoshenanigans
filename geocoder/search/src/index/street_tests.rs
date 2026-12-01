@@ -833,6 +833,47 @@ fn a_way_without_area_exceptions_spends_no_byte_on_them() {
     assert!(blob <= 1 + 13 + 9 * (n - 1), "{blob} bytes for {n} ways");
 }
 
+#[test]
+fn neighbouring_streets_store_their_first_corner_from_a_shared_base() {
+    let tmp = TempDir::new("street-corners");
+    let set = tmp.0.join("data");
+    let mut f = Geo::default();
+    let n = 64;
+    for i in 0..n {
+        let lat = 1. + 0.0001 * i as f32;
+        f.street(&format!("Road {i}"), &[(lat, 1.), (lat, 1.001)]);
+    }
+    f.write(&set);
+    street_map(&set, n as u64);
+    blob(&set.join("street_tags.host"), &vec![&[("highway", "residential")][..]; n]);
+    let (geo, stamps) = dataset::load_full(&set, || {
+        query_server::Index::load(
+            set.to_str().unwrap(),
+            query_server::DEFAULT_STREET_CELL_LEVEL,
+            query_server::DEFAULT_ADMIN_CELL_LEVEL,
+            query_server::DEFAULT_SEARCH_DISTANCE,
+        )
+    })
+    .unwrap();
+    let dir = tmp.0.join("out");
+    let (full, _) = dataset::open_full(&geo, &stamps, &set, &dir, &dataset::BuildOnDevice::default()).unwrap();
+    let mut seen = Vec::new();
+    for g in 0..n as u32 {
+        let ways = full.addr.ways(EntityRef::new(EntityKind::Street, g).unwrap());
+        assert_eq!(ways.len(), 1);
+        let w = &ways[0];
+        assert_eq!((w.bbox.min_lat, w.bbox.max_lat), (f64::from(1. + 0.0001 * w.way as f32), w.bbox.min_lat));
+        assert_eq!((w.bbox.min_lon, w.bbox.max_lon), (1., 1.001f32.into()));
+        seen.push(w.way);
+    }
+    seen.sort_unstable();
+    assert_eq!(seen, (0..n as u32).collect::<Vec<_>>());
+    // Each street: its type code, its slot, a corner of four bytes (a lat step under ~54,000 f32
+    // units from the base, no lon step), then a lat extent of one byte and a lon extent of three.
+    let blob = fs::metadata(dir.join("addr.ways")).unwrap().len() as usize - 4 - (n + 1) * size_of::<u32>();
+    assert!(blob <= 10 * n, "{blob} bytes for {n} streets");
+}
+
 pub(crate) fn filed_fixture(
     dir: &Path,
     f: Geo,

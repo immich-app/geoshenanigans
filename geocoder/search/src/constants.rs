@@ -714,6 +714,10 @@ pub const STREET_HEADS: &str = "addr.head";
 pub const STREET_HEAD_WORDS: &str = "addr.head.fst";
 pub const STREET_ALIAS_WAYS: &str = "addr.alias.ways";
 pub const STREET_ALIASES: &str = "addr.aliases";
+/// The first corner of every CORNER_BLOCK_GROUPS-th street group, from which its next groups'
+/// first corners are differences.
+pub const STREET_CORNERS: &str = "addr.corners";
+pub const CORNER_BLOCK_GROUPS: usize = 64;
 pub const ADDR_FILES: &[&str] = &[
     CATEGORY_DIRECTORY,
     CATEGORY_POINTS,
@@ -732,6 +736,7 @@ pub const ADDR_FILES: &[&str] = &[
     "addr.ways",
     NUMERIC_REF_COUNTS,
     STREET_ALIASES,
+    STREET_CORNERS,
     STREET_ALIAS_TERMS,
     STREET_ALIAS_WAYS,
     STREET_HEADS,

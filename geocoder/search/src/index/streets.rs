@@ -184,6 +184,7 @@ pub struct AddrIndex {
     pub(crate) core_blocks: spatial::SpatialBlocks,
     parents: BlobTable,
     ways: BlobTable,
+    corners: memmap2::Mmap,
     aliases: memmap2::Mmap,
     heads: BlobTable,
     head_words: Keys<memmap2::Mmap>,
@@ -228,6 +229,10 @@ impl AddrIndex {
         if aliases.len() != ways.rows.div_ceil(u8::BITS as usize) {
             return Err(invalid("wrong street spelling bitmap size"));
         }
+        let corners = map(&dir.join(crate::constants::STREET_CORNERS))?;
+        if corners.len() != ways.rows.div_ceil(crate::constants::CORNER_BLOCK_GROUPS) * 2 * size_of::<u32>() {
+            return Err(invalid("wrong street corner table size"));
+        }
         Ok(Self {
             blocks: spatial::SpatialBlocks::open(&dir.join(crate::constants::ADDR_SPATIAL_BLOCKS), n)?,
             core_blocks: spatial::SpatialBlocks::open(&dir.join(crate::constants::CORE_SPATIAL_BLOCKS), core_entities)?,
@@ -237,6 +242,7 @@ impl AddrIndex {
             alias_terms: Keys::new(map(&dir.join(crate::constants::STREET_ALIAS_TERMS))?).map_err(invalid)?,
             alias_ways: map(&dir.join(crate::constants::STREET_ALIAS_WAYS))?,
             aliases,
+            corners,
             parents,
             entities,
             chains: ChainTable::from_file(&dir.join("addr.chn"), n)?,
@@ -308,7 +314,9 @@ impl AddrIndex {
             name
         };
         let rank_search = crate::build::streets::street_rank(typ);
-        Some(WayRows { bytes, at, typ, rank_search, way: 0, origin: [0; 2], first: true })
+        let base = street.record() as usize / crate::constants::CORNER_BLOCK_GROUPS * 2 * size_of::<u32>();
+        let origin = [number(&self.corners, base)?, number(&self.corners, base + size_of::<u32>())?];
+        Some(WayRows { bytes, at, typ, rank_search, way: 0, origin })
     }
     fn read_ways(&self, street: EntityRef) -> Option<Vec<StreetWay<'_>>> {
         let mut rows = self.way_rows(street)?;
@@ -412,7 +420,6 @@ struct WayRows<'a> {
     rank_search: u8,
     way: u32,
     origin: [u32; 2],
-    first: bool,
 }
 impl<'a> WayRows<'a> {
     fn has_next(&self) -> bool {
@@ -426,20 +433,13 @@ impl<'a> WayRows<'a> {
         let mut coords = [0.; 4];
         for (i, dst) in coords.iter_mut().enumerate() {
             let axis = i % self.origin.len();
-            let bits = if self.first && i < self.origin.len() {
-                let bits = number(self.bytes, self.at)?;
-                self.at += size_of::<u32>();
-                bits
-            } else {
-                let z = small(self.bytes, &mut self.at)?;
-                self.origin[axis].wrapping_add((z >> 1) ^ 0u32.wrapping_sub(z & 1))
-            };
+            let z = small(self.bytes, &mut self.at)?;
+            let bits = self.origin[axis].wrapping_add((z >> 1) ^ 0u32.wrapping_sub(z & 1));
             *dst = f32::from_bits(bits).into();
             if i < self.origin.len() {
                 self.origin[axis] = bits;
             }
         }
-        self.first = false;
         let n = if slot & 1 != 0 { small(self.bytes, &mut self.at)? as usize } else { 0 };
         if n > self.bytes.len() - self.at {
             return None;

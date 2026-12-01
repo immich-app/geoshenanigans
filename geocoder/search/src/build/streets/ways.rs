@@ -125,6 +125,7 @@ impl Roads {
         let mut table = TableWriter::new(out, "addr.ways", tmp)?;
         let (mut key, mut last, mut buf) = (Vec::new(), Vec::new(), Vec::new());
         let mut origin = [0u32; 2];
+        let mut corners = Vec::new();
         let mut previous_way = 0;
         while let Some([w, highway]) = sorted.next(&mut key)? {
             buf.clear();
@@ -146,6 +147,19 @@ impl Roads {
             }
             let road = &mut roads.rows[w as usize];
             road.group = roads.groups.len() as u32 - 1;
+            if first {
+                // A group's first corner is a difference from its block's first one.
+                if (road.group as usize).is_multiple_of(CORNER_BLOCK_GROUPS) {
+                    for (axis, coord) in road.bounds[..origin.len()].iter().enumerate() {
+                        corners.extend(coord.to_bits().to_le_bytes());
+                        origin[axis] = coord.to_bits();
+                    }
+                }
+                let base = corners.len() - 2 * size_of::<u32>();
+                for (axis, b) in corners[base..].chunks_exact(size_of::<u32>()).enumerate() {
+                    origin[axis] = u32::from_le_bytes(b.try_into().unwrap());
+                }
+            }
             let size = roads.group_sizes.last_mut().unwrap();
             road.ordinal = *size;
             *size += 1;
@@ -156,12 +170,8 @@ impl Roads {
             for (i, coord) in road.bounds.into_iter().enumerate() {
                 let bits = coord.to_bits();
                 let axis = i % origin.len();
-                if first && i < origin.len() {
-                    buf.extend(bits.to_le_bytes());
-                } else {
-                    let delta = bits.wrapping_sub(origin[axis]) as i32;
-                    varint::put(&mut buf, ((delta << 1 ^ (delta >> (i32::BITS - 1))) as u32).into());
-                }
+                let delta = bits.wrapping_sub(origin[axis]) as i32;
+                varint::put(&mut buf, ((delta << 1 ^ (delta >> (i32::BITS - 1))) as u32).into());
                 if i < origin.len() {
                     origin[axis] = bits;
                 }
@@ -175,6 +185,7 @@ impl Roads {
             table.append(&buf)?;
         }
         table.finish(&[], &tmp.join("addr.ways.blob"))?;
+        std::fs::write(out.join(STREET_CORNERS), corners)?;
         let mut aliases = vec![0u8; roads.groups.len().div_ceil(u8::BITS as usize)];
         for road in roads.rows.iter().filter(|r| r.group != NO_DATA) {
             let group = road.group as usize;
