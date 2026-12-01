@@ -510,7 +510,7 @@ void write_island_presets(IslandSource source, const ParsedData& data, const std
         for (size_t h : outlined.at_halving) std::cerr << " " << h;
         std::cerr << "; rings kept over the cap " << outlined.over_cap << ", refused " << outlined.refused
                   << ", at an edge " << outlined.at_edge << ", uncontained " << outlined.uncontained
-                  << ", beside an island S2 refuses " << outlined.blind << "; clipped " << outlined.clipped
+                  << "; islands taken as hulls " << outlined.hulls << "; clipped " << outlined.clipped
                   << ", parts dropped " << outlined.parts_dropped << "; island " << outlined.island_m2 / 1e6
                   << " km2, added " << outlined.added_m2 / 1e6 << " km2; vertices " << outlined.vertices_in
                   << " -> " << outlined.vertices_out << " (" << outlined.vertices_kept << " in kept rings, "

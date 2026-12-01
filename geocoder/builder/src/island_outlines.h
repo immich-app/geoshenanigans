@@ -6,7 +6,10 @@
 // outline that adds more than max(kOutlineAreaCapFraction of the island,
 // kOutlineAreaCapFloorM2) is tried again at half the distance, up to
 // kOutlineHalvings times; past them, and for an island S2 can't take or
-// one at the antimeridian or a pole, the island keeps its rings.
+// one at the antimeridian or a pole, the island keeps its rings. S2 takes
+// an island's rings as they are or else rebuilt by S2Builder, which splits
+// a ring where it touches itself; where it takes neither, the convex hull
+// of its vertices stands for the island beside its neighbours.
 //
 // The server answers the first polygon holding a point in its order of the
 // objects (smallest first). A polygon left out that comes before a kept one
@@ -20,9 +23,9 @@
 // outline of every smaller kept one. So no outline takes another object's
 // land, two outlines of different objects never overlap but where their
 // islands do, and where two meet in the water the smaller object's wins. Of
-// what is left, the part holding the island stays. A polygon whose outline would leave a vertex of
-// its island outside (in the reader's straight lines between e7 points), or
-// that meets an island S2 can't take, keeps its rings.
+// what is left, the part holding the island stays. A polygon whose outline
+// would leave a vertex of its island outside (in the reader's straight
+// lines between e7 points) keeps its rings.
 #pragma once
 
 #include <cstddef>
@@ -43,8 +46,10 @@ struct OutlineCounts {
     size_t at_halving[kOutlineHalvings + 1] = {};
     // Polygons that keep their rings: over the area cap at every distance,
     // rings S2 refuses, at the antimeridian or a pole, an outline that
-    // would leave the island, one that meets an island S2 refuses.
-    size_t over_cap = 0, refused = 0, at_edge = 0, uncontained = 0, blind = 0;
+    // would leave the island.
+    size_t over_cap = 0, refused = 0, at_edge = 0, uncontained = 0;
+    // Islands S2 takes only as their hulls.
+    size_t hulls = 0;
     // Outlines that gave something up to a neighbour, and the parts of them
     // left apart from the island.
     size_t clipped = 0, parts_dropped = 0;

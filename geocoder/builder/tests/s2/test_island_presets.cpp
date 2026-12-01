@@ -280,6 +280,28 @@ TEST(an_island_left_out_inside_a_kept_one_that_comes_after_it_ships_its_rings) {
     CHECK(own.size() == 1u);
 }
 
+TEST(an_outline_gives_up_the_land_of_an_island_whose_rings_s2_refuses) {
+    // Off a kept island, within its outline: one left out whose ring touches
+    // itself at a vertex, which S2Builder splits there, and one whose ring
+    // crosses itself, which only its hull stands for.
+    const std::vector<std::vector<Ring>> polygons = {
+        {box(40, 40, 40.3, 40.3)},
+        {{at(40.1, 40.3045), at(40.1, 40.3055), at(40.101, 40.3055), at(40.101, 40.3065), at(40.102, 40.3065),
+          at(40.102, 40.3055), at(40.101, 40.3055), at(40.101, 40.3045), at(40.1, 40.3045)}},
+        {{at(40.05, 40.3045), at(40.051, 40.3055), at(40.05, 40.3055), at(40.051, 40.3045), at(40.05, 40.3045)}},
+    };
+    const AdminExactRings islands = store_of(polygons);
+    land::OutlineCounts counts;
+    std::vector<uint8_t> keep = {1, 0, 0};
+    const auto outlines = land::outward_outlines(islands, {0, 1, 2}, {2, 0, 1}, keep, 2, counts);
+    REQUIRE(outlines.size() == 1u);
+    CHECK(counts.hulls == 1u);
+    CHECK(inside(outlines[0], at(40.2, 40.304)));
+    for (const PackedLocation p : {at(40.1005, 40.305), at(40.1015, 40.306), at(40.0505, 40.3047), at(40.0505, 40.3053)})
+        CHECK(!inside(outlines[0], p));
+    for (PackedLocation v : polygons[0][0]) CHECK(covers(outlines[0], v));
+}
+
 TEST(an_island_at_the_antimeridian_keeps_its_rings) {
     const std::vector<std::vector<Ring>> polygons = {{box(-17.5, 179.8, -17.4, 180)}};
     const AdminExactRings islands = store_of(polygons);
