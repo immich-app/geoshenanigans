@@ -1288,6 +1288,15 @@ fn coordinates_find_a_house_street_past_a_rarer_spelling_of_another_street() {
 }
 
 #[test]
+fn coordinates_show_a_house_off_any_street_with_its_own_street_and_postcode() {
+    let ((kind, way, address), _) = coordinate_house("0.1202, 0.03");
+    assert_eq!((kind, way), (crate::result::ResultKind::House, None));
+    assert_eq!(address["house_number"], "15");
+    assert_eq!(address["road"], "Mergelweg");
+    assert_eq!(address["postcode"], "6367 TP");
+}
+
+#[test]
 fn a_postcode_completes_its_parent_outside_the_global_spelling_limit() {
     use crate::{
         constants::PREFIX_TERMS_MAX,
