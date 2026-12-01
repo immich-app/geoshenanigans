@@ -4,9 +4,10 @@
 // from, as configurations.template.json's top-level `attribution` list gives
 // them (without their `applies_to`), in its order. Every dataset takes one
 // mode dir, so every dataset holds its credit. A POI tier dir holds
-// poi_attribution.json where Wikidata's sitelinks ranked a POI of it: Wikidata's
-// entry, beside the mode dir's credit of the OpenStreetMap data, by a name of
-// its own, as a dataset's files land in one dir by name.
+// poi_attribution.json where Wikidata's sitelinks or Nominatim's Wikipedia
+// importance ranked a POI of it: their entries, beside the mode dir's credit
+// of the OpenStreetMap data, by a name of its own, as a dataset's files land
+// in one dir by name.
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
@@ -39,6 +40,9 @@ enum AttributionSource : uint8_t {
     // whose names they chose (--prev-postal-cities): GeoNames's entry, with
     // its notice of them, beside ATTRIBUTION_GEONAMES or without it.
     ATTRIBUTION_POSTAL_CITIES = 1 << 6,
+    // The scores of Nominatim's Wikipedia importance table in a dir's
+    // importance files (--wikimedia-importance, search_importance.h).
+    ATTRIBUTION_WIKIPEDIA = 1 << 7,
 };
 
 struct AttributionNotice {
@@ -109,6 +113,21 @@ inline constexpr AttributionEntry kAttribution[] = {
      "https://creativecommons.org/publicdomain/zero/1.0/",
      {{"POI importance from the sitelink counts of the POIs' Wikidata items; Wikidata's structured data is available "
        "under CC0 1.0."}}},
+    // Neither nominatim.org nor the project that makes the table states a
+    // licence for it: it is credited under the licence of the Wikipedia
+    // articles whose links it counts, with Wikidata's, whose items it keys
+    // by, and the changes CC BY-SA 4.0 asks a distributor to indicate.
+    {ATTRIBUTION_WIKIPEDIA, "wikipedia-importance",
+     "Wikipedia importance by Nominatim, from Wikipedia and Wikidata",
+     "https://github.com/osm-search/wikipedia-wikidata", "CC BY-SA 4.0",
+     "https://creativecommons.org/licenses/by-sa/4.0/",
+     {{"The importance of the places, boundaries and POIs that link a Wikipedia article or a Wikidata item, from "
+       "the number of Wikipedia articles that link to that article, as Nominatim's table "
+       "https://nominatim.org/data/wikimedia-importance.csv.gz gives it, made from Wikimedia's database dumps."},
+      {"Wikipedia's text is available under CC BY-SA 4.0; Wikidata's structured data is available under CC0 1.0."},
+      {"Changes: this dataset holds the importance of each such record, the larger of its own and its linked "
+       "place's for a boundary, in units of 1/655,350,000, in its own format; it holds none of the table's titles "
+       "or other fields."}}},
     // The changes CC BY 4.0 asks a distributor to indicate, as GeoNames's:
     // what tools/marine_import.py and the water layer make of the sea areas.
     {ATTRIBUTION_MARINE, "marine-regions",

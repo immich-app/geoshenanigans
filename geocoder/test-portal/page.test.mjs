@@ -2173,7 +2173,7 @@ test('the sources in full are in a native disclosure, its body scrolling within 
 
 test("without the build's own credit, the disclosure holds the page's: each source, its licence and its notices", () => {
   const { creditsHtml, DATA_CREDITS } = core();
-  assert.deepEqual(plain(DATA_CREDITS.map((e) => e.id)), ['osm', 'geonames', 'codepoint-open', 'tiger', 'wikidata']);
+  assert.deepEqual(plain(DATA_CREDITS.map((e) => e.id)), ['osm', 'geonames', 'codepoint-open', 'tiger', 'wikidata', 'wikipedia-importance']);
   assert.deepEqual(plain(DATA_CREDITS[0]), OSM);
   for (const [id, notices] of Object.entries(NOTICES)) {
     assert.deepEqual(plain(DATA_CREDITS.find((e) => e.id === id).notices), notices, id);
@@ -2183,7 +2183,7 @@ test("without the build's own credit, the disclosure holds the page's: each sour
     assert.ok(out.startsWith('<div class="credit-group" data-from="page">'), out);
     assert.ok(out.includes('<div class="credit-source"><a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>, '
       + '<a href="https://opendatacommons.org/licenses/odbl/1-0/" target="_blank" rel="noopener">ODbL 1.0</a></div>'), out);
-    assert.ok(out.includes('>CC BY 4.0</a>') && out.includes('>OGL v3.0</a>'), out);
+    assert.ok(out.includes('>CC BY 4.0</a>') && out.includes('>OGL v3.0</a>') && out.includes('>CC BY-SA 4.0</a>'), out);
     // A licence of no URL, the public domain, is no link.
     assert.ok(out.includes('>US Census Bureau TIGER/Line</a>, Public domain</div>'), out);
     for (const notice of [...OSM.notices, ...Object.values(NOTICES).flat()]) assert.ok(text(out).includes(notice), notice);
@@ -2218,7 +2218,7 @@ test("a build's own credit of a source, as /datasets passes it on, is the one sh
   assert.ok(out.startsWith('<div class="credit-group" data-from="build">'), out);
   // The build's entries come first, each in place of the page's of its id,
   // then the page's of the sources it lists none of, in the page's order.
-  assert.deepEqual(plain(dataCredits({ ...catalog(), attribution: own }).map((e) => e.id)), ['osm', 'x', 'tiger', 'y', 'geonames', 'codepoint-open', 'wikidata']);
+  assert.deepEqual(plain(dataCredits({ ...catalog(), attribution: own }).map((e) => e.id)), ['osm', 'x', 'tiger', 'y', 'geonames', 'codepoint-open', 'wikidata', 'wikipedia-importance']);
   assert.ok(text(out).includes('The build says this of OpenStreetMap.') && text(out).includes('The build says this of TIGER.'), out);
   for (const notice of [...OSM.notices, ...NOTICES.tiger]) assert.ok(!text(out).includes(notice), notice);
   for (const notice of [...NOTICES.geonames, ...NOTICES['codepoint-open']]) assert.ok(text(out).includes(notice), notice);

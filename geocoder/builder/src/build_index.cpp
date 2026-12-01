@@ -1202,12 +1202,15 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
         if (run == RegionRun::Planet && cfg.everything)
             cfg.everything->write_records(base_dir + "/poi/everything", layout, d.admin_osm_ids);
         auto mode_files = [&](const std::string& dir, IndexMode selected) {
-            write_index(d, dir, selected, &layout);
-            const auto all = multi_output ? search_files::names_dir(dir, ALL_NAMES_DIR) : dir;
-            const auto en = search_files::names_dir(dir, EN_NAMES_DIR);
             const bool own_rows = multi_output && selected == IndexMode::AdminOnly;
             const auto& rows = own_rows ? admin_place_order : place_order;
             const auto row = [&](size_t i) { return rows[i]; };
+            const bool importance = !multi_output || selected == CORE_SHIPPED_MODE || d.search_tags->host;
+            write_index(d, dir, selected, &layout,
+                        importance ? search_files::core_importance_sources(d, rows.size(), row, d.admin_polygons.size(), admin)
+                                   : 0);
+            const auto all = multi_output ? search_files::names_dir(dir, ALL_NAMES_DIR) : dir;
+            const auto en = search_files::names_dir(dir, EN_NAMES_DIR);
             if (own_rows) {
                 // The admin dir's own tags, one tier at a time, in the
                 // layout's tag tier, which they end before.
@@ -1219,8 +1222,7 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
                 search_files::write_core(all, core_tags, rows.size());
                 search_files::write_core(en, core_en, rows.size());
             }
-            if (!multi_output || selected == CORE_SHIPPED_MODE || d.search_tags->host)
-                search_files::write_core_importance(d, dir, rows.size(), row, d.admin_polygons.size(), admin);
+            if (importance) search_files::write_core_importance(d, dir, rows.size(), row, d.admin_polygons.size(), admin);
             if (d.search_tags->host) {
                 std::vector<uint64_t> ids;
                 for (uint32_t i : rows) ids.push_back(search_files::object(d.place_osm_ids, i));
@@ -1401,17 +1403,21 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
                     }
                     search_files::write_poi(search_files::names_dir(poi_dir, ALL_NAMES_DIR), poi_tags, tier_var.max_tier, selected);
                     search_files::write_poi(search_files::names_dir(poi_dir, EN_NAMES_DIR), poi_en, tier_var.max_tier, selected);
-                    if (!multi_output || tier_var.max_tier == CORE_SHIPPED_POI_TIER || d.search_tags->host)
-                        search_files::write_poi_importance(d, poi_dir, selected);
+                    const bool importance =
+                        !multi_output || tier_var.max_tier == CORE_SHIPPED_POI_TIER || d.search_tags->host;
+                    if (importance) search_files::write_poi_importance(d, poi_dir, selected);
                     if (d.search_tags->host) search_files::write_host_poi(d, poi_dir, selected);
                     write_strings_layout(poi_dir, layout);
                     // Wikidata's credit, where its sitelinks ranked a live POI
-                    // of the tier; the mode dir credits the rest.
-                    // A tombstone carries no flags.
+                    // of the tier, and the Wikipedia importance's, where the
+                    // tier's importance file took a score from it; the mode
+                    // dir credits the rest. A tombstone carries no flags.
                     const bool sitelinked = parallel_count(selected.size(), [&](size_t k) {
                         return (d.poi_records[selected[k]].flags & POI_FLAG_SITELINKS) != 0;
                     }) > 0;
-                    if (sitelinked) write_attribution(poi_dir, ATTRIBUTION_WIKIDATA, POI_ATTRIBUTION_FILE);
+                    const uint8_t poi_credit = (sitelinked ? ATTRIBUTION_WIKIDATA : 0) |
+                                               (importance ? search_files::poi_importance_sources(d, selected) : 0);
+                    if (poi_credit) write_attribution(poi_dir, poi_credit, POI_ATTRIBUTION_FILE);
 
                     // Write poi_meta.json (category metadata for the server)
                     {

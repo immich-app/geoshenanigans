@@ -143,6 +143,29 @@ TEST(attribution_of_wikidata_is_its_cc0_entry_alone) {
     CHECK(every.find("\"id\": \"tiger\"") < every.find("\"id\": \"wikidata\""));
 }
 
+TEST(attribution_of_wikipedia_importance_follows_wikidata_and_says_how_the_dataset_changed_its_data) {
+    // Nominatim's Wikipedia importance, which a full mode dir and a POI tier
+    // dir carry where it ranked a record: its source, the licences of the
+    // Wikipedia and Wikidata data it was made of, and the changes CC BY-SA
+    // 4.0 asks a distributor to indicate (section 3(a)(1)(B)).
+    const std::string wikipedia = attribution_json(ATTRIBUTION_WIKIPEDIA);
+    CHECK(wikipedia.find("\"id\": \"osm\"") == std::string::npos);
+    for (const char* line : {
+             R"("id": "wikipedia-importance")", R"("url": "https://github.com/osm-search/wikipedia-wikidata")",
+             R"("licence": "CC BY-SA 4.0")", R"("licence_url": "https://creativecommons.org/licenses/by-sa/4.0/")",
+             R"(https://nominatim.org/data/wikimedia-importance.csv.gz)",
+             R"("Wikipedia's text is available under CC BY-SA 4.0; Wikidata's structured data is available under CC0 )"
+             R"(1.0.")",
+             R"("Changes: )"}) {
+        if (wikipedia.find(line) == std::string::npos) std::printf("    %s\n", line);
+        CHECK(wikipedia.find(line) != std::string::npos);
+    }
+    const std::string poi = attribution_json(ATTRIBUTION_WIKIDATA | ATTRIBUTION_WIKIPEDIA | ATTRIBUTION_MARINE);
+    CHECK(poi.find("\"id\": \"wikidata\"") < poi.find("\"id\": \"wikipedia-importance\""));
+    CHECK(poi.find("\"id\": \"wikipedia-importance\"") < poi.find("\"id\": \"marine-regions\""));
+    CHECK(attribution_json(ATTRIBUTION_OSM | ATTRIBUTION_WIKIDATA).find("wikipedia-importance") == std::string::npos);
+}
+
 namespace {
 
 // The UTF-8 of code point `c`.
@@ -295,7 +318,7 @@ TEST(attribution_entries_are_the_templates) {
     REQUIRE(at != std::string::npos && json.find(key, at + 1) == std::string::npos);
     const std::string all = attribution_json(ATTRIBUTION_OSM | ATTRIBUTION_GEONAMES | ATTRIBUTION_CODEPOINT |
                                              ATTRIBUTION_TIGER | ATTRIBUTION_WIKIDATA | ATTRIBUTION_MARINE |
-                                             ATTRIBUTION_POSTAL_CITIES);
+                                             ATTRIBUTION_POSTAL_CITIES | ATTRIBUTION_WIKIPEDIA);
     const std::string templates = canonical(json, at + key.size() - 1, "applies_to"), written = canonical_document(all);
     if (templates != written) std::printf("    template: %s\n    written:  %s\n", templates.c_str(), written.c_str());
     CHECK(templates == written);

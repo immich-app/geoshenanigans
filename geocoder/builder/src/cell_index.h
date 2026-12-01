@@ -14,8 +14,10 @@
 #include "cell_index_io.h"
 #include "memory_limit.h"
 
+// `sources`: the credit owed for the files the caller writes beside the
+// index (attribution.h), which its attribution.json gives with its own.
 void write_index(const ParsedData& data, const std::string& output_dir, IndexMode mode,
-                 const std::array<uint32_t, STR_TIER_COUNT + 1>* layout = nullptr);
+                 const std::array<uint32_t, STR_TIER_COUNT + 1>* layout = nullptr, uint8_t sources = 0);
 
 // Tier t's covering of its set's polygons (the stage's tier t, of `arcs` over
 // the store), per arc: each arc's boundary cells once (admin_arc_cells over the

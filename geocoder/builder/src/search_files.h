@@ -67,6 +67,32 @@ void write_rows(const std::string& dir, const std::string& kind, const LaidOutTi
     write_side_file(dir, kind + "_tags.bin", rows, kind, count);
 }
 
+// Whether an importance file's value is a score of Nominatim's Wikipedia
+// importance table (a zero score among them), not a rank override or none.
+inline bool wiki_score(uint32_t value) { return value && !(value & IMPORTANCE_RANK_FLAG); }
+
+// The credit owed for the importance files write_core_importance writes of
+// these rows: the table's where one of them took a score from it.
+template <class Place, class Admin>
+uint8_t core_importance_sources(const ParsedData& d, size_t places, Place place, size_t admins, Admin admin) {
+    const auto& importance = *d.search_importance;
+    if (!importance.has_wiki()) return 0;
+    for (size_t i = 0; i < places; ++i)
+        if (importance.wiki(object(d.place_osm_ids, place(i)))) return ATTRIBUTION_WIKIPEDIA;
+    for (size_t i = 0; i < admins; ++i)
+        if (wiki_score(importance.admin(object(d.admin_osm_ids, admin(i))).shipped)) return ATTRIBUTION_WIKIPEDIA;
+    return 0;
+}
+
+// The same of the POI importance file write_poi_importance writes.
+inline uint8_t poi_importance_sources(const ParsedData& d, const std::vector<uint32_t>& selected) {
+    const auto& importance = *d.search_importance;
+    if (!importance.has_wiki()) return 0;
+    for (const uint32_t i : selected)
+        if (importance.wiki(object(d.poi_osm_ids, i))) return ATTRIBUTION_WIKIPEDIA;
+    return 0;
+}
+
 template <class At>
 struct ImportanceRows {
     size_t count;

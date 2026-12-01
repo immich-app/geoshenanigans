@@ -95,6 +95,22 @@
       ]
     },
     {
+      "id": "wikipedia-importance",
+      "text": "Wikipedia importance by Nominatim, from Wikipedia and Wikidata",
+      "url": "https://github.com/osm-search/wikipedia-wikidata",
+      "licence": "CC BY-SA 4.0",
+      "licence_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "notices": [
+        "The importance of the places, boundaries and POIs that link a Wikipedia article or a Wikidata item, from the number of Wikipedia articles that link to that article, as Nominatim's table https://nominatim.org/data/wikimedia-importance.csv.gz gives it, made from Wikimedia's database dumps.",
+        "Wikipedia's text is available under CC BY-SA 4.0; Wikidata's structured data is available under CC0 1.0.",
+        "Changes: this dataset holds the importance of each such record, the larger of its own and its linked place's for a boundary, in units of 1/655,350,000, in its own format; it holds none of the table's titles or other fields."
+      ],
+      "applies_to": [
+        "mode.full",
+        "poi_tier.all"
+      ]
+    },
+    {
       "id": "marine-regions",
       "text": "Flanders Marine Institute (2024). The intersect of the Exclusive Economic Zones and IHO sea areas, version 5. Available online at https://www.marineregions.org/. https://doi.org/10.14284/699",
       "url": "https://www.marineregions.org/",

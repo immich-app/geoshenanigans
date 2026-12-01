@@ -155,6 +155,53 @@ TEST(wikimedia_importance_uses_tag_precedence_and_the_linked_place_maximum) {
     CHECK((pois == std::vector<uint32_t>{9 * tenth, IMPORTANCE_RANK_FLAG | 18}));
 }
 
+namespace {
+
+bool credits_wikipedia(const std::string& path) {
+    const auto bytes = file_bytes(path);
+    return std::string(bytes.begin(), bytes.end()).find("\"id\": \"wikipedia-importance\"") != std::string::npos;
+}
+
+}  // namespace
+
+TEST(wikimedia_importance_is_credited_where_a_shipped_score_came_from_it) {
+    // The nightly's build writes importance into the full dir and poi/all
+    // alone: their credit files name Nominatim's importance where a record of
+    // theirs took a score from the table, and no other dir's does. A table
+    // that scores no record, or none, credits nothing.
+    Fixture f;
+    f.country(-2, -2, 2, 2, "Test Country", "US");
+    f.node(-1, -1, {{"place", "town"}, {"name", "Primary"}, {"wikipedia", "en:Main Article"}});
+    f.node(1, -1, {{"tourism", "museum"}, {"name", "Gallery"}, {"wikidata", "Q8"}});
+    f.node(1.5, -1, {{"natural", "peak"}, {"name", "Summit"}});
+
+    ScratchDir scratch("wikimedia-credit");
+    const auto pbf = scratch.path() + "/fixture.pbf";
+    write_test_pbf(pbf, f.objects(), 1000);
+    const auto header = std::string("language\ttype\ttitle\timportance\twikidata_id\n");
+    const auto scoring = scratch.path() + "/scoring.tsv", elsewhere = scratch.path() + "/elsewhere.tsv";
+    std::ofstream(scoring) << header << "en\ta\tMain_Article\t0.4\tQ3\n" << "en\ta\tArt\t0.9\tQ8\n";
+    std::ofstream(elsewhere) << header << "en\ta\tElsewhere\t0.5\tQ99\n";
+    auto build = [&](const std::string& name, const std::vector<std::string>& extra) {
+        const auto out = scratch.path() + "/" + name;
+        std::vector<std::string> args{GEOCODER_BUILD_INDEX_BIN, out, pbf, "--multi-output", "--multi-quality"};
+        args.insert(args.end(), extra.begin(), extra.end());
+        REQUIRE(gctest::run(args, out + ".log"));
+        return out + "/planet/";
+    };
+    const auto scored = build("scored", {"--wikimedia-importance", scoring});
+    CHECK(credits_wikipedia(scored + "full/attribution.json"));
+    CHECK(credits_wikipedia(scored + "poi/all/poi_attribution.json"));
+    for (const char* dir : {"no-addresses", "admin", "admin-minimal"})
+        CHECK(!credits_wikipedia(scored + dir + "/attribution.json"));
+    for (const char* tier : {"major", "notable"})
+        CHECK(!std::filesystem::exists(scored + "poi/" + tier + "/poi_attribution.json"));
+    for (const auto& planet : {build("unscored", {"--wikimedia-importance", elsewhere}), build("none", {})}) {
+        CHECK(!credits_wikipedia(planet + "full/attribution.json"));
+        CHECK(!std::filesystem::exists(planet + "poi/all/poi_attribution.json"));
+    }
+}
+
 TEST(build_index_refuses_a_wikimedia_importance_file_it_cannot_read_before_it_reads_the_pbf) {
     Fixture f;
     f.country(-2, -2, 2, 2, "Test Country", "US");

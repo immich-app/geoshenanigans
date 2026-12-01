@@ -1045,14 +1045,15 @@ class TemplateAttributionTest(unittest.TestCase):
 
     def test_credits_each_source_under_its_licence(self):
         self.assertEqual([e["id"] for e in self.entries],
-                         ["osm", "geonames", "codepoint-open", "tiger", "wikidata", "marine-regions"])
+                         ["osm", "geonames", "codepoint-open", "tiger", "wikidata", "wikipedia-importance",
+                          "marine-regions"])
         self.assertEqual([e["licence"] for e in self.entries],
-                         ["ODbL 1.0", "CC BY 4.0", "OGL v3.0", "Public domain", "CC0 1.0", "CC BY 4.0"])
+                         ["ODbL 1.0", "CC BY 4.0", "OGL v3.0", "Public domain", "CC0 1.0", "CC BY-SA 4.0", "CC BY 4.0"])
         for e in self.entries:
             self.assertEqual(set(e) - {"licence_url"}, {"id", "text", "url", "licence", "notices", "applies_to"}, e["id"])
             self.assertTrue(e["text"] and e["url"].startswith("https://") and e["notices"], e["id"])
         # Public domain has no licence to link.
-        self.assertEqual(["licence_url" in e for e in self.entries], [True, True, True, False, True, True])
+        self.assertEqual(["licence_url" in e for e in self.entries], [True, True, True, False, True, True, True])
         self.assertEqual(self.entries[0]["text"], "© OpenStreetMap contributors")
 
     def test_osm_applies_to_every_component_and_the_others_to_the_dirs_of_their_data(self):
@@ -1077,8 +1078,11 @@ class TemplateAttributionTest(unittest.TestCase):
         self.assertEqual(self.applies(self.entries[3]), grids)
         # Wikidata's sitelinks rank the POIs of the tiers that hold any.
         self.assertEqual(self.applies(self.entries[4]), ["poi_tier.all", "poi_tier.major", "poi_tier.notable"])
+        # Nominatim's Wikipedia importance is in the importance files, which the full mode dir and poi/all hold.
+        self.assertEqual(self.applies(self.entries[5]), sorted(set(holding("place_imp.bin")) | set(holding("poi_imp.bin"))))
+        self.assertEqual(self.applies(self.entries[5]), ["mode.full", "poi_tier.all"])
         # Marine Regions' seas and oceans are in the water dirs alone.
-        self.assertEqual(self.applies(self.entries[5]), ["water.all", "water.all-exact", "water.major"])
+        self.assertEqual(self.applies(self.entries[6]), ["water.all", "water.all-exact", "water.major"])
 
     def test_each_names_value_has_component_sizes_for_its_mode_and_poi_files(self):
         files, expected = {}, {}
@@ -1095,8 +1099,9 @@ class TemplateAttributionTest(unittest.TestCase):
         self.assertEqual(sut.component_sizes(cfg, files, {}), {"planet": expected})
 
     def test_each_poi_tier_lists_its_poi_attribution_json_as_optional(self):
-        # The builder writes it only where Wikidata's sitelinks ranked the POIs (--wikidata-sitelinks),
-        # by a name of its own: downloads land flat by name, beside the mode dir's attribution.json.
+        # The builder writes it only where Wikidata's sitelinks (--wikidata-sitelinks) or Nominatim's Wikipedia
+        # importance (--wikimedia-importance) ranked the POIs, by a name of its own: downloads land flat by name,
+        # beside the mode dir's attribution.json.
         for tier in ("major", "notable", "all"):
             comp = self.components["poi_tier." + tier]
             self.assertEqual([f for f in comp["optional_files"] if f.endswith("attribution.json")],
