@@ -2610,9 +2610,12 @@ TEST(chain_columns_align_to_the_places_and_pois_of_the_selected_geometry) {
     ScratchDir dir("chain-parents");
     std::filesystem::path root(dir.path());
     const auto chains = root / "chains";
-    for (auto mode : {"admin", "admin-minimal", "admin-minimal-poi"}) {
+    // The chains of the boundary tiers go with the full mode, whose place rows the admin dir's
+    // are not.
+    for (auto mode : {"full", "admin", "admin-minimal", "admin-minimal-poi"}) {
         BuildDir parent;
-        const float lat = std::string(mode) == "admin" ? 1 : std::string(mode) == "admin-minimal" ? 2 : 3;
+        const std::string m = mode;
+        const float lat = m == "full" ? 1 : m == "admin" ? 4 : m == "admin-minimal" ? 2 : 3;
         put_places(parent, {test_place(lat, 1, 0)});
         REQUIRE(write_dir((root / mode).string(), parent));
     }

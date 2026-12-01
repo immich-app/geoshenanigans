@@ -1283,7 +1283,9 @@ A skip that reaches the end of the old dictionary terminates the stream.
 A column carries MATCH, DELETE, INSERT and REPLACE runs. MATCH copies old
 ids through the dictionary remap, preserving NO_DATA. INSERT and REPLACE
 carry new ids as varints. Place and POI columns carry their own row alignment
-from the parent points. An isolated diff can align on neighbouring chain ids.
+from the parent points: the full dir's place rows (only the full mode takes
+the chains, and the admin dir holds fewer) and the tier's POI records. An
+isolated diff can align on neighbouring chain ids.
 Admin columns follow polygon slots. The device needs only the old chain dir.
 
 The four admin geometry files (`ADMIN_SLOT_FAMILIES`) follow the place nodes

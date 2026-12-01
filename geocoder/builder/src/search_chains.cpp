@@ -30,14 +30,20 @@ void write_search_chains(const fs::path& region, bool multi_output, unsigned thr
 
     const auto chains = region / "chains";
     for (const char* quality : {"simplified", "exact"}) {
-        // A client's flat index joins the mode's cells and place rows to the selected arcs.
+        // A client's flat index joins the mode's cells and place rows to the selected arcs. Only
+        // the full mode takes the chains, and the admin dir holds fewer place rows: the admin
+        // dir's files as the full dir holds them.
         ScratchDir set("search-chains");
-        for (const auto& dir : {region / "admin", region / "quality" / quality}) {
-            for (const auto& file : fs::directory_iterator(dir)) {
-                if (file.is_regular_file())
-                    fs::create_symlink(fs::absolute(file.path()), fs::path(set.path()) / file.path().filename());
-            }
+        auto link = [&](const fs::path& file) {
+            fs::create_symlink(fs::absolute(file), fs::path(set.path()) / file.filename());
+        };
+        for (const auto& file : fs::directory_iterator(region / "admin")) {
+            if (!file.is_regular_file()) continue;
+            const auto full = region / "full" / file.path().filename();
+            link(fs::is_regular_file(full) ? full : file.path());
         }
+        for (const auto& file : fs::directory_iterator(region / "quality" / quality))
+            if (file.is_regular_file()) link(file.path());
         // The dictionary is the union of the tiers' tuples, and every tier's POIs are poi/all's, so
         // poi/all's columns come out the same written alone.
         if (every_selection) write(set.path(), chains / quality, tiers.data(), tiers.size());
