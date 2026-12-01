@@ -1345,7 +1345,7 @@ fn a_postcode_completes_its_parent_outside_the_global_spelling_limit() {
 }
 
 #[test]
-fn a_short_last_word_another_word_drives_reads_the_whole_prefix_range() {
+fn a_short_last_word_another_word_drives_reads_further_into_its_prefix_range() {
     use crate::{
         constants::PREFIX_SCAN_KEYS,
         profile::{MatchMode, Profile, SearchRequest},
@@ -1379,7 +1379,7 @@ fn a_short_last_word_another_word_drives_reads_the_whole_prefix_range() {
         let req = SearchRequest { mode: MatchMode::Photon, ..SearchRequest::new(q, Profile::Full) };
         engine.search(&req).unwrap().results
     };
-    for q in ["Lambright Road, Hous", "Lambright Road Hou"] {
+    for q in ["Lambright Road, Hous", "Lambright Road Hou", "Lambright Road, Ho"] {
         let hits = ask(q);
         assert_eq!(
             hits.first().map(|h| (h.result.kind, h.result.name.as_ref())),
@@ -1387,8 +1387,9 @@ fn a_short_last_word_another_word_drives_reads_the_whole_prefix_range() {
             "{q}"
         );
     }
-    // A prefix alone keeps the bounded scan.
+    // A prefix alone, and a last word of one character, keep the bounded scan.
     assert!(ask("Hous").iter().all(|h| h.result.name != "Houston"));
+    assert!(ask("Lambright Road, H").first().is_none_or(|h| h.result.name != "Lambright Road"));
 }
 
 #[test]
