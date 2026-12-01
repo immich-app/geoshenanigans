@@ -502,12 +502,17 @@ impl AddrIndex {
         let bytes = self.parents.slice(block)?;
         let mut id = self.parents.field(block, 0)?;
         let mut at = 0;
+        let mut code = None;
         while at < bytes.len() {
-            id = id.checked_add(small(bytes, &mut at)?)?;
+            let entry = varint::try_get(bytes, &mut at)?;
+            id = id.checked_add(u32::try_from(entry >> 1).ok()?)?;
             if id > e.packed() {
                 break;
             }
-            let code = varint::try_get(bytes, &mut at)?;
+            if entry & 1 == 0 {
+                code = Some(varint::try_get(bytes, &mut at)?);
+            }
+            let code = code?;
             let entity = EntityRef::unpack(id)?;
             let address = if entity.kind() == EntityKind::Poi {
                 small(bytes, &mut at)?.checked_sub(1)

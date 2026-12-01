@@ -662,6 +662,50 @@ fn a_number_spanning_restart_blocks_returns_each_target_on_its_way() {
 }
 
 #[test]
+fn consecutive_rows_filed_to_one_street_store_their_parent_once() {
+    use crate::constants::FILING_BLOCK_ROWS;
+    let tmp = TempDir::new("repeated-parents");
+    let set = tmp.0.join("data");
+    let mut f = Geo::default();
+    let main = f.street("Main", &[(0., 0.), (0., 0.01)]);
+    let other = f.street("Side", &[(0.002, 0.), (0.002, 0.01)]);
+    let n = 3 * FILING_BLOCK_ROWS + 5;
+    for i in 0..n {
+        // Two rows filed to another street break the run inside the second block.
+        let (way, lat) = if i == FILING_BLOCK_ROWS + 3 || i == FILING_BLOCK_ROWS + 4 { (other, 0.002) } else { (main, 0.) };
+        f.address(&(i + 1).to_string(), lat, 0.005, None, Some(way));
+    }
+    f.write(&set);
+    street_map(&set, 2);
+    blob(&set.join("street_tags.host"), &[&[("highway", "residential")], &[("highway", "residential")]]);
+    blob(&set.join("addr_tags.host"), &vec![&[("name", "Numbered building")][..]; n]);
+    osm(&set.join("addr_points.osm_ids"), &(1..=n as u64).map(|id| (1, id)).collect::<Vec<_>>());
+    let (geo, stamps) = dataset::load_full(&set, || {
+        query_server::Index::load(
+            set.to_str().unwrap(),
+            query_server::DEFAULT_STREET_CELL_LEVEL,
+            query_server::DEFAULT_ADMIN_CELL_LEVEL,
+            query_server::DEFAULT_SEARCH_DISTANCE,
+        )
+    })
+    .unwrap();
+    let out = tmp.0.join("index");
+    let (full, _) = dataset::open_full(&geo, &stamps, &set, &out, &dataset::BuildOnDevice::default()).unwrap();
+    for i in 0..n as u32 {
+        let r = full.addr.filing(EntityRef::new(EntityKind::Address, i).unwrap()).unwrap();
+        assert_eq!(r.address, Some(i));
+        let way = if [FILING_BLOCK_ROWS + 3, FILING_BLOCK_ROWS + 4].contains(&(i as usize)) { other } else { main };
+        assert_eq!(r.parent, Some(super::streets::FiledParent::Way(way)), "row {i}");
+    }
+    assert_eq!(full.addr.filing(EntityRef::new(EntityKind::Address, n as u32).unwrap()), None);
+    // A row count, a directory row per block and one more, then about a byte a row.
+    let blocks = n.div_ceil(FILING_BLOCK_ROWS);
+    let table = 4 + (blocks + 1) * 2 * size_of::<u32>();
+    let blob = fs::metadata(out.join("addr.parents")).unwrap().len() as usize - table;
+    assert!(blob < n + 2 * blocks + 4, "{blob} bytes for {n} rows");
+}
+
+#[test]
 fn neighbouring_way_bounds_round_trip_across_zero_and_keep_unusual_highway_types() {
     let tmp = TempDir::new("street-bounds");
     let set = tmp.0.join("data");

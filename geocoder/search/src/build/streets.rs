@@ -770,14 +770,15 @@ fn write_parents(sort: ExternalSort<[u32; 3]>, out: &Path, tmp: &Path) -> io::Re
     let mut key = Vec::new();
     let mut buf = Vec::new();
     let mut previous = 0;
+    let mut previous_parent = None;
     let mut row = 0usize;
     while let Some([packed, parent, address]) = rows.next(&mut key)? {
         if row.is_multiple_of(FILING_BLOCK_ROWS) {
             table.begin(&[packed])?;
             previous = packed;
+            previous_parent = None;
         }
         buf.clear();
-        varint::put(&mut buf, (packed - previous).into());
         let parent = if E::unpack(packed).is_some_and(|e| matches!(e.kind(), K::Postcode | K::PostalArea)) {
             u64::from(parent)
         } else {
@@ -794,7 +795,13 @@ fn write_parents(sort: ExternalSort<[u32; 3]>, out: &Path, tmp: &Path) -> io::Re
                 None => 0,
             }
         };
-        varint::put(&mut buf, parent);
+        // Neighbouring entities are mostly filed to the same parent: a flag repeats it.
+        let repeated = previous_parent == Some(parent);
+        varint::put(&mut buf, (u64::from(packed - previous) << 1) | u64::from(repeated));
+        if !repeated {
+            varint::put(&mut buf, parent);
+        }
+        previous_parent = Some(parent);
         if E::unpack(packed).is_some_and(|e| e.kind() == K::Poi) {
             varint::put(&mut buf, if address == NO_DATA { 0 } else { u64::from(address) + 1 });
         }
