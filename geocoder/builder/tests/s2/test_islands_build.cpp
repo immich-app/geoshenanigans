@@ -60,9 +60,16 @@ TEST(island_and_country_dirs_patch_through_a_coast_edit_and_an_island_birth) {
         if (day == "new") args.insert(args.end(), {"--prev-output", root + "/old"});
         REQUIRE(gctest::run(args, root + "/build.log"));
     }
-    for (const std::string layer : {"islands", "antarctic-land"}) {
-        for (const std::string tier : {"simplified", "exact"}) {
+    // The islet born on day two names the location line, with no boundary
+    // there: the small presets' island dirs change too.
+    const std::vector<std::pair<std::string, std::vector<std::string>>> dirs = {
+        {"islands", {"simplified", "exact", "admin-minimal", "admin"}}, {"antarctic-land", {"simplified", "exact"}}};
+    for (const auto& [layer, tiers] : dirs) {
+        for (const std::string& tier : tiers) {
             const auto path = "/planet/" + layer + "/" + tier;
+            if (layer == "islands")
+                CHECK(read_file(root + "/old" + path + "/admin_polygons.bin") !=
+                      read_file(root + "/new" + path + "/admin_polygons.bin"));
             const auto patch = root + "/" + layer + tier + ".gcpatch";
             const auto out = root + "/patched-" + layer + tier;
             REQUIRE(gctest::run({GEOCODER_DIFF_BIN, root + "/old" + path, root + "/new" + path, "-o", patch}, root + "/diff.log"));
@@ -75,6 +82,81 @@ TEST(island_and_country_dirs_patch_through_a_coast_edit_and_an_island_birth) {
             }
         }
     }
+}
+
+namespace {
+
+// A client's dataset at `at`: the files of each of `dirs` of the build's
+// planet dir, and of its island dir `islands` under islands/.
+std::string island_dataset(const std::string& planet, const std::vector<std::string>& dirs, const std::string& islands,
+                           const std::string& at) {
+    namespace fs = std::filesystem;
+    fs::create_directories(at + "/islands");
+    for (const std::string& dir : dirs)
+        for (const auto& e : fs::directory_iterator(planet + "/" + dir))
+            if (e.is_regular_file())
+                fs::copy_file(e.path(), at + "/" + e.path().filename().string(), fs::copy_options::overwrite_existing);
+    for (const auto& e : fs::directory_iterator(planet + "/islands/" + islands))
+        if (e.is_regular_file()) fs::copy_file(e.path(), at + "/islands/" + e.path().filename().string());
+    return at;
+}
+
+bool has_island(const std::string& answer) { return answer.find("\"island\":") != std::string::npos; }
+
+}  // namespace
+
+TEST(the_small_presets_island_dirs_hold_the_islands_that_can_name_the_location_line_in_outlines) {
+    // In one country: an island in a city; in a county, one alone, one under
+    // a town's node and one under a named glacier, a major POI; and one in a
+    // state of its name. Admin-minimal's answers have no place of their own
+    // on the lone island and the glacier's, admin's (beside major POIs) on
+    // the lone one alone.
+    Fixture f;
+    f.country(9, 9, 13, 13, "Testland", "XX");
+    f.boundary(10, 10, 10.5, 10.5, 8, "Testcity");
+    f.square(10.2, 10.2, 10.25, 10.25, {{"place", "island"}, {"name", "City Island"}});
+    f.boundary(11, 10, 11.9, 10.9, 6, "Shire");
+    f.square(11.1, 10.1, 11.3, 10.3, {{"place", "island"}, {"name", "Lonely Island"}});
+    f.square(11.6, 10.1, 11.61, 10.11, {{"place", "island"}, {"name", "Town Island"}});
+    f.node(11.605, 10.105, {{"place", "town"}, {"name", "Testtown"}});
+    f.square(11.6, 10.6, 11.62, 10.62, {{"place", "island"}, {"name", "Ice Island"}});
+    f.square(11.58, 10.58, 11.64, 10.64, {{"natural", "glacier"}, {"name", "Testgletscher"}});
+    f.boundary(12, 10, 12.9, 10.9, 4, "Tasmania");
+    f.square(12.2, 10.2, 12.4, 10.4, {{"place", "island"}, {"name", "Tasmania"}});
+    const ScratchDir root("island-presets");
+    const auto pbf = root.path() + "/islands.pbf", log = root.path() + "/build.log", out = root.path() + "/out";
+    write_test_pbf(pbf, f.objects(), 1000);
+    REQUIRE(gctest::run({GEOCODER_BUILD_INDEX_BIN, out, pbf, "--multi-output", "--multi-quality"}, log));
+    // On each island, then 300 m and 3 km off the middle of the lone one's
+    // north shore.
+    const std::vector<std::pair<double, double>> points = {
+        {10.225, 10.225}, {11.2, 10.2}, {11.605, 10.105}, {11.61, 10.61}, {12.3, 10.3}, {11.3027, 10.2}, {11.33, 10.2}};
+    const std::string planet = out + "/planet";
+    struct Preset {
+        std::vector<std::string> dirs;
+        std::string islands;
+        bool ice;
+    };
+    for (const Preset& preset : {Preset{{"admin-minimal"}, "admin-minimal", true},
+                                 Preset{{"admin", "quality/simplified"}, "admin", false}}) {
+        const auto dataset = island_dataset(planet, preset.dirs, preset.islands, root.path() + "/" + preset.islands);
+        const auto got = server_answers(dataset, points, root.path() + "/answers-" + preset.islands, log);
+        REQUIRE(got.size() == points.size());
+        CHECK(!has_island(got[0]));
+        CHECK(names(got[1], "name", "Lonely Island"));
+        CHECK(got[1].find("\"landmark\":true") != std::string::npos);
+        CHECK(!has_island(got[2]));
+        CHECK(has_island(got[3]) == preset.ice);
+        CHECK(!has_island(got[4]));
+        CHECK(names(got[5], "name", "Lonely Island"));
+        CHECK(!has_island(got[6]));
+    }
+    const auto dataset = island_dataset(planet, {"admin", "quality/simplified"}, "simplified", root.path() + "/simplified");
+    const auto all = server_answers(dataset, points, root.path() + "/answers-simplified", log);
+    REQUIRE(all.size() == points.size());
+    const char* everyone[] = {"City Island", "Lonely Island", "Town Island", "Ice Island", "Tasmania"};
+    for (size_t i = 0; i < std::size(everyone); i++) CHECK(names(all[i], "name", everyone[i]));
+    CHECK(!has_island(all[5]));
 }
 
 TEST(island_multipolygon_crossing_the_antimeridian_keeps_its_hole) {
