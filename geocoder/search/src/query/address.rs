@@ -273,7 +273,7 @@ impl<'a> Vectors<'a, '_, '_> {
         kind: ResultKind,
         accuracy: f64,
     ) -> SearchResult<'a> {
-        let importance = self.plan.near.map_or_else(
+        let importance = self.plan.near.filter(|_| !self.plan.reverse).map_or_else(
             || rank::biased_importance(row.importance, row.point, req.bias.filter(|_| req.mode == MatchMode::Photon)),
             |n| -(row.point.0 - n.lat).hypot(row.point.1 - n.lon),
         );

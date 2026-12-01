@@ -1184,7 +1184,7 @@ fn coordinates_alone_answer_the_house_street_or_poi_the_reverse_lookup_finds() {
     for y in [0.05, 0.15] {
         f.street("Liberty Park Drive", &[(y, 0.02), (y, 0.04)]);
     }
-    f.street("Mill Road", &[(0.07, 0.05), (0.07, 0.07)]);
+    let mill = f.street("Mill Road", &[(0.07, 0.05), (0.07, 0.07)]);
     f.street("Oak Lane", &[(0.12, 0.05), (0.12, 0.06)]);
     f.street("Oak Lane", &[(0.12, 0.06), (0.12, 0.07)]);
     let building = f.address("1044", 0.05, 0.03, Some("Liberty Park Drive"), None);
@@ -1214,16 +1214,22 @@ fn coordinates_alone_answer_the_house_street_or_poi_the_reverse_lookup_finds() {
         assert!(answer.plan.reverse, "{q}");
         answer.results
     };
+    let records = super::streets::AddrRecords::open(&geo, &set, &full.addr).unwrap();
     let house = ask("0.05, 0.03");
     assert_eq!((house.len(), house[0].result.kind, house[0].result.name.as_ref()), (1, ResultKind::House, "FUTO"));
     assert_eq!(house[0].full.address["house_number"], "1044");
     assert_eq!(house[0].full.address["road"], "Liberty Park Drive");
+    // A coordinate answer carries the object's own importance, not its distance from the point.
+    assert_eq!(house[0].result.importance, records.address(building).unwrap().importance);
     let poi = ask("0.0702, 0.06");
     assert_eq!((poi[0].result.kind, poi[0].result.name.as_ref()), (ResultKind::Poi, "Cafe"));
+    assert!(poi[0].result.importance > 0.);
     let street = ask("0.0703, 0.052");
     assert_eq!((street[0].result.kind, street[0].result.name.as_ref()), (ResultKind::Street, "Mill Road"));
+    assert_eq!(street[0].result.importance, records.way(mill).unwrap().importance);
     let tiger = ask("0.1501, 0.03");
     assert_eq!(tiger[0].result.kind, ResultKind::Tiger);
+    assert!(tiger[0].result.importance > 0.);
     let number: u32 = tiger[0].result.housenumber.as_deref().unwrap().parse().unwrap();
     assert!((1040..=1048).contains(&number));
     assert_eq!(tiger[0].full.address["road"], "Liberty Park Drive");
