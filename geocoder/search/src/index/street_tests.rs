@@ -1791,6 +1791,11 @@ fn ranked_way_rows_round_trip_across_entities_groups_and_importance_drops() {
     let read = head_rows(&bytes).unwrap();
     assert_eq!(read.iter().map(fields).collect::<Vec<_>>(), rows.iter().map(fields).collect::<Vec<_>>());
     assert!(head_rows(&bytes[..bytes.len() - 1]).is_none());
+    // A difference past either end of a u32 reads as damage.
+    let far = [0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01];
+    for wide in [[&[0, 0, 1, 0, 0][..], &far, &[0]].concat(), vec![0, 0, 0, 3]] {
+        assert!(head_rows(&wide).is_none(), "{wide:?}");
+    }
 }
 
 #[test]

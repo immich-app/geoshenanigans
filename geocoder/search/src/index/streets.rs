@@ -150,12 +150,15 @@ pub(crate) fn head_rows(bytes: &[u8]) -> Option<Vec<RankedWay>> {
     while at < bytes.len() {
         let id = u32::try_from(varint::try_get(bytes, &mut at)?).ok()?;
         let row = match rows.last() {
-            Some(p) if id == 0 => RankedWay {
-                id: p.id,
-                group: p.group,
-                way: u32::try_from(i64::from(p.way) + varint::from_signed(varint::try_get(bytes, &mut at)?)?).ok()?,
-                importance: p.importance,
-            },
+            Some(p) if id == 0 => {
+                let way = varint::from_signed(varint::try_get(bytes, &mut at)?)?;
+                RankedWay {
+                    id: p.id,
+                    group: p.group,
+                    way: u32::try_from(i64::from(p.way).checked_add(way)?).ok()?,
+                    importance: p.importance,
+                }
+            }
             _ => {
                 let (base, importance) = rows.last().map_or((0, 0), |p| (p.id, p.importance));
                 RankedWay {
@@ -166,8 +169,9 @@ pub(crate) fn head_rows(bytes: &[u8]) -> Option<Vec<RankedWay>> {
                 }
             }
         };
-        let importance = i64::from(row.importance) + varint::from_signed(varint::try_get(bytes, &mut at)?)?;
-        rows.push(RankedWay { importance: u32::try_from(importance).ok()?, ..row });
+        let importance = varint::from_signed(varint::try_get(bytes, &mut at)?)?;
+        let importance = u32::try_from(i64::from(row.importance).checked_add(importance)?).ok()?;
+        rows.push(RankedWay { importance, ..row });
     }
     Some(rows)
 }
