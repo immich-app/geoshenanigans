@@ -4,7 +4,7 @@
 #include <atomic>
 #include <cmath>
 #include <memory>
-#include <numeric>
+#include <mutex>
 #include <utility>
 
 #include <s2/s1angle.h>
@@ -251,53 +251,98 @@ public:
 private:
     template <class Fn>
     static void for_cells(const S2LatLngRect& r, Fn fn) {
-        const int lat0 = static_cast<int>(std::floor(r.lat_lo().degrees())) + 90;
-        const int lat1 = static_cast<int>(std::floor(r.lat_hi().degrees())) + 90;
-        const int lng0 = static_cast<int>(std::floor(r.lng_lo().degrees())) + 180;
-        const int lng1 = static_cast<int>(std::floor(r.lng_hi().degrees())) + 180;
-        for (int a = std::max(lat0, 0); a <= std::min(lat1, 179); a++)
-            for (int g = std::max(lng0, 0); g <= std::min(lng1, 359); g++) fn(static_cast<uint32_t>(a * 360 + g));
+        if (r.is_empty()) return;
+        const int lat0 = std::max(static_cast<int>(std::floor(r.lat_lo().degrees())) + 90, 0);
+        const int lat1 = std::min(static_cast<int>(std::floor(r.lat_hi().degrees())) + 90, 179);
+        auto span = [&](double lo, double hi) {
+            const int lng0 = std::max(static_cast<int>(std::floor(lo)) + 180, 0);
+            const int lng1 = std::min(static_cast<int>(std::floor(hi)) + 180, 359);
+            for (int a = lat0; a <= lat1; a++)
+                for (int g = lng0; g <= lng1; g++) fn(static_cast<uint32_t>(a * 360 + g));
+        };
+        // A box across the antimeridian, or one S2 starts at its 180.
+        if (r.lng().is_inverted()) {
+            span(r.lng_lo().degrees(), 180);
+            span(-180, r.lng_hi().degrees());
+        } else {
+            span(r.lng_lo().degrees(), r.lng_hi().degrees());
+        }
     }
     std::vector<std::pair<uint32_t, uint32_t>> cells_;
 };
 
+// Each polygon's island (island_polygon), made once, on first use, on any
+// thread.
+class IslandShapes {
+public:
+    explicit IslandShapes(const AdminExactRings& islands)
+        : islands_(islands), once_(new std::once_flag[islands.polygons.size()]), shapes_(islands.polygons.size()) {}
+    const S2Polygon* get(uint32_t p) const {
+        std::call_once(once_[p], [&] { shapes_[p] = island_polygon(islands_, p); });
+        return shapes_[p].get();
+    }
+
+private:
+    const AdminExactRings& islands_;
+    std::unique_ptr<std::once_flag[]> once_;
+    mutable std::vector<std::unique_ptr<S2Polygon>> shapes_;
+};
+
+// Polygon p's outer ring's box, grown by kIslandBoxMarginDeg, within the map.
+S2LatLngRect box_of(const AdminExactRings& islands, uint32_t p) {
+    const RingSpan& outer = islands.rings_of(p)[0];
+    const ExactRingBox b = exact_ring_box(islands.vertices.data() + outer.begin, outer.count);
+    const double m = kIslandBoxMarginDeg;
+    return S2LatLngRect(S2LatLng::FromDegrees(std::max(b.lat_lo / 1e7 - m, -90.0), std::max(b.lng_lo / 1e7 - m, -180.0)),
+                        S2LatLng::FromDegrees(std::min(b.lat_hi / 1e7 + m, 90.0), std::min(b.lng_hi / 1e7 + m, 180.0)));
+}
+
 }  // namespace
 
 std::vector<Rings> outward_outlines(const AdminExactRings& islands, const std::vector<uint32_t>& object_of,
-                                    const std::vector<double>& object_area, const std::vector<uint8_t>& keep,
+                                    const std::vector<uint32_t>& object_rank, const std::vector<uint8_t>& keep,
                                     unsigned threads, OutlineCounts& counts) {
+    const uint32_t n = static_cast<uint32_t>(islands.polygons.size());
+    auto rank_of = [&](uint32_t p) { return object_rank[object_of[p]]; };
+    const IslandShapes shapes(islands);
+    std::vector<S2LatLngRect> box(n, S2LatLngRect::Empty());
     std::vector<uint32_t> kept;
-    for (uint32_t p = 0; p < keep.size(); p++)
-        if (keep[p] && islands.polygons[p].ring_count) kept.push_back(p);
-    const size_t n = kept.size();
-    counts.polygons = n;
+    for (uint32_t p = 0; p < n; p++) {
+        if (!islands.polygons[p].ring_count) continue;
+        box[p] = box_of(islands, p);
+        if (keep[p]) kept.push_back(p);
+    }
 
-    // Each polygon's island and outline, apart.
+    const size_t m = kept.size();
+    counts.polygons = m;
+    // Each kept polygon's outline, apart.
     struct Plan {
         // guard: a simple polygon round the island, which a smaller
         // neighbour's outline stops at.
-        std::unique_ptr<S2Polygon> island, outline, guard;
+        std::unique_ptr<S2Polygon> outline, guard;
         int halving = -1;
         double island_m2 = 0;
     };
-    std::vector<Plan> plans(n);
+    std::vector<Plan> plans(m);
+    std::vector<uint32_t> plan_of(n, UINT32_MAX);
+    for (uint32_t k = 0; k < m; k++) plan_of[kept[k]] = k;
     std::atomic<size_t> over_cap{0}, refused{0}, at_edge{0};
-    parallel_for_dynamic(n, 16, [&](size_t begin, size_t end, unsigned) {
+    parallel_for_dynamic(m, 16, [&](size_t begin, size_t end, unsigned) {
         for (size_t k = begin; k < end; k++) {
             Plan& plan = plans[k];
-            plan.island = island_polygon(islands, kept[k]);
-            if (!plan.island) {
+            const S2Polygon* island = shapes.get(kept[k]);
+            if (!island) {
                 refused++;
                 continue;
             }
-            plan.island_m2 = square_metres(*plan.island);
-            plan.guard = outline_at(*plan.island, kOutlineGuardM);
+            plan.island_m2 = square_metres(*island);
+            plan.guard = outline_at(*island, kOutlineGuardM);
             if (plan.guard && near_an_edge_of_the_map(*plan.guard)) plan.guard.reset();
             const double cap = std::max(kOutlineAreaCapFraction * plan.island_m2, kOutlineAreaCapFloorM2);
             double distance = kOutlineDistanceM;
             bool edge = false;
             for (int h = 0; h <= kOutlineHalvings; h++, distance /= 2) {
-                auto outline = outline_at(*plan.island, distance);
+                auto outline = outline_at(*island, distance);
                 if (!outline) continue;
                 if (near_an_edge_of_the_map(*outline)) {
                     edge = true;
@@ -317,55 +362,86 @@ std::vector<Rings> outward_outlines(const AdminExactRings& islands, const std::v
     counts.refused = refused;
     counts.at_edge = at_edge;
 
-    // Smallest object first; then by object, then polygon.
-    std::vector<uint32_t> order(n);
-    std::iota(order.begin(), order.end(), 0u);
-    std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) {
-        const uint32_t oa = object_of[kept[a]], ob = object_of[kept[b]];
-        if (object_area[oa] != object_area[ob]) return object_area[oa] < object_area[ob];
-        return oa != ob ? oa < ob : kept[a] < kept[b];
-    });
-    std::vector<uint32_t> rank(n);
-    for (uint32_t i = 0; i < n; i++) rank[order[i]] = i;
-
+    // What each polygon reaches: its outline, or its island.
     Buckets buckets;
-    for (uint32_t k = 0; k < n; k++) {
-        const S2Polygon* reach = plans[k].outline ? plans[k].outline.get() : plans[k].island.get();
-        if (reach) buckets.add(k, reach->GetRectBound());
+    Buckets outlines;
+    for (uint32_t p = 0; p < n; p++) {
+        if (!islands.polygons[p].ring_count) continue;
+        const Plan* plan = plan_of[p] != UINT32_MAX ? &plans[plan_of[p]] : nullptr;
+        if (plan && plan->outline) {
+            buckets.add(p, plan->outline->GetRectBound());
+            outlines.add(p, plan->outline->GetRectBound());
+        } else {
+            buckets.add(p, box[p]);
+        }
     }
     buckets.seal();
+    outlines.seal();
+    // The islands an outline may give up, made on every core first.
+    parallel_for_dynamic(n, 256, [&](size_t begin, size_t end, unsigned) {
+        std::vector<uint32_t> scratch;
+        for (uint32_t p = static_cast<uint32_t>(begin); p < end; p++) {
+            if (!islands.polygons[p].ring_count) continue;
+            bool reached = false;
+            outlines.near(box[p], scratch, [&](uint32_t q) {
+                reached |= object_of[q] != object_of[p] && plans[plan_of[q]].outline->GetRectBound().Intersects(box[p]);
+            });
+            if (reached) shapes.get(p);
+        }
+    }, threads);
+
+    // Smallest object first, as the server orders them; then by polygon.
+    std::vector<uint32_t> order = kept;
+    std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) {
+        return rank_of(a) != rank_of(b) ? rank_of(a) < rank_of(b) : a < b;
+    });
 
     std::vector<Rings> out(n);
     // What each polygon holds once done: its final outline, or its island.
-    std::vector<std::unique_ptr<S2Polygon>> final_of(n);
+    std::vector<const S2Polygon*> final_of(n, nullptr);
+    std::vector<std::unique_ptr<S2Polygon>> final_outline(n);
     const s2builderutil::IntLatLngSnapFunction grid(kOutlineGridExponent);
     std::vector<uint32_t> scratch;
-    for (uint32_t k : order) {
-        const uint32_t p = kept[k];
-        Plan& plan = plans[k];
+    for (uint32_t p : order) {
+        Plan& plan = plans[plan_of[p]];
+        const S2Polygon* island = shapes.get(p);
         for (uint32_t r = 0; r < islands.polygons[p].ring_count; r++) counts.vertices_in += islands.rings_of(p)[r].count;
         auto keep_rings = [&] {
-            out[k] = rings_of(islands, p);
-            for (const Ring& ring : out[k]) counts.vertices_kept += ring.size();
-            if (plan.island) final_of[k] = std::move(plan.island);
+            out[p] = rings_of(islands, p);
+            for (const Ring& ring : out[p]) counts.vertices_kept += ring.size();
+            final_of[p] = island;
         };
         if (!plan.outline) {
             keep_rings();
             continue;
         }
+        // Every other object's land the outline meets, and the outlines of
+        // the smaller ones done.
         std::vector<std::unique_ptr<S2Polygon>> taken;
-        buckets.near(plan.outline->GetRectBound(), scratch, [&](uint32_t q) {
-            if (q == k || object_of[kept[q]] == object_of[p]) return;
-            const S2Polygon* other = rank[q] < rank[k] ? final_of[q].get()
-                                     : plans[q].guard     ? plans[q].guard.get()
-                                                          : plans[q].island.get();
-            if (!other || !other->GetRectBound().Intersects(plan.outline->GetRectBound())) return;
-            if (!other->Intersects(*plan.outline)) return;
+        bool blind = false;
+        const S2LatLngRect reach = plan.outline->GetRectBound();
+        buckets.near(reach, scratch, [&](uint32_t q) {
+            if (q == p || object_of[q] == object_of[p]) return;
+            const S2Polygon* other = nullptr;
+            if (plan_of[q] != UINT32_MAX && rank_of(q) < rank_of(p)) other = final_of[q];
+            else if (plan_of[q] != UINT32_MAX && plans[plan_of[q]].guard) other = plans[plan_of[q]].guard.get();
+            else if (box[q].Intersects(reach)) other = shapes.get(q);
+            else return;
+            if (!other) {
+                blind |= box[q].Intersects(reach);
+                return;
+            }
+            if (!other->GetRectBound().Intersects(reach) || !other->Intersects(*plan.outline)) return;
             auto copy = std::make_unique<S2Polygon>();
             copy->set_s2debug_override(S2Debug::DISABLE);
             copy->Copy(*other);
             taken.push_back(std::move(copy));
         });
+        if (blind) {
+            counts.blind++;
+            keep_rings();
+            continue;
+        }
         std::unique_ptr<S2Polygon> outline = std::move(plan.outline);
         bool ok = true;
         const bool clipped = !taken.empty();
@@ -377,7 +453,7 @@ std::vector<Rings> outward_outlines(const AdminExactRings& islands, const std::v
             whole.set_s2debug_override(S2Debug::DISABLE);
             S2Error error;
             ok = left.InitToDifference(*outline, *others, grid, &error) &&
-                 whole.InitToUnion(left, *plan.island, grid, &error) && whole.IsValid();
+                 whole.InitToUnion(left, *island, grid, &error) && whole.IsValid();
             if (ok) outline->Copy(whole);
         }
         const PackedLocation inside = inner_point(islands, p);
@@ -407,18 +483,22 @@ std::vector<Rings> outward_outlines(const AdminExactRings& islands, const std::v
         kept_outline->InitNested(std::move(loops));
         if (kept_outline->IsValid()) {
             counts.added_m2 += square_metres(*kept_outline) - plan.island_m2;
-            final_of[k] = std::move(kept_outline);
+            final_outline[p] = std::move(kept_outline);
         } else {
-            final_of[k] = std::move(outline);
+            final_outline[p] = std::move(outline);
         }
+        final_of[p] = final_outline[p].get();
         if (clipped)
             for (const Ring& ring : rings) counts.vertices_clipped += ring.size();
-        out[k] = std::move(rings);
+        out[p] = std::move(rings);
     }
-    for (const Rings& rings : out)
-        for (const Ring& ring : rings) counts.vertices_out += ring.size();
-    // Back in polygon order: `kept` is.
-    return out;
+    // In polygon order.
+    std::vector<Rings> shipped;
+    for (uint32_t p : kept) {
+        for (const Ring& ring : out[p]) counts.vertices_out += ring.size();
+        shipped.push_back(std::move(out[p]));
+    }
+    return shipped;
 }
 
 }  // namespace land

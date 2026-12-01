@@ -193,7 +193,8 @@ TEST(outlines_hold_their_islands_add_little_and_never_overlap) {
     };
     const AdminExactRings islands = store_of(polygons);
     land::OutlineCounts counts;
-    const auto outlines = land::outward_outlines(islands, {0, 1, 2, 3}, {1, 1, 0.1, 2}, {1, 1, 1, 1}, 2, counts);
+    std::vector<uint8_t> keep = {1, 1, 1, 1};
+    const auto outlines = land::outward_outlines(islands, {0, 1, 2, 3}, {1, 2, 0, 3}, keep, 2, counts);
     REQUIRE(outlines.size() == 4u);
     for (size_t p = 0; p < 4; p++) {
         // Containment: every vertex of the island in its outline.
@@ -227,7 +228,8 @@ TEST(an_outline_never_takes_another_objects_island_and_the_smaller_object_wins_t
     const std::vector<std::vector<Ring>> polygons = {{box(20, 20, 20.3, 20.3)}, {box(20.1, 20.3045, 20.101, 20.305)}};
     const AdminExactRings islands = store_of(polygons);
     land::OutlineCounts counts;
-    const auto outlines = land::outward_outlines(islands, {0, 1}, {9, 0.001}, {1, 1}, 2, counts);
+    std::vector<uint8_t> keep = {1, 1};
+    const auto outlines = land::outward_outlines(islands, {0, 1}, {1, 0}, keep, 2, counts);
     REQUIRE(outlines.size() == 2u);
     const PackedLocation small = at(20.1005, 20.30475);
     CHECK(!inside(outlines[0], small));
@@ -235,13 +237,23 @@ TEST(an_outline_never_takes_another_objects_island_and_the_smaller_object_wins_t
     // The water between them is the small one's next to it.
     CHECK(inside(outlines[1], at(20.1005, 20.3043)));
     CHECK(!inside(outlines[0], at(20.1005, 20.3043)));
+    // Left out, the small one keeps its land: the big one's outline goes
+    // round it, and the small one ships nothing.
+    keep = {1, 0};
+    const auto alone = land::outward_outlines(islands, {0, 1}, {1, 0}, keep, 2, counts);
+    REQUIRE(alone.size() == 1u);
+    CHECK(!inside(alone[0], small));
+    CHECK(!inside(alone[0], at(20.1002, 20.3046)));
+    CHECK(inside(alone[0], at(20.1005, 20.3043)));
+    for (PackedLocation v : polygons[0][0]) CHECK(covers(alone[0], v));
 }
 
 TEST(an_island_at_the_antimeridian_keeps_its_rings) {
     const std::vector<std::vector<Ring>> polygons = {{box(-17.5, 179.8, -17.4, 180)}};
     const AdminExactRings islands = store_of(polygons);
     land::OutlineCounts counts;
-    const auto outlines = land::outward_outlines(islands, {0}, {1}, {1}, 1, counts);
+    std::vector<uint8_t> keep = {1};
+    const auto outlines = land::outward_outlines(islands, {0}, {0}, keep, 1, counts);
     REQUIRE(outlines.size() == 1u);
     CHECK(outlines[0] == polygons[0]);
     CHECK(counts.at_edge == 1u);

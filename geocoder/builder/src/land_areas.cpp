@@ -460,13 +460,10 @@ void write_outline_layer(water::Build b, water::PolygonIdentities identities, co
 void write_island_presets(IslandSource source, const ParsedData& data, const std::string& output,
                           const std::string& previous, bool continents, unsigned threads) {
     const water::Build& islands = source.build;
-    const IslandAnswers answers(islands.rings, islands.object_of, islands.objects);
-    std::vector<double> object_area(islands.objects.size());
+    const std::vector<uint32_t> object_rank = server_ranks(islands.objects);
+    const IslandAnswers answers(islands.rings, islands.object_of, object_rank);
     std::vector<std::string> folded(islands.objects.size());
-    for (size_t o = 0; o < object_area.size(); o++) {
-        object_area[o] = islands.objects[o].area_deg2;
-        folded[o] = fold_name(islands.objects[o].tags.name);
-    }
+    for (size_t o = 0; o < folded.size(); o++) folded[o] = fold_name(islands.objects[o].tags.name);
     for (const char* mode : kPresetModes) {
         const auto started = std::chrono::steady_clock::now();
         const auto cover = mode_place_cover(data, mode);
@@ -475,7 +472,7 @@ void write_island_presets(IslandSource source, const ParsedData& data, const std
             return answers.before(polygon, p) || cover->has_place(p, folded[islands.object_of[polygon]]);
         }, threads, selected);
         OutlineCounts outlined;
-        auto outlines = outward_outlines(islands.rings, islands.object_of, object_area, keep, threads, outlined);
+        auto outlines = outward_outlines(islands.rings, islands.object_of, object_rank, keep, threads, outlined);
         water::Build b;
         b.objects = islands.objects;
         water::PolygonIdentities ids;
@@ -509,11 +506,12 @@ void write_island_presets(IslandSource source, const ParsedData& data, const std
                   << selected.samples << " samples; outlined at d, d/2, d/4, d/8:";
         for (size_t h : outlined.at_halving) std::cerr << " " << h;
         std::cerr << "; rings kept over the cap " << outlined.over_cap << ", refused " << outlined.refused
-                  << ", at an edge " << outlined.at_edge << ", uncontained " << outlined.uncontained << "; clipped "
-                  << outlined.clipped << ", parts dropped " << outlined.parts_dropped << "; island "
-                  << outlined.island_m2 / 1e6 << " km2, added " << outlined.added_m2 / 1e6 << " km2; vertices "
-                  << outlined.vertices_in << " -> " << outlined.vertices_out << " (" << outlined.vertices_kept
-                  << " in kept rings, " << outlined.vertices_clipped << " in clipped outlines); "
+                  << ", at an edge " << outlined.at_edge << ", uncontained " << outlined.uncontained
+                  << ", beside an island S2 refuses " << outlined.blind << "; clipped " << outlined.clipped
+                  << ", parts dropped " << outlined.parts_dropped << "; island " << outlined.island_m2 / 1e6
+                  << " km2, added " << outlined.added_m2 / 1e6 << " km2; vertices " << outlined.vertices_in
+                  << " -> " << outlined.vertices_out << " (" << outlined.vertices_kept << " in kept rings, "
+                  << outlined.vertices_clipped << " in clipped outlines); "
                   << std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count() << " s" << std::endl;
         write_outline_layer(std::move(b), std::move(ids), std::string("islands/") + mode, output, previous, continents,
                             threads);

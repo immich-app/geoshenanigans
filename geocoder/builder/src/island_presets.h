@@ -154,14 +154,18 @@ private:
 // arcs, cells and place nodes, and for admin its major POI tier's polygons.
 std::unique_ptr<PlaceCover> mode_place_cover(const ParsedData& data, const std::string& mode);
 
+// Each object's place in the server's order of the island records
+// (LandLayer::order: the object's area as its record holds it, then its
+// name, then its kind).
+std::vector<uint32_t> server_ranks(const std::vector<water::Object>& objects);
+
 // Which island the server answers at a point, of the polygons of a store:
-// the first in its order (LandLayer::order: the object's area as its record
-// holds it, then its name, then its kind).
+// the first in its order (server_ranks).
 class IslandAnswers {
 public:
     // The store must outlive this.
     IslandAnswers(const AdminExactRings& islands, const std::vector<uint32_t>& object_of,
-                  const std::vector<water::Object>& objects);
+                  const std::vector<uint32_t>& object_rank);
     ~IslandAnswers();
     // Whether a polygon of an object before p's holds s.
     bool before(uint32_t p, PackedLocation s) const;

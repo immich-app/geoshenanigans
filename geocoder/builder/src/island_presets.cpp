@@ -552,10 +552,7 @@ std::unique_ptr<PlaceCover> mode_place_cover(const ParsedData& data, const std::
     }, std::move(nodes), std::move(landmarks), std::move(landmark_cells));
 }
 
-IslandAnswers::IslandAnswers(const AdminExactRings& islands, const std::vector<uint32_t>& object_of,
-                             const std::vector<water::Object>& objects)
-    : islands_(islands) {
-    // The objects in the server's order of the records it reads.
+std::vector<uint32_t> server_ranks(const std::vector<water::Object>& objects) {
     std::vector<uint32_t> order(objects.size());
     std::iota(order.begin(), order.end(), 0u);
     auto area = [&](uint32_t o) { return static_cast<float>(objects[o].area_deg2); };
@@ -564,8 +561,14 @@ IslandAnswers::IslandAnswers(const AdminExactRings& islands, const std::vector<u
         if (objects[a].tags.name != objects[b].tags.name) return objects[a].tags.name < objects[b].tags.name;
         return objects[a].tags.code < objects[b].tags.code;
     });
-    std::vector<uint32_t> object_rank(objects.size());
-    for (uint32_t k = 0; k < order.size(); k++) object_rank[order[k]] = k;
+    std::vector<uint32_t> rank(objects.size());
+    for (uint32_t k = 0; k < order.size(); k++) rank[order[k]] = k;
+    return rank;
+}
+
+IslandAnswers::IslandAnswers(const AdminExactRings& islands, const std::vector<uint32_t>& object_of,
+                             const std::vector<uint32_t>& object_rank)
+    : islands_(islands) {
     rank_.resize(islands.polygons.size());
     for (uint32_t p = 0; p < islands.polygons.size(); p++) {
         rank_[p] = object_rank[object_of[p]];

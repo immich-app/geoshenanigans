@@ -472,6 +472,9 @@ inline constexpr double kOutlineGuardM = 100;
 // An outline within this many degrees of the antimeridian or a pole keeps
 // the island's rings: the layer's rings stop at the antimeridian.
 inline constexpr double kOutlineEdgeMarginDeg = 0.5;
+// An island's e7 box grown by this many degrees holds its S2 polygon, whose
+// geodesic edges bow out of the reader's straight e7 lines.
+inline constexpr double kIslandBoxMarginDeg = 0.01;
 inline constexpr double kEarthRadiusM = 6371008.8;
 // The outline tier stores the outlines' vertices as they are, on the
 // simplified grid, but where a ring would collapse on it.
