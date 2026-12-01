@@ -124,42 +124,66 @@ impl Numbers {
         let mut count = 0;
         let mut buf = Vec::new();
         let mut directory = Vec::new();
+        let mut block = Vec::with_capacity(NUMBER_BLOCK_ROWS);
+        let mut head = Vec::new();
         for (group, &ways) in groups.iter().enumerate() {
             lists.begin(&[])?;
             buf.clear();
             directory.clear();
-            let mut row = 0;
-            let mut prev = 0;
-            let mut last_target = 0i64;
-            while let Some([_, id, whole, way, entity, target]) = next.filter(|r| r[0] as usize == group) {
-                if row % NUMBER_BLOCK_ROWS == 0 {
-                    directory.extend(id.to_le_bytes());
-                    directory.extend((buf.len() as u32).to_le_bytes());
-                    prev = 0;
-                    last_target = 0;
+            let mut rows = 0;
+            loop {
+                let row = next.filter(|r| r[0] as usize == group);
+                if let Some(row) = row {
+                    block.push(row);
+                    rows += 1;
+                    next = input.next(&mut key)?;
                 }
-                varint::put(&mut buf, (u64::from(id - prev) << 1) | u64::from(whole != id));
-                if whole != id {
-                    varint::put(&mut buf, whole.into());
+                if block.len() == NUMBER_BLOCK_ROWS || (row.is_none() && !block.is_empty()) {
+                    number_block(&block, ways > 1, &mut buf, &mut directory)?;
+                    block.clear();
                 }
-                if ways > 1 {
-                    varint::put(&mut buf, way.into());
+                if row.is_none() {
+                    break;
                 }
-                let delta = i64::from(target) - last_target;
-                varint::put(&mut buf, ((delta.unsigned_abs() << 1 | u64::from(delta < 0)) << 2) | u64::from(entity));
-                prev = id;
-                last_target = target.into();
-                row += 1;
-                next = input.next(&mut key)?;
             }
-            if row > 0 {
-                lists.append(&(row as u32).to_le_bytes())?;
-                lists.append(&directory)?;
+            if rows > 0 {
+                head.clear();
+                varint::put(&mut head, rows as u64);
+                lists.append(&head)?;
+                // One block is found without a directory.
+                if rows > NUMBER_BLOCK_ROWS {
+                    lists.append(&directory)?;
+                }
                 lists.append(&buf)?;
-                count += row as u64;
+                count += rows as u64;
             }
         }
         lists.finish(&[], &tmp.join("addr.hn.blob"))?;
         Ok(count)
     }
+}
+
+/// A block of a street's number rows, sorted by number id: with more than one way, the rows'
+/// way ordinals packed at the width of the largest; then each row's number id delta with its
+/// partial flag, the whole number of a partial row, and its target.
+fn number_block(block: &[[u32; 6]], ordinals: bool, buf: &mut Vec<u8>, directory: &mut Vec<u8>) -> io::Result<()> {
+    let start = u32::try_from(buf.len()).map_err(super::super::write::invalid_size)?;
+    directory.extend(block[0][1].to_le_bytes());
+    directory.extend(start.to_le_bytes());
+    if ordinals {
+        let width = varint::width(block.iter().map(|r| r[3]).max().unwrap_or(0));
+        buf.push(width);
+        varint::put_bits(buf, block.iter().map(|r| r[3]), width);
+    }
+    let (mut previous, mut last_target) = (0, 0i64);
+    for &[_, id, whole, _, entity, target] in block {
+        varint::put(buf, (u64::from(id - previous) << 1) | u64::from(whole != id));
+        if whole != id {
+            varint::put(buf, varint::signed(i64::from(whole) - i64::from(id)));
+        }
+        varint::put(buf, (varint::signed(i64::from(target) - last_target) << 2) | u64::from(entity));
+        previous = id;
+        last_target = target.into();
+    }
+    Ok(())
 }

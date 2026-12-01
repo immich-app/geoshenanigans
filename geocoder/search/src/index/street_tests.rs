@@ -706,6 +706,60 @@ fn consecutive_rows_filed_to_one_street_store_their_parent_once() {
 }
 
 #[test]
+fn a_one_block_number_list_packs_its_way_ordinals() {
+    use crate::constants::NUMBER_BLOCK_ROWS;
+    let tmp = TempDir::new("packed-numbers");
+    let set = tmp.0.join("data");
+    let mut f = Geo::default();
+    let ways: Vec<u32> =
+        (0..3).map(|i| f.street("Main", &[(0.001 * i as f32, 0.), (0.001 * i as f32, 0.01)])).collect();
+    let n = NUMBER_BLOCK_ROWS - 3;
+    for i in 0..n {
+        let way = i % ways.len();
+        f.address(&(i + 1).to_string(), 0.001 * way as f32, 0.005, Some("Main"), Some(ways[way]));
+    }
+    f.address("70-72", 0.002, 0.005, Some("Main"), Some(ways[2]));
+    f.write(&set);
+    street_map(&set, ways.len() as u64);
+    blob(&set.join("street_tags.host"), &vec![&[("highway", "residential")][..]; ways.len()]);
+    blob(&set.join("addr_tags.host"), &vec![&[][..]; n + 1]);
+    osm(&set.join("addr_points.osm_ids"), &(1..=n as u64 + 1).map(|id| (1, id)).collect::<Vec<_>>());
+    let (geo, stamps) = dataset::load_full(&set, || {
+        query_server::Index::load(
+            set.to_str().unwrap(),
+            query_server::DEFAULT_STREET_CELL_LEVEL,
+            query_server::DEFAULT_ADMIN_CELL_LEVEL,
+            query_server::DEFAULT_SEARCH_DISTANCE,
+        )
+    })
+    .unwrap();
+    let out = tmp.0.join("index");
+    let (full, _) = dataset::open_full(&geo, &stamps, &set, &out, &dataset::BuildOnDevice::default()).unwrap();
+    let group = EntityRef::new(EntityKind::Street, 0).unwrap();
+    assert_eq!(full.addr.ways(group).len(), ways.len());
+    for i in [0, 1, 2, 31, n - 1] {
+        let rows = full.addr.numbers(group, &(i + 1).to_string());
+        assert_eq!(rows.len(), 1, "{}", i + 1);
+        assert_eq!(
+            (rows[0].way, rows[0].target, rows[0].partial),
+            (ways[i % 3], NumberTarget::Address(i as u32), false)
+        );
+    }
+    for (number, partial) in [("70", true), ("70-72", false), ("72", true)] {
+        let rows = full.addr.numbers(group, number);
+        assert_eq!(rows.len(), 1, "{number}");
+        assert_eq!(rows[0].number, "70 72");
+        assert_eq!((rows[0].way, rows[0].target, rows[0].partial), (ways[2], NumberTarget::Address(n as u32), partial));
+    }
+    assert!(full.addr.numbers(group, "71").is_empty() && full.addr.numbers(group, "0").is_empty());
+    // A one-byte row count, a width byte, two bits an ordinal, and two bytes a row.
+    let rows = n + 3;
+    let table = 4 + 2 * size_of::<u32>();
+    let blob = fs::metadata(out.join("addr.hn")).unwrap().len() as usize - table;
+    assert!(blob <= 2 + rows.div_ceil(4) + 2 * rows + 2, "{blob} bytes for {rows} rows");
+}
+
+#[test]
 fn neighbouring_way_bounds_round_trip_across_zero_and_keep_unusual_highway_types() {
     let tmp = TempDir::new("street-bounds");
     let set = tmp.0.join("data");

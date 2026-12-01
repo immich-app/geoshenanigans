@@ -300,14 +300,17 @@ impl AddrIndex {
         #[cfg(test)]
         NUMBER_LOOKUPS.with(|n| n.set(n.get() + 1));
         let bytes = self.lists.slice(street.record() as usize)?;
-        let rows = number(bytes, 0)? as usize;
+        let mut at = 0;
+        let rows = varint::try_get(bytes, &mut at)? as usize;
         let blocks = rows.div_ceil(NUMBER_BLOCK_ROWS);
-        let (dir, data) = bytes.get(4..)?.split_at_checked(blocks.checked_mul(2 * size_of::<u32>())?)?;
+        let indexed = blocks > 1;
+        let (dir, data) =
+            bytes.get(at..)?.split_at_checked(if indexed { blocks.checked_mul(2 * size_of::<u32>())? } else { 0 })?;
         let first = |i: usize| number(dir, i * 8);
-        if blocks == 0 || first(0)? > want {
+        if blocks == 0 || (indexed && first(0)? > want) {
             return Some(Vec::new());
         }
-        let (mut lo, mut hi) = (0, blocks);
+        let (mut lo, mut hi) = (0, if indexed { blocks } else { 0 });
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
             if first(mid)? < want {
@@ -320,27 +323,39 @@ impl AddrIndex {
         let multiple = ways.rows.has_next();
         let mut result = Vec::new();
         for block in lo.saturating_sub(1)..blocks {
-            if first(block)? > want {
+            if indexed && first(block)? > want {
                 break;
             }
-            let mut at = number(dir, block * 8 + 4)? as usize;
+            let mut at = if indexed { number(dir, block * 8 + 4)? as usize } else { 0 };
+            let count = NUMBER_BLOCK_ROWS.min(rows - block * NUMBER_BLOCK_ROWS);
+            let (width, ordinals) = if multiple {
+                let width = *data.get(at)?;
+                let packed = data.get(at + 1..)?.get(..(count * usize::from(width)).div_ceil(8))?;
+                at += 1 + packed.len();
+                (width, packed)
+            } else {
+                (0, &[][..])
+            };
             let mut id = 0u32;
             let mut target = 0i64;
-            for _ in 0..NUMBER_BLOCK_ROWS.min(rows - block * NUMBER_BLOCK_ROWS) {
+            for row in 0..count {
                 let entry = varint::try_get(data, &mut at)?;
                 id = id.checked_add((entry >> 1).try_into().ok()?)?;
                 if id > want {
                     break;
                 }
                 let partial = entry & 1 != 0;
-                let whole = if partial { small(data, &mut at)? } else { id };
-                let ordinal = if multiple { small(data, &mut at)? as usize } else { 0 };
+                let whole = if partial {
+                    u32::try_from(i64::from(id).checked_add(varint::from_signed(varint::try_get(data, &mut at)?)?)?)
+                        .ok()?
+                } else {
+                    id
+                };
                 let encoded = varint::try_get(data, &mut at)?;
-                let delta = i64::try_from(encoded >> 3).ok()?;
-                target = target.checked_add(if encoded & 4 != 0 { -delta } else { delta })?;
+                target = target.checked_add(varint::from_signed(encoded >> 2)?)?;
                 let record = u32::try_from(target).ok()?;
                 if id == want {
-                    let way = ways.get(ordinal)?;
+                    let way = ways.get(varint::get_bits(ordinals, row, width)? as usize)?;
                     let full = std::str::from_utf8(self.forms.slice(whole as usize)?).ok()?;
                     let target = match encoded & 3 {
                         0 => NumberTarget::Address(record),
