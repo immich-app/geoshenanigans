@@ -242,10 +242,42 @@ TEST(an_outline_never_takes_another_objects_island_and_the_smaller_object_wins_t
     keep = {1, 0};
     const auto alone = land::outward_outlines(islands, {0, 1}, {1, 0}, keep, 2, counts);
     REQUIRE(alone.size() == 1u);
+    CHECK(keep == std::vector<uint8_t>({1, 0}));
     CHECK(!inside(alone[0], small));
     CHECK(!inside(alone[0], at(20.1002, 20.3046)));
     CHECK(inside(alone[0], at(20.1005, 20.3043)));
     for (PackedLocation v : polygons[0][0]) CHECK(covers(alone[0], v));
+}
+
+TEST(an_island_left_out_inside_a_kept_one_that_comes_after_it_ships_its_rings) {
+    // Kept island K holds island L, left out, which holds M, left out: the
+    // server answers M and L there before K, so both ship as they are. N,
+    // left out beside K along a shared edge, and A, left out after K over
+    // K's corner, answer nowhere K would, and ship nothing.
+    const std::vector<std::vector<Ring>> polygons = {
+        {box(30, 30, 30.2, 30.2)},          // K, object 0
+        {box(30.05, 30.05, 30.07, 30.07)},  // L, object 1
+        {box(30.055, 30.055, 30.06, 30.06)},  // M, object 2
+        {box(30, 30.2, 30.2, 30.25)},       // N, object 3
+        {box(30.15, 30.15, 30.3, 30.3)},    // A, object 4
+    };
+    const AdminExactRings islands = store_of(polygons);
+    land::OutlineCounts counts;
+    std::vector<uint8_t> keep = {1, 0, 0, 0, 0};
+    const auto outlines = land::outward_outlines(islands, {0, 1, 2, 3, 4}, {3, 1, 0, 2, 4}, keep, 2, counts);
+    CHECK(keep == std::vector<uint8_t>({land::kOutlined, land::kBlocker, land::kBlocker, land::kLeftOut, land::kLeftOut}));
+    CHECK(counts.blockers == 2u);
+    REQUIRE(outlines.size() == 3u);
+    CHECK(outlines[1] == polygons[1]);
+    CHECK(outlines[2] == polygons[2]);
+    for (PackedLocation v : polygons[0][0]) CHECK(covers(outlines[0], v));
+    // N's land stays N's: K's outline stops at their edge.
+    CHECK(!inside(outlines[0], at(30.1, 30.22)));
+    // A polygon of K's own object left out inside it ships nothing.
+    keep = {1, 0};
+    const auto own = land::outward_outlines(store_of({polygons[0], polygons[1]}), {0, 0}, {0}, keep, 2, counts);
+    CHECK(keep == std::vector<uint8_t>({1, 0}));
+    CHECK(own.size() == 1u);
 }
 
 TEST(an_island_at_the_antimeridian_keeps_its_rings) {

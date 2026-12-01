@@ -8,13 +8,19 @@
 // kOutlineHalvings times; past them, and for an island S2 can't take or
 // one at the antimeridian or a pole, the island keeps its rings.
 //
+// The server answers the first polygon holding a point in its order of the
+// objects (smallest first). A polygon left out that comes before a kept one
+// and shares land with it is kept too, in its own rings, as a blocker: else
+// the kept one would answer on the land where the full layer answers the
+// one left out. A blocker can need one of its own.
+//
 // Then, smallest object first (the server's order), each outline gives up
-// what another object holds: the island of every other object, kept or left
-// out, but where the two islands overlap already, and the outline of every
-// smaller kept one. So no outline takes another object's land, two outlines
-// of different objects never overlap but where their islands do, and where
-// two meet in the water the smaller object's wins. Of what is left, the part
-// holding the island stays. A polygon whose outline would leave a vertex of
+// what another object holds: the island of every other object, kept, a
+// blocker or left out, but where the two islands overlap already, and the
+// outline of every smaller kept one. So no outline takes another object's
+// land, two outlines of different objects never overlap but where their
+// islands do, and where two meet in the water the smaller object's wins. Of
+// what is left, the part holding the island stays. A polygon whose outline would leave a vertex of
 // its island outside (in the reader's straight lines between e7 points), or
 // that meets an island S2 can't take, keeps its rings.
 #pragma once
@@ -28,6 +34,9 @@
 
 namespace land {
 
+// A polygon's part in a small preset's island layer.
+enum IslandPart : uint8_t { kLeftOut = 0, kOutlined = 1, kBlocker = 2 };
+
 struct OutlineCounts {
     size_t polygons = 0;
     // Outlined at the distance, at half of it, and so on.
@@ -39,21 +48,25 @@ struct OutlineCounts {
     // Outlines that gave something up to a neighbour, and the parts of them
     // left apart from the island.
     size_t clipped = 0, parts_dropped = 0;
+    // Polygons left out that ship as blockers.
+    size_t blockers = 0;
     double island_m2 = 0, added_m2 = 0;
     size_t vertices_in = 0, vertices_out = 0;
-    // Of vertices_out: those of the polygons that keep their rings, and of
-    // the outlines that gave something up.
-    size_t vertices_kept = 0, vertices_clipped = 0;
+    // Of vertices_out: those of the polygons that keep their rings, of the
+    // outlines that gave something up, and of the blockers.
+    size_t vertices_kept = 0, vertices_clipped = 0, vertices_blockers = 0;
 };
 
-// The outlines of the polygons of `islands` that `keep` marks (parallel to
-// its polygons), each its rings, the outer first, closed, in polygon order.
-// `object_of` names each polygon's object and `object_rank` each object's
-// place in the server's order.
+// The polygons of `islands` a small preset's island layer ships, `keep`
+// marking them on the way in (kOutlined, else kLeftOut; parallel to its
+// polygons) and on the way out (the blockers kBlocker): each its rings, the
+// outer first, closed, in polygon order, an outline for a kept polygon and
+// its own rings for a blocker. `object_of` names each polygon's object and
+// `object_rank` each object's place in the server's order.
 std::vector<std::vector<std::vector<PackedLocation>>> outward_outlines(const AdminExactRings& islands,
                                                                        const std::vector<uint32_t>& object_of,
                                                                        const std::vector<uint32_t>& object_rank,
-                                                                       const std::vector<uint8_t>& keep,
-                                                                       unsigned threads, OutlineCounts& counts);
+                                                                       std::vector<uint8_t>& keep, unsigned threads,
+                                                                       OutlineCounts& counts);
 
 }  // namespace land

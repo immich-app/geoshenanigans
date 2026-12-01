@@ -300,7 +300,7 @@ S2LatLngRect box_of(const AdminExactRings& islands, uint32_t p) {
 }  // namespace
 
 std::vector<Rings> outward_outlines(const AdminExactRings& islands, const std::vector<uint32_t>& object_of,
-                                    const std::vector<uint32_t>& object_rank, const std::vector<uint8_t>& keep,
+                                    const std::vector<uint32_t>& object_rank, std::vector<uint8_t>& keep,
                                     unsigned threads, OutlineCounts& counts) {
     const uint32_t n = static_cast<uint32_t>(islands.polygons.size());
     auto rank_of = [&](uint32_t p) { return object_rank[object_of[p]]; };
@@ -308,9 +308,44 @@ std::vector<Rings> outward_outlines(const AdminExactRings& islands, const std::v
     std::vector<S2LatLngRect> box(n, S2LatLngRect::Empty());
     std::vector<uint32_t> kept;
     for (uint32_t p = 0; p < n; p++) {
-        if (!islands.polygons[p].ring_count) continue;
+        if (!islands.polygons[p].ring_count) {
+            keep[p] = kLeftOut;
+            continue;
+        }
         box[p] = box_of(islands, p);
-        if (keep[p]) kept.push_back(p);
+        if (keep[p] != kLeftOut) {
+            keep[p] = kOutlined;
+            kept.push_back(p);
+        }
+    }
+
+    // Blockers, in rounds: the polygons left out that meet one shipped in
+    // the round before, after them in the server's order.
+    for (std::vector<uint32_t> shipped = kept; !shipped.empty();) {
+        Buckets near;
+        for (uint32_t q : shipped) near.add(q, box[q]);
+        near.seal();
+        std::vector<uint8_t> meets(n, 0);
+        parallel_for_dynamic(n, 256, [&](size_t begin, size_t end, unsigned) {
+            std::vector<uint32_t> scratch;
+            for (uint32_t p = static_cast<uint32_t>(begin); p < end; p++) {
+                if (keep[p] != kLeftOut || !islands.polygons[p].ring_count) continue;
+                near.near(box[p], scratch, [&](uint32_t q) {
+                    if (meets[p] || rank_of(q) <= rank_of(p) || !box[q].Intersects(box[p])) return;
+                    const S2Polygon* a = shapes.get(p);
+                    const S2Polygon* b = shapes.get(q);
+                    // One S2 can't take may meet it anywhere in its box.
+                    meets[p] = !a || !b || a->Intersects(*b);
+                });
+            }
+        }, threads);
+        shipped.clear();
+        for (uint32_t p = 0; p < n; p++)
+            if (meets[p]) {
+                keep[p] = kBlocker;
+                shipped.push_back(p);
+            }
+        counts.blockers += shipped.size();
     }
 
     const size_t m = kept.size();
@@ -423,8 +458,8 @@ std::vector<Rings> outward_outlines(const AdminExactRings& islands, const std::v
         buckets.near(reach, scratch, [&](uint32_t q) {
             if (q == p || object_of[q] == object_of[p]) return;
             const S2Polygon* other = nullptr;
-            if (plan_of[q] != UINT32_MAX && rank_of(q) < rank_of(p)) other = final_of[q];
-            else if (plan_of[q] != UINT32_MAX && plans[plan_of[q]].guard) other = plans[plan_of[q]].guard.get();
+            if (keep[q] == kOutlined && rank_of(q) < rank_of(p)) other = final_of[q];
+            else if (keep[q] == kOutlined && plans[plan_of[q]].guard) other = plans[plan_of[q]].guard.get();
             else if (box[q].Intersects(reach)) other = shapes.get(q);
             else return;
             if (!other) {
@@ -492,9 +527,14 @@ std::vector<Rings> outward_outlines(const AdminExactRings& islands, const std::v
             for (const Ring& ring : rings) counts.vertices_clipped += ring.size();
         out[p] = std::move(rings);
     }
-    // In polygon order.
+    // In polygon order: the kept polygons' outlines, the blockers' rings.
     std::vector<Rings> shipped;
-    for (uint32_t p : kept) {
+    for (uint32_t p = 0; p < n; p++) {
+        if (keep[p] == kLeftOut) continue;
+        if (keep[p] == kBlocker) {
+            out[p] = rings_of(islands, p);
+            for (const Ring& ring : out[p]) counts.vertices_blockers += ring.size();
+        }
         for (const Ring& ring : out[p]) counts.vertices_out += ring.size();
         shipped.push_back(std::move(out[p]));
     }

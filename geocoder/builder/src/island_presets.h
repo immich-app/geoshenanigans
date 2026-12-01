@@ -30,7 +30,8 @@
 // the island's name (the server's same_name, here on names folded in ASCII
 // alone, so a name it can't fold is never taken to be the island's).
 // Nor can an island name the location line where a smaller island holds
-// the point: the answer names that one (IslandAnswers).
+// the point: the answer names that one (IslandAnswers), which the layer
+// keeps, as a blocker where it is left out (island_outlines.h).
 //
 // A polygon's land is sampled on a grid (for_each_sample): at least
 // kSampleMinCount points in its area, kSampleMaxSpacingM apart at most, so
