@@ -23,9 +23,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime};
 
-use place_search::build::sub_index_files;
-use place_search::constants::{BOUNDARY_FILE, CORE_FILES, PLACES_SUB_INDEXES, POINT_BOUNDS_FILE};
-use place_search::dataset::{FullPlaceSearch, Origin, Stamps};
+use place_search::dataset::{Engine, FullPlaceSearch, Origin, Stamps};
 use place_search::multi::{ImmichSearch, MultiSearch, RegionSearch};
 use query_server::{Index, MultiIndex};
 
@@ -302,8 +300,7 @@ impl Searches {
     /// linked; a file it can't link stays as it is.
     fn link_identical(&self) -> usize {
         use std::os::unix::fs::MetadataExt;
-        let names = PLACES_SUB_INDEXES.iter().flat_map(|s| sub_index_files(s)).chain([BOUNDARY_FILE.to_string()])
-            .chain(CORE_FILES.iter().chain([&POINT_BOUNDS_FILE]).map(|name| name.to_string()));
+        let names = [Engine::V2, Engine::V3].into_iter().flat_map(Engine::index_files);
         let mut linked = 0;
         for name in names {
             // The files kept so far: the inode, size and sha256 of each, and its path.
