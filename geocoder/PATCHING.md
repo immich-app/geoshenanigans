@@ -119,6 +119,35 @@ indexes derive their names from the installed files. The mode and POI tier
 select the `name-files.<value>-<variant>` components whose sizes appear in
 `component_sizes`.
 
+### Everything tier, host files and full search (the everything preset)
+
+The `everything` preset selects the planet in full mode with exact
+boundaries, all names, water `all-exact` and the POI tier `everything`.
+That tier exists only for the planet, beside full coverage. A build makes
+it with `build-index --host-data --poi-everything` and
+`build_search_indexes.py --full`. The nightly builds neither, so its
+configurations.json lists none of the tier's files. The tier takes:
+
+- `poi/everything/`: its records, cells, entries, `strings_poi_everything.bin`
+  (the names of the rows no other tier holds), `poi_meta.json`, its
+  importance and its `strings_layout.json`, which lists that eighth string
+  tier in place of the full mode's layout. Its curated rows keep their names
+  in `poi/all/strings_poi.bin`, which the tier takes with `poi/all`'s
+  `poi_attribution.json`.
+- `chains/{quality}/everything/` and the names of `poi/everything/names-{names}/`.
+- The host files the full place search reads (`host.full`,
+  `host.everything`): the `*.host` files and row maps (`*.osm_ids`) of `full/`
+  and `poi/everything/`, and `quality/{quality}/admin_polygons.osm_ids`.
+  Install them by basename like the other files.
+- With exact boundaries and all names, the full place search index
+  (`full-search.everything`, `search_index.full`). Install it in
+  `<dataset>/full-search/`. It is optional, like the immich-profile core: a
+  build whose index step failed publishes none. Clients open it with the
+  `full` profile and never build it on a device.
+
+No patch covers the host files or the index. A daily update fetches each of
+them whose sha256 changed.
+
 ### Island and Antarctic land directories
 
 Every selection includes one island dir and `{region}/antarctic-land/{quality}/`.

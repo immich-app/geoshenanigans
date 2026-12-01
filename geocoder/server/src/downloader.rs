@@ -1523,7 +1523,7 @@ mod tests {
         assert_eq!(not_offered(sel("europe", "ful", "simplified", "major")),
                    ("mode", "ful".to_string(), strings(&["admin", "admin-minimal", "full", "no-addresses"])));
         assert_eq!(not_offered(sel("europe", "full", "simplified", "majr")),
-                   ("poi_tier", "majr".to_string(), strings(&["all", "major", "none", "notable"])));
+                   ("poi_tier", "majr".to_string(), strings(&["all", "everything", "major", "none", "notable"])));
         assert_eq!(not_offered(wet("europe", "full", "simplified", "none", "lakes")),
                    ("water", "lakes".to_string(), strings(&["all", "all-exact", "major", "none"])));
     }
@@ -1716,7 +1716,11 @@ mod tests {
                 let files = resolve_files(&c, s).unwrap();
                 files.paths.iter().map(|path| (files.dest(path).to_string(), path.clone())).collect::<BTreeMap<_, _>>()
             };
-            let (all_files, en_files) = (placed(&all), placed(&en));
+            let (mut all_files, en_files) = (placed(&all), placed(&en));
+            // The full index is built of the everything tier's files of all names alone.
+            let index: Vec<String> = all_files.keys().filter(|name| name.starts_with("full-search/")).cloned().collect();
+            assert_eq!(index.is_empty(), all.poi_tier != "everything" || all.quality != "exact", "{all:?}");
+            all_files.retain(|name, _| !index.contains(name));
             assert!(all_files.keys().eq(en_files.keys()), "{all:?}");
             let mut changed = BTreeSet::from(["strings_tags_core.bin", "place_tags.bin", "admin_tags.bin"]);
             if all.poi_tier != "none" {
@@ -1766,7 +1770,9 @@ mod tests {
             assert_eq!(credits, [&credit], "{:?}", s);
             assert!(!resolved.optional.contains(credits[0].as_str()), "{:?}", s);
             let poi_credits: Vec<&String> = resolved.paths.iter().filter(|p| resolved.dest(p) == "poi_attribution.json").collect();
-            let poi_credit = format!("{}/poi/{}/poi_attribution.json", s.region, s.poi_tier);
+            // The everything tier's curated POIs are poi/all's, as their credit is.
+            let poi_dir = if s.poi_tier == "everything" { "all" } else { s.poi_tier.as_str() };
+            let poi_credit = format!("{}/poi/{poi_dir}/poi_attribution.json", s.region);
             assert_eq!(poi_credits, if s.poi_tier == "none" { vec![] } else { vec![&poi_credit] }, "{:?}", s);
             assert!(poi_credits.iter().all(|p| resolved.optional.contains(p.as_str())), "{:?}", s);
         }
@@ -1797,7 +1803,8 @@ mod tests {
         let minimal: Vec<RegionSelection> = template_selections(&v).into_iter()
             .filter(|s| s.mode == "admin-minimal" && s.region == "europe" && s.names == "all")
             .collect();
-        assert_eq!(minimal.len(), axis_values(&v, "poi_tier").len() * axis_values(&v, "water").len());
+        let tiers = axis_values(&v, "poi_tier").into_iter().filter(|t| t != "everything").count();
+        assert_eq!(minimal.len(), tiers * axis_values(&v, "water").len());
         for s in minimal {
             let ResolvedFiles { paths, optional, .. } = resolve_files(&c, &s).unwrap();
             let (dir, other) = if s.poi_tier == "none" {

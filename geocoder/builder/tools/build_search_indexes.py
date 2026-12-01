@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Builds the place search index of each shipped selection, in every region of a build.
 
-Usage: build_search_indexes.py <output dir> <place-search binary> [--jobs N] [--threads T] [--mem-mb M]
+Usage: build_search_indexes.py <output dir> <place-search binary> [--jobs N] [--threads T] [--mem-mb M] [--full]
 
 configurations.json's search_index block names the selections whose packs ship the index
 (`shipped`) and where it goes (`dir`). For each region of the output, a shipped selection's
@@ -11,6 +11,10 @@ immich-profile core of that dir into `dir`. compress_index.py then publishes it 
 client of the selection downloads it; any other selection builds its index on the device. The index
 records the sha256 of every file it was built from (search_meta.json), so a client never reads it
 beside others.
+
+--full (a host build's, with --host-data and --poi-everything) builds besides them the full-profile
+index of the selections search_index.full ships (`shipped`, each naming its region), from their files,
+the host files among them, into the same `dir`; the nightly passes none and builds none.
 
 A failed build leaves no index dir behind (its clients build theirs on the device) and makes
 the exit status non-zero.
@@ -26,8 +30,12 @@ from concurrent.futures import ThreadPoolExecutor
 
 AXES = ("mode", "quality", "poi_tier", "names")
 
-# The profile of the published index: Immich's.
+# The profile of the published index: Immich's, and with --full the full one of search_index.full.
 PROFILE = "immich"
+FULL_PROFILE = "full"
+# The dataset hashes a full build caches beside its index (the crate's FULL_HASH_CACHE_FILE), which no
+# client reads: never published.
+FULL_HASH_CACHE = "dataset_hashes_full.json"
 # Sort memory of each build in MiB. The index is the same at any budget; this one keeps the planet's
 # full selections near 160 s on four threads.
 SORT_MEMORY_MB = 1024
@@ -97,17 +105,22 @@ def link_set(out, paths, optional, set_dir):
         os.symlink(os.path.abspath(src), dst)
 
 
-def selections_of(out, cfg):
+def selections_of(out, cfg, full=False):
     """Every shipped selection in every region dir of the output, largest region first (planet
-    holds all the others)."""
+    holds all the others), with its profile; with `full`, then each selection search_index.full
+    ships whose region dir the output has."""
     regions = [r for r in cfg["axes"]["region"]["values"] if os.path.isdir(os.path.join(out, r))]
     regions.sort(key=lambda r: (r != "planet", r))
-    return [dict(sel, region=region) for region in regions for sel in cfg["search_index"]["shipped"]]
+    immich = [(dict(sel, region=region), PROFILE) for region in regions for sel in cfg["search_index"]["shipped"]]
+    if not full:
+        return immich
+    return immich + [(sel, FULL_PROFILE) for sel in cfg["search_index"]["full"]["shipped"] if sel["region"] in regions]
 
 
-def build_one(out, cfg, sel, binary, threads, mem_mb, scratch):
-    """Builds one selection's index; returns its label and the error, None when built."""
+def build_one(out, cfg, sel, profile, binary, threads, mem_mb, scratch):
+    """Builds one selection's index of `profile`; returns its label and the error, None when built."""
     search = cfg["search_index"]
+    files = search["full"]["files"] if profile == FULL_PROFILE else search["files"]
     label = "/".join(sel[k] for k in ("region",) + AXES)
     set_dir = os.path.join(scratch, "sets", label)
     tmp_dir = os.path.join(scratch, "tmp", label)
@@ -116,9 +129,11 @@ def build_one(out, cfg, sel, binary, threads, mem_mb, scratch):
     start = time.time()
     try:
         link_set(out, *resolve(cfg, sel), set_dir)
-        run = subprocess.run([binary, "build", set_dir, index_dir, "--profile", PROFILE, "--threads", str(threads),
+        run = subprocess.run([binary, "build", set_dir, index_dir, "--profile", profile, "--threads", str(threads),
                               "--mem-mb", str(mem_mb), "--tmp", tmp_dir], capture_output=True, text=True)
-        missing = [f for f in search["files"] if not os.path.exists(os.path.join(index_dir, f))]
+        if os.path.exists(os.path.join(index_dir, FULL_HASH_CACHE)):
+            os.remove(os.path.join(index_dir, FULL_HASH_CACHE))
+        missing = [f for f in files if not os.path.exists(os.path.join(index_dir, f))]
         error = (f"place-search exited {run.returncode}: {run.stderr.strip()[-2000:]}" if run.returncode
                  else f"no {', '.join(missing)}" if missing else None)
     except OSError as e:
@@ -141,16 +156,18 @@ def main():
     args.add_argument("--threads", type=int, default=4)
     args.add_argument("--mem-mb", type=int, default=SORT_MEMORY_MB, help="sort memory of each build")
     args.add_argument("--jobs", type=int, default=0, help="builds at once (default: the CPU budget / threads)")
+    args.add_argument("--full", action="store_true", help="also build the full-profile index search_index.full ships")
     opts = args.parse_args()
     with open(os.path.join(opts.out, "configurations.json")) as f:
         cfg = json.load(f)
-    selections = selections_of(opts.out, cfg)
+    selections = selections_of(opts.out, cfg, opts.full)
     workers = opts.jobs or max(1, cpu_budget() // opts.threads)
     scratch = os.path.join(os.environ.get("TMPDIR", "/tmp"), f"search-indexes-{os.getpid()}")
     print(f"Building {len(selections)} place search indexes, {workers} at once...", flush=True)
     try:
         with ThreadPoolExecutor(max_workers=workers) as ex:
-            results = list(ex.map(lambda sel: build_one(opts.out, cfg, sel, opts.binary, opts.threads, opts.mem_mb, scratch), selections))
+            results = list(ex.map(lambda job: build_one(opts.out, cfg, *job, opts.binary, opts.threads, opts.mem_mb, scratch),
+                                  selections))
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
     failed = [(label, err) for label, err in results if err]

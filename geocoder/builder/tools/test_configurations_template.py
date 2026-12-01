@@ -2,6 +2,7 @@
 """Tests of configurations.template.json: its water axis and components, and the credit of its data. Run:
 python3 -m unittest discover -s geocoder/builder/tools"""
 import fnmatch
+import itertools
 import json
 import os
 import re
@@ -33,16 +34,18 @@ class NamesAxisTest(unittest.TestCase):
         self.assertEqual(list(cfg["axes"]["names"]["values"]), ["en", "all"])
         self.assertEqual({p["id"]: p["selections"]["names"] for p in cfg["presets"]}, {
             "smallest": "en", "immich-recommended": "en", "with-addresses": "all", "max-quality": "all",
+            "everything": "all",
         })
 
 
 class WaterAxisTest(unittest.TestCase):
-    def test_water_is_an_axis_of_its_own_that_no_preset_takes(self):
+    def test_water_is_an_axis_of_its_own_that_only_the_everything_preset_takes(self):
         cfg = load_template()
         self.assertEqual(list(cfg["axes"]["water"]["values"]), ["none", "major", "all", "all-exact"])
         for preset in cfg["presets"]:
             self.assertEqual(sorted(preset["selections"]), sorted(cfg["axes"]), preset["id"])
-            self.assertEqual(preset["selections"]["water"], "none", preset["id"])
+            self.assertEqual(preset["selections"]["water"], "all-exact" if preset["id"] == "everything" else "none",
+                             preset["id"])
             # Water adds files to any selection, so a preset without it is never the largest.
             self.assertNotIn("largest", preset["description"].lower(), preset["id"])
         # Any boundary precision with any water: no constraint names it.
@@ -58,9 +61,9 @@ class WaterAxisTest(unittest.TestCase):
             self.assertEqual(component["dir"], "water", value)
             self.assertEqual(component["files"], [f"{{region}}/{d}/{name}" for name in WATER_DIR_FILES], value)
             self.assertNotIn("variants", component, value)
-        # Geometry layers have their own arcs and names.
+        # Geometry layers have their own arcs and names, and the full place search its own index.
         for cid, component in cfg["components"].items():
-            if not cid.startswith(("water.", "islands.", "antarctic-land.")):
+            if not cid.startswith(("water.", "islands.", "antarctic-land.", "full-search.")):
                 self.assertNotIn("dir", component, cid)
 
     def test_each_boundary_precision_installs_both_land_layers_in_their_own_dirs(self):
@@ -136,6 +139,134 @@ class WaterAxisTest(unittest.TestCase):
     def test_the_water_values_say_how_precise_their_shores_are(self):
         values = load_template()["axes"]["water"]["values"]
         self.assertEqual({v: values[v].get("precision_m") for v in WATER_DIRS}, {"major": 37.5, "all": 37.5, "all-exact": 0})
+
+
+def substitute(path, sel):
+    for axis, value in sel.items():
+        path = path.replace("{" + axis + "}", value)
+    return path
+
+
+def resolve(cfg, sel):
+    """The selection's files as the region downloader resolves them (downloader::resolve_files): each axis
+    component's files and optional files, after those of the component it extends and before those of the first
+    of its variants whose `when` the selection matches, minus every path a component replaces; each by where it
+    goes in the dataset dir, under its component's `dir` or by its name."""
+    files, replaced = {}, set()
+
+    def visit(cid, seen):
+        if cid in seen:
+            return
+        seen.add(cid)
+        component = cfg["components"][cid]
+        if component.get("extends"):
+            visit(component["extends"], seen)
+        for f in component.get("files", []) + component.get("optional_files", []):
+            path = substitute(f, sel)
+            name = os.path.basename(path)
+            files.setdefault(path, f"{component['dir']}/{name}" if component.get("dir") else name)
+        replaced.update(substitute(r, sel) for r in component.get("replaces", []))
+        for variant in component.get("variants", []):
+            if all(sel.get(axis) == value for axis, value in variant.get("when", {}).items()):
+                visit(variant["component"], seen)
+                break
+
+    for axis in ("mode", "quality", "poi_tier", "water", "names"):
+        visit(f"{axis}.{sel[axis]}", set())
+    return {path: dest for path, dest in files.items() if path not in replaced}
+
+
+def allowed(cfg, sel):
+    def has(values):
+        return all(sel.get(axis) == value for axis, value in values.items())
+    return all(not has(c["when"]) or has(c["requires"]) for c in cfg["constraints"])
+
+
+def selections(cfg):
+    """Every selection of every region the constraints allow."""
+    axes = ("region", "mode", "quality", "poi_tier", "water", "names")
+    every = itertools.product(*(cfg["axes"][axis]["values"] for axis in axes))
+    return [sel for sel in (dict(zip(axes, values)) for values in every) if allowed(cfg, sel)]
+
+
+# What the everything selection takes beyond its parts: the host files of the full mode, of the everything tier
+# and of the exact boundaries, which the full place search reads, and that index in its own dir.
+HOST_SUFFIXES = (".host", ".osm_ids")
+FULL_SEARCH = "planet/search/full/exact/everything"
+
+
+class EverythingTest(unittest.TestCase):
+    def test_the_everything_preset_takes_the_largest_value_of_every_axis_on_the_planet(self):
+        cfg = load_template()
+        preset = next(p for p in cfg["presets"] if p["id"] == "everything")
+        self.assertEqual(preset["selections"], {"region": "planet", "mode": "full", "quality": "exact",
+                                                "poi_tier": "everything", "water": "all-exact", "names": "all"})
+        self.assertEqual(list(cfg["axes"]["poi_tier"]["values"])[-1], "everything")
+        self.assertNotIn("default", preset)
+        self.assertIn("Planet only", preset["description"])
+
+    def test_the_everything_tier_is_built_for_the_planet_beside_full_coverage(self):
+        cfg = load_template()
+        everything = [sel for sel in selections(cfg) if sel["poi_tier"] == "everything"]
+        self.assertTrue(everything)
+        self.assertEqual({(sel["region"], sel["mode"]) for sel in everything}, {("planet", "full")})
+        self.assertIn("Planet only", cfg["axes"]["poi_tier"]["values"]["everything"]["description"])
+
+    def test_the_everything_selection_takes_its_parts_its_host_files_and_the_full_index(self):
+        cfg = load_template()
+        preset = next(p for p in cfg["presets"] if p["id"] == "everything")["selections"]
+        got = resolve(cfg, preset)
+        parts = {}
+        for sel in (dict(preset, poi_tier="none", water="none"), dict(preset, poi_tier="all", water="none"),
+                    dict(preset, poi_tier="none")):
+            parts.update(resolve(cfg, sel))
+        own = {p for p in got if p not in parts}
+        poi = {f"planet/poi/everything/{n}" for n in
+               ["poi_records.bin", "poi_vertices.bin", "poi_cells.bin", "poi_entries.bin", "poi_imp.bin",
+                "strings_poi_everything.bin", "poi_meta.json", "strings_layout.json", "names-all/poi_tags.bin",
+                "names-all/strings_tags_poi.bin"]}
+        chains = {f"planet/chains/exact/everything/{n}_chains.bin" for n in ("search", "place", "admin", "poi")}
+        host = {p for p in own if p.endswith(HOST_SUFFIXES)}
+        index = {p for p in own if p.startswith(FULL_SEARCH + "/")}
+        self.assertEqual(own - host - index, poi | chains)
+        self.assertEqual({os.path.dirname(p) for p in host},
+                         {"planet/full", "planet/poi/everything", "planet/quality/exact"})
+        self.assertEqual(sorted(os.path.basename(p) for p in index), sorted(cfg["search_index"]["full"]["files"]))
+        self.assertEqual({got[p] for p in index}, {f"full-search/{os.path.basename(p)}" for p in index})
+        # poi/all's strings name the curated rows and its credit is theirs; the everything dir's layout lists its
+        # own name tier in place of the full mode's.
+        self.assertIn("planet/poi/all/strings_poi.bin", got)
+        self.assertIn("planet/poi/all/poi_attribution.json", got)
+        self.assertNotIn("planet/full/strings_layout.json", got)
+        self.assertEqual([p for p in got if p.startswith("planet/poi/all/") and not p.endswith(("strings_poi.bin", "poi_attribution.json"))], [])
+
+    def test_no_other_selection_takes_a_host_file_the_everything_tier_or_a_full_index(self):
+        cfg = load_template()
+        for sel in selections(cfg):
+            got = resolve(cfg, sel)
+            theirs = [p for p in got if p.endswith(HOST_SUFFIXES) or "/everything/" in p or "/search/" in p]
+            if sel["poi_tier"] != "everything":
+                self.assertEqual(theirs, [], sel)
+            elif sel["quality"] != "exact" or sel["names"] != "all":
+                # The full index is built of the everything preset's selection alone.
+                self.assertFalse([p for p in theirs if "/search/" in p], sel)
+
+    def test_no_two_files_of_a_selection_go_to_one_place(self):
+        cfg = load_template()
+        for sel in selections(cfg):
+            dests = list(resolve(cfg, sel).values())
+            self.assertEqual(len(dests), len(set(dests)), sel)
+
+    def test_the_full_index_is_published_for_the_everything_selection_under_the_search_index_dir(self):
+        cfg = load_template()
+        full = cfg["search_index"]["full"]
+        preset = next(p for p in cfg["presets"] if p["id"] == "everything")["selections"]
+        self.assertEqual(full["shipped"], [{k: v for k, v in preset.items() if k != "water"}])
+        component = cfg["components"]["full-search.everything"]
+        self.assertEqual(component["dir"], "full-search")
+        self.assertEqual(component["optional_files"], [f"{{region}}/search/full/exact/everything/{n}" for n in full["files"]])
+        self.assertNotIn("files", component)
+        self.assertEqual(substitute(cfg["search_index"]["dir"], full["shipped"][0]), FULL_SEARCH)
 
 
 class AttributionTest(unittest.TestCase):

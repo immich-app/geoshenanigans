@@ -427,7 +427,7 @@ async fn a_builds_objects_cover_every_selection_it_serves_and_its_sync_fetches_e
     }
     let (mut units, mut taken) = (BTreeSet::new(), BTreeSet::new());
     let allowed: Vec<RegionSelection> = template_selections().into_iter().filter(|(_, allowed)| *allowed).map(|(s, _)| s).collect();
-    assert_eq!(allowed.len(), 56);
+    assert_eq!(allowed.len(), 60);
     for s in &allowed {
         let resolved = resolve_files(&cfg, s).unwrap();
         let files: Vec<&String> = resolved.paths.iter().filter(|p| cfg.files.contains_key(*p)).collect();
@@ -926,7 +926,7 @@ async fn a_start_without_a_usable_build_answers_503_with_the_reason_and_keeps_sy
     let health = fetch(&format!("{url}/health")).await;
     assert_eq!(health.status, 200);
     assert_eq!(health.json()["build"]["dir"], format!("{DATE}-1"));
-    assert_eq!(health.json()["datasets"], 56);
+    assert_eq!(health.json()["datasets"], 60);
     assert_eq!(fetch(&format!("{url}/reverse?lat=10.5&lon=20.5&key=test")).await.status, 200);
 }
 
@@ -1782,7 +1782,7 @@ async fn datasets_lists_the_offered_and_the_combinations_the_constraints_exclude
     assert_eq!(json["default"], "full.simplified.all.all");
     let datasets = json["datasets"].as_array().unwrap();
     assert_eq!(datasets.iter().map(|d| d["id"].as_str().unwrap()).collect::<Vec<_>>(), template_ids());
-    assert_eq!(datasets.len(), 56);
+    assert_eq!(datasets.len(), 60);
     let presets: Vec<(&str, &str)> = json["presets"].as_array().unwrap().iter().map(|p| (p["id"].as_str().unwrap(), p["dataset"].as_str().unwrap())).collect();
     assert_eq!(presets, [("smallest", "admin-minimal.simplified.none.en"), ("immich-recommended", "admin.simplified.major.en"),
                          ("with-addresses", "full.simplified.all.all"), ("max-quality", "full.exact.all.all")]);
@@ -1818,17 +1818,22 @@ async fn datasets_lists_the_offered_and_the_combinations_the_constraints_exclude
     }
     assert!(sharing_a_name > 0, "no selection has two files of one name");
 
-    let constraint = &t["constraints"][0];
+    // Each excluded selection with the first constraint it breaks.
+    let constraints = t["constraints"].as_array().unwrap();
     let excluded: Vec<serde_json::Value> = template_selections().into_iter().filter(|(_, allowed)| !*allowed)
-        .map(|(s, _)| serde_json::json!({
-            "id": catalog::dataset_id(&s),
-            "selection": { "region": s.region, "mode": s.mode, "quality": s.quality, "poi_tier": s.poi_tier, "names": s.names },
-            "constraint": constraint["id"],
-            "message": constraint["message"],
-            "requires": constraint["requires"],
-        }))
+        .map(|(s, _)| {
+            let has = |c: &serde_json::Value, key: &str| c[key].as_object().unwrap().iter().all(|(axis, value)| s.axis(axis) == value.as_str());
+            let constraint = constraints.iter().find(|c| has(c, "when") && !has(c, "requires")).unwrap();
+            serde_json::json!({
+                "id": catalog::dataset_id(&s),
+                "selection": { "region": s.region, "mode": s.mode, "quality": s.quality, "poi_tier": s.poi_tier, "names": s.names },
+                "constraint": constraint["id"],
+                "message": constraint["message"],
+                "requires": constraint["requires"],
+            })
+        })
         .collect();
-    assert_eq!(excluded.len(), 8);
+    assert_eq!(excluded.len(), 20);
     assert_eq!(json["excluded"].as_array().unwrap(), &excluded);
 
     let axes: Vec<(&str, Vec<&str>)> = json["axes"].as_array().unwrap().iter()

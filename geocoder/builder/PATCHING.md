@@ -620,6 +620,18 @@ below on the device and takes none of those files. The binding
 (`openPlaceSearch`) searches a dataset holding `search_chains.bin` with the
 core, and any other with the format 2 index.
 
+The everything preset searches with the full profile instead
+(`search_index.full`). That index has the `core` and `addr` sub-indexes,
+`CORE_FILES` and `ADDR_FILES` with `search_meta.json`, and is published
+under `search_index.dir` for the selection in its `shipped`. A host build
+makes it with `build_search_indexes.py --full`. That step builds it from the
+selection's files, including the host files that `compress_index.py
+--host-files` publishes, and drops the build's `dataset_hashes_full.json`.
+Clients download it as the component `full-search.everything` into
+`<dataset>/full-search/`. The binding's `openPlaceSearch({ profile: 'full' })`
+and the portal open it as it is. The nightly passes neither flag, so its
+outputs stay as they were.
+
 The place search index (`geocoder/search`) points into a selection's own
 files by record index and string offset, so it answers right only beside the
 exact files it was built from. Its `search_meta.json` records the sha256 of

@@ -1065,18 +1065,21 @@ class TemplateAttributionTest(unittest.TestCase):
                           if any(f.endswith("/" + name) for f in comp.get("files", []) + comp.get("optional_files", [])))
         centroids = holding("postcode_centroids.bin")
         self.assertEqual(centroids, ["mode.admin", "mode.full", "mode.no-addresses"])
+        # The full place search indexes the full mode's files, and carries their sources.
+        index = ["full-search.everything"]
         # Code-Point Open's GB centroids are in the dirs of postcode centroids alone; GeoNames's
         # US place names, which name the ZIPs of the postal cities, in the admin-minimal dirs too.
-        self.assertEqual(self.applies(self.entries[2]), centroids)
+        self.assertEqual(self.applies(self.entries[2]), index + centroids)
         postal = holding("postal_cities.bin")
         self.assertEqual(postal, ["dir.admin-minimal", "dir.admin-minimal-poi", "mode.admin", "mode.full", "mode.no-addresses"])
-        self.assertEqual(self.applies(self.entries[1]), sorted(set(centroids) | set(postal)))
+        self.assertEqual(self.applies(self.entries[1]), sorted(set(centroids) | set(postal) | set(index)))
         # TIGER's ZIPs vote in the postcode grid, which the admin-minimal dirs hold too.
         grids = holding("postcode_grid.bin")
         self.assertEqual(grids, ["dir.admin-minimal", "dir.admin-minimal-poi", "mode.admin", "mode.full", "mode.no-addresses"])
-        self.assertEqual(self.applies(self.entries[3]), grids)
-        # Wikidata's sitelinks rank the POIs of the tiers that hold any.
-        self.assertEqual(self.applies(self.entries[4]), ["poi_tier.all", "poi_tier.major", "poi_tier.notable"])
+        self.assertEqual(self.applies(self.entries[3]), sorted(grids + index))
+        # Wikidata's sitelinks rank the POIs of the tiers that hold any, and of the index of the everything tier.
+        self.assertEqual(self.applies(self.entries[4]),
+                         index + ["poi_tier.all", "poi_tier.everything", "poi_tier.major", "poi_tier.notable"])
         # Marine Regions' seas and oceans are in the water dirs alone.
         self.assertEqual(self.applies(self.entries[5]), ["water.all", "water.all-exact", "water.major"])
 
@@ -1084,7 +1087,7 @@ class TemplateAttributionTest(unittest.TestCase):
         files, expected = {}, {}
         for names in ("en", "all"):
             for folder in ("admin-minimal", "admin-minimal-poi", "admin", "no-addresses", "full",
-                           "poi/major", "poi/notable", "poi/all"):
+                           "poi/major", "poi/notable", "poi/all", "poi/everything"):
                 leaf = f"name-files.{names}-{folder.replace('/', '-')}"
                 columns = ("strings_tags_poi", "poi_tags") if folder.startswith("poi/") else (
                     "strings_tags_core", "place_tags", "admin_tags")
@@ -1097,10 +1100,11 @@ class TemplateAttributionTest(unittest.TestCase):
     def test_each_poi_tier_lists_its_poi_attribution_json_as_optional(self):
         # The builder writes it only where Wikidata's sitelinks ranked the POIs (--wikidata-sitelinks),
         # by a name of its own: downloads land flat by name, beside the mode dir's attribution.json.
-        for tier in ("major", "notable", "all"):
+        # The everything tier's curated POIs are poi/all's, whose credit it takes.
+        for tier, dir_ in (("major", "major"), ("notable", "notable"), ("all", "all"), ("everything", "all")):
             comp = self.components["poi_tier." + tier]
             self.assertEqual([f for f in comp["optional_files"] if f.endswith("attribution.json")],
-                             ["{region}/poi/%s/poi_attribution.json" % tier], tier)
+                             ["{region}/poi/%s/poi_attribution.json" % dir_], tier)
             self.assertEqual([f for f in comp["files"] if f.endswith("attribution.json")], [], tier)
         self.assertEqual(self.components["poi_tier.none"].get("optional_files", []), [])
 
@@ -1114,13 +1118,32 @@ class TemplateAttributionTest(unittest.TestCase):
         for c, f in holding.items():
             self.assertEqual({os.path.dirname(g) for g in self.components[c]["files"]}, {os.path.dirname(f)}, c)
 
-    def test_the_compressor_publishes_every_file_a_component_lists(self):
-        names = {os.path.basename(f) for comp in self.components.values() for f in comp.get("files", []) + comp.get("optional_files", [])}
+    def test_the_compressor_publishes_every_file_a_component_lists_but_the_host_files(self):
+        paths = {f.replace("{region}", "planet") for comp in self.components.values()
+                 for f in comp.get("files", []) + comp.get("optional_files", [])}
         with tempfile.TemporaryDirectory() as out:
-            for name in names:
-                write(os.path.join(out, "planet", "dir", name), b"x")
-            published = {os.path.basename(p) for p in sut.index_files(out)}
-        self.assertEqual(published, names)
+            for path in paths:
+                write(os.path.join(out, path), b"x")
+            published = {os.path.relpath(p, out) for p in sut.index_files(out)}
+        self.assertEqual(published, {p for p in paths if not p.endswith(sut.HOST_SUFFIXES)})
+
+    def test_with_host_files_it_publishes_the_host_files_the_components_list_and_no_other(self):
+        cfg = {"axes": load_template()["axes"], "components": self.components}
+        listed = {f.replace("{region}", "planet") for comp in self.components.values()
+                  for f in comp.get("files", []) + comp.get("optional_files", []) if f.endswith(sut.HOST_SUFFIXES)}
+        self.assertIn("planet/full/street_tags.host", listed)
+        self.assertIn("planet/quality/exact/admin_polygons.osm_ids", listed)
+        # Strategy-2 sidecars the next build reads, beside them.
+        sidecars = {"planet/poi/everything/poi_records.osm_ids", "planet/quality/exact/arc_index.osm_ids",
+                    "planet/poi/all/poi_rows.osm_ids", "planet/no-addresses/street_tags.host"}
+        self.assertFalse(listed & sidecars)
+        with tempfile.TemporaryDirectory() as out:
+            for rel in listed | sidecars:
+                write(os.path.join(out, rel), b"x")
+            host = sut.host_files(cfg)
+            published = {os.path.relpath(p, out) for p in sut.index_files(out, host=host)}
+            self.assertEqual(published, listed)
+            self.assertEqual(sut.index_files(out), [])
 
 
 if __name__ == "__main__":
