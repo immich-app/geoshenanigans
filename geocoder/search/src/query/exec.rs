@@ -104,9 +104,8 @@ pub struct Answer<'a> {
 
 impl<'a> CoreSearch<'a> {
     pub fn new(core: &'a CoreIndex, geo: &'a Index, set: &Path) -> io::Result<Self> {
-        // Every reading consults these process-wide tables; parsing them would delay the first request.
+        // Every reading consults the special phrases; parsing them would delay the first request.
         super::phrases::Phrases::get();
-        crate::text::variants::Variants::get();
         Ok(Self {
             core,
             full: None,
