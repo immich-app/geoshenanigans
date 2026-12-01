@@ -1227,6 +1227,9 @@ fn coordinates_alone_answer_the_house_street_or_poi_the_reverse_lookup_finds() {
     let street = ask("0.0703, 0.052");
     assert_eq!((street[0].result.kind, street[0].result.name.as_ref()), (ResultKind::Street, "Mill Road"));
     assert_eq!(street[0].result.importance, records.way(mill).unwrap().importance);
+    // A line answers with its point nearest the query (reverse.py:45-46), not its middle.
+    let (lat, lon) = street[0].result.point;
+    assert!((lat - 0.07).abs() < 1e-6 && (lon - 0.052).abs() < 1e-6, "{lat}, {lon}");
     let tiger = ask("0.1501, 0.03");
     assert_eq!(tiger[0].result.kind, ResultKind::Tiger);
     assert!(tiger[0].result.importance > 0.);
@@ -1236,6 +1239,8 @@ fn coordinates_alone_answer_the_house_street_or_poi_the_reverse_lookup_finds() {
     // The range is the first Oak Lane way's: the second way, nearest the point, is the answer.
     let unnumbered = ask("0.1201, 0.0603");
     assert_eq!((unnumbered[0].result.kind, unnumbered[0].result.target.way()), (ResultKind::Street, Some(4)));
+    let (lat, lon) = unnumbered[0].result.point;
+    assert!((lat - 0.12).abs() < 1e-6 && (lon - 0.0603).abs() < 1e-6, "{lat}, {lon}");
     let area = ask("0.6, 0.6");
     assert_eq!((area[0].result.kind, area[0].result.name.as_ref()), (ResultKind::Area, "United States"));
     assert!(ask("5.0, 5.0").is_empty());

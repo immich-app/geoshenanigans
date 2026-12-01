@@ -1230,7 +1230,13 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                 hit
             }
             (F::Street(_) | F::Tiger { .. }, Some(street)) => {
-                self.resolved(req, records.way(way)?, Target::Way { street, way }, ResultKind::Street, 0.)
+                // A line answers at its point nearest the query (reverse.py:45-46).
+                let mut row = records.way(way)?;
+                let (near, mut line) = (self.plan.near?, Vec::new());
+                if self.engine.records.geo.streets.as_ref().is_some_and(|s| s.way(way, &mut line)) {
+                    row.point = query_server::closest_point_on_line(&line, near.lat, near.lon).unwrap_or(row.point);
+                }
+                self.resolved(req, row, Target::Way { street, way }, ResultKind::Street, 0.)
             }
             (F::Poi(_) | F::Interpolation { .. }, Some(_)) => return None,
         };
