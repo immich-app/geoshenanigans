@@ -99,6 +99,8 @@ struct OutlineCounts {
     size_t clipped = 0, parts_dropped = 0;
     // Polygons left out that ship as blockers.
     size_t blockers = 0;
+    // The waves the outlines ran in.
+    size_t waves = 0;
     double island_m2 = 0, added_m2 = 0;
     size_t vertices_in = 0, vertices_out = 0;
     // Of vertices_out: those of the polygons that keep their rings, of the
