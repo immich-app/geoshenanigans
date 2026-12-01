@@ -38,6 +38,11 @@ that makes the nightly read the importance, dispatch Update Importance Inputs
 once before the next nightly at 06:17 UTC: until a run publishes
 `geocoder/importance/latest.json`, every night fails.
 
+Place search per preset (owner decision, 2026-12-01): with-addresses and
+max-quality download the immich-profile core (v3) that the nightly builds,
+ranked by Nominatim's importance. Smallest and immich-recommended build the
+format 2 index (v2) on the device from their own files.
+
 ## Monitoring
 
 The nightly reports every run on `main` to FUTO o11y (project
