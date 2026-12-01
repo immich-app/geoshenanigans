@@ -1683,10 +1683,35 @@ fn the_way_cap_counts_individual_eligible_parents_in_importance_order() {
     assert_eq!(head.len(), crate::constants::ADDRESS_CANDIDATES);
     assert_eq!(head[0].way, 0);
     assert!(head.iter().all(|r| r.way != n as u32 - 1));
+    // Two common words, "main" and "road", each head holding sibling ways of one street.
+    let bytes = fs::metadata(tmp.0.join("ranked-index").join(crate::constants::STREET_HEADS)).unwrap().len();
+    assert!(bytes < 2 * 4 * crate::constants::ADDRESS_CANDIDATES as u64, "{bytes} bytes of street heads");
     assert_eq!(
         CoreSearch::full(&fresh, &geo, &set).unwrap().search(&req).unwrap().results[0].result.kind,
         ResultKind::Street
     );
+}
+
+#[test]
+fn ranked_way_rows_round_trip_across_entities_groups_and_importance_drops() {
+    use super::streets::{head_rows, put_head_row, RankedWay};
+    let rows: Vec<_> = [(0, 7, 3, 100), (0, 7, 9, 90), (0, 7, 4, 100), (5, 2, 1_000_000, 0), (6, 9, 0, u32::MAX)]
+        .into_iter()
+        .map(|(id, group, way, importance)| RankedWay {
+            id,
+            group: EntityRef::new(EntityKind::Street, group).unwrap(),
+            way,
+            importance,
+        })
+        .collect();
+    let mut bytes = Vec::new();
+    for (i, row) in rows.iter().enumerate() {
+        put_head_row(&mut bytes, i.checked_sub(1).map(|p| &rows[p]), row);
+    }
+    let fields = |r: &RankedWay| (r.id, r.group, r.way, r.importance);
+    let read = head_rows(&bytes).unwrap();
+    assert_eq!(read.iter().map(fields).collect::<Vec<_>>(), rows.iter().map(fields).collect::<Vec<_>>());
+    assert!(head_rows(&bytes[..bytes.len() - 1]).is_none());
 }
 
 #[test]

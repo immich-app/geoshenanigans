@@ -1,6 +1,6 @@
 //! Frequent street words can fill the entire house-parent limit on their own.
 use super::*;
-use crate::index::streets::ranked_importance_units;
+use crate::index::streets::{put_head_row, ranked_importance_units, RankedWay};
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BinaryHeap},
@@ -66,17 +66,21 @@ impl Heads {
                     }
                 }
             }
+            let mut bytes = Vec::new();
             for (row, ((word, _), heap)) in self.words.iter().zip(heaps).enumerate() {
                 words.insert(word, row as u64)?;
                 table.begin(&[])?;
                 // Match the entity and sibling order of a normal posting before tying with core rows.
                 let mut rows = heap.into_vec();
                 rows.sort_unstable_by_key(|Reverse((_, Reverse(id), Reverse(w), _))| (*id, *w));
-                for Reverse((imp, Reverse(id), Reverse(w), group)) in rows {
-                    for value in [id, group, w, imp] {
-                        table.append(&value.to_le_bytes())?;
-                    }
+                bytes.clear();
+                let mut previous = None;
+                for Reverse((importance, Reverse(id), Reverse(way), group)) in rows {
+                    let row = RankedWay { id, group: entity(K::Street, group)?, way, importance };
+                    put_head_row(&mut bytes, previous.as_ref(), &row);
+                    previous = Some(row);
                 }
+                table.append(&bytes)?;
             }
         }
         words.finish()?.flush()?;

@@ -129,6 +129,49 @@ pub(crate) struct RankedWay {
     pub way: u32,
     pub importance: u32,
 }
+/// A word's ranked ways sorted by entity: the entity's difference from the row before, its group
+/// unless the row repeats the entity, the way (a difference from the row before within an entity),
+/// and the importance as a difference from the row before.
+pub(crate) fn put_head_row(out: &mut Vec<u8>, previous: Option<&RankedWay>, row: &RankedWay) {
+    let (id, way, importance) = previous.map_or((0, 0, 0), |p| (p.id, p.way, p.importance));
+    varint::put(out, (row.id - id).into());
+    if previous.is_some_and(|p| p.id == row.id) {
+        varint::put(out, varint::signed(i64::from(row.way) - i64::from(way)));
+    } else {
+        varint::put(out, row.group.record().into());
+        varint::put(out, row.way.into());
+    }
+    varint::put(out, varint::signed(i64::from(row.importance) - i64::from(importance)));
+}
+
+pub(crate) fn head_rows(bytes: &[u8]) -> Option<Vec<RankedWay>> {
+    let mut rows: Vec<RankedWay> = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        let id = u32::try_from(varint::try_get(bytes, &mut at)?).ok()?;
+        let row = match rows.last() {
+            Some(p) if id == 0 => RankedWay {
+                id: p.id,
+                group: p.group,
+                way: u32::try_from(i64::from(p.way) + varint::from_signed(varint::try_get(bytes, &mut at)?)?).ok()?,
+                importance: p.importance,
+            },
+            _ => {
+                let (base, importance) = rows.last().map_or((0, 0), |p| (p.id, p.importance));
+                RankedWay {
+                    id: base.checked_add(id)?,
+                    group: EntityRef::new(EntityKind::Street, u32::try_from(varint::try_get(bytes, &mut at)?).ok()?)?,
+                    way: u32::try_from(varint::try_get(bytes, &mut at)?).ok()?,
+                    importance,
+                }
+            }
+        };
+        let importance = i64::from(row.importance) + varint::from_signed(varint::try_get(bytes, &mut at)?)?;
+        rows.push(RankedWay { importance: u32::try_from(importance).ok()?, ..row });
+    }
+    Some(rows)
+}
+
 pub struct AddrIndex {
     pub entities: EntityTable,
     pub chains: ChainTable,
@@ -154,20 +197,7 @@ pub struct AddrIndex {
 }
 impl AddrIndex {
     pub(crate) fn ranked_ways(&self, word: &str) -> Option<Vec<RankedWay>> {
-        let bytes = self.heads.slice(self.head_words.get(word)?.try_into().ok()?)?;
-        let rows = bytes.chunks_exact(size_of::<[u32; 4]>());
-        if !rows.remainder().is_empty() {
-            return None;
-        }
-        rows.map(|b| {
-            Some(RankedWay {
-                id: number(b, 0)?,
-                group: EntityRef::new(EntityKind::Street, number(b, 4)?)?,
-                way: number(b, 8)?,
-                importance: number(b, 12)?,
-            })
-        })
-        .collect()
+        head_rows(self.heads.slice(self.head_words.get(word)?.try_into().ok()?)?)
     }
     pub(crate) fn house_number(&self, value: &str, allow_ranges: bool) -> HouseNumber {
         HouseNumber {
