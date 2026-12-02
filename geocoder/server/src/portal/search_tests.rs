@@ -1104,3 +1104,62 @@ async fn native_full_search_answers_from_the_host_index_of_the_loaded_dataset() 
     let immich = search("q=Testville&profile=immich").await.json();
     assert_eq!(immich[0].as_object().unwrap().len(), 8);
 }
+
+// The everything selection's full index is in its dataset's dir, which a
+// start checks holds the build's files alone, so its open writes nothing
+// there: a restart serves the build dir it served, nothing fetched, and
+// searches it again. The dataset and the index are real, so that the open
+// succeeds; the other files of its dir, made up, would not load, and the
+// template's components name them no more.
+#[tokio::test]
+async fn a_published_full_index_opens_and_a_restart_serves_its_build_as_it_was() {
+    const EVERYTHING: &str = "full.exact.everything.all";
+    let built = ScratchDir::new();
+    let (dataset, index, fixture) = (built.path().join("dataset"), built.path().join("index"), built.path().join("testland"));
+    write_dataset(&dataset, "Testland");
+    write_chains(&dataset);
+    write_dataset(&fixture, "Testland");
+    let loaded = load_dataset(&dataset).unwrap();
+    let (geo, stamps) = place_search::dataset::load(&dataset, || Ok(loaded.continents[0].index.load_full().unwrap())).unwrap();
+    place_search::dataset::open_core(&geo, &stamps, &dataset, &index, Profile::Full, &Default::default()).unwrap();
+    let own = test_bucket::held(&dataset);
+    let full: BTreeMap<String, Vec<u8>> = test_bucket::held(&index)
+        .into_iter()
+        .filter(|(name, _)| place_search::constants::CORE_FILES.contains(&name.as_str()) || name == META_FILE)
+        .collect();
+    assert_eq!(full.len(), place_search::constants::CORE_FILES.len() + 1);
+    let mut components = test_bucket::template_components();
+    for component in components.as_object_mut().unwrap().values_mut() {
+        let dir = component["dir"].as_str().map(str::to_string);
+        for key in ["files", "optional_files"] {
+            let Some(files) = component.get_mut(key).and_then(serde_json::Value::as_array_mut) else { continue };
+            files.retain(|f| {
+                let name = basename(f.as_str().unwrap());
+                match dir.as_deref() {
+                    None => own.contains_key(name),
+                    Some(place_search::constants::DATASET_FULL_SEARCH_DIR) => full.contains_key(name),
+                    Some(dir) => dir == query_server::WATER_DIR,
+                }
+            });
+        }
+    }
+    let real: BTreeMap<String, Vec<u8>> = own.into_iter().chain(full).collect();
+    let bucket = test_bucket::serve_real(components, move |path| real.get(basename(path)).cloned()).await;
+    let load: Loader = Arc::new(move |set: &Path| load_dataset(if set.ends_with(EVERYTHING) { set } else { &fixture }));
+    let search = |url: String| async move { fetch(&format!("{url}/search?key=test&q=Testville&mode=nominatim&dataset=everything")).await };
+
+    let data = ScratchDir::new();
+    let first = portal(data.path(), config(&bucket, load.clone()));
+    assert_eq!(first.round(true).await, Ok(format!("build {DATE} is served ({DATE}-1)")));
+    let found = search(serve(router(first, db())).await).await;
+    assert_eq!((found.status, found.header("x-geocoder-dataset")), (200, Some(EVERYTHING)), "{}", found.body);
+    assert_eq!(found.json()[0]["name"], "Testville");
+    let fetched = bucket.requests().len();
+
+    let again = portal(data.path(), config(&bucket, load));
+    assert_eq!(again.round(true).await, Ok(format!("build {DATE} is served ({DATE}-1)")));
+    assert_eq!(bucket.requests().len(), fetched);
+    let found = search(serve(router(again, db())).await).await;
+    assert_eq!(found.status, 200, "{}", found.body);
+    assert_eq!(found.json()[0]["name"], "Testville");
+}

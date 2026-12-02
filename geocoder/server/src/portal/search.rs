@@ -142,6 +142,32 @@ fn now() -> String {
     iso(SystemTime::now())
 }
 
+/// Makes the dir `to` hold a hard link of each file of the dir `from` at
+/// its name, each put there by a rename over any other file of that name.
+fn link_published(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let meta = entry.metadata()?;
+        if !meta.is_file() {
+            continue;
+        }
+        let at = to.join(entry.file_name());
+        if std::fs::symlink_metadata(&at).is_ok_and(|m| (m.dev(), m.ino()) == (meta.dev(), meta.ino())) {
+            continue;
+        }
+        let mut tmp = at.as_os_str().to_owned();
+        tmp.push(".link.tmp");
+        let tmp = PathBuf::from(tmp);
+        let _ = std::fs::remove_file(&tmp);
+        std::fs::hard_link(entry.path(), &tmp).and_then(|()| std::fs::rename(&tmp, &at)).inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })?;
+    }
+    Ok(())
+}
+
 impl Searches {
     /// The place search of the build of `plan`, in its search dir `root`:
     /// each of `datasets` (the plan's, in its order), every group queued.
@@ -188,19 +214,25 @@ impl Searches {
         }
     }
 
-    /// The full index of the dataset `at`: the one its selection takes, in
-    /// its dir (the everything selection's), else one a host staged in its
-    /// group's dir.
+    /// The full index the selection of the dataset `at` takes, in its dir
+    /// (the everything selection's).
+    fn published_full(&self, at: usize) -> PathBuf {
+        Path::new(&self.datasets[at].index.root_dir).join(DATASET_FULL_SEARCH_DIR)
+    }
+
+    /// Where the full index of the dataset `at` opens: in its group's dir,
+    /// the links of the one its selection takes (link_published), else one a
+    /// host staged there. A dataset of the full mode is a group of its own.
     fn full_dir(&self, at: usize) -> PathBuf {
-        let published = Path::new(&self.datasets[at].index.root_dir).join(DATASET_FULL_SEARCH_DIR);
-        if published.is_dir() {
-            return published;
+        let group = self.root.join(self.index_of(at));
+        if self.published_full(at).is_dir() {
+            return group.join(DATASET_FULL_SEARCH_DIR);
         }
-        self.root.join(self.index_of(at)).join(FULL_INDEX_DIR)
+        group.join(FULL_INDEX_DIR)
     }
 
     pub fn has_full_search(&self, at: usize) -> std::io::Result<bool> {
-        self.full_dir(at).try_exists()
+        Ok(self.published_full(at).is_dir() || self.full_dir(at).try_exists()?)
     }
 
     pub fn full_search(&self, at: usize) -> Result<FullSearch, String> {
@@ -209,8 +241,13 @@ impl Searches {
             return Ok(search.clone());
         }
 
-        // Host-built indexes are staged separately from the index the portal builds for Immich.
-        let search = Arc::new(MultiSearch::open_full(&self.datasets[at].index, Some(&self.full_dir(at)))?);
+        let (published, dir) = (self.published_full(at), self.full_dir(at));
+        // An open writes its hash cache beside the index, and the dataset's dir
+        // must hold the build's files alone (sync::in_place).
+        if published.is_dir() {
+            link_published(&published, &dir).map_err(|e| format!("link {} to {}: {e}", published.display(), dir.display()))?;
+        }
+        let search = Arc::new(MultiSearch::open_full(&self.datasets[at].index, Some(&dir))?);
         *ready = Some(search.clone());
         Ok(search)
     }
