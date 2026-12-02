@@ -1407,7 +1407,8 @@ fn full_answers_show_their_lines_in_nominatims_order() {
     let mut f = Geo::default();
     let us = f.boundary("United States", 2, [0., 0., 1., 1.]);
     f.country(us, *b"US");
-    f.boundary("Texas", 4, [0., 0., 1., 1.]);
+    let texas = f.boundary("Texas", 4, [0., 0., 1., 1.]);
+    f.area_tags(texas, &[("name", "Texas"), ("ISO3166-2", "US-TX")]);
     f.place_area("Austin", 1, [0.01, 0.01, 0.08, 0.08]);
     f.place_area("Belton", 1, [0.11, 0.01, 0.18, 0.08]);
     for y in [0.05, 0.15] {
@@ -1442,7 +1443,7 @@ fn full_answers_show_their_lines_in_nominatims_order() {
     assert_eq!(hits[0].full.display_name, "FUTO, 1044, Liberty Park Drive, Austin, Texas, 78746, United States");
     assert_eq!(
         hits[0].full.address.keys().collect::<Vec<_>>(),
-        ["building", "house_number", "road", "city", "state", "postcode", "country", "country_code"]
+        ["building", "house_number", "road", "city", "state", "ISO3166-2-lvl4", "postcode", "country", "country_code"]
     );
     assert!(
         hits[1].full.display_name.starts_with("1044, Liberty Park Drive, Belton, Texas, "),
@@ -1463,7 +1464,8 @@ fn full_answers_show_their_lines_in_nominatims_order() {
     assert!(
         text.contains(concat!(
             r#""address":{"building":"FUTO","house_number":"1044","road":"Liberty Park Drive","city":"Austin","#,
-            r#""state":"Texas","postcode":"78746","country":"United States","country_code":"us"}"#
+            r#""state":"Texas","ISO3166-2-lvl4":"US-TX","postcode":"78746","country":"United States","#,
+            r#""country_code":"us"}"#
         )),
         "{text}"
     );

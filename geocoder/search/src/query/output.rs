@@ -305,12 +305,16 @@ pub(super) fn describe<'a>(
         let tags = EntityRef::new(EntityKind::Area, p.slot).and_then(|e| records.tags(e));
         localized(req, stored, tags.as_ref(), query_server::country_code_bytes(p.poly.country_code).or(r.country_code))
     };
+    let mut codes = Vec::new();
     if req.profile == Profile::Full || !req.langs.is_empty() {
         for line in &mut admin.rows {
             if let Some(p) =
                 admin.ranked.iter().find(|p| p.rank_address == line.rank && geo.get_string(p.poly.name_id) == line.name)
             {
                 line.name = polygon_name(p);
+                if req.profile == Profile::Full {
+                    codes.extend(subdivision_code(records, p).map(|code| (line.rank, line.name.clone(), code)));
+                }
             }
         }
     }
@@ -470,7 +474,7 @@ pub(super) fn describe<'a>(
     addr.label(rows);
     // A street's own name is its road line.
     let own = (!r.name.is_empty() && r.kind != ResultKind::Street).then_some((address_type.as_str(), r.name.as_ref()));
-    let (display_name, address) = nominatim_address(own, &addr);
+    let (display_name, address) = nominatim_address(own, &addr, &codes);
     let mut country_names = Vec::new();
     if rank == COUNTRY_ADDRESS_RANK {
         if let Some(tags) = entity.and_then(|e| records.tags(e)) {
@@ -488,20 +492,37 @@ pub(super) fn describe<'a>(
     PlaceMatch { result: r, kind, immich, full: NominatimJsonV2 { display_name, address, address_type }, country_names }
 }
 
+/// The address key and value Nominatim gives the ISO 3166-2 code of polygon `p`, keyed by its
+/// admin level (v1/format_json.py _write_typed_address).
+fn subdivision_code(records: &CoreRecords, p: &query_server::RankedPoly) -> Option<(String, String)> {
+    let tags = records.tags(EntityRef::new(EntityKind::Area, p.slot)?)?;
+    let code = tags.get("ISO3166-2")?;
+    (p.poly.admin_level > 0).then(|| (format!("ISO3166-2-lvl{}", p.poly.admin_level), code.to_owned()))
+}
+
+/// The subdivision code of each polygon row that has one: its row's rank and name, and the code's
+/// address key and value (subdivision_code).
+type Codes<'a> = [(u8, Cow<'a, str>, (String, String))];
+
 /// An answer's display_name and address, both from its lines as Nominatim lists them (results.py
 /// _setup_address_details, complete_address_details, _finalize_entry): its own name under `own`'s
 /// key, its house number, its street, its places finest first, its postcode where the code holds
 /// no list separator, and its country. A postcode answer's own name is its postcode line.
 /// display_name joins the names, leaving out one that repeats the name before it
-/// (BaseResult.display_name); the address takes each key from its first line and ends with the
-/// country code (v1/format_json.py _write_typed_address).
-fn nominatim_address(own: Option<(&str, &str)>, addr: &AddressDetails<'_>) -> (String, Address) {
+/// (BaseResult.display_name); the address takes each key from its first line, a row's subdivision
+/// code after it (the last code of a level in the place of the first), and ends with the country
+/// code (v1/format_json.py _write_typed_address).
+fn nominatim_address(own: Option<(&str, &str)>, addr: &AddressDetails<'_>, codes: &Codes) -> (String, Address) {
     // The place parts AddressDetails::label filled: each label's first row.
     let parts = serde_json::to_value(addr).unwrap_or_default();
     let country = addr.country.as_deref();
-    let mut lines: Vec<(&str, Option<&str>)> = own.map(|(key, name)| (name, Some(key))).into_iter().collect();
-    lines.extend(addr.house_number.as_deref().map(|n| (n, Some("house_number"))));
-    lines.extend(addr.road.as_deref().map(|n| (n, Some("road"))));
+    let code = |row: &query_server::AddressRow| {
+        codes.iter().find(|(rank, name, _)| *rank == row.rank && *name == row.name).map(|(_, _, code)| code)
+    };
+    let mut lines: Vec<(&str, Option<&str>, Option<&(String, String)>)> =
+        own.map(|(key, name)| (name, Some(key), None)).into_iter().collect();
+    lines.extend(addr.house_number.as_deref().map(|n| (n, Some("house_number"), None)));
+    lines.extend(addr.road.as_deref().map(|n| (n, Some("road"), None)));
     for row in addr.rows.iter().filter(|row| row.label != Some("country")) {
         let name = &*row.name;
         let key = match row.label {
@@ -515,19 +536,24 @@ fn nominatim_address(own: Option<(&str, &str)>, addr: &AddressDetails<'_>) -> (S
             }
             _ => None,
         };
-        lines.push((name, key));
+        lines.push((name, key, code(row)));
     }
     if own.is_none_or(|(key, _)| key != "postcode") {
-        lines.extend(addr.postcode.as_deref().filter(|p| !p.contains([',', ';'])).map(|p| (p, Some("postcode"))));
+        let postcode = addr.postcode.as_deref().filter(|p| !p.contains([',', ';']));
+        lines.extend(postcode.map(|p| (p, Some("postcode"), None)));
     }
-    lines.extend(country.map(|c| (c, Some("country"))));
+    let country_row = addr.rows.iter().find(|row| row.label == Some("country"));
+    lines.extend(country.map(|c| (c, Some("country"), country_row.and_then(code))));
     let (mut shown, mut address) = (Vec::new(), Address::default());
-    for (name, key) in lines.into_iter().filter(|(name, _)| !name.is_empty()) {
+    for (name, key, code) in lines.into_iter().filter(|(name, ..)| !name.is_empty()) {
         if shown.last() != Some(&name) {
             shown.push(name);
         }
         if let Some(key) = key {
             address.first(key, name);
+        }
+        if let Some((key, value)) = code {
+            address.set(key, value);
         }
     }
     if let Some(cc) = &addr.country_code {
@@ -877,7 +903,7 @@ mod tests {
             ..Default::default()
         };
         addr.label(rows);
-        nominatim_address(own, &addr)
+        nominatim_address(own, &addr, &[])
     }
     fn keys(address: &Address) -> Vec<&str> {
         address.keys().collect()
@@ -958,6 +984,35 @@ mod tests {
         let rows = vec![row(20, "Moabit", "suburb"), row(19, "Hansaviertel", "suburb")];
         let (_, address) = lines(None, None, Some("Turmstraße"), rows, None);
         assert_eq!(address.get("suburb"), Some("Moabit"));
+    }
+    #[test]
+    fn a_subdivision_code_follows_its_lines_key_under_its_level() {
+        let rows = vec![
+            row(16, "Austin", "city"),
+            row(10, "Central Texas", "state_district"),
+            row(8, "Texas", "state"),
+            row(4, "United States", "country"),
+        ];
+        let mut addr = AddressDetails { road: Some("Liberty Park Drive".into()), ..Default::default() };
+        addr.country_code = Some("us".into());
+        addr.label(rows);
+        let code = |rank, name, key: &str, value: &str| (rank, Cow::Borrowed(name), (key.to_owned(), value.to_owned()));
+        let codes = [code(8, "Texas", "ISO3166-2-lvl4", "US-TX"), code(16, "Elsewhere", "ISO3166-2-lvl8", "US-XX")];
+        let (shown, address) = nominatim_address(None, &addr, &codes);
+        assert_eq!(shown, "Liberty Park Drive, Austin, Central Texas, Texas, United States");
+        assert_eq!(
+            keys(&address),
+            ["road", "city", "state_district", "state", "ISO3166-2-lvl4", "country", "country_code"]
+        );
+        assert_eq!(address.get("ISO3166-2-lvl4"), Some("US-TX"));
+        // Two lines of one level: the key keeps the place of the first and the code of the last.
+        let codes = [code(10, "Central Texas", "ISO3166-2-lvl4", "US-CT"), code(8, "Texas", "ISO3166-2-lvl4", "US-TX")];
+        let (_, address) = nominatim_address(None, &addr, &codes);
+        assert_eq!(
+            keys(&address),
+            ["road", "city", "state_district", "ISO3166-2-lvl4", "state", "country", "country_code"]
+        );
+        assert_eq!(address.get("ISO3166-2-lvl4"), Some("US-TX"));
     }
     /// Whether each of `keys` is a member of the JSON text `text` after the one before it.
     fn in_order(text: &str, keys: &[&str]) -> bool {
