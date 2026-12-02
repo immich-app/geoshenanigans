@@ -503,7 +503,11 @@ pub(super) fn describe<'a>(
     addr.label(rows);
     // A street's own name is its road line.
     let own = (!r.name.is_empty() && r.kind != ResultKind::Street).then_some((address_type.as_str(), r.name.as_ref()));
-    let (display_name, address) = nominatim_address(req.profile, &OwnLines { own, unlisted }, &addr, &codes);
+    let own_code = area.filter(|_| req.profile == Profile::Full).and_then(|e| {
+        subdivision_code(records, &query_server::RankedPoly::of(e.record(), geo.admin_polygon(e.record())?))
+    });
+    let lines = OwnLines { own, code: own_code.as_ref(), unlisted };
+    let (display_name, address) = nominatim_address(req.profile, &lines, &addr, &codes);
     let mut country_names = Vec::new();
     if rank == COUNTRY_ADDRESS_RANK {
         if let Some(tags) = entity.and_then(|e| records.tags(e)) {
@@ -539,6 +543,8 @@ type Codes<'a> = [(u8, Cow<'a, str>, (String, String))];
 struct OwnLines<'s> {
     /// Its key and its name; a postcode answer's key is the postcode's.
     own: Option<(&'s str, &'s str)>,
+    /// Its own area's subdivision code (subdivision_code).
+    code: Option<&'s (String, String)>,
     /// Its addr:place where the parent it was filed under has no name equal to it.
     unlisted: Option<&'s str>,
 }
@@ -552,7 +558,7 @@ struct Line<'s> {
 
 /// An answer's display_name and address, both from its lines as Nominatim lists them (results.py
 /// _setup_address_details, complete_address_details, _finalize_entry): its own name under its
-/// key, its house number, its unlisted place as its locality, its street, its places finest
+/// key and its own code, its house number, its unlisted place as its locality, its street, its places finest
 /// first, its postcode, and its country. A postcode answer's own name is its postcode line. A full
 /// answer shows no postcode holding a list separator; an immich answer, whose display_name only
 /// ranks it, shows the postcode as it was found.
@@ -574,7 +580,8 @@ fn nominatim_address(
     };
     let keyed = |name, key| Line { name, key: Some(key), code: None };
     let own = answer.own;
-    let mut lines: Vec<Line> = own.map(|(key, name)| keyed(name, key)).into_iter().collect();
+    let mut lines: Vec<Line> =
+        own.map(|(key, name)| Line { name, key: Some(key), code: answer.code }).into_iter().collect();
     lines.extend(addr.house_number.as_deref().map(|n| keyed(n, "house_number")));
     lines.extend(answer.unlisted.map(|p| keyed(p, "locality")));
     lines.extend(addr.road.as_deref().map(|n| keyed(n, "road")));

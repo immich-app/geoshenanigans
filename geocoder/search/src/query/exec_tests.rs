@@ -1163,6 +1163,26 @@ fn a_name_counts_as_the_name_in_its_countrys_language() {
 }
 
 #[test]
+fn a_full_area_answer_shows_its_own_subdivision_code_after_its_own_key() {
+    let tmp = TempDir::new("own-subdivision-code");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    let us = f.boundary("United States", 2, [0., 0., 1., 1.]);
+    f.country(us, *b"US");
+    let texas = f.boundary("Texas", 4, [0.1, 0.1, 0.9, 0.9]);
+    f.area_tags(texas, &[("name", "Texas"), ("ISO3166-2", "US-TX")]);
+    let geo = f.load(&set);
+    let profile = Profile::Full;
+    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    let core = CoreIndex::open(&tmp.0).unwrap();
+    let engine = CoreSearch::new(&core, &geo, &set).unwrap();
+    let texas = &engine.search(&SearchRequest::new("Texas", profile)).unwrap().results[0];
+    assert_eq!(texas.full.display_name, "Texas, United States");
+    assert_eq!(texas.full.address.keys().collect::<Vec<_>>(), ["state", "ISO3166-2-lvl4", "country", "country_code"]);
+    assert_eq!(texas.full.address.get("ISO3166-2-lvl4"), Some("US-TX"));
+}
+
+#[test]
 fn a_full_answer_names_its_street_in_the_requested_languages_else_by_its_name() {
     use crate::{index::street_tests::filed_fixture, result::ResultKind};
     let tmp = TempDir::new("street-language");
