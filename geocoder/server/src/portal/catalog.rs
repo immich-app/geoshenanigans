@@ -128,6 +128,10 @@ pub struct Preset {
     pub label: String,
     #[serde(default)]
     pub description: Option<String>,
+    /// Who the preset is for: `immich` (Immich's settings list it) or
+    /// `host` (other deployments).
+    #[serde(default)]
+    pub audience: Option<String>,
     pub selections: BTreeMap<String, String>,
 }
 
@@ -796,7 +800,7 @@ impl Plan {
             "default": self.datasets[self.default].id,
             "axes": axes,
             "presets": self.presets.iter().map(|(p, at)| serde_json::json!({
-                "id": p.id, "label": p.label, "description": p.description, "dataset": self.datasets[*at].id,
+                "id": p.id, "label": p.label, "description": p.description, "audience": p.audience, "dataset": self.datasets[*at].id,
                 "water": p.selections.get(WATER_AXIS).map_or(NO_WATER, String::as_str),
             })).collect::<Vec<_>>(),
             "datasets": self.datasets.iter().map(|d| serde_json::json!({

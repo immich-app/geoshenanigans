@@ -1850,8 +1850,9 @@ async fn datasets_lists_the_offered_and_the_combinations_the_constraints_exclude
                          ("addresses", "full.simplified.all.all"), ("max", "full.exact.all.all"),
                          ("everything", "full.exact.everything.all")]);
     for (got, want) in json["presets"].as_array().unwrap().iter().zip(t["presets"].as_array().unwrap()) {
-        assert_eq!((&got["label"], &got["description"]), (&want["label"], &want["description"]), "preset {}", want["id"]);
-        assert!(want["label"].is_string() && want["description"].is_string(), "preset {}", want["id"]);
+        assert_eq!((&got["label"], &got["description"], &got["audience"]), (&want["label"], &want["description"], &want["audience"]),
+                   "preset {}", want["id"]);
+        assert!(want["label"].is_string() && want["description"].is_string() && want["audience"].is_string(), "preset {}", want["id"]);
     }
     let dataset = |id: &str| datasets.iter().find(|d| d["id"] == id).unwrap().clone();
     let with_addresses = &t["presets"].as_array().unwrap()[2];

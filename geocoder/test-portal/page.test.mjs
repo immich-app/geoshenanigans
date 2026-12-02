@@ -89,7 +89,8 @@ function catalog(edit = () => {}) {
     }
   }
   const presets = dry.map((p) => ({
-    id: p.id, label: p.label, description: p.description, dataset: `${p.selections.mode}.${p.selections.quality}.${p.selections.poi_tier}.${p.selections.names}`,
+    id: p.id, label: p.label, description: p.description, audience: p.audience,
+    dataset: `${p.selections.mode}.${p.selections.quality}.${p.selections.poi_tier}.${p.selections.names}`,
   }));
   const components = Object.keys(t.components).sort();
   const water = t.axes.water && {

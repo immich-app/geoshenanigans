@@ -38,6 +38,19 @@ class NamesAxisTest(unittest.TestCase):
         })
 
 
+class AudienceTest(unittest.TestCase):
+    def test_each_preset_is_for_immich_or_for_hosts(self):
+        cfg = load_template()
+        self.assertEqual({p["id"]: p["audience"] for p in cfg["presets"]}, {
+            "cities": "host", "standard": "immich", "addresses": "immich", "max": "immich", "everything": "host",
+        })
+
+    def test_the_default_preset_is_one_immich_offers(self):
+        defaults = [p for p in load_template()["presets"] if p.get("default")]
+        self.assertEqual([p["id"] for p in defaults], ["standard"])
+        self.assertEqual(defaults[0]["audience"], "immich")
+
+
 class WaterAxisTest(unittest.TestCase):
     def test_water_is_an_axis_of_its_own_that_only_the_everything_preset_takes(self):
         cfg = load_template()

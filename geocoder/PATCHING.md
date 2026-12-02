@@ -374,6 +374,13 @@ it holds all of their files; `units` the ones this build has, each with its
 kind, the transport version it was written in, its bytes on the wire and its
 files. A client refuses a unit of a `transport_version` it doesn't read.
 
+Each preset names one selection (`selections`) with its `label`,
+`description` and `audience`: `immich` for the presets Immich's settings
+list (standard, addresses, max), `host` for those meant for other
+deployments (cities, a small reverse-only sidecar; everything, the hosted
+search). Any client may take any preset. The one with `"default": true`
+(standard) is what Immich downloads first.
+
 A component's `optional_files` are written only when the data has them
 (`addr_cities.bin` where a region has address points, `interp_postcodes.bin`
 where a region has an OSM section postcode or a TIGER ZIP, the postcode
