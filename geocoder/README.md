@@ -272,9 +272,9 @@ the original text. The limit is 1 to 50 and defaults to 10 for `full` or
 
 Malformed parameters return HTTP 400. `profile=immich` searches with the
 engine the dataset's selection ships, as the Node binding does: the
-immich-profile core for the full mode beside every POI (with-addresses,
-max-quality), which takes every option, and the format 2 index for the
-others. On the format 2 index, request `mode=photon`; it returns 400 for
+immich-profile core for a mode dir beside every POI (with-addresses,
+max-quality, and admin or no-addresses with POI all), which takes every
+option, and the format 2 index for the others. On the format 2 index, request `mode=photon`; it returns 400 for
 `full`, `nominatim`, a language preference, location bias, any of the
 filters, or `dedupe=0`. An explicit empty `lang=` clears the browser's
 language preference for an Immich request. The Immich response matches

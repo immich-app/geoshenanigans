@@ -609,16 +609,18 @@ components' raw and wire bytes.
 
 ## Place search index
 
-Each engine ships only where it is used. The selections in
+Each engine ships only where it is used. A mode dir beside every POI (full,
+no-addresses or admin with POI all) searches with the immich-profile core,
+format 3 (`core.ent`, `core.chn`, `core.area`, `core.fst`, `core.post`,
+`core.pfx.fst`, `core.pfx`, `core.bounds` and `search_meta.json`), and takes
+the chain and importance files its device build reads. The selections in
 `search_index.shipped` (the full mode beside every POI: with-addresses and
-max-quality) search with the immich-profile core, format 3 (`core.ent`,
-`core.chn`, `core.area`, `core.fst`, `core.post`, `core.pfx.fst`,
-`core.pfx`, `core.bounds` and `search_meta.json`). They download it, and the
-chain and importance files its rebuild after a patch reads. Every other
-selection (smallest, immich-recommended) builds the format 2 index described
-below on the device and takes none of those files. The binding
-(`openPlaceSearch`) searches a dataset holding `search_chains.bin` with the
-core, and any other with the format 2 index.
+max-quality) also download the core; the others build it on the device, and
+again after each patch, as the shipped ones do. Every other selection
+(smallest, immich-recommended) builds the format 2 index described below on
+the device and takes no chain files. The binding (`openPlaceSearch`)
+searches a dataset holding `search_chains.bin` with the core, and any other
+with the format 2 index.
 
 The everything preset searches with the full profile instead
 (`search_index.full`). That index has the `core` and `addr` sub-indexes,
@@ -1290,16 +1292,21 @@ own names beside the admin polygons.
 | 51–53 | `place_chains.bin`, `admin_chains.bin`, `poi_chains.bin` | SDB1 chain ids, remapped row merges |
 
 Only the immich-profile core's device build reads chains, so only the
-selections that ship that core take them: the full mode beside every POI
-takes its dictionary and columns from `chains/{simplified,exact}/all` under
-its region, by its boundary precision, and every other selection takes none.
-The builder writes those two dirs alone. With `--host-data` it keeps
-`chains/{simplified,exact,minimal}/{none,major,notable,all}`, for the host's
-indexes of every selection. The geometry determines membership. Admin-minimal
-alone has its own polygon slots. With POIs it uses the minimal boundaries in
-shared slots. Each chain directory patches independently. POI tiers on the
-same geometry share identical dictionary, place and admin bytes, so `all`
-written alone holds the bytes it holds beside the other tiers. A standalone
+selections that build that core take them: a mode dir beside every POI. The
+full and no-addresses modes, which hold the same place rows, take their
+dictionary and columns from `chains/{simplified,exact}/all` under their
+region, by their boundary precision. The admin dir holds fewer place rows, so
+it takes `chains/admin-{simplified,exact}/all`: the same dictionary, admin
+and POI columns, and a place column of its own rows, whose diff aligns on the
+admin dir's points. Every other selection takes none. The builder writes
+those four dirs alone. With `--host-data` it keeps
+`chains/{simplified,exact,admin-simplified,admin-exact,minimal}/{none,major,notable,all}`,
+for the host's indexes of every selection. The geometry determines
+membership. Admin-minimal alone has its own polygon slots. With POIs it uses
+the minimal boundaries in shared slots. Each chain directory patches
+independently. POI tiers on the same geometry share identical dictionary,
+place and admin bytes, so `all` written alone holds the bytes it holds beside
+the other tiers. A standalone
 build keeps one dictionary in the base directory and each POI tier's column
 beside its records. With `--poi-everything`, the planet also has an
 `everything` directory for each geometry quality with its own dictionary and
@@ -1398,10 +1405,10 @@ nightly passes the copy that Update Importance Inputs
 `geocoder/importance/latest.json`, and fails without it. The builder uses the
 file's first Wikidata row for each item and matches Wikipedia titles in
 Nominatim's language order. It writes the importance columns beside their
-records in the dirs of the selections that ship the immich-profile core, the
-only reader: the full mode's `place_imp.bin` and `admin_imp.bin` and
-`poi/all/poi_imp.bin`; with `--host-data`, in every mode and POI dir (and
-the standalone layout always). A wiki score uses units of 1/655,350,000.
+records in the dirs of the selections that build the immich-profile core,
+the only reader: each mode dir's `place_imp.bin` and `admin_imp.bin` (full,
+no-addresses and admin) and `poi/all/poi_imp.bin`; with `--host-data`, in
+every mode and POI dir (and the standalone layout always). A wiki score uses units of 1/655,350,000.
 Zero means the record uses the default rank formula. Bit 30 alone
 represents an actual zero wiki score. Bit 31 marks a fallback rank
 override in the low byte, or a one-rank capital promotion when bit 29

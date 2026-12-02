@@ -143,8 +143,9 @@ impl Geocoder {
     /// Opens place search for this dataset: the index in `indexDir` when it was built from these
     /// files (the one a pack ships, or one built here before), else builds it there on this
     /// device first, on a thread of its own (seconds to minutes, its sort within
-    /// `buildMemoryMb`). A dataset holding the chain files (the selections that ship the
-    /// immich-profile core) searches with that core, any other with the format 2 index, which
+    /// `buildMemoryMb`). A dataset holding the chain files (a mode beside every POI, whose
+    /// selection builds the immich-profile core) searches with that core, any other with the
+    /// format 2 index, which
     /// answers no option of `searchPlaces`. The 'full' profile opens the full index the
     /// everything selection downloads, in its `full-search` dir unless `indexDir` names another,
     /// and builds none. After a patch, load the patched dataset and open place search on that

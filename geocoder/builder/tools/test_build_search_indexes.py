@@ -84,8 +84,8 @@ class BuildSearchIndexesTest(unittest.TestCase):
                 included = kind != "poi" or sel["poi_tier"] != "none"
                 self.assertEqual(f"{kind}_tags.bin" in names, included, sel)
                 # Only the immich-profile core and the full index read importance, and a dir ships it where a
-                # selection of either reads the dir: the full mode's, poi/all and poi/everything.
-                read = sel["mode"] == "full" if kind != "poi" else sel["poi_tier"] in ("all", "everything")
+                # selection of either reads the dir: every mode's but admin-minimal's, poi/all and poi/everything.
+                read = sel["mode"] != "admin-minimal" if kind != "poi" else sel["poi_tier"] in ("all", "everything")
                 self.assertEqual(f"{kind}_imp.bin" in names, read, sel)
             self.assertIn("strings_tags_core.bin", names)
             self.assertEqual("strings_tags_poi.bin" in names, sel["poi_tier"] != "none", sel)
@@ -392,6 +392,12 @@ def ships_core(cfg, sel):
     return any(all(sel[axis] == s[axis] for axis in ("mode", "quality", "poi_tier")) for s in cfg["search_index"]["shipped"])
 
 
+def builds_core(sel):
+    """Whether the selection's device build makes the immich-profile core: a mode dir beside every POI, which takes
+    the chain files that build reads. The rest build the format 2 index."""
+    return sel["mode"] in ("full", "no-addresses", "admin") and sel["poi_tier"] == "all"
+
+
 def crate_constant(name):
     """A string constant, or a list of them, of the search crate's constants file; a list item that names
     another such constant is that one's value."""
@@ -448,21 +454,24 @@ class TemplateTest(unittest.TestCase):
             gone = {"admin_vertices.bin", "postal_polygons.bin", "postal_vertices.bin"}
             self.assertEqual([n for n in names if n in gone], [], sel)
 
-    def test_only_a_selection_of_the_shipped_core_or_the_everything_tier_takes_the_chains_its_build_reads(self):
+    def test_only_a_selection_of_the_core_or_the_everything_tier_takes_the_chains_its_build_reads(self):
+        # The admin dir's place rows are its own, so it takes chains of its own beside each boundary tier.
         cfg = load_template()
         for sel in selections(cfg):
-            directory = f"planet/chains/{sel['quality']}/{sel['poi_tier']}"
+            geometry = ("admin-" if sel["mode"] == "admin" else "") + sel["quality"]
+            directory = f"planet/chains/{geometry}/{sel['poi_tier']}"
             paths, optional = sut.resolve(cfg, sel)
-            reads = ships_core(cfg, sel) or sel["poi_tier"] == "everything"
+            reads = builds_core(sel) or sel["poi_tier"] == "everything"
             names = ["search", "place", "admin", "poi"] if reads else []
             self.assertEqual({p for p in paths if p.endswith("_chains.bin")},
                              {f"{directory}/{name}_chains.bin" for name in names}, sel)
             self.assertFalse(any(p.endswith("_chains.bin") for p in optional), sel)
 
     def test_the_presets_ship_each_engine_where_it_is_used(self):
-        # with-addresses and max-quality download the immich-profile core and the files its rebuild after a patch
-        # reads; smallest and recommended build the format 2 index on the device and take none of them; everything
-        # downloads the full index and the files it was built from.
+        # with-addresses and max-quality download the immich-profile core and the chains its rebuild after a patch
+        # reads; smallest and recommended build the format 2 index on the device and take no chains; everything
+        # downloads the full index and the files it was built from. A preset whose core is not published takes the
+        # chains to build it on the device.
         cfg = load_template()
         core = {p["id"]: ships_core(cfg, p["selections"]) for p in cfg["presets"]}
         self.assertEqual(core, {"smallest": False, "immich-recommended": False, "with-addresses": True,
@@ -473,8 +482,9 @@ class TemplateTest(unittest.TestCase):
         for preset in cfg["presets"]:
             sel = preset["selections"]
             names = {os.path.basename(p) for p in sut.resolve(cfg, sel)[0]}
-            only_core = {n for n in names if n.endswith(("_chains.bin", "_imp.bin"))}
-            self.assertEqual(bool(only_core), core[preset["id"]] or full[preset["id"]], preset["id"])
+            chains = {n for n in names if n.endswith("_chains.bin")}
+            self.assertEqual(bool(chains), builds_core(sel) or full[preset["id"]], preset["id"])
+            self.assertTrue(builds_core(sel) or not core[preset["id"]], preset["id"])
             published = {k: sel[k] for k in sut.AXES} in cfg["search_index"]["shipped"]
             self.assertEqual(published, core[preset["id"]], preset["id"])
         self.assertTrue(all(s["mode"] == "full" and s["poi_tier"] == "all" for s in cfg["search_index"]["shipped"]))

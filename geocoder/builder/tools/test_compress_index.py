@@ -1085,7 +1085,8 @@ class TemplateAttributionTest(unittest.TestCase):
         # host files, and both in the index of the everything tier.
         importance = sorted(set().union(*(holding(f) for f in ("place_imp.bin", "poi_imp.bin", "street_imp.host",
                                                                  "place_raster.host", "poi_raster.host"))))
-        self.assertEqual(importance, ["host.everything", "host.full", "mode.full", "poi_tier.all", "poi_tier.everything"])
+        self.assertEqual(importance, ["host.everything", "host.full", "mode.admin", "mode.full", "mode.no-addresses",
+                                      "poi_tier.all", "poi_tier.everything"])
         self.assertEqual(self.applies(self.entries[5]), sorted(importance + index))
         # Marine Regions' seas and oceans are in the water dirs alone.
         self.assertEqual(self.applies(self.entries[6]), ["water.all", "water.all-exact", "water.major"])

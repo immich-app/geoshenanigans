@@ -1213,15 +1213,8 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
             const bool own_rows = multi_output && selected == IndexMode::AdminOnly;
             const auto& rows = own_rows ? admin_place_order : place_order;
             const auto row = [&](size_t i) { return rows[i]; };
-            // A host build's extra importance files are its own: the credit
-            // follows the shipped ones, so its shared files stay a client
-            // build's.
-            const bool shipped_importance = !multi_output || selected == CORE_SHIPPED_MODE;
-            const bool importance = shipped_importance || d.search_tags->host;
             write_index(d, dir, selected, &layout,
-                        shipped_importance
-                            ? search_files::core_importance_sources(d, rows.size(), row, d.admin_polygons.size(), admin)
-                            : 0);
+                        search_files::core_importance_sources(d, rows.size(), row, d.admin_polygons.size(), admin));
             const auto all = multi_output ? search_files::names_dir(dir, ALL_NAMES_DIR) : dir;
             const auto en = search_files::names_dir(dir, EN_NAMES_DIR);
             if (own_rows) {
@@ -1235,7 +1228,7 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
                 search_files::write_core(all, core_tags, rows.size());
                 search_files::write_core(en, core_en, rows.size());
             }
-            if (importance) search_files::write_core_importance(d, dir, rows.size(), row, d.admin_polygons.size(), admin);
+            search_files::write_core_importance(d, dir, rows.size(), row, d.admin_polygons.size(), admin);
             if (d.search_tags->host) {
                 std::vector<uint64_t> ids;
                 for (uint32_t i : rows) ids.push_back(search_files::object(d.place_osm_ids, i));
