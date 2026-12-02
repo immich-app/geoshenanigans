@@ -2959,18 +2959,20 @@ mod tests {
 
     // A switch to a selection that doesn't take some of the files of the one
     // before leaves the dir holding the new selection only, its ledger a line
-    // a file and its stamp. Admin-minimal beside poi tier major, then
-    // without POIs: its dir has strings and polygon ids of its own, which the
-    // POI files' names and parents don't point into. No-addresses beside
-    // major, then without POIs: the new selection takes no file the one
-    // before lacked (neither takes chains; admin takes islands of its own
-    // beside POIs). The first download stops once the pois unit is in (before
-    // the boundary files, which come after it), or completes.
+    // a file and its stamp. Admin beside poi tier major, then admin-minimal
+    // without POIs: its dir has boundaries, strings and polygon ids of its
+    // own, which replace the quality dir's and which the POI files' names and
+    // parents don't point into. No-addresses beside major, then without POIs:
+    // the new selection takes no file the one before lacked (neither takes
+    // chains; admin takes islands of its own beside POIs). The first download
+    // stops once the pois unit is in (before the boundary files, which come
+    // after it), or completes.
     #[tokio::test]
     async fn a_switch_leaves_none_of_the_files_of_the_selection_before_that_it_doesnt_take() {
         let bucket = test_bucket::serve(test_bucket::template_components()).await;
-        for (mode, stopped) in [("admin-minimal", true), ("admin-minimal", false), ("no-addresses", true), ("no-addresses", false)] {
-            let (before, after) = (sel("europe", mode, "simplified", "major"), sel("europe", mode, "simplified", "none"));
+        for (from, to, stopped) in [("admin", "admin-minimal", true), ("admin", "admin-minimal", false),
+                                    ("no-addresses", "no-addresses", true), ("no-addresses", "no-addresses", false)] {
+            let (before, after) = (sel("europe", from, "simplified", "major"), sel("europe", to, "simplified", "none"));
             let root = ScratchDir::new();
             if stopped {
                 STOP_ONCE_FETCHED.set(Some("europe/poi/major/pois.tt.zst"));
@@ -2980,10 +2982,10 @@ mod tests {
 
             download(&bucket, &after, root.path()).await.unwrap();
 
-            let case = format!("{mode}, stopped: {stopped}");
+            let case = format!("{from} to {to}, stopped: {stopped}");
             assert_eq!(first.is_err(), stopped, "{case}: {first:?}");
             let fetched = bucket.files_served() - served;
-            if mode == "no-addresses" && !stopped {
+            if from == to && !stopped {
                 assert_eq!(fetched, 0, "{case}");
             } else {
                 assert!(fetched > 3, "{case}");

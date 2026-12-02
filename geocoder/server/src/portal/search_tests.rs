@@ -145,6 +145,10 @@ async fn datasets_whose_index_files_are_alike_are_one_group() {
     let got: Vec<(String, Vec<String>)> = plan.groups.iter()
         .map(|g| (g.name.clone(), g.datasets.iter().map(|&d| plan.datasets[d].id.clone()).collect()))
         .collect();
+    // Each full-mode dataset is a group of its own; the no-addresses and
+    // admin datasets of a quality and POI tier are one, and admin-minimal's
+    // of a POI tier one: of the datasets the constraints allow.
+    let allowed: BTreeSet<String> = template_ids().into_iter().collect();
     let mut want = Vec::new();
     for quality in template_values("quality") {
         for tier in template_values("poi_tier") {
@@ -154,20 +158,23 @@ async fn datasets_whose_index_files_are_alike_are_one_group() {
             }
         }
     }
-    // The everything tier is the full mode's alone.
-    let core_tiers: Vec<String> = template_values("poi_tier").into_iter().filter(|tier| tier != "everything").collect();
     for quality in template_values("quality") {
-        for tier in core_tiers.clone() {
+        for tier in template_values("poi_tier") {
             let ids: Vec<_> = ["no-addresses", "admin"].into_iter()
                 .flat_map(|mode| template_values("names").into_iter().map(move |names| (mode, names)))
                 .map(|(mode, names)| format!("{mode}.{quality}.{tier}.{names}")).collect();
             want.push((ids[0].clone(), ids));
         }
     }
-    for tier in core_tiers {
+    for tier in template_values("poi_tier") {
         let ids: Vec<_> = template_values("names").into_iter().map(|names| format!("admin-minimal.simplified.{tier}.{names}")).collect();
         want.push((ids[0].clone(), ids));
     }
+    let want: Vec<(String, Vec<String>)> = want.into_iter()
+        .map(|(_, ids)| ids.into_iter().filter(|id| allowed.contains(id)).collect::<Vec<_>>())
+        .filter(|ids| !ids.is_empty())
+        .map(|ids| (ids[0].clone(), ids))
+        .collect();
     assert_eq!(got, want);
 }
 
@@ -484,7 +491,7 @@ async fn a_start_serves_at_once_and_its_place_search_answers_as_each_group_opens
     assert_eq!(state_of(&health, "full.simplified.all.all")["state"], "building");
     assert_eq!(state_of(&health, "full.exact.all.all")["state"], "failed");
     assert_eq!(state_of(&health, "full.exact.all.all")["reason"], "dataset full.exact.all.all: no room for its sort runs");
-    assert_eq!(health["datasets"], 60);
+    assert_eq!(health["datasets"], TEMPLATE_DATASETS);
     until("a group of another index open", || p.served().unwrap().search.json()["groups"].as_array().unwrap()
         .iter().any(|g| g["index"] == "admin-minimal.simplified.none.en" && g["state"] == "ready")).await;
     assert_eq!(fetch(&format!("{url}/search?profile=immich&q=testville&key=test&dataset=cities")).await.status, 200);
@@ -493,7 +500,7 @@ async fn a_start_serves_at_once_and_its_place_search_answers_as_each_group_opens
     assert_eq!(round.await.unwrap(), Ok(format!("build {DATE} is served ({DATE}-1)")));
     assert_eq!(fetch(&format!("{url}/search?profile=immich&q=testville&key=test")).await.status, 200);
     let health = health_search(&url).await;
-    assert_eq!(health["ready"], 59);
+    assert_eq!(health["ready"], TEMPLATE_DATASETS - 1);
     assert_eq!(state_of(&health, "full.simplified.all.all")["origin"], "built");
 }
 
@@ -535,7 +542,7 @@ async fn a_sync_opens_the_place_search_of_its_build_before_it_switches_to_it() {
     assert_eq!(round.await.unwrap(), Ok(format!("build {NEXT} is served ({NEXT}-1)")));
     let after = fetch(&format!("{url}/search?profile=immich&q=testville&key=test")).await;
     assert_eq!((after.status, after.header("x-geocoder-build")), (200, Some(NEXT)));
-    assert_eq!(health_search(&url).await["ready"], 60);
+    assert_eq!(health_search(&url).await["ready"], TEMPLATE_DATASETS);
 }
 
 // A group whose index fails to open refuses nothing: the build is switched
@@ -579,7 +586,7 @@ async fn a_group_that_fails_doesnt_refuse_its_build_and_the_next_round_tries_it_
     for dataset in ["full.exact.notable.all", "full.simplified.none.all"] {
         assert_eq!(fetch(&format!("{url}/search?profile=immich&q=testville&key=test&dataset={dataset}")).await.status, 200, "{dataset}");
     }
-    assert_eq!(health_search(&url).await["ready"], 60);
+    assert_eq!(health_search(&url).await["ready"], TEMPLATE_DATASETS);
 }
 
 // A build served again (latest.json moved back to it) opens its place
@@ -601,7 +608,7 @@ async fn a_build_served_again_opens_the_indexes_it_holds_and_a_pruned_one_takes_
     assert_eq!(p.round(false).await, Ok(format!("build {DATE} is served ({DATE}-1)")));
 
     let health = health_search(&url).await;
-    assert_eq!(health["ready"], 60);
+    assert_eq!(health["ready"], TEMPLATE_DATASETS);
     for group in health["groups"].as_array().unwrap() {
         assert_eq!(group["origin"], "current", "{group}");
     }
@@ -715,7 +722,7 @@ async fn the_index_files_alike_in_two_groups_are_hard_links_of_one() {
     portal(data.path(), config(&bucket, own)).round(true).await.unwrap();
 
     let linked = index_files(alike.path(), &build);
-    assert_eq!(linked.keys().map(|(g, _)| g.clone()).collect::<BTreeSet<_>>().len(), 32);
+    assert_eq!(linked.keys().map(|(g, _)| g.clone()).collect::<BTreeSet<_>>().len(), 26);
     let mut by_name: BTreeMap<&str, BTreeSet<u64>> = BTreeMap::new();
     for ((_, name), (ino, _)) in &linked {
         by_name.entry(name.as_str()).or_default().insert(*ino);
@@ -757,7 +764,7 @@ async fn datasets_and_health_tell_each_datasets_index() {
     }
     assert_eq!(datasets["datasets"][0]["search"], serde_json::json!({ "index": "full.exact.none.en", "shipped": false, "full": false }));
     let health = health_search(&url).await;
-    assert_eq!((&health["ready"], &health["datasets"]), (&60.into(), &60.into()));
+    assert_eq!((&health["ready"], &health["datasets"]), (&TEMPLATE_DATASETS.into(), &TEMPLATE_DATASETS.into()));
     assert_eq!(health["groups"].as_array().unwrap().iter().map(|g| g["index"].as_str().unwrap().to_string()).collect::<Vec<_>>(), names);
     let group = state_of(&health, "no-addresses.simplified.major.en");
     assert_eq!((&group["state"], &group["origin"], &group["shipped"]), (&"ready".into(), &"built".into(), &serde_json::Value::Null));

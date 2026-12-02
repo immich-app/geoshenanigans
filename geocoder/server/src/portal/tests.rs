@@ -248,6 +248,10 @@ fn template_values(axis: &str) -> Vec<String> {
     values.into_iter().map(|(_, id)| id).collect()
 }
 
+/// The template's planet selections without water its constraints allow:
+/// the datasets a build of every file serves.
+const TEMPLATE_DATASETS: usize = 51;
+
 /// Every planet selection of the template's axes, in their values' order,
 /// with whether its constraints allow it.
 fn template_selections() -> Vec<(RegionSelection, bool)> {
@@ -427,7 +431,7 @@ async fn a_builds_objects_cover_every_selection_it_serves_and_its_sync_fetches_e
     }
     let (mut units, mut taken) = (BTreeSet::new(), BTreeSet::new());
     let allowed: Vec<RegionSelection> = template_selections().into_iter().filter(|(_, allowed)| *allowed).map(|(s, _)| s).collect();
-    assert_eq!(allowed.len(), 60);
+    assert_eq!(allowed.len(), TEMPLATE_DATASETS);
     for s in &allowed {
         let resolved = resolve_files(&cfg, s).unwrap();
         let files: Vec<&String> = resolved.paths.iter().filter(|p| cfg.files.contains_key(*p)).collect();
@@ -998,7 +1002,7 @@ async fn a_start_without_a_usable_build_answers_503_with_the_reason_and_keeps_sy
     let health = fetch(&format!("{url}/health")).await;
     assert_eq!(health.status, 200);
     assert_eq!(health.json()["build"]["dir"], format!("{DATE}-1"));
-    assert_eq!(health.json()["datasets"], 60);
+    assert_eq!(health.json()["datasets"], TEMPLATE_DATASETS);
     assert_eq!(fetch(&format!("{url}/reverse?lat=10.5&lon=20.5&key=test")).await.status, 200);
 }
 
@@ -1854,7 +1858,7 @@ async fn datasets_lists_the_offered_and_the_combinations_the_constraints_exclude
     assert_eq!(json["default"], "full.simplified.all.all");
     let datasets = json["datasets"].as_array().unwrap();
     assert_eq!(datasets.iter().map(|d| d["id"].as_str().unwrap()).collect::<Vec<_>>(), template_ids());
-    assert_eq!(datasets.len(), 51);
+    assert_eq!(datasets.len(), TEMPLATE_DATASETS);
     let presets: Vec<(&str, &str)> = json["presets"].as_array().unwrap().iter().map(|p| (p["id"].as_str().unwrap(), p["dataset"].as_str().unwrap())).collect();
     assert_eq!(presets, [("cities", "admin-minimal.simplified.none.en"), ("standard", "admin.simplified.major.all"),
                          ("streets", "no-addresses.simplified.major.all"), ("addresses", "full.simplified.all.all"),
