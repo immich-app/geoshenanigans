@@ -1434,11 +1434,15 @@ fn a_house_shows_an_addr_place_that_names_no_place_it_was_filed_under() {
         unlisted.full.address.keys().collect::<Vec<_>>(),
         ["house_number", "locality", "suburb", "country", "country_code"]
     );
-    // An addr:place that names the place the house was filed under is that place's line alone, by
-    // the place's stored name where it has no tags beyond it.
+    // An addr:place that names the place the house was filed under is that place's line alone,
+    // listed after the house number and keyed by its kind there: an administrative boundary's
+    // key is "administrative" (classtypes.py get_label_tag at rank 28).
     let listed = &ask("Mitte 7").results[0];
     assert_eq!((listed.result.kind, listed.full.display_name.as_str()), (ResultKind::House, "7, Mitte, Germany"));
-    assert_eq!(listed.full.address.keys().collect::<Vec<_>>(), ["house_number", "suburb", "country", "country_code"]);
+    assert_eq!(
+        listed.full.address.keys().collect::<Vec<_>>(),
+        ["house_number", "administrative", "country", "country_code"]
+    );
     // addr:substreet is Nominatim's other key of the place (presets.lua ADDRESS_TAGS.houses).
     let substreet = &ask("Bow Terrace 5").results[0];
     assert_eq!(
@@ -1463,9 +1467,11 @@ fn a_house_shows_its_addr_parentstreet_as_a_road_after_its_own_street() {
     f.street("Short Road", &[(0.6, 0.59), (0.6, 0.61)]);
     f.address("5", 0.5, 0.5, None, None);
     f.address("8", 0.6001, 0.6, Some("Short Road"), None);
-    let tags: [&[(&str, &str)]; 2] = [
+    f.address("6", 0.4, 0.4, None, None);
+    let tags: [&[(&str, &str)]; 3] = [
         &[("addr:place", "Bow Terrace"), ("addr:parentstreet", "Garden Way")],
         &[("addr:street", "Short Road"), ("addr:parentstreet", "Garden Way")],
+        &[("addr:place", "Mitte"), ("addr:parentstreet", "Garden Way")],
     ];
     let full = filed_fixture(&tmp.0, f, &[&[("highway", "residential")]], &tags);
     let set = tmp.0.join("data");
@@ -1494,6 +1500,10 @@ fn a_house_shows_its_addr_parentstreet_as_a_road_after_its_own_street() {
     assert_eq!(dependent.result.kind, ResultKind::House);
     assert_eq!(dependent.full.display_name, "8, Short Road, Garden Way, Mitte, Germany");
     assert_eq!(dependent.full.address.get("road"), Some("Short Road"));
+    // A place it was filed under by its addr:place comes before the parent street.
+    let filed = &ask("Mitte 6").results[0];
+    assert_eq!(filed.result.kind, ResultKind::House);
+    assert_eq!(filed.full.display_name, "6, Mitte, Garden Way, Germany");
 }
 
 #[test]

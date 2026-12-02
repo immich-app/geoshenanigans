@@ -3,7 +3,7 @@ use crate::{
     constants::*,
     entities::boundary_kind_and_type,
     index::{
-        entities::{BBox, Entities, EntityKind, EntityRecord, EntityRef, OsmKind},
+        entities::{BBox, Category, Entities, EntityKind, EntityRecord, EntityRef, OsmKind},
         CoreRecords,
     },
     model::{place_node_kind, Kind},
@@ -228,11 +228,13 @@ impl AreaBoxes {
     }
 }
 
+/// The place `e` an address object was filed under: its row among the object's places, and the key
+/// of its line where Nominatim lists it right after the house number (near_line_key).
 fn filed_place<'a>(
     records: &'a CoreRecords,
     req: &SearchRequest,
     e: EntityRef,
-) -> Option<query_server::AddressRow<'a>> {
+) -> Option<(query_server::AddressRow<'a>, Cow<'a, str>)> {
     let row = records.read(e)?;
     let label = match e.kind() {
         EntityKind::Place => {
@@ -245,7 +247,18 @@ fn filed_place<'a>(
         _ => return None,
     };
     let rank = if row.rank_address == 0 { row.rank_search } else { row.rank_address };
-    Some(query_server::AddressRow { rank, name: name(req, &row), label })
+    Some((query_server::AddressRow { rank, name: name(req, &row), label }, near_line_key(&row.category)))
+}
+
+/// The key Nominatim gives an address line of `category` ranked 26 to 28 (classtypes.py
+/// get_label_tag): "administrative" for an administrative boundary, else its type, or its class
+/// where the type is "yes".
+fn near_line_key<'c>(category: &Category<'c>) -> Cow<'c, str> {
+    match (category.class.as_ref(), category.typ.as_ref()) {
+        ("boundary", "administrative") => Cow::Borrowed("administrative"),
+        (_, "yes") => category.class.clone(),
+        _ => category.typ.clone(),
+    }
 }
 
 #[cfg(test)]
@@ -499,10 +512,18 @@ pub(super) fn describe<'a>(
         None => parent_name.as_deref() == Some(place),
     };
     let unlisted = place_address.filter(|place| parent.is_some() && !names_place(place));
-    if let Some(FiledParent::Place(parent)) = filing.and_then(|f| f.parent) {
-        if let Some(place) = filed_place(records, req, parent) {
+    // Nominatim lists the place an address object was filed under right after its house number,
+    // unless the object's unlisted place stands there; then the parent keeps its own rank among the
+    // places (results.py complete_address_details).
+    let mut filed_line = None;
+    if let Some(FiledParent::Place(p)) = parent {
+        if let Some((place, key)) = filed_place(records, req, p) {
             rows.retain(|r| r.rank < place.rank && r.name != place.name);
-            rows.insert(0, place);
+            if unlisted.is_none() && rank > MINOR_STREET_RANK {
+                filed_line = Some((key, place.name, area_code(records, p)));
+            } else {
+                rows.insert(0, place);
+            }
         }
     }
     let mut addr = AddressDetails {
@@ -515,10 +536,9 @@ pub(super) fn describe<'a>(
     addr.label(rows);
     // A street's own name is its road line.
     let own = (!r.name.is_empty() && r.kind != ResultKind::Street).then_some((address_type.as_str(), r.name.as_ref()));
-    let own_code = area.filter(|_| req.profile == Profile::Full).and_then(|e| {
-        subdivision_code(records, &query_server::RankedPoly::of(e.record(), geo.admin_polygon(e.record())?))
-    });
-    let lines = OwnLines { own, code: own_code.as_ref(), unlisted, parent_street };
+    let own_code = area.filter(|_| req.profile == Profile::Full).and_then(|e| area_code(records, e));
+    let filed = filed_line.as_ref().map(|(key, name, code)| Line { name, key: Some(key), code: code.as_ref() });
+    let lines = OwnLines { own, code: own_code.as_ref(), unlisted, parent: filed, parent_street };
     let (display_name, address) = nominatim_address(req.profile, &lines, &addr, &codes);
     let mut country_names = Vec::new();
     if rank == COUNTRY_ADDRESS_RANK {
@@ -545,6 +565,14 @@ fn subdivision_code(records: &CoreRecords, p: &query_server::RankedPoly) -> Opti
     (p.poly.admin_level > 0).then(|| (format!("ISO3166-2-lvl{}", p.poly.admin_level), code.to_owned()))
 }
 
+/// subdivision_code of `e` where it is an area.
+fn area_code(records: &CoreRecords, e: EntityRef) -> Option<(String, String)> {
+    if e.kind() != EntityKind::Area {
+        return None;
+    }
+    subdivision_code(records, &query_server::RankedPoly::of(e.record(), records.geo.admin_polygon(e.record())?))
+}
+
 /// The subdivision code of each polygon row that has one: its row's rank and name, and the code's
 /// address key and value (subdivision_code).
 type Codes<'a> = [(u8, Cow<'a, str>, (String, String))];
@@ -559,11 +587,14 @@ struct OwnLines<'s> {
     code: Option<&'s (String, String)>,
     /// Its addr:place where the parent it was filed under has no name equal to it.
     unlisted: Option<&'s str>,
+    /// The place it was filed under, where that is listed right after its house number.
+    parent: Option<Line<'s>>,
     /// Its addr:parentstreet.
     parent_street: Option<&'s str>,
 }
 
 /// A line of an answer: its name, its address key, and the subdivision code that follows it.
+#[derive(Clone, Copy)]
 struct Line<'s> {
     name: &'s str,
     key: Option<&'s str>,
@@ -572,10 +603,11 @@ struct Line<'s> {
 
 /// An answer's display_name and address, both from its lines as Nominatim lists them (results.py
 /// _setup_address_details, complete_address_details, _finalize_entry): its own name under its
-/// key and its own code, its house number, its unlisted place as its locality, its street, its
-/// parent street, its places finest first, its postcode, and its country. A postcode answer's own
-/// name is its postcode line. A full answer shows no postcode holding a list separator; an immich
-/// answer, whose display_name only ranks it, shows the postcode as it was found.
+/// key and its own code, its house number, its unlisted place as its locality or the place it was
+/// filed under, its street, its parent street, its places finest first, its postcode, and its
+/// country. A postcode answer's own name is its postcode line. A full answer shows no postcode
+/// holding a list separator; an immich answer, whose display_name only ranks it, shows the
+/// postcode as it was found.
 /// display_name joins the names, leaving out one that repeats the name before it
 /// (BaseResult.display_name); the address takes each key from its first line, a row's subdivision
 /// code after it (the last code of a level in the place of the first), and ends with the country
@@ -598,6 +630,7 @@ fn nominatim_address(
         own.map(|(key, name)| Line { name, key: Some(key), code: answer.code }).into_iter().collect();
     lines.extend(addr.house_number.as_deref().map(|n| keyed(n, "house_number")));
     lines.extend(answer.unlisted.map(|p| keyed(p, "locality")));
+    lines.extend(answer.parent);
     lines.extend(addr.road.as_deref().map(|n| keyed(n, "road")));
     lines.extend(answer.parent_street.map(|n| keyed(n, "road")));
     for row in addr.rows.iter().filter(|row| row.label != Some("country")) {
