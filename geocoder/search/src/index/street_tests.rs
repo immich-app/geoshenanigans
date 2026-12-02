@@ -939,7 +939,7 @@ fn explicit_place_measures_polygons_at_their_interior_and_edges() {
     assert!(!houses.is_empty());
     for hit in houses {
         assert!(hit.full.display_name.starts_with("8, Broad Parish"), "{}", hit.full.display_name);
-        assert_eq!(hit.full.address["house_number"], "8");
+        assert_eq!(hit.full.address.get("house_number"), Some("8"));
     }
 }
 
@@ -1362,8 +1362,8 @@ fn full_search_returns_numbered_objects_and_sibling_ranges_before_streets() {
         assert_eq!(hits[0].result.category.typ, "commercial");
         assert!(hits[0].result.bbox.is_some_and(|b| b.min_lat < b.max_lat && b.min_lon < b.max_lon));
         assert!(ask("commercial Austin").is_empty());
-        assert_eq!(hits[1].full.address["house_number"], "1044");
-        assert_eq!(hits[1].full.address["road"], "Liberty Park Drive");
+        assert_eq!(hits[1].full.address.get("house_number"), Some("1044"));
+        assert_eq!(hits[1].full.address.get("road"), Some("Liberty Park Drive"));
         assert!((hits[1].result.point.1 - 0.03).abs() < 1e-6);
         for q in ["FUTO Austin", "FUTO 1044 Austin", "FUTO Liberty Park Drive"] {
             assert_eq!(ask(q)[0].result.name, "FUTO", "{q}");
@@ -1373,7 +1373,7 @@ fn full_search_returns_numbered_objects_and_sibling_ranges_before_streets() {
         assert!(way.iter().all(|h| h.result.kind == ResultKind::Street));
         assert!(way[0].result.accuracy >= 1.);
         assert_eq!(way[0].full.address_type, "residential");
-        assert_eq!(way[0].full.address["road"], "Liberty Park Drive");
+        assert_eq!(way[0].full.address.get("road"), Some("Liberty Park Drive"));
         assert!(way[0].full.address.get("residential").is_none());
         let partial = ask("12 Liberty Park Drive");
         assert_eq!(partial[0].result.kind, ResultKind::House);
@@ -1383,6 +1383,191 @@ fn full_search_returns_numbered_objects_and_sibling_ranges_before_streets() {
             assert_eq!(ask(q)[0].result.kind, ResultKind::Postcode, "{q}");
         }
     }
+}
+
+#[test]
+fn a_house_shows_an_addr_place_that_names_no_place_it_was_filed_under() {
+    use crate::{
+        profile::{MatchMode, Profile, SearchRequest},
+        query::exec::CoreSearch,
+        result::ResultKind,
+    };
+    let tmp = TempDir::new("unlisted-place");
+    let mut f = Geo::default();
+    let de = f.boundary("Germany", 2, [0., 0., 1., 1.]);
+    f.country(de, *b"DE");
+    let mitte = f.boundary("Mitte", 10, [0., 0., 1., 1.]);
+    f.area_rank(mitte, 20);
+    f.address("089", 0.5, 0.5, None, None);
+    f.address("7", 0.6, 0.6, None, None);
+    f.address("5", 0.4, 0.4, None, None);
+    let places: [&[(&str, &str)]; 3] =
+        [&[("addr:place", "Stadtbahnbogen")], &[("addr:place", "Mitte")], &[("addr:substreet", "Bow Terrace")]];
+    let full = filed_fixture(&tmp.0, f, &[], &places);
+    let set = tmp.0.join("data");
+    let geo = query_server::Index::load(
+        set.to_str().unwrap(),
+        query_server::DEFAULT_STREET_CELL_LEVEL,
+        query_server::DEFAULT_ADMIN_CELL_LEVEL,
+        query_server::DEFAULT_SEARCH_DISTANCE,
+    )
+    .unwrap();
+    let engine = CoreSearch::full(&full, &geo, &set).unwrap();
+    let ask = |q: &str| {
+        engine.search(&SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new(q, Profile::Full) }).unwrap()
+    };
+    let unlisted = &ask("Stadtbahnbogen 089").results[0];
+    assert_eq!(unlisted.result.kind, ResultKind::House);
+    assert_eq!(unlisted.full.display_name, "089, Stadtbahnbogen, Mitte, Germany");
+    assert_eq!(
+        unlisted.full.address.keys().collect::<Vec<_>>(),
+        ["house_number", "locality", "suburb", "country", "country_code"]
+    );
+    // An addr:place that names the place the house was filed under is that place's line alone,
+    // listed after the house number and keyed by its kind there: an administrative boundary's
+    // key is "administrative" (classtypes.py get_label_tag at rank 28).
+    let listed = &ask("Mitte 7").results[0];
+    assert_eq!((listed.result.kind, listed.full.display_name.as_str()), (ResultKind::House, "7, Mitte, Germany"));
+    assert_eq!(
+        listed.full.address.keys().collect::<Vec<_>>(),
+        ["house_number", "administrative", "country", "country_code"]
+    );
+    // addr:substreet is Nominatim's other key of the place (presets.lua ADDRESS_TAGS.houses).
+    let substreet = &ask("Bow Terrace 5").results[0];
+    assert_eq!(
+        (substreet.result.kind, substreet.full.display_name.as_str()),
+        (ResultKind::House, "5, Bow Terrace, Mitte, Germany")
+    );
+}
+
+#[test]
+fn a_house_shows_its_addr_parentstreet_as_a_road_after_its_own_street() {
+    use crate::{
+        profile::{MatchMode, Profile, SearchRequest},
+        query::exec::CoreSearch,
+        result::ResultKind,
+    };
+    let tmp = TempDir::new("parent-street");
+    let mut f = Geo::default();
+    let de = f.boundary("Germany", 2, [0., 0., 1., 1.]);
+    f.country(de, *b"DE");
+    let mitte = f.boundary("Mitte", 10, [0., 0., 1., 1.]);
+    f.area_rank(mitte, 20);
+    f.street("Short Road", &[(0.6, 0.59), (0.6, 0.61)]);
+    f.address("5", 0.5, 0.5, None, None);
+    f.address("8", 0.6001, 0.6, Some("Short Road"), None);
+    f.address("6", 0.4, 0.4, None, None);
+    let tags: [&[(&str, &str)]; 3] = [
+        &[("addr:place", "Bow Terrace"), ("addr:parentstreet", "Garden Way")],
+        &[("addr:street", "Short Road"), ("addr:parentstreet", "Garden Way")],
+        &[("addr:place", "Mitte"), ("addr:parentstreet", "Garden Way")],
+    ];
+    let full = filed_fixture(&tmp.0, f, &[&[("highway", "residential")]], &tags);
+    let set = tmp.0.join("data");
+    let geo = query_server::Index::load(
+        set.to_str().unwrap(),
+        query_server::DEFAULT_STREET_CELL_LEVEL,
+        query_server::DEFAULT_ADMIN_CELL_LEVEL,
+        query_server::DEFAULT_SEARCH_DISTANCE,
+    )
+    .unwrap();
+    let engine = CoreSearch::full(&full, &geo, &set).unwrap();
+    let ask = |q: &str| {
+        engine.search(&SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new(q, Profile::Full) }).unwrap()
+    };
+    // A terrace: the place, then the parent street (uk.feature).
+    let terrace = &ask("Bow Terrace 5").results[0];
+    assert_eq!(terrace.result.kind, ResultKind::House);
+    assert_eq!(terrace.full.display_name, "5, Bow Terrace, Garden Way, Mitte, Germany");
+    assert_eq!(
+        terrace.full.address.keys().collect::<Vec<_>>(),
+        ["house_number", "locality", "road", "suburb", "country", "country_code"]
+    );
+    assert_eq!(terrace.full.address.get("road"), Some("Garden Way"));
+    // A dependent street: its own street keeps the road key.
+    let dependent = &ask("Short Road 8").results[0];
+    assert_eq!(dependent.result.kind, ResultKind::House);
+    assert_eq!(dependent.full.display_name, "8, Short Road, Garden Way, Mitte, Germany");
+    assert_eq!(dependent.full.address.get("road"), Some("Short Road"));
+    // A place it was filed under by its addr:place comes before the parent street.
+    let filed = &ask("Mitte 6").results[0];
+    assert_eq!(filed.result.kind, ResultKind::House);
+    assert_eq!(filed.full.display_name, "6, Mitte, Garden Way, Germany");
+}
+
+#[test]
+fn full_answers_show_their_lines_in_nominatims_order() {
+    use crate::{
+        profile::{MatchMode, Profile, SearchRequest},
+        query::exec::CoreSearch,
+        result::ResultKind,
+    };
+    let tmp = TempDir::new("display-lines");
+    let mut f = Geo::default();
+    let us = f.boundary("United States", 2, [0., 0., 1., 1.]);
+    f.country(us, *b"US");
+    let texas = f.boundary("Texas", 4, [0., 0., 1., 1.]);
+    f.area_tags(texas, &[("name", "Texas"), ("ISO3166-2", "US-TX")]);
+    f.place_area("Austin", 1, [0.01, 0.01, 0.08, 0.08]);
+    f.place_area("Belton", 1, [0.11, 0.01, 0.18, 0.08]);
+    for y in [0.05, 0.15] {
+        f.street("Liberty Park Drive", &[(y, 0.02), (y, 0.04)]);
+    }
+    f.address("1044", 0.05, 0.03, Some("Liberty Park Drive"), None);
+    f.interpolation("Liberty Park Dr", (1040, 1048, 0), &[(0.15, 0.02), (0.15, 0.04)]);
+    f.postcode_centroid("78746", *b"US", 0.05, 0.03);
+    fs::create_dir_all(tmp.0.join("data")).unwrap();
+    blob(&tmp.0.join("data/interp_tags.host"), &[&[]]);
+    osm(&tmp.0.join("data/interp_ways.osm_ids"), &[(5, 1)]);
+    let full = filed_fixture(
+        &tmp.0,
+        f,
+        &[&[("highway", "residential")][..]; 2],
+        &[&[("name", "FUTO"), ("building", "commercial")]],
+    );
+    let set = tmp.0.join("data");
+    let geo = query_server::Index::load(
+        set.to_str().unwrap(),
+        query_server::DEFAULT_STREET_CELL_LEVEL,
+        query_server::DEFAULT_ADMIN_CELL_LEVEL,
+        query_server::DEFAULT_SEARCH_DISTANCE,
+    )
+    .unwrap();
+    let engine = CoreSearch::full(&full, &geo, &set).unwrap();
+    let ask = |q: &str| {
+        engine.search(&SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new(q, Profile::Full) }).unwrap()
+    };
+    let hits = ask("1044 Liberty Park Drive").results;
+    assert_eq!(hits.iter().map(|h| h.result.kind).collect::<Vec<_>>(), [ResultKind::House, ResultKind::Tiger]);
+    assert_eq!(hits[0].full.display_name, "FUTO, 1044, Liberty Park Drive, Austin, Texas, 78746, United States");
+    assert_eq!(
+        hits[0].full.address.keys().collect::<Vec<_>>(),
+        ["building", "house_number", "road", "city", "state", "ISO3166-2-lvl4", "postcode", "country", "country_code"]
+    );
+    assert!(
+        hits[1].full.display_name.starts_with("1044, Liberty Park Drive, Belton, Texas, "),
+        "{}",
+        hits[1].full.display_name
+    );
+    let postcode = ask("78746").results;
+    assert_eq!(postcode[0].result.kind, ResultKind::Postcode);
+    assert_eq!(postcode[0].full.display_name, "78746, Austin, Texas, United States");
+    assert_eq!(postcode[0].full.address.keys().next(), Some("postcode"));
+    let req =
+        SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new("1044 Liberty Park Drive", Profile::Full) };
+    let answer = engine.search(&req).unwrap();
+    let text = crate::query::output::debug_text(&req, &answer, 1.5);
+    let read = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+    assert_eq!(read(&text), read(&crate::query::output::debug_line(&req, &answer, 1.5).to_string()));
+    assert!(text.starts_with(r#"{"q":"1044 Liberty Park Drive","results":[{"place_id":"#), "{text}");
+    assert!(
+        text.contains(concat!(
+            r#""address":{"building":"FUTO","house_number":"1044","road":"Liberty Park Drive","city":"Austin","#,
+            r#""state":"Texas","ISO3166-2-lvl4":"US-TX","postcode":"78746","country":"United States","#,
+            r#""country_code":"us"}"#
+        )),
+        "{text}"
+    );
 }
 
 #[test]
@@ -1434,8 +1619,8 @@ fn coordinates_alone_answer_the_house_street_or_poi_the_reverse_lookup_finds() {
     let records = super::streets::AddrRecords::open(&geo, &set, &full.addr).unwrap();
     let house = ask("0.05, 0.03");
     assert_eq!((house.len(), house[0].result.kind, house[0].result.name.as_ref()), (1, ResultKind::House, "FUTO"));
-    assert_eq!(house[0].full.address["house_number"], "1044");
-    assert_eq!(house[0].full.address["road"], "Liberty Park Drive");
+    assert_eq!(house[0].full.address.get("house_number"), Some("1044"));
+    assert_eq!(house[0].full.address.get("road"), Some("Liberty Park Drive"));
     // A coordinate answer carries the object's own importance, not its distance from the point.
     assert_eq!(house[0].result.importance, records.address(building).unwrap().importance);
     let poi = ask("0.0702, 0.06");
@@ -1452,7 +1637,7 @@ fn coordinates_alone_answer_the_house_street_or_poi_the_reverse_lookup_finds() {
     assert!(tiger[0].result.importance > 0.);
     let number: u32 = tiger[0].result.housenumber.as_deref().unwrap().parse().unwrap();
     assert!((1040..=1048).contains(&number));
-    assert_eq!(tiger[0].full.address["road"], "Liberty Park Drive");
+    assert_eq!(tiger[0].full.address.get("road"), Some("Liberty Park Drive"));
     // The range is the first Oak Lane way's: the second way, nearest the point, is the answer.
     let unnumbered = ask("0.1201, 0.0603");
     assert_eq!((unnumbered[0].result.kind, unnumbered[0].result.target.way()), (ResultKind::Street, Some(4)));
@@ -1465,7 +1650,7 @@ fn coordinates_alone_answer_the_house_street_or_poi_the_reverse_lookup_finds() {
 
 /// Dutch houses on two Markt streets, a German Markt street and a house on an unnamed way: the
 /// first coordinate answer at `point` (its kind, way and address), and the Grave Markt way.
-fn coordinate_house(point: &str) -> ((crate::result::ResultKind, Option<u32>, serde_json::Value), u32) {
+fn coordinate_house(point: &str) -> ((crate::result::ResultKind, Option<u32>, crate::query::output::Address), u32) {
     use crate::{
         profile::{MatchMode, Profile, SearchRequest},
         query::exec::CoreSearch,
@@ -1510,18 +1695,18 @@ fn coordinate_house(point: &str) -> ((crate::result::ResultKind, Option<u32>, se
 fn coordinates_find_a_house_street_past_a_rarer_spelling_of_another_street() {
     let ((kind, way, address), grave) = coordinate_house("0.0502, 0.03");
     assert_eq!((kind, way), (crate::result::ResultKind::House, Some(grave)));
-    assert_eq!(address["house_number"], "1");
-    assert_eq!(address["road"], "Markt");
-    assert_eq!(address["postcode"], "5361 GH");
+    assert_eq!(address.get("house_number"), Some("1"));
+    assert_eq!(address.get("road"), Some("Markt"));
+    assert_eq!(address.get("postcode"), Some("5361 GH"));
 }
 
 #[test]
 fn coordinates_show_a_house_off_any_street_with_its_own_street_and_postcode() {
     let ((kind, way, address), _) = coordinate_house("0.1202, 0.03");
     assert_eq!((kind, way), (crate::result::ResultKind::House, None));
-    assert_eq!(address["house_number"], "15");
-    assert_eq!(address["road"], "Mergelweg");
-    assert_eq!(address["postcode"], "6367 TP");
+    assert_eq!(address.get("house_number"), Some("15"));
+    assert_eq!(address.get("road"), Some("Mergelweg"));
+    assert_eq!(address.get("postcode"), Some("6367 TP"));
 }
 
 #[test]

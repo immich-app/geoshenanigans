@@ -149,14 +149,14 @@ impl ProfileSearch {
     }
 
     /// The results as a JSON array, best first: Immich's eight fields, or the full profile's
-    /// answer (QueryResult::to_json).
+    /// answer (PlaceMatch::to_text).
     pub fn search_json(&self, req: &SearchRequest) -> Result<String, String> {
         match self {
             Self::Immich(search) => search.search_json(req),
             Self::Full(search) => {
                 req.require_limit().map_err(|e| e.to_string())?;
                 let answer = search.search_ranked(req)?;
-                Ok(serde_json::Value::Array(answer.results.iter().map(|r| r.to_json(Profile::Full)).collect()).to_string())
+                Ok(crate::query::output::results_text(&answer.results, Profile::Full))
             }
         }
     }

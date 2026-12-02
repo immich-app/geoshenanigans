@@ -129,7 +129,7 @@ impl<'a> CoreSearch<'a> {
         if req.profile == Profile::Immich && req.langs.is_empty() {
             return self.descriptions.describe(&self.records, &self.boxes, req, r);
         }
-        output::describe(&self.records, self.full.as_ref().map(|(f, _)| &f.addr), &self.boxes, req, r)
+        output::describe(&self.records, self.full.as_ref().map(|(f, ways)| (&f.addr, ways)), &self.boxes, req, r)
     }
 
     /// The street group of street way `way`: the first holding it of the postings of the way's

@@ -72,6 +72,10 @@ impl<'a> AddrRecords<'a> {
         let a = self.geo.addrs.as_ref()?.record(id)?;
         Some((a.lat.into(), a.lng.into()))
     }
+    /// The tags of street way `w`: its names and its highway type.
+    pub(crate) fn way_tags(&self, w: u32) -> Option<crate::tags::TagBundle<'_>> {
+        crate::tags::TagBundle::parse(self.street_tags.as_ref()?.get(w)?)
+    }
     pub fn way(&self, w: u32) -> Option<crate::index::entities::EntityRecord<'_>> {
         self.way_with_country(w, None)
     }
@@ -89,7 +93,7 @@ impl<'a> AddrRecords<'a> {
             return None;
         }
         let p = query_server::line_middle(&nodes)?;
-        let tags = crate::tags::TagBundle::parse(self.street_tags.as_ref()?.get(w)?)?;
+        let tags = self.way_tags(w)?;
         let typ = tags.get("highway")?;
         let rank = crate::build::streets::street_rank(typ);
         let bbox = crate::build::streets::bounds(&nodes).map(f64::from);
@@ -130,6 +134,12 @@ impl<'a> AddrRecords<'a> {
             i,
             crate::constants::POI_SEARCH_RANK,
         )) * crate::constants::IMP_UNIT
+    }
+
+    /// The tags of address point `i`: its names and its addr:* keys.
+    pub(crate) fn address_tags(&self, i: u32) -> Option<crate::tags::TagBundle<'_>> {
+        let value = self.address_tags.as_ref()?.get(i).filter(|value| !value.is_empty())?;
+        crate::tags::TagBundle::parse(value)
     }
 
     pub fn address(&self, i: u32) -> Option<crate::index::entities::EntityRecord<'_>> {

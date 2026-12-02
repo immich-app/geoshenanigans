@@ -168,6 +168,11 @@ fn a_guessed_place_must_cover_the_point_share_its_boundary_and_be_close_enough_f
         "{}",
         localized.results[0].full.display_name
     );
+    let req = SearchRequest { langs: vec!["de".into()], ..SearchRequest::new("Bakery", profile) };
+    assert_eq!(
+        crate::query::output::debug_text(&req, &localized, 2.5),
+        crate::query::output::debug_line(&req, &localized, 2.5).to_string()
+    );
     for (town, hit) in [("Near Town", true), ("Far Town", false), ("Other Town", false), ("Distant City", false)] {
         let req =
             SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new(format!("Bakery, {town}"), profile) };
@@ -1145,8 +1150,103 @@ fn a_name_counts_as_the_name_in_its_countrys_language() {
         .unwrap()
         .results
         .iter()
-        .map(|r| (r.result.country_code, r.full.address["county"].as_str().unwrap_or("").to_string()))
+        .map(|r| (r.result.country_code, r.full.address.get("county").unwrap_or("").to_string()))
         .collect();
     shown.sort();
     assert_eq!(shown, [(Some(*b"de"), "Bowie".to_string()), (Some(*b"us"), "Bowie County".to_string())]);
+}
+
+#[test]
+fn a_full_area_answer_shows_its_own_subdivision_code_after_its_own_key() {
+    let tmp = TempDir::new("own-subdivision-code");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    let us = f.boundary("United States", 2, [0., 0., 1., 1.]);
+    f.country(us, *b"US");
+    let texas = f.boundary("Texas", 4, [0.1, 0.1, 0.9, 0.9]);
+    f.area_tags(texas, &[("name", "Texas"), ("ISO3166-2", "US-TX")]);
+    let geo = f.load(&set);
+    let profile = Profile::Full;
+    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    let core = CoreIndex::open(&tmp.0).unwrap();
+    let engine = CoreSearch::new(&core, &geo, &set).unwrap();
+    let texas = &engine.search(&SearchRequest::new("Texas", profile)).unwrap().results[0];
+    assert_eq!(texas.full.display_name, "Texas, United States");
+    assert_eq!(texas.full.address.keys().collect::<Vec<_>>(), ["state", "ISO3166-2-lvl4", "country", "country_code"]);
+    assert_eq!(texas.full.address.get("ISO3166-2-lvl4"), Some("US-TX"));
+}
+
+#[test]
+fn a_full_answer_names_its_street_in_the_requested_languages_else_by_its_name() {
+    use crate::{index::street_tests::filed_fixture, result::ResultKind};
+    let tmp = TempDir::new("street-language");
+    let mut f = Geo::default();
+    let tw = f.boundary("Taiwan", 2, [0., 0., 1., 1.]);
+    f.country(tw, *b"TW");
+    f.area_tags(tw, &[("name", "臺灣"), ("name:en", "Taiwan")]);
+    f.street("Tayi Road", &[(0.05, 0.02), (0.05, 0.04)]);
+    f.address("12", 0.0501, 0.03, Some("Tayi Road"), None);
+    let road = [("highway", "tertiary"), ("name", "大義路"), ("name:en", "Tayi Road")];
+    let full = filed_fixture(&tmp.0, f, &[&road[..]], &[&[]]);
+    let set = tmp.0.join("data");
+    let geo = query_server::Index::load(
+        set.to_str().unwrap(),
+        query_server::DEFAULT_STREET_CELL_LEVEL,
+        query_server::DEFAULT_ADMIN_CELL_LEVEL,
+        query_server::DEFAULT_SEARCH_DISTANCE,
+    )
+    .unwrap();
+    let engine = CoreSearch::full(&full, &geo, &set).unwrap();
+    let ask = |q: &str, langs: &[&str]| {
+        let langs = langs.iter().map(|l| l.to_string()).collect();
+        engine
+            .search(&SearchRequest { mode: MatchMode::Nominatim, langs, ..SearchRequest::new(q, Profile::Full) })
+            .unwrap()
+    };
+    // No language asked: each line by its name tag (localization.py), the street's too.
+    let street = &ask("Tayi Road", &[]).results[0];
+    assert_eq!(street.result.kind, ResultKind::Street);
+    assert_eq!((street.result.name.as_ref(), street.full.display_name.as_str()), ("大義路", "大義路, 臺灣"));
+    assert_eq!(street.full.address.get("road"), Some("大義路"));
+    let house = &ask("12 Tayi Road", &[]).results[0];
+    assert_eq!(house.result.kind, ResultKind::House);
+    assert_eq!(house.full.display_name, "12, 大義路, 臺灣");
+    assert_eq!(house.full.address.get("road"), Some("大義路"));
+    // A list: the first language a line has a name in.
+    for langs in [&["en"][..], &["de", "en"]] {
+        let house = &ask("12 大義路", langs).results[0];
+        assert_eq!(house.full.display_name, "12, Tayi Road, Taiwan", "{langs:?}");
+        assert_eq!(house.full.address.get("road"), Some("Tayi Road"), "{langs:?}");
+        assert_eq!(ask("大義路", langs).results[0].full.display_name, "Tayi Road, Taiwan", "{langs:?}");
+    }
+}
+
+#[test]
+fn a_full_answer_shows_a_postcode_in_its_countrys_form_and_passes_over_a_placeholder() {
+    let tmp = TempDir::new("poi-postcode");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    let nl = f.boundary("Netherlands", 2, [0., 0., 2., 2.]);
+    f.country(nl, *b"NL");
+    f.poi("Mulders", 1., 1., 0);
+    f.poi("Placeholder", 1.5, 1.5, 0);
+    let geo = f.load(&set);
+    let tags = [
+        crate::tags::encode([("addr:housenumber", "301"), ("addr:postcode", "6541at"), ("addr:street", "Weurtseweg")]),
+        crate::tags::encode([("addr:postcode", "0000")]),
+    ];
+    crate::index::street_tests::string_blob(&set.join("poi_addr.host"), &tags.map(Option::unwrap));
+    let profile = Profile::Full;
+    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    let core = CoreIndex::open(&tmp.0).unwrap();
+    let engine = CoreSearch::new(&core, &geo, &set).unwrap();
+    let ask = |q: &str| engine.search(&SearchRequest::new(q, profile)).unwrap().results;
+    let mulders = &ask("Mulders")[0];
+    assert_eq!(mulders.full.display_name, "Mulders, 301, Weurtseweg, 6541 AT, Netherlands");
+    assert_eq!(mulders.full.address.get("postcode"), Some("6541 AT"));
+    let placeholder = &ask("Placeholder")[0];
+    assert_eq!(
+        (placeholder.full.display_name.as_str(), placeholder.full.address.get("postcode")),
+        ("Placeholder, Netherlands", None)
+    );
 }
