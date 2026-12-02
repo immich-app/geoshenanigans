@@ -128,7 +128,9 @@ That tier exists only for the planet, beside full coverage, exact boundaries and
 all names: the full place search is built of them alone. A build makes
 it with `build-index --host-data --poi-everything` and
 `build_search_indexes.py --full`. The nightly builds neither, so its
-configurations.json lists none of the tier's files. The tier takes:
+configurations.json lists none of the tier's files, nor the everything
+preset: `compress_index.py` keeps only the presets whose selection's files
+the build holds. The tier takes:
 
 - `poi/everything/`: its records, cells, entries, `strings_poi_everything.bin`
   (the names of the rows no other tier holds), `poi_meta.json`, its

@@ -37,6 +37,13 @@ variants and the files they replace, as a download does, and take each
 file once; then count each unit they name once, at its size, and each
 other file at its size_zst.
 
+configurations.json["presets"] keeps the presets whose selection the build
+holds every file of, as a client resolves it (each axis component's files,
+those of the component it extends and of the first variant its selection
+matches, minus the paths a component replaces; optional files aside): a
+build without a tier (the nightly makes no everything tier) offers no preset
+of it.
+
 --upload streams each .zst and unit to DEST/<path> as soon as it exists,
 through one long-running CMD (an `s5cmd ... run` reading cp commands on
 stdin): the upload is network-bound and compression CPU-bound, so they
@@ -324,6 +331,51 @@ def component_sizes(cfg, files, units):
         if sizes:
             out[region] = dict(sorted(sizes.items()))
     return out
+
+
+# The axes a selection takes one component of, `<axis>.<value>` (the region downloader's COMPONENT_AXES).
+COMPONENT_AXES = ("mode", "quality", "poi_tier", "water", "names")
+
+
+def substitute(path, sel):
+    for axis, value in sel.items():
+        path = path.replace("{" + axis + "}", value)
+    return path
+
+
+def required_files(cfg, sel):
+    """The paths a client of the selection `sel` must download, as the region downloader resolves them; None
+    where it names a component configurations.json doesn't have."""
+    files, replaced, missing = set(), set(), []
+
+    def visit(cid, seen):
+        if cid in seen:
+            return
+        seen.add(cid)
+        component = cfg.get("components", {}).get(cid)
+        if component is None:
+            missing.append(cid)
+            return
+        if component.get("extends"):
+            visit(component["extends"], seen)
+        files.update(substitute(f, sel) for f in component.get("files", []))
+        replaced.update(substitute(r, sel) for r in component.get("replaces", []))
+        for variant in component.get("variants", []):
+            if all(sel.get(axis) == value for axis, value in variant.get("when", {}).items()):
+                visit(variant["component"], seen)
+                break
+
+    for axis in COMPONENT_AXES:
+        visit(f"{axis}.{sel[axis]}", set())
+    return None if missing else files - replaced
+
+
+def published_presets(cfg, files):
+    """The presets of configurations.json whose selection's every required file is in `files`."""
+    def held(preset):
+        required = required_files(cfg, preset["selections"])
+        return required is not None and required <= files.keys()
+    return [p for p in cfg.get("presets", []) if held(p)]
 
 
 def run_logged(cmd, **kw):
@@ -648,6 +700,12 @@ def main():
     cfg["files"] = dict(sorted(files.items()))
     cfg["units"] = dict(sorted(table.items()))
     cfg["component_sizes"] = component_sizes(cfg, cfg["files"], cfg["units"])
+    if "presets" in cfg:
+        published = published_presets(cfg, cfg["files"])
+        for p in cfg["presets"]:
+            if p not in published:
+                print(f"Preset {p['id']} is not published: the build lacks files of its selection", flush=True)
+        cfg["presets"] = published
     with open(cpath, "w") as f:
         json.dump(cfg, f, indent=2)
 

@@ -890,6 +890,46 @@ def several_jobs(seed, size=48 << 20):
     return bytes(out[:size])
 
 
+class PublishedPresetsTest(OutputTest):
+    """A preset is published where the build holds every file its selection must take."""
+
+    # A manifest of one mode, one boundary precision and two POI tiers, the major tier's files built, the all
+    # tier's not, and a preset of each.
+    COMPONENTS = {
+        "mode.full": {"files": ["{region}/full/geo_cells.bin"], "optional_files": ["{region}/full/addr_cities.bin"]},
+        "quality.exact": {"files": ["{region}/quality/exact/arc_index.bin"]},
+        "poi_tier.major": {"files": ["{region}/poi/major/poi_records.bin"]},
+        "poi_tier.all": {"files": ["{region}/poi/all/poi_records.bin"]},
+        "water.none": {},
+        "names.all": {},
+    }
+
+    def preset(self, pid, poi_tier):
+        return {"id": pid, "label": pid, "selections": {"region": "planet", "mode": "full", "quality": "exact",
+                                                        "poi_tier": poi_tier, "water": "none", "names": "all"}}
+
+    def test_a_preset_whose_files_the_build_did_not_write_is_not_published(self):
+        with open(self.path("configurations.json"), "w") as f:
+            json.dump({"version": 1, "transport": load_template()["transport"], "components": self.COMPONENTS,
+                       "presets": [self.preset("major", "major"), self.preset("all", "all")]}, f)
+
+        cfg = self.run_main()
+
+        self.assertEqual([p["id"] for p in cfg["presets"]], ["major"])
+        self.assertNotIn("planet/full/addr_cities.bin", cfg["files"])
+
+    def test_the_nightly_publishes_no_everything_preset_and_a_host_build_publishes_it(self):
+        cfg = load_template()
+        every = {f.replace("{region}", "planet"): {} for c in cfg["components"].values()
+                 for f in c.get("files", []) + c.get("optional_files", [])}
+        # The nightly writes no everything tier and publishes no host file.
+        nightly = {p: e for p, e in every.items() if "/everything/" not in p and not p.endswith(sut.HOST_SUFFIXES)}
+        ids = [p["id"] for p in cfg["presets"]]
+        self.assertIn("everything", ids)
+        self.assertEqual([p["id"] for p in sut.published_presets(cfg, nightly)], [i for i in ids if i != "everything"])
+        self.assertEqual([p["id"] for p in sut.published_presets(cfg, every)], ids)
+
+
 class PreviousScheduleTest(unittest.TestCase):
     """The schedule changes no published byte: a file and a unit big enough for several zstd jobs come out as the
     previous command line compressed them, with the same zstd, though they now get other thread counts."""
