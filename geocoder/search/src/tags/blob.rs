@@ -295,7 +295,8 @@ mod builder {
     use std::ffi::{c_char, c_void, CStr};
     use std::path::Path;
 
-    /// The builder's row: a pointer to its bytes, valid until the calling thread's next call.
+    /// The builder's row: a pointer to its bytes, valid until the calling thread's next call. A
+    /// length of usize::MAX says the row failed.
     type Row = unsafe extern "C" fn(ctx: *mut c_void, row: usize, len: *mut usize) -> *const u8;
     type Each = unsafe extern "C" fn(ctx: *mut c_void, row: usize, bytes: *const u8, len: usize);
 
@@ -314,6 +315,9 @@ mod builder {
             super::write_blob(Path::new(path), count, threads, |i, out| {
                 let mut len = 0;
                 let bytes = row(ctx as *mut c_void, i as usize, &mut len);
+                if len == usize::MAX {
+                    return Err(std::io::Error::other(format!("row {i} failed")));
+                }
                 if len > 0 {
                     out.extend_from_slice(std::slice::from_raw_parts(bytes, len));
                 }

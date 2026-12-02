@@ -46,6 +46,16 @@ TEST(a_host_tag_column_that_cannot_be_written_or_read_says_so) {
         threw = true;
     }
     CHECK(threw);
+    std::string message;
+    try {
+        search_files::write_blob(dir.path() + "/thrown.host", 100, [](size_t i) {
+            if (i == 50) throw std::invalid_argument("row 50");
+            return std::string_view("a");
+        });
+    } catch (const std::invalid_argument& e) {
+        message = e.what();
+    }
+    CHECK(message == "row 50");
     CHECK(search_files::read_blob(dir.path() + "/missing.host").empty());
     std::ofstream(dir.path() + "/plain.host") << "not a column";
     CHECK(search_files::read_blob(dir.path() + "/plain.host").empty());

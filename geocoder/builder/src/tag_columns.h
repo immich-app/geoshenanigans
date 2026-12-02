@@ -5,6 +5,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <exception>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -23,36 +25,69 @@ extern "C" bool geocoder_read_tag_blob(const char* path,
 
 namespace search_files {
 
+// The first exception of the callbacks, kept to rethrow once the search crate
+// has returned: none may unwind through it.
+struct CallbackFailure {
+    std::mutex mutex;
+    std::exception_ptr first;
+    void keep() {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!first) first = std::current_exception();
+    }
+};
+
 // Writes rows 0..count, value(i) each, as a host tag column. value is called from
 // several threads at once.
 template <class Value>
 void write_blob(const std::string& path, size_t count, Value value) {
     if (count > UINT32_MAX) throw std::length_error(path);
+    struct Rows {
+        Value& value;
+        CallbackFailure failure;
+    } rows{value, {}};
     auto row = [](void* ctx, size_t i, size_t* len) -> const uint8_t* {
         thread_local std::string held;
-        auto v = (*static_cast<Value*>(ctx))(i);
-        std::string_view bytes;
-        if constexpr (std::is_same_v<decltype(v), std::string>) {
-            held = std::move(v);
-            bytes = held;
-        } else {
-            bytes = v;
+        auto& rows = *static_cast<Rows*>(ctx);
+        try {
+            auto v = rows.value(i);
+            std::string_view bytes;
+            if constexpr (std::is_same_v<decltype(v), std::string>) {
+                held = std::move(v);
+                bytes = held;
+            } else {
+                bytes = v;
+            }
+            *len = bytes.size();
+            return reinterpret_cast<const uint8_t*>(bytes.data());
+        } catch (...) {
+            rows.failure.keep();
+            *len = SIZE_MAX;
+            return nullptr;
         }
-        *len = bytes.size();
-        return reinterpret_cast<const uint8_t*>(bytes.data());
     };
-    if (!geocoder_write_tag_blob(path.c_str(), count, row, &value, parallel_threads()))
-        throw std::runtime_error("failed to write " + path);
+    const bool written = geocoder_write_tag_blob(path.c_str(), count, row, &rows, parallel_threads());
+    if (rows.failure.first) std::rethrow_exception(rows.failure.first);
+    if (!written) throw std::runtime_error("failed to write " + path);
 }
 
 // Every row of the host tag column at path; nothing for a file that is not one.
 inline std::vector<std::string> read_blob(const std::string& path) {
-    std::vector<std::string> rows;
+    struct Rows {
+        std::vector<std::string> rows;
+        CallbackFailure failure;
+    } read;
     auto each = [](void* ctx, size_t, const uint8_t* bytes, size_t len) {
-        static_cast<std::vector<std::string>*>(ctx)->emplace_back(reinterpret_cast<const char*>(bytes), len);
+        auto& read = *static_cast<Rows*>(ctx);
+        try {
+            read.rows.emplace_back(reinterpret_cast<const char*>(bytes), len);
+        } catch (...) {
+            read.failure.keep();
+        }
     };
-    if (!geocoder_read_tag_blob(path.c_str(), each, &rows)) rows.clear();
-    return rows;
+    const bool ok = geocoder_read_tag_blob(path.c_str(), each, &read);
+    if (read.failure.first) std::rethrow_exception(read.failure.first);
+    if (!ok) read.rows.clear();
+    return std::move(read.rows);
 }
 
 }  // namespace search_files
