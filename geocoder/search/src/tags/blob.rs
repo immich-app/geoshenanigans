@@ -7,7 +7,7 @@
 use crate::constants::{
     TAG_BLOB_BLOCK_ROWS as N, TAG_BLOB_CACHED_BLOCKS, TAG_BLOB_CHUNK_BLOCKS, TAG_BLOB_DICT_BYTES,
     TAG_BLOB_DICT_MIN_SAMPLES, TAG_BLOB_DICT_SAMPLE_ROWS, TAG_BLOB_FOOTER_BYTES, TAG_BLOB_GROUP_BLOCKS as G,
-    TAG_BLOB_LEVEL, TAG_BLOB_MAGIC, TAG_BLOB_MAX_BLOCK_BYTES,
+    TAG_BLOB_KEPT_FRAME_BYTES, TAG_BLOB_LEVEL, TAG_BLOB_MAGIC, TAG_BLOB_MAX_BLOCK_BYTES,
 };
 use crate::varint;
 use std::cell::RefCell;
@@ -21,6 +21,7 @@ pub struct TagBlob {
     rows: u32,
     dict: Option<DDict<'static>>,
     table: usize,
+    groups: usize,
     /// Tells this column's frames apart in a thread's cache from any other column's, open or closed.
     id: u64,
 }
@@ -37,18 +38,36 @@ impl TagBlob {
         }
         let (dict_len, rows) = (word(0) as usize, word(1));
         let blocks = (rows as usize).div_ceil(N);
-        let directory = blocks.div_ceil(G) * size_of::<u64>() + blocks * size_of::<u32>();
+        let groups = blocks.div_ceil(G);
+        let directory = groups * size_of::<u64>() + blocks * size_of::<u32>();
         let table = (bytes.len() - TAG_BLOB_FOOTER_BYTES)
             .checked_sub(directory)
             .filter(|&table| table >= dict_len)
             .ok_or("short tag blob directory")?;
-        let dict = (dict_len > 0).then(|| DDict::create(&bytes[..dict_len]));
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        let blob = Self { file, rows, dict, table, id };
-        if blocks > 0 && blob.group_start(0) != Some(dict_len) {
-            return Err("bad first tag blob frame".into());
+        let mut blob = Self { file, rows, dict: None, table, groups, id };
+        if !blob.chained(dict_len) {
+            return Err("tag blob directory out of step with its frames".into());
+        }
+        if dict_len > 0 {
+            blob.dict = Some(DDict::try_create(&blob.file.as_slice()[..dict_len]).ok_or("bad tag blob dictionary")?);
         }
         Ok(blob)
+    }
+
+    /// Whether each group starts where the frames before it end, the first at the dictionary's
+    /// end, and the last group's frames end at the directory.
+    fn chained(&self, dict_len: usize) -> bool {
+        let blocks = (self.rows as usize).div_ceil(N);
+        let mut next = Some(dict_len);
+        for group in 0..self.groups {
+            if self.group_start(group) != next {
+                return false;
+            }
+            let last = ((group + 1) * G).min(blocks) - 1;
+            next = next.zip(self.frame_end(last)).and_then(|(start, end)| start.checked_add(end));
+        }
+        next == Some(self.table)
     }
 
     pub fn count(&self) -> u32 {
@@ -62,8 +81,7 @@ impl TagBlob {
     }
 
     fn frame_end(&self, block: usize) -> Option<usize> {
-        let groups = (self.rows as usize).div_ceil(N).div_ceil(G);
-        let at = self.table + groups * size_of::<u64>() + block * size_of::<u32>();
+        let at = self.table + self.groups * size_of::<u64>() + block * size_of::<u32>();
         Some(u32::from_le_bytes(*self.file.as_slice().get(at..)?.first_chunk()?) as usize)
     }
 
@@ -71,7 +89,8 @@ impl TagBlob {
         let base = self.group_start(block / G)?;
         let start = if block % G == 0 { base } else { base.checked_add(self.frame_end(block - 1)?)? };
         let end = base.checked_add(self.frame_end(block)?)?;
-        if end > self.table {
+        let group_end = if block / G + 1 < self.groups { self.group_start(block / G + 1)? } else { self.table };
+        if end > group_end {
             return None;
         }
         self.file.as_slice().get(start..end)
@@ -122,6 +141,9 @@ impl Cache {
         self.next = at + 1;
         let dctx = self.dctx.get_or_insert_with(DCtx::create);
         let slot = &mut self.frames[at];
+        if slot.data.capacity() > TAG_BLOB_KEPT_FRAME_BYTES {
+            *slot = Decoded::default();
+        }
         slot.blob = 0;
         decode(dctx, blob.dict.as_ref(), blob.frame(block)?, rows, slot)?;
         (slot.blob, slot.block) = (blob.id, block);
@@ -136,14 +158,12 @@ fn decode(dctx: &mut DCtx<'static>, dict: Option<&DDict<'static>>, frame: &[u8],
     }
     out.data.clear();
     out.data.reserve(size as usize);
-    let written = match dict {
+    // zstd refuses a frame that decodes to other than the size its header gives.
+    match dict {
         Some(dict) => dctx.decompress_using_ddict(&mut out.data, frame, dict),
         None => dctx.decompress(&mut out.data, frame),
     }
     .ok()?;
-    if written as u64 != size {
-        return None;
-    }
     let mut pos = 0;
     out.starts.clear();
     for _ in 0..rows {
@@ -176,6 +196,9 @@ where
             varint::put(out, (scratch.len() - at) as u64);
         }
         out.extend_from_slice(scratch);
+        if out.len() as u64 > TAG_BLOB_MAX_BLOCK_BYTES {
+            return Err(io::Error::other(format!("tag blob rows {first}.. past {TAG_BLOB_MAX_BLOCK_BYTES} bytes")));
+        }
         Ok(())
     };
     let stride = blocks.div_ceil(TAG_BLOB_DICT_SAMPLE_ROWS / N).max(1);
@@ -447,6 +470,14 @@ mod tests {
         let mut first = bytes.clone();
         first[table] ^= 1;
         assert!(open(&first).is_err());
+        // The second group's start moved onto other frames.
+        let mut second = bytes.clone();
+        second[table + 8] ^= 0x10;
+        assert!(open(&second).is_err());
+        assert!(dict > 8);
+        let mut bad_dict = bytes.clone();
+        bad_dict[8..dict.min(64)].fill(0xFF);
+        assert!(open(&bad_dict).is_err());
 
         // A frame end past the frames, a frame's bytes changed: that frame's rows don't read.
         let mut end = bytes.clone();
@@ -464,6 +495,18 @@ mod tests {
     }
 
     #[test]
+    fn rows_past_what_a_frame_may_decode_to_are_not_written() {
+        let dir = crate::fixture::TempDir::new("tag-blob-long");
+        let long = "a".repeat(TAG_BLOB_MAX_BLOCK_BYTES as usize);
+        let path = dir.0.join("rows.host");
+        assert!(write_blob(&path, 1, 1, |_, out| {
+            out.extend(long.as_bytes());
+            Ok(())
+        })
+        .is_err());
+    }
+
+    #[test]
     fn a_frame_of_other_lengths_than_its_bytes_reads_no_row() {
         let mut dctx = DCtx::create();
         let mut out = Decoded::default();
@@ -474,5 +517,29 @@ mod tests {
         assert_eq!(decode(&mut dctx, None, &frame(&[2, 0, b'a', b'b', b'c']), 2, &mut out), None);
         assert_eq!(decode(&mut dctx, None, &frame(&[2]), 2, &mut out), None);
         assert_eq!(decode(&mut dctx, None, &frame(&[0x80, 0x80]), 1, &mut out), None);
+        // One row of more bytes than a frame may decode to, its length right.
+        let mut long = Vec::new();
+        varint::put(&mut long, TAG_BLOB_MAX_BLOCK_BYTES);
+        long.resize(long.len() + TAG_BLOB_MAX_BLOCK_BYTES as usize, b'a');
+        assert_eq!(decode(&mut dctx, None, &frame(&long), 1, &mut out), None);
+    }
+
+    #[test]
+    fn a_thread_lets_go_of_a_large_frame_once_its_slot_takes_another() {
+        let mut rows = vec!["x".repeat(TAG_BLOB_KEPT_FRAME_BYTES / N + 1); N];
+        rows.extend(addresses(TAG_BLOB_CACHED_BLOCKS * N));
+        let blob = open(&written(&rows, 2)).unwrap();
+        let held = || BLOCKS.with_borrow(|cache| cache.frames.iter().map(|f| f.data.capacity()).max().unwrap_or(0));
+        // A thread of its own starts with no frames.
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                assert_eq!(blob.get(0).as_ref(), Some(&rows[0]));
+                assert!(held() > TAG_BLOB_KEPT_FRAME_BYTES);
+                for block in 1..=TAG_BLOB_CACHED_BLOCKS {
+                    assert_eq!(blob.get((block * N) as u32).as_ref(), Some(&rows[block * N]));
+                }
+                assert!(held() <= TAG_BLOB_KEPT_FRAME_BYTES);
+            });
+        });
     }
 }

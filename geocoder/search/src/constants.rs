@@ -243,8 +243,10 @@ pub const TAG_BLOB_DICT_SAMPLE_ROWS: usize = 1 << 17;
 pub const TAG_BLOB_DICT_MIN_SAMPLES: usize = 1 << 20;
 /// Frames compressed at once between writes.
 pub const TAG_BLOB_CHUNK_BLOCKS: usize = 8192;
-/// A frame that says it decodes to more bytes than this is damage.
+/// A frame that says it decodes to more bytes than this is damage; the writer makes none.
 pub const TAG_BLOB_MAX_BLOCK_BYTES: u64 = 1 << 26;
+/// A thread frees a decoded frame's buffer of more bytes than this rather than keep it.
+pub const TAG_BLOB_KEPT_FRAME_BYTES: usize = 1 << 20;
 /// Decoded frames a thread keeps, of whichever columns it reads.
 pub const TAG_BLOB_CACHED_BLOCKS: usize = 16;
 /// The footer: the dictionary's bytes, the rows, then this.
