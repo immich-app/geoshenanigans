@@ -210,7 +210,6 @@ def selections(cfg):
     return [sel for sel in (dict(zip(axes, values)) for values in every) if allowed(cfg, sel)]
 
 
-
 def taken(cfg, sel):
     """The ids of the components the selection takes, as resolve visits them."""
     seen = set()
@@ -233,6 +232,16 @@ def taken(cfg, sel):
 
 
 class ConstraintsTest(unittest.TestCase):
+    def test_exact_boundaries_stay_open_to_every_mode_but_admin_minimal(self):
+        cfg = load_template()
+        self.assertEqual([c["id"] for c in cfg["constraints"]], [
+            "admin-minimal-needs-simplified", "admin-minimal-needs-no-poi", "everything-needs-planet",
+            "everything-needs-full", "everything-needs-exact", "everything-needs-all-names",
+            "all-exact-water-needs-exact",
+        ])
+        exact = {sel["mode"] for sel in selections(cfg) if sel["quality"] == "exact"}
+        self.assertEqual(exact, set(cfg["axes"]["mode"]["values"]) - {"admin-minimal"})
+
     def test_every_component_is_taken_by_a_selection_the_constraints_allow(self):
         cfg = load_template()
         used = set().union(*(taken(cfg, sel) for sel in selections(cfg)))
