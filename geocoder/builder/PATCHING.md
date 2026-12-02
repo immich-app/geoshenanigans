@@ -615,7 +615,7 @@ search with the immich-profile core, format 3 (`core.ent`,
 `core.chn`, `core.area`, `core.fst`, `core.post`, `core.pfx.fst`,
 `core.pfx`, `core.bounds` and `search_meta.json`). They download it, and the
 chain and importance files its rebuild after a patch reads. Every other
-selection (cities, standard) builds the format 2 index described
+selection (cities, standard, streets) builds the format 2 index described
 below on the device and takes none of those files. The binding
 (`openPlaceSearch`) searches a dataset holding `search_chains.bin` with the
 core, and any other with the format 2 index.

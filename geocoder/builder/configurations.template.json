@@ -1184,6 +1184,20 @@
       "default": true
     },
     {
+      "id": "streets",
+      "label": "Streets",
+      "description": "Admin + streets + postcodes + major POIs: the street name, without house numbers.",
+      "audience": "immich",
+      "selections": {
+        "region": "planet",
+        "mode": "no-addresses",
+        "quality": "simplified",
+        "poi_tier": "major",
+        "water": "none",
+        "names": "all"
+      }
+    },
+    {
       "id": "addresses",
       "label": "Street addresses",
       "description": "Streets + addresses + interpolation. House-number resolution where tagged.",

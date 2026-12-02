@@ -108,8 +108,8 @@ POI files: `poi_records.bin`, `poi_vertices.bin`, `poi_cells.bin`, `poi_entries.
 
 The `names` axis offers `en` (the stored name, a distinct English name,
 `ISO3166-2` and `ref`) and `all` (all available search name keys). Cities
-selects `en`. Standard, addresses and max select `all`: a place search over
-`en` finds no place by its native name (München, 東京).
+selects `en`. Standard, streets, addresses and max select `all`: a place
+search over `en` finds no place by its native name (München, 東京).
 
 Take `strings_tags_core.bin`, `place_tags.bin` and `admin_tags.bin` from
 `names-<value>/` under the selected mode directory. With a POI tier, take
@@ -377,7 +377,7 @@ files. A client refuses a unit of a `transport_version` it doesn't read.
 
 Each preset names one selection (`selections`) with its `label`,
 `description` and `audience`: `immich` for the presets Immich's settings
-list (standard, addresses, max), `host` for those meant for other
+list (standard, streets, addresses, max), `host` for those meant for other
 deployments (cities, a small reverse-only sidecar; everything, the hosted
 search). Any client may take any preset. The one with `"default": true`
 (standard) is what Immich downloads first.

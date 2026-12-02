@@ -460,12 +460,12 @@ class TemplateTest(unittest.TestCase):
             self.assertFalse(any(p.endswith("_chains.bin") for p in optional), sel)
 
     def test_the_presets_ship_each_engine_where_it_is_used(self):
-        # addresses and max download the immich-profile core and the files its rebuild after a patch reads; cities
-        # and standard build the format 2 index on the device and take none of them; everything
+        # addresses and max download the immich-profile core and the files its rebuild after a patch reads; cities,
+        # standard and streets build the format 2 index on the device and take none of them; everything
         # downloads the full index and the files it was built from.
         cfg = load_template()
         core = {p["id"]: ships_core(cfg, p["selections"]) for p in cfg["presets"]}
-        self.assertEqual(core, {"cities": False, "standard": False, "addresses": True,
+        self.assertEqual(core, {"cities": False, "standard": False, "streets": False, "addresses": True,
                                 "max": True, "everything": False})
         full = {p["id"]: {k: p["selections"][k] for k in ("region",) + sut.AXES} in cfg["search_index"]["full"]["shipped"]
                 for p in cfg["presets"]}
@@ -490,10 +490,11 @@ class TemplateTest(unittest.TestCase):
         self.assertNotIn("optional_files", load_template()["search_index"])
 
     def test_presets_take_their_boundaries_from_the_tier_they_name(self):
-        # cities: admin-minimal's own; standard and addresses: simplified; max: exact.
+        # cities: admin-minimal's own; standard, streets and addresses: simplified; max: exact.
         cfg = load_template()
         expected = {"cities": "planet/admin-minimal", "standard": "planet/quality/simplified",
-                    "addresses": "planet/quality/simplified", "max": "planet/quality/exact",
+                    "streets": "planet/quality/simplified", "addresses": "planet/quality/simplified",
+                    "max": "planet/quality/exact",
                     "everything": "planet/quality/exact"}
         got = {p["id"]: flat(sut.resolve(cfg, p["selections"])[0])["arc_vertices.bin"] for p in cfg["presets"]}
 

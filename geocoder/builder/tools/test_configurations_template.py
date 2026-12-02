@@ -33,7 +33,7 @@ class NamesAxisTest(unittest.TestCase):
         cfg = load_template()
         self.assertEqual(list(cfg["axes"]["names"]["values"]), ["en", "all"])
         self.assertEqual({p["id"]: p["selections"]["names"] for p in cfg["presets"]}, {
-            "cities": "en", "standard": "all", "addresses": "all", "max": "all",
+            "cities": "en", "standard": "all", "streets": "all", "addresses": "all", "max": "all",
             "everything": "all",
         })
 
@@ -42,7 +42,8 @@ class AudienceTest(unittest.TestCase):
     def test_each_preset_is_for_immich_or_for_hosts(self):
         cfg = load_template()
         self.assertEqual({p["id"]: p["audience"] for p in cfg["presets"]}, {
-            "cities": "host", "standard": "immich", "addresses": "immich", "max": "immich", "everything": "host",
+            "cities": "host", "standard": "immich", "streets": "immich", "addresses": "immich", "max": "immich",
+            "everything": "host",
         })
 
     def test_the_default_preset_is_one_immich_offers(self):

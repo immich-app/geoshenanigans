@@ -384,8 +384,8 @@ field carries the object's name, class `place` and OSM type. Its
 `landmark: true` lets the location line name an island where the answer
 has no local place. The field has no effect on the address or display name.
 
-Addresses and max (every mode but admin-minimal and admin, and every exact
-selection) hold every island. Cities and standard (admin-minimal and admin,
+Streets, addresses and max (every mode but admin-minimal and admin, and
+every exact selection) hold every island. Cities and standard (admin-minimal and admin,
 simplified) hold only the islands that can name
 the location line there: those with land where the mode's answer has no
 place of its own and its location line doesn't name the island already.

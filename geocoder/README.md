@@ -42,8 +42,8 @@ once before the next nightly at 06:17 UTC: until a run publishes
 
 Place search per preset (owner decision, 2026-12-01): addresses and max
 download the immich-profile core (v3) that the nightly builds, ranked by
-Nominatim's importance. Cities and standard build the format 2 index (v2) on
-the device from their own files.
+Nominatim's importance. Cities, standard and streets build the format 2
+index (v2) on the device from their own files.
 
 ## Monitoring
 
@@ -527,7 +527,8 @@ postcode centroid, nor one of a ZIP the dir's table has no row of (one too
 few addresses name, without GeoNames' name) or from a dir of no table. Every
 preset carries it where the answer has a ZIP of a row: in addresses and max
 the house's, the street's, a TIGER line's, a postal area's or the postcode
-grid's; in standard and cities, mostly the grid's.
+grid's; in streets the street's, a postal area's or the grid's; in standard
+and cities, mostly the grid's.
 
 Every preset includes the smallest named OSM island, islet or archipelago
 whose polygon contains the point. Its name uses `name:en`, then `name`.
@@ -535,10 +536,10 @@ Where the answer has no local place and the location line names the island,
 the field includes `"landmark": true`. At a station or in a town the island
 can still appear beside the address.
 
-Addresses and max hold every island. Cities and standard hold only the
-islands that can be the landmark in their answers (somewhere on their land
-the answer has no place of its own), each in a coarse outward outline: it
-holds the whole island, adds at most a quarter of its area or 1 km², and
+Streets, addresses and max hold every island. Cities and standard hold only
+the islands that can be the landmark in their answers (somewhere on their
+land the answer has no place of its own), each in a coarse outward outline:
+it holds the whole island, adds at most a quarter of its area or 1 km², and
 stops at other islands. A smaller island inside one of them, which the
 answer names first there, is held as it is. There the field is missing on an
 island that never names the location line, and may appear up to about 1 km

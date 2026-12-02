@@ -267,8 +267,9 @@ test('a column added shows a preset whose dataset no column shows', () => {
   const c = catalog();
   const columns = (tokens) => tokens.map((token) => resolveColumn(c, token));
   assert.equal(addedToken(c, columns(['addresses', 'admin-minimal.simplified.none.en'])), 'standard');
-  assert.equal(addedToken(c, columns(['cities', 'admin.simplified.major.all', 'full.simplified.all.all'])), 'max');
-  assert.equal(addedToken(c, columns(['cities', 'standard', 'addresses', 'max'])), 'full.exact.none.en');
+  assert.equal(addedToken(c, columns(['cities', 'admin.simplified.major.all', 'full.simplified.all.all'])), 'streets');
+  assert.equal(addedToken(c, columns(['cities', 'standard', 'no-addresses.simplified.major.all', 'full.simplified.all.all'])), 'max');
+  assert.equal(addedToken(c, columns(['cities', 'standard', 'streets', 'addresses', 'max'])), 'full.exact.none.en');
   assert.equal(addedToken(c, columns(['everything'])), 'cities');
 });
 

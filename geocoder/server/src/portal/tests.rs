@@ -685,7 +685,7 @@ async fn the_everything_tier_is_served_only_by_a_build_that_made_it() {
     assert_eq!(ids(&nightly), Vec::<String>::new());
     assert!(nightly.excluded.iter().all(|x| x.selection.poi_tier != "everything"));
     assert!(nightly.presets.iter().all(|(p, _)| p.id != "everything"));
-    assert!(nightly.find("everything").unwrap_err().starts_with("unknown dataset \"everything\": this build offers the presets cities, standard, addresses, max and "));
+    assert!(nightly.find("everything").unwrap_err().starts_with("unknown dataset \"everything\": this build offers the presets cities, standard, streets, addresses, max and "));
     let tiers: Vec<String> = nightly.json("id", "dir")["axes"].as_array().unwrap().iter()
         .find(|a| a["id"] == "poi_tier").unwrap()["values"].as_array().unwrap().iter()
         .map(|v| v["id"].as_str().unwrap().to_string())
@@ -819,6 +819,16 @@ fn template_ids() -> Vec<String> {
 fn add_file(m: &mut serde_json::Value, listed: &str, path: &str) {
     m["components"]["mode.full"]["files"].as_array_mut().unwrap().push(listed.into());
     m["files"][path] = serde_json::json!({ "size_zst": 10, "size_raw": 10, "sha256": "00" });
+}
+
+/// The label `relabel_default` gives the preset the portal answers without
+/// dataset=.
+const RELABELLED: &str = "Street addresses, corrected";
+
+/// A manifest of the same files, its default preset relabelled.
+fn relabel_default(m: &mut serde_json::Value) {
+    let presets = m["presets"].as_array_mut().unwrap();
+    presets.iter_mut().find(|p| p["id"] == catalog::DEFAULT_PRESET).unwrap()["label"] = RELABELLED.into();
 }
 
 /// The plan of the bucket's build with its manifest as `edit` changes it.
@@ -1668,10 +1678,10 @@ async fn a_build_published_again_under_its_date_is_fetched_into_a_new_dir_and_se
     p.round(true).await.unwrap();
     let before = bucket.requests().len();
 
-    bucket.edit_build(DATE, |m| m["presets"][2]["label"] = "Street addresses, corrected".into());
+    bucket.edit_build(DATE, relabel_default);
 
     assert_eq!(p.round(false).await, Ok(format!("build {DATE} is served ({DATE}-2)")));
-    assert_eq!(p.served().unwrap().plan.datasets[p.served().unwrap().plan.default].label, "Street addresses, corrected");
+    assert_eq!(p.served().unwrap().plan.datasets[p.served().unwrap().plan.default].label, RELABELLED);
     assert_eq!(bucket.requests().len() - before, fetched(&bucket).await.len());
     assert_eq!(build_dirs(data.path()), [format!("{DATE}-2")]);
     assert_eq!(p.round(false).await, Ok(format!("build {DATE} is served ({DATE}-2)")));
@@ -1713,7 +1723,7 @@ async fn a_latest_json_version_other_than_its_manifests_fails_the_round_and_refu
     let (_fixtures, load) = fixtures();
     let p = portal(data.path(), config(&bucket, load));
     p.round(true).await.unwrap();
-    bucket.edit_build(DATE, |m| m["presets"][2]["label"] = "Street addresses, corrected".into());
+    bucket.edit_build(DATE, relabel_default);
     bucket.set_latest(DATE, Some(BUILD_VERSION + 1));
 
     let failed = p.round(false).await.unwrap_err();
@@ -1782,7 +1792,7 @@ async fn a_sync_left_part_way_of_a_build_published_again_since_is_not_resumed() 
     tokio::time::sleep(Duration::from_millis(300)).await;
     drop(holding);
 
-    bucket.edit_build(DATE, |m| m["presets"][2]["label"] = "Street addresses, corrected".into());
+    bucket.edit_build(DATE, relabel_default);
     let before = bucket.requests().len();
 
     assert_eq!(portal(data.path(), config(&bucket, load)).round(true).await, Ok(format!("build {DATE} is served ({DATE}-2)")));
@@ -1847,7 +1857,8 @@ async fn datasets_lists_the_offered_and_the_combinations_the_constraints_exclude
     assert_eq!(datasets.len(), 60);
     let presets: Vec<(&str, &str)> = json["presets"].as_array().unwrap().iter().map(|p| (p["id"].as_str().unwrap(), p["dataset"].as_str().unwrap())).collect();
     assert_eq!(presets, [("cities", "admin-minimal.simplified.none.en"), ("standard", "admin.simplified.major.all"),
-                         ("addresses", "full.simplified.all.all"), ("max", "full.exact.all.all"),
+                         ("streets", "no-addresses.simplified.major.all"), ("addresses", "full.simplified.all.all"),
+                         ("max", "full.exact.all.all"),
                          ("everything", "full.exact.everything.all")]);
     for (got, want) in json["presets"].as_array().unwrap().iter().zip(t["presets"].as_array().unwrap()) {
         assert_eq!((&got["label"], &got["description"], &got["audience"]), (&want["label"], &want["description"], &want["audience"]),
@@ -1855,9 +1866,9 @@ async fn datasets_lists_the_offered_and_the_combinations_the_constraints_exclude
         assert!(want["label"].is_string() && want["description"].is_string() && want["audience"].is_string(), "preset {}", want["id"]);
     }
     let dataset = |id: &str| datasets.iter().find(|d| d["id"] == id).unwrap().clone();
-    let with_addresses = &t["presets"].as_array().unwrap()[2];
-    assert_eq!(dataset("full.simplified.all.all")["label"], with_addresses["label"]);
-    assert_eq!(dataset("full.simplified.all.all")["description"], with_addresses["description"]);
+    let addresses = t["presets"].as_array().unwrap().iter().find(|p| p["id"] == "addresses").unwrap();
+    assert_eq!(dataset("full.simplified.all.all")["label"], addresses["label"]);
+    assert_eq!(dataset("full.simplified.all.all")["description"], addresses["description"]);
     assert_eq!(dataset("full.simplified.all.all")["preset"], "addresses");
     assert_eq!(dataset("admin.exact.notable.all")["label"], "Admin only · Exact · Notable (~3.8M POIs) · All names");
     assert_eq!(dataset("admin.exact.notable.all")["preset"], serde_json::Value::Null);
@@ -2065,7 +2076,7 @@ async fn a_request_without_a_dataset_answers_with_addresses() {
                (400, format!("dataset admin-minimal.exact.none.en is not offered: {}", template()["constraints"][0]["message"].as_str().unwrap()).as_str()));
     let unknown = fetch(&format!("{url}/reverse?lat=10.5&lon=20.5&key=test&dataset=nowhere")).await;
     assert_eq!(unknown.status, 400);
-    assert!(unknown.body.starts_with("unknown dataset \"nowhere\": this build offers the presets cities, standard, addresses, max, everything and "), "{}", unknown.body);
+    assert!(unknown.body.starts_with("unknown dataset \"nowhere\": this build offers the presets cities, standard, streets, addresses, max, everything and "), "{}", unknown.body);
 }
 
 // A /reverse the portal can't answer (no build served yet, a dataset it
@@ -2135,7 +2146,7 @@ async fn the_headers_health_and_datasets_name_the_build_served_by_its_publicatio
     let first = publication_of(&bucket, DATE).await;
     names_the_build(&url, &first, &format!("{DATE}-1")).await;
 
-    bucket.edit_build(DATE, |m| m["presets"][2]["label"] = "Street addresses, corrected".into());
+    bucket.edit_build(DATE, relabel_default);
     assert_eq!(p.round(false).await, Ok(format!("build {DATE} is served ({DATE}-2)")));
 
     let again = publication_of(&bucket, DATE).await;
@@ -2155,7 +2166,7 @@ async fn two_publications_of_a_date_in_one_dir_of_two_volumes_have_ids_of_their_
     let first = portal(before.path(), config(&bucket, load.clone()));
     first.round(true).await.unwrap();
     let first_id = publication_of(&bucket, DATE).await;
-    bucket.edit_build(DATE, |m| m["presets"][2]["label"] = "Street addresses, corrected".into());
+    bucket.edit_build(DATE, relabel_default);
     let second = portal(after.path(), config(&bucket, load.clone()));
     assert_eq!(second.round(true).await, Ok(format!("build {DATE} is served ({DATE}-1)")));
     let second_id = publication_of(&bucket, DATE).await;
