@@ -348,7 +348,7 @@ mod tests {
         let (poi, out) = (scratch.0.join("poi"), scratch.0.join("out"));
         std::fs::create_dir_all(poi.join("all")).unwrap();
         let geo = Index::load(dir.to_str().unwrap(), DEFAULT_STREET_CELL_LEVEL, DEFAULT_ADMIN_CELL_LEVEL, DEFAULT_SEARCH_DISTANCE).unwrap();
-        crate::build::chain_export::export(geo, &poi, &out, &["all"], true, 1).unwrap();
+        crate::build::chain_export::export(geo, &poi, &out, None, &["all"], true, 1).unwrap();
         for file in CORE_CHAIN_FILES.into_iter().chain([CHAIN_DICTIONARY]) {
             std::fs::copy(out.join("all").join(file), dir.join(file)).unwrap();
         }

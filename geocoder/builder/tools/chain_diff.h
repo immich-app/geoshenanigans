@@ -188,8 +188,10 @@ inline std::vector<RowKey> parent_keys(std::filesystem::path dir, PatchFileId fi
             memcpy(keys[i].data(), bytes + i * poi_files::ROW_BYTES, 2 * sizeof(uint32_t));
         unmap_file(m);
     } else if (fid == PatchFileId::PLACE_CHAINS) {
+        const auto name = geometry.filename().string();
         auto parent = region / "full";
-        if (geometry.filename() == "minimal") parent = region / (dir.filename() == "none" ? "admin-minimal" : "admin-minimal-poi");
+        if (name == "minimal") parent = region / (dir.filename() == "none" ? "admin-minimal" : "admin-minimal-poi");
+        if (name.rfind(ADMIN_CHAINS_PREFIX, 0) == 0) parent = region / "admin";
         if (!std::filesystem::exists(parent / place_files::NODES_FILE)) return keys;
         auto c = mmap_file(parent / place_files::CELLS_FILE), n = mmap_file(parent / place_files::NODES_FILE);
         auto h = mmap_file(parent / place_files::HIDDEN_FILE);
