@@ -920,8 +920,9 @@ impl<'a, 'g> Searcher<'a, 'g> {
         Some(out)
     }
 
-    /// "Dubai" the city before "Dubai" the emirate: an area (other than a country) drops just
-    /// below a settlement of the same name that lies inside it. With `ready`, of a pool that
+    /// "Dubai" the city before "Dubai" the emirate, "Osaka" the city before Osaka Prefecture
+    /// (also named "Osaka"): an area (other than a country) drops just below a settlement inside
+    /// it that has its name or matches as it does (`match_alike`). With `ready`, of a pool that
     /// took entities in unread: false as soon as a hit it looks at is of an entity that is
     /// nowhere, or `ready` is false for it (`search_once`).
     fn place_before_its_area(&self, hits: &mut [Hit], mut ready: Option<&mut impl FnMut(&Hit) -> bool>) -> bool {
@@ -956,6 +957,7 @@ impl<'a, 'g> Searcher<'a, 'g> {
                 continue;
             }
             let area_label = label(&hits[i]);
+            let area_hit = &hits[i];
             let mut found = None;
             for (j, h) in hits.iter().enumerate().take(i + 1 + area_top).skip(i + 1) {
                 if ready.as_mut().is_some_and(|r| !r(h)) {
@@ -974,7 +976,8 @@ impl<'a, 'g> Searcher<'a, 'g> {
                     }
                     continue;
                 };
-                if Entities::is_settlement(k, &t) && label(h) == area_label && self.contained_in(h.entity, &area) {
+                let named = label(h) == area_label || Self::match_alike(area_hit, h);
+                if Entities::is_settlement(k, &t) && named && self.contained_in(h.entity, &area) {
                     found = Some(j);
                     break;
                 }
@@ -1168,6 +1171,28 @@ mod tests {
 
             assert_eq!(found.iter().map(|f| f.hit.entity).collect::<Vec<_>>(), want, "{q}");
         }
+    }
+
+    #[test]
+    fn a_settlement_ranks_above_an_area_around_it_that_matches_its_name_exactly() {
+        use crate::fixture::{build_search, Geo, TempDir};
+        let mut g = Geo::default();
+        // The prefecture's own name is "Osaka Prefecture"; "Osaka" is another of its names.
+        let city = g.place("Osaka", 0, 34.7, 135.5);
+        let prefecture = g.boundary("Osaka Prefecture", 4, [34.2, 135.1, 35.1, 135.8]);
+        let dir = TempDir::new("area-order-names");
+        let (tsv, bin) = (dir.0.join("extra_names.tsv"), dir.0.join("extra_names.bin"));
+        std::fs::write(&tsv, format!("b\t{prefecture}\t0\talt_name\tOsaka\n")).unwrap();
+        crate::extras::pack(tsv.to_str().unwrap(), bin.to_str().unwrap()).unwrap();
+        let geo = g.load(&dir.0.join("geo"));
+        let out = dir.0.join("idx");
+        build_search(&geo, &out, Some(&bin));
+        let idx = SearchIndex::open(&geo, &out, Some(bin.to_str().unwrap()), None).unwrap();
+
+        let (found, _) = Searcher::new(&idx).search("Osaka", 5);
+
+        // The area is entity 1 (one place node) + its polygon.
+        assert_eq!(found.iter().map(|f| f.hit.entity).collect::<Vec<_>>(), [city, 1 + prefecture]);
     }
 
     #[test]
