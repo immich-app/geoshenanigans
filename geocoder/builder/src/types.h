@@ -1484,9 +1484,14 @@ inline constexpr char TAG_KEY_SEP = '\x1f', TAG_PAIR_SEP = '\x1e';
 inline constexpr size_t TAG_ARENA_BLOCK_BYTES = size_t(1) << 20;
 inline constexpr char EN_NAMES_DIR[] = "names-en", ALL_NAMES_DIR[] = "names-all";
 // Only the immich-profile core's build reads the chain and wiki importance
-// files, and only the full mode beside every POI ships that core. A client dir
-// of any other selection leaves them out; a build with host data keeps them.
-inline constexpr IndexMode CORE_SHIPPED_MODE = IndexMode::Full;
+// files, and only a mode dir beside every POI builds that core. The mode dirs
+// write the importance of their rows; a client's POI dirs, chains and
+// admin-minimal dirs leave out what no core of theirs reads, and a build with
+// host data keeps them.
 inline constexpr uint8_t CORE_SHIPPED_POI_TIER = POI_MAX_SHIPPED_TIER;
 inline constexpr char CORE_SHIPPED_CHAIN_TIER[] = "all";
+// The admin dir's place rows are its own (mode_keeps_place), so its chains are
+// a set of their own beside each boundary tier's, chains/admin-<quality>/<tier>,
+// holding that tier's dictionary, admin and POI columns and its own place column.
+inline constexpr char ADMIN_CHAINS_PREFIX[] = "admin-";
 inline constexpr size_t STR_TIER_TAGS_CORE = 5, STR_TIER_TAGS_POI = 6;

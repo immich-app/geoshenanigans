@@ -2611,7 +2611,7 @@ TEST(chain_columns_align_to_the_places_and_pois_of_the_selected_geometry) {
     std::filesystem::path root(dir.path());
     const auto chains = root / "chains";
     // The chains of the boundary tiers go with the full mode, whose place rows the admin dir's
-    // are not.
+    // are not; the admin dir's chains go with its own.
     for (auto mode : {"full", "admin", "admin-minimal"}) {
         BuildDir parent;
         const std::string m = mode;
@@ -2628,6 +2628,8 @@ TEST(chain_columns_align_to_the_places_and_pois_of_the_selected_geometry) {
     CHECK(lat_of("simplified/all") == 1);
     CHECK(lat_of("exact/major/") == 1);
     CHECK(lat_of("minimal/none") == 2);
+    CHECK(lat_of("admin-simplified/all") == 4);
+    CHECK(lat_of("admin-exact/major/") == 4);
 
     BuildDir parent;
     put_pois(parent, {{17, {}}, {31, {}}});

@@ -1356,6 +1356,7 @@ fn exported_chains_keep_nested_peers_and_skip_ineligible_rows() {
                 f.load(&tmp.0.join(format!("geometry-{split}-{threads}"))),
                 &poi,
                 &out,
+                None,
                 &["none", "all"],
                 split,
                 threads,
@@ -1393,6 +1394,64 @@ fn exported_chains_keep_nested_peers_and_skip_ineligible_rows() {
             }
         }
     }
+}
+
+#[test]
+fn another_modes_place_rows_take_the_chain_set_of_the_boundaries_with_their_own_place_column() {
+    use crate::build::chain_export::{export, OwnPlaces};
+    use crate::constants::{CHAIN_DICTIONARY, CORE_CHAIN_FILES, CORE_FILES};
+    let tmp = TempDir::new("export-own-places");
+    // The admin dir's rows are the full dir's less the places its mode leaves out.
+    let fixture = |every_place: bool| {
+        let mut f = Geo::default();
+        f.boundary("Outer", 8, [1., 1., 4., 4.]);
+        f.boundary("Inner", 8, [2., 2., 3., 3.]);
+        f.poi("Inside", 2.5, 2.5, 1);
+        if every_place {
+            f.place("Meadow", 1, 1.5, 1.5);
+        }
+        f.place("Middle", 1, 2.5, 2.5);
+        f
+    };
+    let (full, own) = (fixture(true), fixture(false));
+    let own_set = tmp.0.join("admin");
+    let own_geo = own.load(&own_set);
+    let poi = tmp.0.join("poi");
+    fs::create_dir_all(poi.join("all")).unwrap();
+    fs::hard_link(own_set.join("poi_records.bin"), poi.join("all").join("poi_records.bin")).unwrap();
+    let build = |name: &str| {
+        let out = tmp.0.join(name);
+        let stamps = crate::dataset::core_stamps(&own_set).unwrap();
+        build_core(&own_geo, &stamps, &own_set, &out, Profile::Immich, &BuildOpts::new(out.join("tmp"))).unwrap();
+        CORE_FILES.iter().map(|f| fs::read(out.join(f)).unwrap()).collect::<Vec<_>>()
+    };
+    let computed = build("computed");
+    let (alone, chains, own_chains) = (tmp.0.join("alone"), tmp.0.join("chains"), tmp.0.join("admin-chains"));
+    let tiers = ["none", "all"];
+    export(full.load(&tmp.0.join("full-alone")), &poi, &alone, None, &tiers, true, 1).unwrap();
+    let own_places = OwnPlaces { geo: &own_geo, out: &own_chains };
+    export(full.load(&tmp.0.join("full")), &poi, &chains, Some(own_places), &tiers, true, 4).unwrap();
+
+    let read = |dir: &std::path::Path, file: &str| fs::read(dir.join(file)).ok();
+    let [place, ..] = CORE_CHAIN_FILES;
+    for tier in tiers {
+        for file in CORE_CHAIN_FILES.into_iter().chain([CHAIN_DICTIONARY]) {
+            assert_eq!(read(&chains.join(tier), file), read(&alone.join(tier), file), "{tier}/{file}");
+            if file != place {
+                assert_eq!(read(&own_chains.join(tier), file), read(&chains.join(tier), file), "{tier}/{file}");
+            }
+        }
+        assert_eq!(read(&own_chains.join(tier), place), read(&own_chains.join("all"), place), "{tier}");
+    }
+    let column = |dir: &std::path::Path, rows| crate::build::sources::side(&dir.join("all").join(place), rows).unwrap().unwrap();
+    let (rows, own_rows) = (column(&chains, 2), column(&own_chains, 1));
+    assert_ne!(rows.get(0), rows.get(1));
+    assert_eq!(own_rows.get(0), rows.get(1));
+
+    for file in CORE_CHAIN_FILES.into_iter().chain([CHAIN_DICTIONARY]) {
+        fs::copy(own_chains.join("all").join(file), own_set.join(file)).unwrap();
+    }
+    assert_eq!(build("shipped"), computed);
 }
 
 #[test]

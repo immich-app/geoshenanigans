@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "build": {
-    "version": 31,
+    "version": 32,
     "patch_version": 32
   },
   "attribution": [
@@ -114,6 +114,8 @@
         "The host files of a host build also hold, in its own format, the value at each record's point of Nominatim's secondary importance raster https://nominatim.org/data/wikimedia-secondary-importance.sql.gz, which https://github.com/osm-search/secondary-importance makes from the Wikipedia importance of OpenStreetMap's areas."
       ],
       "applies_to": [
+        "mode.admin",
+        "mode.no-addresses",
         "mode.full",
         "poi_tier.all",
         "poi_tier.everything",
@@ -422,6 +424,8 @@
         "{region}/admin/attribution.json"
       ],
       "optional_files": [
+        "{region}/admin/place_imp.bin",
+        "{region}/admin/admin_imp.bin",
         "{region}/admin/postcode_centroids.bin",
         "{region}/admin/postcode_centroid_cells.bin",
         "{region}/admin/postcode_grid.bin",
@@ -449,6 +453,8 @@
         "{region}/no-addresses/attribution.json"
       ],
       "optional_files": [
+        "{region}/no-addresses/place_imp.bin",
+        "{region}/no-addresses/admin_imp.bin",
         "{region}/no-addresses/postcode_centroids.bin",
         "{region}/no-addresses/postcode_centroid_cells.bin",
         "{region}/no-addresses/postcode_grid.bin",
@@ -569,6 +575,34 @@
             "quality": "simplified"
           },
           "component": "chains.simplified.all"
+        },
+        {
+          "when": {
+            "mode": "no-addresses",
+            "quality": "exact"
+          },
+          "component": "chains.exact.all"
+        },
+        {
+          "when": {
+            "mode": "no-addresses",
+            "quality": "simplified"
+          },
+          "component": "chains.simplified.all"
+        },
+        {
+          "when": {
+            "mode": "admin",
+            "quality": "exact"
+          },
+          "component": "chains.admin-exact.all"
+        },
+        {
+          "when": {
+            "mode": "admin",
+            "quality": "simplified"
+          },
+          "component": "chains.admin-simplified.all"
         }
       ]
     },
@@ -786,6 +820,24 @@
         "{region}/chains/simplified/all/place_chains.bin",
         "{region}/chains/simplified/all/admin_chains.bin",
         "{region}/chains/simplified/all/poi_chains.bin"
+      ]
+    },
+    "chains.admin-exact.all": {
+      "description": "The admin dir's chains on exact boundaries beside every POI: the dictionary, admin and POI columns of chains.exact.all, and a place column of the admin dir's own rows.",
+      "files": [
+        "{region}/chains/admin-exact/all/search_chains.bin",
+        "{region}/chains/admin-exact/all/place_chains.bin",
+        "{region}/chains/admin-exact/all/admin_chains.bin",
+        "{region}/chains/admin-exact/all/poi_chains.bin"
+      ]
+    },
+    "chains.admin-simplified.all": {
+      "description": "The admin dir's chains on simplified boundaries beside every POI: the dictionary, admin and POI columns of chains.simplified.all, and a place column of the admin dir's own rows.",
+      "files": [
+        "{region}/chains/admin-simplified/all/search_chains.bin",
+        "{region}/chains/admin-simplified/all/place_chains.bin",
+        "{region}/chains/admin-simplified/all/admin_chains.bin",
+        "{region}/chains/admin-simplified/all/poi_chains.bin"
       ]
     },
     "chains.exact.everything": {
@@ -1175,7 +1227,7 @@
     }
   ],
   "search_index": {
-    "description": "Place search index of one selection: the immich-profile core. The selections in `shipped` publish it in every region under `dir`. Download each file into <dataset>/search/. A selection that takes the chain files (the full mode beside every POI) builds the core on the device when none matches its files; every other selection builds the format 2 index there. See builder/PATCHING.md for the download target and measured sizes.",
+    "description": "Place search index of one selection: the immich-profile core. The selections in `shipped` publish it in every region under `dir`. Download each file into <dataset>/search/. A selection that takes the chain files (a mode beside every POI: full, no-addresses or admin, the admin dir with chains of its own place rows) builds the core on the device when none matches its files; every other selection builds the format 2 index there. See builder/PATCHING.md for the download target and measured sizes.",
     "dir": "{region}/search/{mode}/{quality}/{poi_tier}",
     "files": [
       "core.ent",

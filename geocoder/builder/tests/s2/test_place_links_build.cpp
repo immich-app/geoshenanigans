@@ -162,7 +162,7 @@ bool credits_wikipedia(const std::string& path) {
 }  // namespace
 
 TEST(wikimedia_importance_is_credited_where_a_shipped_score_came_from_it) {
-    // The nightly's build writes importance into the full dir and poi/all
+    // The nightly's build writes importance into the mode dirs and poi/all
     // alone: their credit files name Nominatim's importance where a record of
     // theirs took a score from the table, and no other dir's does. A table
     // that scores no record, or none, credits nothing.
@@ -187,14 +187,15 @@ TEST(wikimedia_importance_is_credited_where_a_shipped_score_came_from_it) {
         return out + "/planet/";
     };
     const auto scored = build("scored", {"--wikimedia-importance", scoring});
-    CHECK(credits_wikipedia(scored + "full/attribution.json"));
+    for (const char* dir : {"full", "no-addresses", "admin"})
+        CHECK(credits_wikipedia(scored + dir + "/attribution.json"));
     CHECK(credits_wikipedia(scored + "poi/all/poi_attribution.json"));
-    for (const char* dir : {"no-addresses", "admin", "admin-minimal"})
-        CHECK(!credits_wikipedia(scored + dir + "/attribution.json"));
+    CHECK(!credits_wikipedia(scored + "admin-minimal/attribution.json"));
     for (const char* tier : {"major", "notable"})
         CHECK(!std::filesystem::exists(scored + "poi/" + tier + "/poi_attribution.json"));
     for (const auto& planet : {build("unscored", {"--wikimedia-importance", elsewhere}), build("none", {})}) {
-        CHECK(!credits_wikipedia(planet + "full/attribution.json"));
+        for (const char* dir : {"full", "no-addresses", "admin"})
+            CHECK(!credits_wikipedia(planet + dir + "/attribution.json"));
         CHECK(!std::filesystem::exists(planet + "poi/all/poi_attribution.json"));
     }
 }
@@ -1375,10 +1376,10 @@ TEST(search_tags_follow_the_pbf_records_and_host_data_is_optional) {
         std::vector<std::string> args{GEOCODER_BUILD_INDEX_BIN, out, pbf, "--multi-output", "--multi-quality"};
         if (host) args.push_back("--host-data");
         REQUIRE(gctest::run(args, out + ".log"));
-        for (const auto geometry : {"minimal", "simplified", "exact"}) {
+        for (const auto geometry : {"minimal", "simplified", "exact", "admin-simplified", "admin-exact"}) {
             for (const auto tier : {"none", "major", "notable", "all"}) {
                 const auto dir = out + "/planet/chains/" + geometry + "/" + tier + "/";
-                // Only the selections that ship the immich-profile core take chains; a host build keeps those
+                // Only the selections that build the immich-profile core take chains; a host build keeps those
                 // of every selection, admin-minimal's of no POI tier alone.
                 const bool shipped = std::string(geometry) != "minimal" && std::string(tier) == "all";
                 const bool selected = std::string(geometry) != "minimal" || std::string(tier) == "none";
@@ -1442,10 +1443,11 @@ TEST(search_tags_follow_the_pbf_records_and_host_data_is_optional) {
             CHECK(std::filesystem::exists(dir + "place_imp.bin") == (host || dir == full));
             CHECK(std::filesystem::exists(dir + "place_nodes.osm_ids") == host);
         }
-        // Only the immich-profile core reads wiki importance, and the full mode beside every POI alone ships it.
+        // Only the immich-profile core reads wiki importance, and only a mode dir beside every POI builds that
+        // core: each mode dir holds its rows' importance (admin-minimal's, above, in a host build alone).
         for (const char* dir : {"no-addresses", "admin"}) {
-            CHECK(std::filesystem::exists(out + "/planet/" + dir + "/place_imp.bin") == host);
-            CHECK(std::filesystem::exists(out + "/planet/" + dir + "/admin_imp.bin") == host);
+            CHECK(std::filesystem::exists(out + "/planet/" + dir + "/place_imp.bin"));
+            CHECK(std::filesystem::exists(out + "/planet/" + dir + "/admin_imp.bin"));
         }
         CHECK(std::filesystem::exists(full + "admin_imp.bin"));
         for (const char* tier : {"major", "notable", "all"})
@@ -1474,6 +1476,50 @@ TEST(search_tags_follow_the_pbf_records_and_host_data_is_optional) {
             }
         }
     }
+}
+
+TEST(the_admin_dir_takes_the_chains_of_each_boundary_tier_on_its_own_place_rows) {
+    Fixture f;
+    f.country(29, -99, 31, -97, "United States", "US");
+    f.boundary(29.5, -98.9, 30.9, -97.1, 4, "Texas", {{"ISO3166-2", "US-TX"}});
+    f.node(30, -98, {{"place", "city"}, {"name", "Austin"}});
+    // The admin dir leaves visible localities out; the full and no-addresses dirs keep them.
+    f.node(30.3, -98.3, {{"place", "locality"}, {"name", "Meadow"}});
+    f.node(30.2, -98, {{"tourism", "museum"}, {"name", "Museum"}});
+    ScratchDir scratch("admin-chains");
+    const auto pbf = scratch.path() + "/fixture.pbf";
+    write_test_pbf(pbf, f.objects(), 1000);
+    const auto out = scratch.path() + "/out";
+    REQUIRE(gctest::run({GEOCODER_BUILD_INDEX_BIN, out, pbf, "--multi-output", "--multi-quality"}, out + ".log"));
+    const auto planet = out + "/planet/";
+    auto rows = [](const std::string& path) {
+        const auto bytes = file_bytes(path);
+        REQUIRE(bytes.size() >= side_blocks::FOOTER_BYTES);
+        const auto* end = reinterpret_cast<const uint8_t*>(bytes.data()) + bytes.size();
+        return side_blocks::read_footer(path.c_str(), end - side_blocks::FOOTER_BYTES, bytes.size()).values;
+    };
+    auto places = [](const std::string& dir) {
+        const auto nodes = file_bytes(dir + place_files::NODES_FILE);
+        REQUIRE(nodes.size() >= place_files::FOOTER_BYTES);
+        const auto* np = reinterpret_cast<const uint8_t*>(nodes.data());
+        return size_t(place_files::read_footer(np + nodes.size() - place_files::FOOTER_BYTES, nodes.size()).rows);
+    };
+    REQUIRE(places(planet + "admin/") < places(planet + "full/"));
+    CHECK(places(planet + "no-addresses/") == places(planet + "full/"));
+    for (const std::string quality : {"simplified", "exact"}) {
+        const auto boundaries = planet + "chains/" + quality + "/all/", admin = planet + "chains/admin-" + quality + "/all/";
+        CHECK(rows(boundaries + "place_chains.bin") == places(planet + "full/"));
+        CHECK(rows(admin + "place_chains.bin") == places(planet + "admin/"));
+        for (const auto file : {"search_chains.bin", "admin_chains.bin", "poi_chains.bin"})
+            CHECK(file_bytes(admin + file) == file_bytes(boundaries + file));
+        for (const auto tier : {"none", "major", "notable"})
+            CHECK(!std::filesystem::exists(planet + "chains/admin-" + quality + "/" + tier));
+    }
+    // The importance of each mode dir's own rows; no-addresses' are the full dir's.
+    CHECK(rows(planet + "admin/place_imp.bin") == places(planet + "admin/"));
+    for (const auto file : {"place_imp.bin", "admin_imp.bin"})
+        CHECK(file_bytes(planet + "no-addresses/" + file) == file_bytes(planet + "full/" + file));
+    CHECK(file_bytes(planet + "admin/admin_imp.bin") == file_bytes(planet + "full/admin_imp.bin"));
 }
 
 TEST(the_chain_lookup_uses_the_builders_selected_cell_levels) {

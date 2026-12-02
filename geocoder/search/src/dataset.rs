@@ -587,8 +587,8 @@ pub enum Engine {
 }
 
 impl Engine {
-    /// The selections that ship the immich-profile core alone take the chain files its device build
-    /// reads, so a dataset holding them searches with the core.
+    /// The selections that build the immich-profile core alone take the chain files its device
+    /// build reads, so a dataset holding them searches with the core.
     pub fn of(dir: &Path) -> Result<Engine, String> {
         let shipped = dir.join(CHAIN_DICTIONARY).try_exists().map_err(|e| format!("{}: {e}", dir.display()))?;
         Ok(if shipped { Engine::V3 } else { Engine::V2 })
