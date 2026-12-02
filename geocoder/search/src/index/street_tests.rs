@@ -1453,6 +1453,20 @@ fn full_answers_show_their_lines_in_nominatims_order() {
     assert_eq!(postcode[0].result.kind, ResultKind::Postcode);
     assert_eq!(postcode[0].full.display_name, "78746, Austin, Texas, United States");
     assert_eq!(postcode[0].full.address.keys().next(), Some("postcode"));
+    let req =
+        SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new("1044 Liberty Park Drive", Profile::Full) };
+    let answer = engine.search(&req).unwrap();
+    let text = crate::query::output::debug_text(&req, &answer, 1.5);
+    let read = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+    assert_eq!(read(&text), read(&crate::query::output::debug_line(&req, &answer, 1.5).to_string()));
+    assert!(text.starts_with(r#"{"q":"1044 Liberty Park Drive","results":[{"place_id":"#), "{text}");
+    assert!(
+        text.contains(concat!(
+            r#""address":{"building":"FUTO","house_number":"1044","road":"Liberty Park Drive","city":"Austin","#,
+            r#""state":"Texas","postcode":"78746","country":"United States","country_code":"us"}"#
+        )),
+        "{text}"
+    );
 }
 
 #[test]

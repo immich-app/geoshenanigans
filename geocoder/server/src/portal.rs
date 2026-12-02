@@ -724,11 +724,11 @@ async fn search_places(
                 Err(why) => return (StatusCode::BAD_REQUEST, why).into_response(),
             };
             let body = if debug {
-                place_search::query::output::debug_line(&req, &answer, started.elapsed().as_secs_f64() * 1e6)
+                place_search::query::output::debug_text(&req, &answer, started.elapsed().as_secs_f64() * 1e6)
             } else {
-                serde_json::Value::Array(answer.results.iter().map(|r| r.to_json(req.profile)).collect())
+                place_search::query::output::results_text(&answer.results, req.profile)
             };
-            return json(StatusCode::OK, body.to_string());
+            return json(StatusCode::OK, body);
         }
         let body = if debug { searcher.debug_json(&req, started).map(|line| line.to_string()) } else { searcher.search_json(&req) };
         match body {

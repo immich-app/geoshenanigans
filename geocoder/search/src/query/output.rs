@@ -612,11 +612,45 @@ pub(crate) fn dedupe_and_limit(req: &SearchRequest, results: &mut Vec<PlaceMatch
     results.truncate(req.limit);
 }
 
-impl PlaceMatch<'_> {
-    pub fn to_json(&self, profile: Profile) -> Value {
-        if profile == Profile::Immich {
-            return self.immich.to_json();
+/// A field of a full answer: a JSON value, or the address, whose keys keep their order.
+enum Field<'a> {
+    Json(Value),
+    Address(&'a Address),
+}
+
+impl Field<'_> {
+    fn into_value(self) -> Value {
+        match self {
+            Field::Json(v) => v,
+            Field::Address(a) => a.to_value(),
         }
+    }
+
+    fn text(&self) -> String {
+        match self {
+            Field::Json(v) => v.to_string(),
+            Field::Address(a) => a.text(),
+        }
+    }
+}
+
+/// The JSON text of an object of `members`, each a key and its value's JSON text, in their order,
+/// which serde_json's maps, sorted by key, do not keep.
+fn object_text<K: AsRef<str>>(members: impl IntoIterator<Item = (K, String)>) -> String {
+    let members: Vec<_> = members.into_iter().map(|(k, v)| format!("{}:{v}", Value::from(k.as_ref()))).collect();
+    format!("{{{}}}", members.join(","))
+}
+
+impl Address {
+    fn text(&self) -> String {
+        object_text(self.0.iter().map(|(k, v)| (k, Value::from(v.as_str()).to_string())))
+    }
+}
+
+impl PlaceMatch<'_> {
+    /// The full profile's answer: Nominatim's jsonv2 fields in its order (v1/format_json.py
+    /// format_base_json), then the kind of result.
+    fn full_fields(&self) -> Vec<(&'static str, Field<'_>)> {
         let r = &self.result;
         let (lat, lon) = r.point;
         let bbox = r.bbox.filter(|_| r.osm.is_none_or(|o| o.kind != OsmKind::Node)).unwrap_or_else(|| {
@@ -626,34 +660,71 @@ impl PlaceMatch<'_> {
                 .map_or(POINT_EXTENT, |&(_, _, d)| d);
             BBox { min_lat: lat - d, max_lat: lat + d, min_lon: lon - d, max_lon: lon + d }
         });
-        let mut value = json!({"licence":query_server::OSM_LICENCE,"category":r.category.class,"type":r.category.typ,"place_rank":r.rank_search,
-              "importance":r.importance,"name":r.name,"lat":format!("{lat:.7}"),"lon":format!("{lon:.7}"),
-              "display_name":self.full.display_name,"addresstype":self.full.address_type,"address":self.full.address.to_value(),
-              "boundingbox":([bbox.min_lat,bbox.max_lat,bbox.min_lon,bbox.max_lon].map(|v|format!("{v:.7}"))),"kind":r.kind.as_str()});
-        value["place_id"] = json!(r.target.place_id());
+        let mut fields = vec![
+            ("place_id", Field::Json(json!(r.target.place_id()))),
+            ("licence", Field::Json(json!(query_server::OSM_LICENCE))),
+        ];
         if let Some(o) = r.osm {
-            value["osm_type"] = json!(match o.kind {
+            let kind = match o.kind {
                 OsmKind::Node => "node",
                 OsmKind::Way => "way",
                 OsmKind::Relation => "relation",
-            });
-            value["osm_id"] = json!(o.id);
+            };
+            fields.extend([("osm_type", Field::Json(json!(kind))), ("osm_id", Field::Json(json!(o.id)))]);
         }
-        value
+        let boundingbox = [bbox.min_lat, bbox.max_lat, bbox.min_lon, bbox.max_lon].map(|v| format!("{v:.7}"));
+        fields.extend([
+            ("lat", Field::Json(json!(format!("{lat:.7}")))),
+            ("lon", Field::Json(json!(format!("{lon:.7}")))),
+            ("category", Field::Json(json!(r.category.class))),
+            ("type", Field::Json(json!(r.category.typ))),
+            ("place_rank", Field::Json(json!(r.rank_search))),
+            ("importance", Field::Json(json!(r.importance))),
+            ("addresstype", Field::Json(json!(self.full.address_type))),
+            ("name", Field::Json(json!(r.name))),
+            ("display_name", Field::Json(json!(self.full.display_name))),
+            ("address", Field::Address(&self.full.address)),
+            ("boundingbox", Field::Json(json!(boundingbox))),
+            ("kind", Field::Json(json!(r.kind.as_str()))),
+        ]);
+        fields
+    }
+
+    pub fn to_json(&self, profile: Profile) -> Value {
+        if profile == Profile::Immich {
+            return self.immich.to_json();
+        }
+        Value::Object(self.full_fields().into_iter().map(|(k, f)| (k.to_owned(), f.into_value())).collect())
+    }
+
+    /// The answer as the portal and the CLI write it: to_json's text, a full answer's fields in
+    /// Nominatim's order.
+    pub fn to_text(&self, profile: Profile) -> String {
+        if profile == Profile::Immich {
+            return self.immich.to_json().to_string();
+        }
+        object_text(self.full_fields().iter().map(|(k, f)| (*k, f.text())))
     }
 }
 
-pub fn debug_line(req: &SearchRequest, answer: &super::exec::Answer, us: f64) -> Value {
+/// The results as a JSON array, best first, each as to_text writes it.
+pub fn results_text(results: &[PlaceMatch<'_>], profile: Profile) -> String {
+    format!("[{}]", results.iter().map(|r| r.to_text(profile)).collect::<Vec<_>>().join(","))
+}
+
+fn debug_tokens(answer: &super::exec::Answer) -> Vec<Value> {
     let plan = &answer.plan;
-    let tokens: Vec<_> = plan
-        .tokens
+    plan.tokens
         .iter()
         .map(|r| {
             let t = &plan.terms[r.term.0 as usize];
             json!({"type":r.ttype.letter().to_string(),"from":r.span.start,"to":r.span.end,"word_token":t.token,
             "word":t.word,"lookup_word":r.lookup_word,"penalty":r.penalty,"count":t.count,"addr_count":t.addr_count})
         })
-        .collect();
+        .collect()
+}
+
+pub fn debug_line(req: &SearchRequest, answer: &super::exec::Answer, us: f64) -> Value {
     let results: Vec<_> = answer
         .results
         .iter()
@@ -670,7 +741,40 @@ pub fn debug_line(req: &SearchRequest, answer: &super::exec::Answer, us: f64) ->
             value
         })
         .collect();
+    let tokens = debug_tokens(answer);
     json!({"q":req.q,"us":us,"searches":answer.searches,"rounds":answer.rounds,"tokens":tokens,"results":results})
+}
+
+/// debug_line as the portal and the CLI write it: a full answer's results with their fields in
+/// Nominatim's order, then their accuracy and the Immich fields they lack.
+pub fn debug_text(req: &SearchRequest, answer: &super::exec::Answer, us: f64) -> String {
+    if req.profile == Profile::Immich {
+        return debug_line(req, answer, us).to_string();
+    }
+    let results: Vec<_> = answer
+        .results
+        .iter()
+        .map(|r| {
+            let mut fields: Vec<_> = r.full_fields().iter().map(|(k, f)| (Cow::Borrowed(*k), f.text())).collect();
+            fields.push((Cow::Borrowed("accuracy"), json!(r.result.accuracy).to_string()));
+            if let Value::Object(context) = r.immich.to_json() {
+                for (key, val) in context {
+                    if !fields.iter().any(|(k, _)| *k == key) {
+                        fields.push((Cow::Owned(key), val.to_string()));
+                    }
+                }
+            }
+            object_text(fields)
+        })
+        .collect();
+    object_text([
+        ("q", json!(req.q).to_string()),
+        ("results", format!("[{}]", results.join(","))),
+        ("rounds", json!(answer.rounds).to_string()),
+        ("searches", json!(answer.searches).to_string()),
+        ("tokens", Value::Array(debug_tokens(answer)).to_string()),
+        ("us", json!(us).to_string()),
+    ])
 }
 
 #[cfg(test)]
@@ -854,6 +958,53 @@ mod tests {
         let rows = vec![row(20, "Moabit", "suburb"), row(19, "Hansaviertel", "suburb")];
         let (_, address) = lines(None, None, Some("Turmstraße"), rows, None);
         assert_eq!(address.get("suburb"), Some("Moabit"));
+    }
+    /// Whether each of `keys` is a member of the JSON text `text` after the one before it.
+    fn in_order(text: &str, keys: &[&str]) -> bool {
+        let at: Vec<_> = keys.iter().map(|k| text.find(&format!("\"{k}\":"))).collect();
+        at.iter().all(Option::is_some) && at.windows(2).all(|w| w[0] < w[1])
+    }
+    #[test]
+    fn a_full_answer_is_written_with_nominatims_field_and_address_order() {
+        let mut r = hit(1, 0.25, 30, 1.);
+        (r.full.display_name, r.full.address) = lines(
+            Some(("amenity", "label")),
+            Some("1044"),
+            Some("Liberty Park Drive"),
+            vec![row(16, "Austin", "city")],
+            None,
+        );
+        let text = r.to_text(Profile::Full);
+        // Both read from text, as a float's last digit reads back exactly only with float_roundtrip.
+        let read = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+        assert_eq!(read(&text), read(&r.to_json(Profile::Full).to_string()));
+        let fields = [
+            "place_id",
+            "licence",
+            "osm_type",
+            "osm_id",
+            "lat",
+            "lon",
+            "category",
+            "type",
+            "place_rank",
+            "importance",
+            "addresstype",
+            "name",
+            "display_name",
+            "address",
+            "boundingbox",
+            "kind",
+        ];
+        assert!(in_order(&text, &fields), "{text}");
+        assert!(
+            text.contains(concat!(
+                r#""address":{"amenity":"label","house_number":"1044","road":"Liberty Park Drive","city":"Austin","#,
+                r#""country_code":"us"}"#
+            )),
+            "{text}"
+        );
+        assert_eq!(r.to_text(Profile::Immich), r.to_json(Profile::Immich).to_string());
     }
     #[test]
     fn immich_serializes_exactly_the_binding_fields() {

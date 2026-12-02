@@ -130,8 +130,8 @@ fn latency_summary(lat: &mut [f64]) -> Option<serde_json::Value> {
                 "p50_us": p(0.5), "p90_us": p(0.9), "p99_us": p(0.99), "max_us": p(1.0)}))
 }
 
-fn answer_lines(input: impl BufRead, out: &mut impl Write,
-                mut answer: impl FnMut(&str) -> serde_json::Value) -> std::io::Result<()> {
+fn answer_lines<A: std::fmt::Display>(input: impl BufRead, out: &mut impl Write,
+                mut answer: impl FnMut(&str) -> A) -> std::io::Result<()> {
     for line in input.lines() {
         let q = line?;
         if q.is_empty() { continue; }
@@ -211,8 +211,8 @@ fn cmd_core_query(args: &[String], bench: bool) {
         q.clone_into(&mut request.q);
         let start = Instant::now();
         match engine.search(&request) {
-            Ok(answer) => output::debug_line(&request, &answer, start.elapsed().as_secs_f64() * 1e6),
-            Err(e) => json!({"error": e}),
+            Ok(answer) => output::debug_text(&request, &answer, start.elapsed().as_secs_f64() * 1e6),
+            Err(e) => json!({"error": e}).to_string(),
         }
     }).expect("query input/output");
 }

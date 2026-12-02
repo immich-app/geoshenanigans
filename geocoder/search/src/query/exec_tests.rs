@@ -168,6 +168,11 @@ fn a_guessed_place_must_cover_the_point_share_its_boundary_and_be_close_enough_f
         "{}",
         localized.results[0].full.display_name
     );
+    let req = SearchRequest { langs: vec!["de".into()], ..SearchRequest::new("Bakery", profile) };
+    assert_eq!(
+        crate::query::output::debug_text(&req, &localized, 2.5),
+        crate::query::output::debug_line(&req, &localized, 2.5).to_string()
+    );
     for (town, hit) in [("Near Town", true), ("Far Town", false), ("Other Town", false), ("Distant City", false)] {
         let req =
             SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new(format!("Bakery, {town}"), profile) };
