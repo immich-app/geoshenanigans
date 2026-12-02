@@ -1397,6 +1397,47 @@ fn full_search_returns_numbered_objects_and_sibling_ranges_before_streets() {
 }
 
 #[test]
+fn a_house_shows_an_addr_place_that_names_no_place_it_was_filed_under() {
+    use crate::{
+        profile::{MatchMode, Profile, SearchRequest},
+        query::exec::CoreSearch,
+        result::ResultKind,
+    };
+    let tmp = TempDir::new("unlisted-place");
+    let mut f = Geo::default();
+    let de = f.boundary("Germany", 2, [0., 0., 1., 1.]);
+    f.country(de, *b"DE");
+    let mitte = f.boundary("Mitte", 10, [0., 0., 1., 1.]);
+    f.area_rank(mitte, 20);
+    f.address("089", 0.5, 0.5, None, None);
+    f.address("7", 0.6, 0.6, None, None);
+    let places: [&[(&str, &str)]; 2] = [&[("addr:place", "Stadtbahnbogen")], &[("addr:place", "Mitte")]];
+    let full = filed_fixture(&tmp.0, f, &[], &places);
+    let set = tmp.0.join("data");
+    let geo = query_server::Index::load(
+        set.to_str().unwrap(),
+        query_server::DEFAULT_STREET_CELL_LEVEL,
+        query_server::DEFAULT_ADMIN_CELL_LEVEL,
+        query_server::DEFAULT_SEARCH_DISTANCE,
+    )
+    .unwrap();
+    let engine = CoreSearch::full(&full, &geo, &set).unwrap();
+    let ask = |q: &str| {
+        engine.search(&SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new(q, Profile::Full) }).unwrap()
+    };
+    let unlisted = &ask("Stadtbahnbogen 089").results[0];
+    assert_eq!(unlisted.result.kind, ResultKind::House);
+    assert_eq!(unlisted.full.display_name, "089, Stadtbahnbogen, Mitte, Germany");
+    assert_eq!(
+        unlisted.full.address.keys().collect::<Vec<_>>(),
+        ["house_number", "locality", "suburb", "country", "country_code"]
+    );
+    // An addr:place that names the place the house was filed under is that place's line alone.
+    let listed = &ask("Mitte 7").results[0];
+    assert_eq!((listed.result.kind, listed.full.display_name.as_str()), (ResultKind::House, "7, Mitte, Germany"));
+}
+
+#[test]
 fn full_answers_show_their_lines_in_nominatims_order() {
     use crate::{
         profile::{MatchMode, Profile, SearchRequest},

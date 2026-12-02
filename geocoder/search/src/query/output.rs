@@ -470,6 +470,23 @@ pub(super) fn describe<'a>(
                 .flatten()
         })
     };
+    // An object of an addr:place and no addr:street shows the place on a line of its own where the
+    // parent it was filed under has no name equal to it (placex_triggers.sql's _unlisted_place).
+    let house_tags = a.as_ref().and_then(|(i, _)| full?.1.address_tags(*i));
+    let place_address = tags
+        .as_ref()
+        .or(house_tags.as_ref())
+        .filter(|t| t.get("addr:street").is_none())
+        .and_then(|t| t.get("addr:place"));
+    let parent_tags = match filing.and_then(|f| f.parent) {
+        Some(FiledParent::Place(p)) => records.tags(p),
+        Some(FiledParent::Way(i)) => full.and_then(|(_, ways)| ways.way_tags(i)),
+        None => None,
+    };
+    let names_place = |t: &crate::tags::TagBundle, place: &str| t.iter().any(|(k, v)| k != "highway" && v == place);
+    let unlisted = place_address.filter(|place| {
+        filing.is_some_and(|f| f.parent.is_some()) && !parent_tags.as_ref().is_some_and(|t| names_place(t, place))
+    });
     if let Some(FiledParent::Place(parent)) = filing.and_then(|f| f.parent) {
         if let Some(place) = filed_place(records, req, parent) {
             rows.retain(|r| r.rank < place.rank && r.name != place.name);
@@ -486,7 +503,7 @@ pub(super) fn describe<'a>(
     addr.label(rows);
     // A street's own name is its road line.
     let own = (!r.name.is_empty() && r.kind != ResultKind::Street).then_some((address_type.as_str(), r.name.as_ref()));
-    let (display_name, address) = nominatim_address(own, &addr, &codes);
+    let (display_name, address) = nominatim_address(own, &addr, &codes, unlisted);
     let mut country_names = Vec::new();
     if rank == COUNTRY_ADDRESS_RANK {
         if let Some(tags) = entity.and_then(|e| records.tags(e)) {
@@ -518,13 +535,19 @@ type Codes<'a> = [(u8, Cow<'a, str>, (String, String))];
 
 /// An answer's display_name and address, both from its lines as Nominatim lists them (results.py
 /// _setup_address_details, complete_address_details, _finalize_entry): its own name under `own`'s
-/// key, its house number, its street, its places finest first, its postcode where the code holds
-/// no list separator, and its country. A postcode answer's own name is its postcode line.
+/// key, its house number, its `unlisted` place as its locality, its street, its places finest
+/// first, its postcode where the code holds no list separator, and its country. A postcode answer's
+/// own name is its postcode line.
 /// display_name joins the names, leaving out one that repeats the name before it
 /// (BaseResult.display_name); the address takes each key from its first line, a row's subdivision
 /// code after it (the last code of a level in the place of the first), and ends with the country
 /// code (v1/format_json.py _write_typed_address).
-fn nominatim_address(own: Option<(&str, &str)>, addr: &AddressDetails<'_>, codes: &Codes) -> (String, Address) {
+fn nominatim_address(
+    own: Option<(&str, &str)>,
+    addr: &AddressDetails<'_>,
+    codes: &Codes,
+    unlisted: Option<&str>,
+) -> (String, Address) {
     // The place parts AddressDetails::label filled: each label's first row.
     let parts = serde_json::to_value(addr).unwrap_or_default();
     let country = addr.country.as_deref();
@@ -534,6 +557,7 @@ fn nominatim_address(own: Option<(&str, &str)>, addr: &AddressDetails<'_>, codes
     let mut lines: Vec<(&str, Option<&str>, Option<&(String, String)>)> =
         own.map(|(key, name)| (name, Some(key), None)).into_iter().collect();
     lines.extend(addr.house_number.as_deref().map(|n| (n, Some("house_number"), None)));
+    lines.extend(unlisted.map(|p| (p, Some("locality"), None)));
     lines.extend(addr.road.as_deref().map(|n| (n, Some("road"), None)));
     for row in addr.rows.iter().filter(|row| row.label != Some("country")) {
         let name = &*row.name;
@@ -915,7 +939,7 @@ mod tests {
             ..Default::default()
         };
         addr.label(rows);
-        nominatim_address(own, &addr, &[])
+        nominatim_address(own, &addr, &[], None)
     }
     fn keys(address: &Address) -> Vec<&str> {
         address.keys().collect()
@@ -998,6 +1022,18 @@ mod tests {
         assert_eq!(address.get("suburb"), Some("Moabit"));
     }
     #[test]
+    fn an_unlisted_place_follows_the_house_number_as_its_locality() {
+        let mut addr = AddressDetails { house_number: Some("089".into()), ..Default::default() };
+        addr.country_code = Some("de".into());
+        addr.label(vec![row(20, "Mitte", "suburb"), row(16, "Berlin", "city")]);
+        let (shown, address) = nominatim_address(None, &addr, &[], Some("Stadtbahnbogen"));
+        assert_eq!(shown, "089, Stadtbahnbogen, Mitte, Berlin");
+        assert_eq!(keys(&address), ["house_number", "locality", "suburb", "city", "country_code"]);
+        addr.road = Some("Dircksenstraße".into());
+        let (shown, _) = nominatim_address(Some(("shop", "Kiosk")), &addr, &[], Some("Stadtbahnbogen"));
+        assert_eq!(shown, "Kiosk, 089, Stadtbahnbogen, Dircksenstraße, Mitte, Berlin");
+    }
+    #[test]
     fn a_subdivision_code_follows_its_lines_key_under_its_level() {
         let rows = vec![
             row(16, "Austin", "city"),
@@ -1010,7 +1046,7 @@ mod tests {
         addr.label(rows);
         let code = |rank, name, key: &str, value: &str| (rank, Cow::Borrowed(name), (key.to_owned(), value.to_owned()));
         let codes = [code(8, "Texas", "ISO3166-2-lvl4", "US-TX"), code(16, "Elsewhere", "ISO3166-2-lvl8", "US-XX")];
-        let (shown, address) = nominatim_address(None, &addr, &codes);
+        let (shown, address) = nominatim_address(None, &addr, &codes, None);
         assert_eq!(shown, "Liberty Park Drive, Austin, Central Texas, Texas, United States");
         assert_eq!(
             keys(&address),
@@ -1019,7 +1055,7 @@ mod tests {
         assert_eq!(address.get("ISO3166-2-lvl4"), Some("US-TX"));
         // Two lines of one level: the key keeps the place of the first and the code of the last.
         let codes = [code(10, "Central Texas", "ISO3166-2-lvl4", "US-CT"), code(8, "Texas", "ISO3166-2-lvl4", "US-TX")];
-        let (_, address) = nominatim_address(None, &addr, &codes);
+        let (_, address) = nominatim_address(None, &addr, &codes, None);
         assert_eq!(
             keys(&address),
             ["road", "city", "state_district", "ISO3166-2-lvl4", "state", "country", "country_code"]

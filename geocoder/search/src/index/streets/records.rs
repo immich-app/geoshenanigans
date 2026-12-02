@@ -136,6 +136,12 @@ impl<'a> AddrRecords<'a> {
         )) * crate::constants::IMP_UNIT
     }
 
+    /// The tags of address point `i`: its names and its addr:* keys.
+    pub(crate) fn address_tags(&self, i: u32) -> Option<crate::tags::TagBundle<'_>> {
+        let value = self.address_tags.as_ref()?.get(i)?;
+        crate::tags::TagBundle::parse(value).filter(|_| !value.is_empty())
+    }
+
     pub fn address(&self, i: u32) -> Option<crate::index::entities::EntityRecord<'_>> {
         self.address_with_country(i, None)
     }
