@@ -482,15 +482,23 @@ pub(super) fn describe<'a>(
     let place_address = address_part("place").filter(|_| address_part("street").is_none());
     // An address object's addr:parentstreet is a road line of its own after its street.
     let parent_street = address_part("parentstreet").filter(|_| req.profile == Profile::Full && rank > MINOR_STREET_RANK);
-    let parent_tags = match filing.and_then(|f| f.parent) {
+    let parent = filing.and_then(|f| f.parent);
+    let parent_tags = match parent {
         Some(FiledParent::Place(p)) => records.tags(p),
         Some(FiledParent::Way(i)) => full.and_then(|(_, ways)| ways.way_tags(i)),
         None => None,
     };
-    let names_place = |t: &crate::tags::TagBundle, place: &str| t.iter().any(|(k, v)| k != "highway" && v == place);
-    let unlisted = place_address.filter(|place| {
-        filing.is_some_and(|f| f.parent.is_some()) && !parent_tags.as_ref().is_some_and(|t| names_place(t, place))
-    });
+    // A parent without tags holds nothing beyond its stored name.
+    let parent_name = match parent {
+        Some(FiledParent::Place(p)) => records.read(p).map(|row| row.name),
+        Some(FiledParent::Way(i)) => geo.streets.as_ref().and_then(|s| s.row(i)).and_then(|w| string(w.name)),
+        None => None,
+    };
+    let names_place = |place: &str| match &parent_tags {
+        Some(t) => t.iter().any(|(k, v)| k != "highway" && v == place),
+        None => parent_name.as_deref() == Some(place),
+    };
+    let unlisted = place_address.filter(|place| parent.is_some() && !names_place(place));
     if let Some(FiledParent::Place(parent)) = filing.and_then(|f| f.parent) {
         if let Some(place) = filed_place(records, req, parent) {
             rows.retain(|r| r.rank < place.rank && r.name != place.name);
