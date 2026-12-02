@@ -1,7 +1,8 @@
 //! Query: the prototype's semantics (typo and prefix lookups on an fst, trailing query words as
-//! context, importance ranking, de-duplication, settlements before same-named areas) over the
-//! mapped index. Context is not stored: a candidate's country / state / county / city come from
-//! reverse geocoding its point with the geocoder itself, only for the candidates that need it.
+//! context, importance ranking, de-duplication, settlements before same-named areas and places
+//! before same-named POIs) over the mapped index. Context is not stored: a candidate's country /
+//! state / county / city come from reverse geocoding its point with the geocoder itself, only for
+//! the candidates that need it.
 pub mod assign;
 pub mod exec;
 #[cfg(test)]
@@ -249,7 +250,7 @@ fn allowed_edits(chars: usize, no_typo_max: usize, one_typo_max: usize, ideograp
 
 fn typo_text(d: u8) -> f32 {
     match d {
-        0 => 1.0,
+        0 => EXACT_TEXT,
         1 => TYPO1_TEXT,
         _ => TYPO2_TEXT,
     }
@@ -596,7 +597,7 @@ impl<'a, 'g> Searcher<'a, 'g> {
         match allowed_edits(chars, EXACT_NO_TYPO_MAX_CHARS, EXACT_ONE_TYPO_MAX_CHARS, ideo) {
             0 => {
                 if let Some(v) = sub.map.get(phrase) {
-                    out.insert(v, 1.0);
+                    out.insert(v, EXACT_TEXT);
                 }
             }
             d => {
@@ -614,7 +615,7 @@ impl<'a, 'g> Searcher<'a, 'g> {
                 let mut n = 0;
                 while let Some((k, v)) = s.next() {
                     let klen = char_len(k);
-                    let text = if klen > chars { prefix_text(chars, klen, 0) } else { 1.0 };
+                    let text = if klen > chars { prefix_text(chars, klen, 0) } else { EXACT_TEXT };
                     let e = out.entry(v).or_insert(0.0);
                     *e = e.max(text);
                     n += 1;
@@ -893,6 +894,9 @@ impl<'a, 'g> Searcher<'a, 'g> {
         if !self.place_before_its_area(&mut hits, check.then_some(&mut ready)) {
             return None;
         }
+        if !self.place_before_a_poi_of_its_name(&mut hits, check.then_some(&mut ready)) {
+            return None;
+        }
         let mut out = Vec::new();
         let mut kept = SameName::default();
         for h in hits {
@@ -976,7 +980,7 @@ impl<'a, 'g> Searcher<'a, 'g> {
                 }
             }
             if let Some(j) = found {
-                hits[i].score = hits[j].score * 0.999;
+                hits[i].score = hits[j].score * YIELD_SCORE;
                 changed = true;
             }
         }
@@ -984,6 +988,61 @@ impl<'a, 'g> Searcher<'a, 'g> {
             hits.sort_by(|a, b| b.score.total_cmp(&a.score).then(a.entity.cmp(&b.entity)));
         }
         true
+    }
+
+    /// "Tokyo" the city before "Tokyo" the station or an island of that name: a POI drops just
+    /// below the first settlement or area after it that has its name, as a place's rank outweighs
+    /// a same-named POI's importance in Nominatim's order (a POI's importance holds its sitelinks,
+    /// a place's built on a device does not). The same-name dedupe then keeps the place. A place
+    /// has the POI's name when it matches as the POI does (`match_alike`), or when both are
+    /// labelled alike and the place matches the POI's split at least as well; it misses no
+    /// context word the POI meets. With `ready`, as `place_before_its_area`.
+    fn place_before_a_poi_of_its_name(&self, hits: &mut [Hit], mut ready: Option<&mut impl FnMut(&Hit) -> bool>) -> bool {
+        let ents = &self.idx.ents;
+        let label = |h: &Hit| normalize(&ents.base_name(h.entity));
+        let mut changed = false;
+        let area_top = self.limits.area_top;
+        let top = hits.len().min(area_top);
+        for i in 0..top {
+            if ready.as_mut().is_some_and(|r| !r(&hits[i])) || (ready.is_some() && ents.point(hits[i].entity).is_none()) {
+                return false;
+            }
+            if !Entities::is_poi(hits[i].entity) {
+                continue;
+            }
+            let poi = &hits[i];
+            let mut poi_label = None;
+            let mut found = None;
+            for (j, h) in hits.iter().enumerate().take(i + 1 + area_top).skip(i + 1) {
+                if ready.as_mut().is_some_and(|r| !r(h)) || (ready.is_some() && ents.point(h.entity).is_none()) {
+                    return false;
+                }
+                if Entities::is_poi(h.entity) || h.split != poi.split || (poi.context && !h.context) {
+                    continue;
+                }
+                if !Self::match_alike(poi, h) && (h.text < poi.text || *poi_label.get_or_insert_with(|| label(poi)) != label(h)) {
+                    continue;
+                }
+                if ents.kind_and_type(h.entity).0 != Kind::Minor {
+                    found = Some(j);
+                    break;
+                }
+            }
+            if let Some(j) = found {
+                hits[i].score = hits[j].score * YIELD_SCORE;
+                changed = true;
+            }
+        }
+        if changed {
+            hits.sort_by(|a, b| b.score.total_cmp(&a.score).then(a.entity.cmp(&b.entity)));
+        }
+        true
+    }
+
+    /// `h` matches the query as `a` does: both a whole name of theirs, without an edit, on the
+    /// same split, and `h` meets every context word `a` meets.
+    fn match_alike(a: &Hit, h: &Hit) -> bool {
+        a.text == EXACT_TEXT && h.text == EXACT_TEXT && h.split == a.split && (h.context || !a.context)
     }
 
     /// The matched name when it starts with what was typed (a language the user chose:
@@ -1105,6 +1164,78 @@ mod tests {
         let area = |poly: u32| 1 + poly;
 
         for (q, want) in [("Foxton", [area(foxton), poi]), ("Barham", [village, area(barham)])] {
+            let (found, _) = s.search(q, 5);
+
+            assert_eq!(found.iter().map(|f| f.hit.entity).collect::<Vec<_>>(), want, "{q}");
+        }
+    }
+
+    #[test]
+    fn a_settlement_or_an_area_ranks_above_the_pois_of_its_name() {
+        use crate::fixture::{build_search, Geo, TempDir};
+        let mut g = Geo::default();
+        // POIs of the builder's highest importance, which outweighs a city's: a station 1 km from
+        // the city, an island of its name far off, and a hall 60 km from a county's point.
+        let city = g.place("Testville", 0, 10.0, 20.0);
+        g.poi("Testville", 10.01, 20.0, 255);
+        let island = g.poi("Testville", 40.0, 50.0, 255) | POI_BIT;
+        let county = g.boundary("Testshire", 6, [30.0, 30.0, 31.0, 31.0]);
+        let hall = g.poi("Testshire", 30.05, 30.05, 255) | POI_BIT;
+        let dir = TempDir::new("poi-order");
+        let geo = g.load(&dir.0.join("geo"));
+        let out = dir.0.join("idx");
+        build_search(&geo, &out, None);
+        let idx = SearchIndex::open(&geo, &out, None, None).unwrap();
+        let s = Searcher::new(&idx);
+        assert!(poi_importance(255, 0) > W_TYPE * type_base(Kind::Place, "city", 0));
+
+        for (q, want) in [("Testville", [city, island]), ("Testvil", [city, island]), ("Testshire", [1 + county, hall])] {
+            let (found, _) = s.search(q, 5);
+
+            assert_eq!(found.iter().map(|f| f.hit.entity).collect::<Vec<_>>(), want, "{q}");
+        }
+    }
+
+    #[test]
+    fn a_settlement_ranks_above_a_poi_of_a_name_it_matches_exactly() {
+        use crate::fixture::{build_search, Geo, TempDir};
+        let mut g = Geo::default();
+        // The city's own name is "Rome"; "Roma" is another of its names.
+        let city = g.place("Rome", 0, 41.9, 12.5);
+        let station = g.poi("Roma", -26.6, 148.8, 255) | POI_BIT;
+        let dir = TempDir::new("poi-order-names");
+        let (tsv, bin) = (dir.0.join("extra_names.tsv"), dir.0.join("extra_names.bin"));
+        std::fs::write(&tsv, format!("p\t{city}\t0\tname\tRoma\n")).unwrap();
+        crate::extras::pack(tsv.to_str().unwrap(), bin.to_str().unwrap()).unwrap();
+        let geo = g.load(&dir.0.join("geo"));
+        let out = dir.0.join("idx");
+        build_search(&geo, &out, Some(&bin));
+        let idx = SearchIndex::open(&geo, &out, Some(bin.to_str().unwrap()), None).unwrap();
+
+        let (found, _) = Searcher::new(&idx).search("Roma", 5);
+
+        assert_eq!(found.iter().map(|f| f.hit.entity).collect::<Vec<_>>(), [city, station]);
+    }
+
+    #[test]
+    fn a_poi_keeps_its_rank_above_a_suburb_a_place_of_another_name_or_one_out_of_context() {
+        use crate::fixture::{build_search, Geo, TempDir};
+        let mut g = Geo::default();
+        g.boundary("Testland", 2, [10.0, 20.0, 11.0, 21.0]);
+        let suburb = g.place("Testgate", 3, 50.0, 50.0);
+        let hamlet = g.place("Testburg", 4, 50.0, 60.0);
+        let city = g.place("Testton", 0, 50.0, 70.0);
+        let gate = g.poi("Testgate", 40.0, 50.0, 255) | POI_BIT;
+        let station = g.poi("Testburg Station", 40.0, 60.0, 255) | POI_BIT;
+        let hall = g.poi("Testton", 10.5, 20.5, 255) | POI_BIT;
+        let dir = TempDir::new("poi-order-kept");
+        let geo = g.load(&dir.0.join("geo"));
+        let out = dir.0.join("idx");
+        build_search(&geo, &out, None);
+        let idx = SearchIndex::open(&geo, &out, None, None).unwrap();
+        let s = Searcher::new(&idx);
+
+        for (q, want) in [("Testgate", [gate, suburb]), ("Testburg", [station, hamlet]), ("Testton testland", [hall, city])] {
             let (found, _) = s.search(q, 5);
 
             assert_eq!(found.iter().map(|f| f.hit.entity).collect::<Vec<_>>(), want, "{q}");
@@ -1540,14 +1671,14 @@ mod tests {
     fn a_record_that_does_not_read_keeps_no_settlement_out_of_the_area_order() {
         use crate::fixture::{build_search, Geo, TempDir};
         let mut g = Geo::default();
-        // A level-6 area "Foxton"; below it as many POIs "Foxton" as the area order looks past
-        // it, of one importance, the first made not to read; below them a village "Foxton"
+        // A level-6 area "Foxton"; below it as many POIs "Foxton Mill" as the area order looks
+        // past it, of one importance, the first made not to read; below them a village "Foxton"
         // inside the area.
         g.place("Foxton", 2, 10.5, 20.5);
         // The area is entity 1 (one place node) + its polygon.
         let area = 1 + g.boundary("Foxton", 6, [10.0, 20.0, 11.0, 21.0]);
         let pois: Vec<u32> = (0..AREA_CHECK_TOP as u32)
-            .map(|k| g.poi("Foxton", -60.0 + (k / 10) as f32 * 5.0, -170.0 + (k % 10) as f32 * 30.0, 3) | POI_BIT)
+            .map(|k| g.poi("Foxton Mill", -60.0 + (k / 10) as f32 * 5.0, -170.0 + (k % 10) as f32 * 30.0, 255) | POI_BIT)
             .collect();
         let dir = TempDir::new("area-order-reads");
         let set = dir.0.join("geo");
