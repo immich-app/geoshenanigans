@@ -8,7 +8,8 @@
 //! of its own: a dir's place, POI and arc files are a small dataset of that
 //! dir (the library's fixture encoders), the others made up, a region's JSON
 //! files alike as a build's are; dirs a test names alike (serve_alike) hold
-//! the first one's bytes under each name. A dir holding all the files of one
+//! the first one's bytes under each name, and paths a test gives bytes of
+//! (serve_real) hold those. A dir holding all the files of one
 //! of the template's transport units publishes the unit, the only form of them;
 //! every other file goes as its .zst. A test can have it hold an object's
 //! body back half way (TestBucket::hold), or a manifest's, or fail the next
@@ -334,7 +335,7 @@ pub async fn serve(components: serde_json::Value) -> TestBucket {
 /// and core strings of the planet build's modes full, no-addresses and
 /// admin are.
 pub async fn serve_alike(components: serde_json::Value, alike: &[&str]) -> TestBucket {
-    serve_with(components, |_, _| {}, alike).await
+    serve_with(components, |_, _| {}, alike, |_| None).await
 }
 
 /// Serves a build whose manifest has `components`, each object's bytes
@@ -342,10 +343,22 @@ pub async fn serve_alike(components: serde_json::Value, alike: &[&str]) -> TestB
 /// path, to change, the manifest still the true files' (and the true bytes
 /// served once it is mended).
 pub async fn serve_tampered(components: serde_json::Value, tamper: impl Fn(&str, &mut Vec<u8>)) -> TestBucket {
-    serve_with(components, tamper, &[]).await
+    serve_with(components, tamper, &[], |_| None).await
 }
 
-async fn serve_with(mut components: serde_json::Value, tamper: impl Fn(&str, &mut Vec<u8>), alike: &[&str]) -> TestBucket {
+/// Serves a build whose manifest has `components`, the file at each path
+/// `real` gives bytes of holding those (a dataset that loads, or its
+/// index), not its own.
+pub async fn serve_real(components: serde_json::Value, real: impl Fn(&str) -> Option<Vec<u8>>) -> TestBucket {
+    serve_with(components, |_, _| {}, &[], real).await
+}
+
+async fn serve_with(
+    mut components: serde_json::Value,
+    tamper: impl Fn(&str, &mut Vec<u8>),
+    alike: &[&str],
+    real: impl Fn(&str) -> Option<Vec<u8>>,
+) -> TestBucket {
     for names in ["en", "all"] {
         components.as_object_mut().unwrap().entry(format!("names.{names}")).or_insert(serde_json::json!({}));
     }
@@ -377,8 +390,13 @@ async fn serve_with(mut components: serde_json::Value, tamper: impl Fn(&str, &mu
     for (dir, names) in &by_dir {
         let of = if alike.contains(&dir.as_str()) { alike[0] } else { dir.as_str() };
         let fixture = dataset(of);
-        let bytes: BTreeMap<&str, Vec<u8>> =
-            names.iter().map(|n| (n.as_str(), fixture.get(n.as_str()).cloned().unwrap_or_else(|| made_up(&format!("{of}/{n}"))))).collect();
+        let bytes: BTreeMap<&str, Vec<u8>> = names
+            .iter()
+            .map(|n| {
+                let own = real(&format!("{dir}/{n}")).or_else(|| fixture.get(n.as_str()).cloned());
+                (n.as_str(), own.unwrap_or_else(|| made_up(&format!("{of}/{n}"))))
+            })
+            .collect();
         let mut in_unit = BTreeSet::new();
         for u in template["transport"]["units"].as_array().unwrap() {
             let held: Vec<&str> = u["files"].as_array().unwrap().iter().map(|f| f.as_str().unwrap()).collect();
