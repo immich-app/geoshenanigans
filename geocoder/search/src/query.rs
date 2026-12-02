@@ -1002,10 +1002,19 @@ impl<'a, 'g> Searcher<'a, 'g> {
     /// context word the POI meets. With `ready`, as `place_before_its_area`.
     fn place_before_a_poi_of_its_name(&self, hits: &mut [Hit], mut ready: Option<&mut impl FnMut(&Hit) -> bool>) -> bool {
         let ents = &self.idx.ents;
-        let label = |h: &Hit| normalize(&ents.base_name(h.entity));
         let mut changed = false;
         let area_top = self.limits.area_top;
         let top = hits.len().min(area_top);
+        // Each hit's label, made once: a place is weighed against every POI above it.
+        let mut labels: Vec<Option<String>> = vec![None; hits.len().min(top + area_top)];
+        let mut same_label = |hits: &[Hit], a: usize, b: usize| {
+            for k in [a, b] {
+                if labels[k].is_none() {
+                    labels[k] = Some(normalize(&ents.base_name(hits[k].entity)));
+                }
+            }
+            labels[a] == labels[b]
+        };
         for i in 0..top {
             if ready.as_mut().is_some_and(|r| !r(&hits[i])) || (ready.is_some() && ents.point(hits[i].entity).is_none()) {
                 return false;
@@ -1014,7 +1023,6 @@ impl<'a, 'g> Searcher<'a, 'g> {
                 continue;
             }
             let poi = &hits[i];
-            let mut poi_label = None;
             let mut found = None;
             for (j, h) in hits.iter().enumerate().take(i + 1 + area_top).skip(i + 1) {
                 if ready.as_mut().is_some_and(|r| !r(h)) || (ready.is_some() && ents.point(h.entity).is_none()) {
@@ -1023,7 +1031,7 @@ impl<'a, 'g> Searcher<'a, 'g> {
                 if Entities::is_poi(h.entity) || h.split != poi.split || (poi.context && !h.context) {
                     continue;
                 }
-                if !Self::match_alike(poi, h) && (h.text < poi.text || *poi_label.get_or_insert_with(|| label(poi)) != label(h)) {
+                if !Self::match_alike(poi, h) && (h.text < poi.text || !same_label(hits, i, j)) {
                     continue;
                 }
                 if ents.kind_and_type(h.entity).0 != Kind::Minor {
