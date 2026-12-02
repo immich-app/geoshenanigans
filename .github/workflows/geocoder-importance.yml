@@ -4,7 +4,7 @@ name: Update Importance Inputs
 # (https://nominatim.org/data/):
 # - wikimedia-importance.csv.gz, the importance of Wikipedia articles and Wikidata items, which build-index
 #   gives the places, boundaries and POIs that link one (--wikimedia-importance). The nightly passes it, so the
-#   place search with-addresses and max-quality ship ranks as Nominatim does.
+#   place search addresses and max ship ranks as Nominatim does.
 # - wikimedia-secondary-importance.sql.gz, the raster that breaks ties between places of no Wikipedia link,
 #   which build-index reads for host builds alone (--host-data --secondary-importance): no shipped file holds it.
 # Each is checked in the form the builder reads (builder/tools/importance_inputs.py) and mirrored unchanged under

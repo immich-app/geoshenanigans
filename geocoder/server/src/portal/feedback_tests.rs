@@ -26,7 +26,7 @@ fn report() -> serde_json::Value {
         "answer_trimmed": false,
         "expected": { "text": "the tower itself", "name": "Tour Eiffel", "house_number": "5" },
         "comment": "the tower is right there",
-        "page": { "columns": ["with-addresses", "smallest"], "point": { "lat": 48.8584, "lon": 2.2945 }, "q": "eiffel" },
+        "page": { "columns": ["addresses", "cities"], "point": { "lat": 48.8584, "lon": 2.2945 }, "q": "eiffel" },
     })
 }
 
@@ -98,7 +98,7 @@ async fn a_report_is_a_line_of_its_days_file_with_when_it_came_and_nothing_of_wh
                       "country": null, "empty": false },
         "comment": "the tower is right there",
         "contact": null,
-        "page": { "columns": ["with-addresses", "smallest"], "point": { "lat": 48.8584, "lon": 2.2945 }, "q": "eiffel" },
+        "page": { "columns": ["addresses", "cities"], "point": { "lat": 48.8584, "lon": 2.2945 }, "q": "eiffel" },
     }));
     assert_eq!(lines[0].split("\",\"").next().unwrap(), format!("{{\"received\":\"{received}"), "received comes first");
 }

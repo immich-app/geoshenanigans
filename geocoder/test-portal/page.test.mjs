@@ -204,9 +204,9 @@ const went = (sent) => sent.map((s) => [s.url, s.at]);
 
 test('the link names a dataset per column, the points and the build', () => {
   const { parseLink, linkSearch } = core();
-  const link = parseLink('?d=with-addresses&d=admin.simplified.major.en&at=48.8584,2.2945&at=-33.85,151.2&b=2026-11-19');
+  const link = parseLink('?d=addresses&d=admin.simplified.major.en&at=48.8584,2.2945&at=-33.85,151.2&b=2026-11-19');
   assert.deepEqual(plain(link), {
-    datasets: ['with-addresses', 'admin.simplified.major.en'],
+    datasets: ['addresses', 'admin.simplified.major.en'],
     points: [{ lat: 48.8584, lng: 2.2945 }, { lat: -33.85, lng: 151.2 }],
     build: '2026-11-19',
     q: '',
@@ -215,14 +215,14 @@ test('the link names a dataset per column, the points and the build', () => {
     mode: null,
   });
   assert.equal(
-    linkSearch({ datasets: ['with-addresses', 'europe/full.simplified.all.all'], point: { lat: 48.8584, lng: 2.2945 }, build: '2026-11-20' }),
-    '?d=with-addresses&d=europe/full.simplified.all.all&at=48.8584,2.2945&b=2026-11-20',
+    linkSearch({ datasets: ['addresses', 'europe/full.simplified.all.all'], point: { lat: 48.8584, lng: 2.2945 }, build: '2026-11-20' }),
+    '?d=addresses&d=europe/full.simplified.all.all&at=48.8584,2.2945&b=2026-11-20',
   );
-  assert.deepEqual(plain(parseLink(linkSearch({ datasets: ['smallest'], point: { lat: 1.000000123, lng: -2.5 }, build: null }))),
-    { datasets: ['smallest'], points: [{ lat: 1.000000123, lng: -2.5 }], build: null, q: '', water: null, profile: null, mode: null });
+  assert.deepEqual(plain(parseLink(linkSearch({ datasets: ['cities'], point: { lat: 1.000000123, lng: -2.5 }, build: null }))),
+    { datasets: ['cities'], points: [{ lat: 1.000000123, lng: -2.5 }], build: null, q: '', water: null, profile: null, mode: null });
   assert.equal(linkSearch({ datasets: [], point: null, build: null }), '');
-  assert.equal(parseLink(`?d=smallest&b=${AGAIN}`).build, AGAIN);
-  assert.equal(linkSearch({ datasets: ['smallest'], point: null, build: AGAIN }), `?d=smallest&b=${AGAIN}`);
+  assert.equal(parseLink(`?d=cities&b=${AGAIN}`).build, AGAIN);
+  assert.equal(linkSearch({ datasets: ['cities'], point: null, build: AGAIN }), `?d=cities&b=${AGAIN}`);
 });
 
 test('a link keeps 4 columns and the points on the globe', () => {
@@ -237,25 +237,25 @@ test('a link keeps 4 columns and the points on the globe', () => {
 // left bare.
 test('the link carries the search box\'s text, which comes back as it went', () => {
   const { parseLink, linkSearch } = core();
-  for (const q of ['paris, texas', 'a&b=c', 'rue #5', 'x+y', '50% off', 'Zürich', '東京タワー', '  spaced  ', 'd=smallest&at=0,0']) {
-    const search = linkSearch({ datasets: ['with-addresses'], point: { lat: 1, lng: 2 }, build: ID, q });
-    assert.ok(search.startsWith(`?d=with-addresses&at=1,2&b=${ID}&q=`), search);
+  for (const q of ['paris, texas', 'a&b=c', 'rue #5', 'x+y', '50% off', 'Zürich', '東京タワー', '  spaced  ', 'd=cities&at=0,0']) {
+    const search = linkSearch({ datasets: ['addresses'], point: { lat: 1, lng: 2 }, build: ID, q });
+    assert.ok(search.startsWith(`?d=addresses&at=1,2&b=${ID}&q=`), search);
     assert.equal((search.match(/&/g) || []).length, 3, `the text is one parameter: ${search}`);
     const link = parseLink(search);
     assert.equal(link.q, q);
-    assert.deepEqual(plain(link.datasets), ['with-addresses']);
+    assert.deepEqual(plain(link.datasets), ['addresses']);
     assert.deepEqual(plain(link.points), [{ lat: 1, lng: 2 }]);
   }
   assert.equal(linkSearch({ datasets: [], point: null, build: null, q: 'eiffel' }), '?q=eiffel');
-  assert.equal(linkSearch({ datasets: ['smallest'], point: null, build: null, q: '' }), '?d=smallest');
+  assert.equal(linkSearch({ datasets: ['cities'], point: null, build: null, q: '' }), '?d=cities');
   assert.equal(parseLink('?q=paris+texas').q, 'paris texas');
-  assert.equal(parseLink('?d=smallest').q, '');
+  assert.equal(parseLink('?d=cities').q, '');
 });
 
-test('a bare link opens with with-addresses and smallest', () => {
+test('a bare link opens with addresses and cities', () => {
   const { openingTokens } = core();
-  assert.deepEqual(plain(openingTokens(catalog())), ['with-addresses', 'smallest']);
-  assert.deepEqual(plain(openingTokens(catalog((t) => { t.presets = t.presets.filter((p) => p.id !== 'smallest'); }))), ['with-addresses']);
+  assert.deepEqual(plain(openingTokens(catalog())), ['addresses', 'cities']);
+  assert.deepEqual(plain(openingTokens(catalog((t) => { t.presets = t.presets.filter((p) => p.id !== 'cities'); }))), ['addresses']);
   const bare = catalog();
   bare.presets = [];
   assert.deepEqual(plain(openingTokens(bare)), ['full.simplified.all.all']);
@@ -265,10 +265,10 @@ test('a column added shows a preset whose dataset no column shows', () => {
   const { addedToken, resolveColumn } = core();
   const c = catalog();
   const columns = (tokens) => tokens.map((token) => resolveColumn(c, token));
-  assert.equal(addedToken(c, columns(['with-addresses', 'admin-minimal.simplified.none.en'])), 'immich-recommended');
-  assert.equal(addedToken(c, columns(['smallest', 'admin.simplified.major.en', 'full.simplified.all.all'])), 'max-quality');
-  assert.equal(addedToken(c, columns(['smallest', 'immich-recommended', 'with-addresses', 'max-quality'])), 'full.exact.none.en');
-  assert.equal(addedToken(c, columns(['everything'])), 'smallest');
+  assert.equal(addedToken(c, columns(['addresses', 'admin-minimal.simplified.none.en'])), 'standard');
+  assert.equal(addedToken(c, columns(['cities', 'admin.simplified.major.en', 'full.simplified.all.all'])), 'max');
+  assert.equal(addedToken(c, columns(['cities', 'standard', 'addresses', 'max'])), 'full.exact.none.en');
+  assert.equal(addedToken(c, columns(['everything'])), 'cities');
 });
 
 test('/datasets decides how the page answers: in columns, in one, or waiting for the build', () => {
@@ -285,13 +285,13 @@ test('/datasets decides how the page answers: in columns, in one, or waiting for
 test('a column names its dataset by a preset id or its own, and says why it has none', () => {
   const { resolveColumn } = core();
   const c = catalog();
-  const preset = resolveColumn(c, 'with-addresses');
+  const preset = resolveColumn(c, 'addresses');
   assert.equal(preset.dataset.id, 'full.simplified.all.all');
   assert.equal(preset.custom, false);
   assert.equal(preset.error, null);
   const custom = resolveColumn(c, 'admin.simplified.major.en');
   assert.equal(custom.dataset.id, 'admin.simplified.major.en');
-  assert.equal(custom.dataset.label, 'Immich recommended');
+  assert.equal(custom.dataset.label, 'Places and landmarks');
   assert.equal(custom.custom, true);
   const excluded = resolveColumn(c, 'admin-minimal.exact.none.en');
   assert.equal(excluded.dataset, null);
@@ -329,17 +329,17 @@ test('a value whose constraint requires another moves that axis and says why', (
 test('the picker offers the presets with their sizes, and the axes of a custom pick', () => {
   const { pickerHtml, resolveColumn } = core();
   const c = catalog();
-  const preset = pickerHtml(c, resolveColumn(c, 'smallest'), 0, 2);
+  const preset = pickerHtml(c, resolveColumn(c, 'cities'), 0, 2);
   for (const p of c.presets) {
     const size = (c.datasets.find((d) => d.id === p.dataset).size_disk / 2 ** 30).toFixed(2);
     assert.match(preset, new RegExp(`<option value="${p.id}"[^>]*>${p.label} · ${size} GiB</option>`), p.id);
   }
-  assert.match(preset, /<option value="smallest" selected[^>]*>Smallest useful/);
-  const smallest = c.datasets.find((d) => d.id === c.presets.find((p) => p.id === 'smallest').dataset);
-  assert.ok(preset.includes(`${(smallest.size_disk / 2 ** 30).toFixed(2)} GiB on disk · ${(smallest.size_download / 2 ** 30).toFixed(2)} GiB download`), preset);
+  assert.match(preset, /<option value="cities" selected[^>]*>Cities/);
+  const cities = c.datasets.find((d) => d.id === c.presets.find((p) => p.id === 'cities').dataset);
+  assert.ok(preset.includes(`${(cities.size_disk / 2 ** 30).toFixed(2)} GiB on disk · ${(cities.size_download / 2 ** 30).toFixed(2)} GiB download`), preset);
   assert.ok(preset.includes('data-action="remove"'));
   assert.ok(!preset.includes('data-axis='));
-  assert.ok(!pickerHtml(c, resolveColumn(c, 'smallest'), 0, 1).includes('data-action="remove"'));
+  assert.ok(!pickerHtml(c, resolveColumn(c, 'cities'), 0, 1).includes('data-action="remove"'));
 
   const custom = pickerHtml(c, resolveColumn(c, 'admin-minimal.simplified.all.all'), 1, 2);
   assert.match(custom, /<option value="" selected>Custom/);
@@ -357,7 +357,7 @@ test('the picker offers the presets with their sizes, and the axes of a custom p
 test('each control of the pickers has a key of its own, which finds it once they are drawn anew', () => {
   const { pickerHtml, resolveColumn, controlKey } = core();
   const c = catalog();
-  const columns = [resolveColumn(c, 'smallest'), resolveColumn(c, 'admin.exact.major.all')];
+  const columns = [resolveColumn(c, 'cities'), resolveColumn(c, 'admin.exact.major.all')];
   const controls = (html) => [...html.matchAll(/<(?:select|button)\b([^>]*)>/g)]
     .map((m) => Object.fromEntries([...m[1].matchAll(/data-(\w+)="([^"]*)"/g)].map((a) => [a[1], a[2]])));
   const keys = (cols) => controls(cols.map((col, i) => pickerHtml(c, col, i, cols.length)).join('')).map((data) => controlKey(data));
@@ -379,7 +379,7 @@ test('every string and id of the manifest, and a link\'s dataset, is escaped whe
   const moved = pick(c, c.datasets.find((d) => d.id === 'full.exact.all.all').selection, 'mode', 'admin-minimal');
   assert.ok(moved.note.includes('<em>no</em>'), moved.note);
   const linked = resolveColumn(c, '<script>alert(5)</script>');
-  const columns = [resolveColumn(c, 'smallest'), resolveColumn(c, 'admin-minimal.exact.none.en'), resolveColumn(c, 'full.exact.all.all'),
+  const columns = [resolveColumn(c, 'cities'), resolveColumn(c, 'admin-minimal.exact.none.en'), resolveColumn(c, 'full.exact.all.all'),
     { ...resolveColumn(c, moved.dataset.id), note: moved.note }, resolveColumn(c, `admin.simplified.${MAJOR}.en`), linked];
   const picker = columns.map((col, i) => pickerHtml(c, col, i, columns.length)).join('');
   assertEscaped(picker);
@@ -952,13 +952,13 @@ test('a reload of the datasets or a picker moves the polygon overlay where its d
   const { overlayTarget, overlayMoved, resolveColumn } = core();
   const c = catalog();
   const columns = (tokens) => tokens.map((token) => resolveColumn(c, token));
-  const shown = overlayTarget(0, columns(['with-addresses', 'smallest']), '2026-11-20-1');
+  const shown = overlayTarget(0, columns(['addresses', 'cities']), '2026-11-20-1');
   assert.deepEqual(plain(shown), { key: 'full.simplified.all.all', build: '2026-11-20-1' });
-  assert.equal(overlayMoved(shown, overlayTarget(0, columns(['with-addresses', 'smallest']), '2026-11-20-1')), false);
-  assert.equal(overlayMoved(shown, overlayTarget(0, columns(['with-addresses', 'smallest']), '2026-11-20-2')), true);
-  assert.equal(overlayMoved(shown, overlayTarget(0, columns(['smallest', 'with-addresses']), '2026-11-20-1')), true);
-  assert.equal(overlayTarget('off', columns(['with-addresses']), '2026-11-20-1'), null);
-  assert.equal(overlayTarget(1, columns(['with-addresses']), '2026-11-20-1'), null);
+  assert.equal(overlayMoved(shown, overlayTarget(0, columns(['addresses', 'cities']), '2026-11-20-1')), false);
+  assert.equal(overlayMoved(shown, overlayTarget(0, columns(['addresses', 'cities']), '2026-11-20-2')), true);
+  assert.equal(overlayMoved(shown, overlayTarget(0, columns(['cities', 'addresses']), '2026-11-20-1')), true);
+  assert.equal(overlayTarget('off', columns(['addresses']), '2026-11-20-1'), null);
+  assert.equal(overlayTarget(1, columns(['addresses']), '2026-11-20-1'), null);
   assert.equal(overlayTarget(0, columns(['everything']), '2026-11-20-1'), null);
   assert.equal(overlayMoved(shown, null), true);
   assert.equal(overlayMoved(null, null), false);
@@ -968,10 +968,10 @@ test('a reload of the datasets or a picker moves the polygon overlay where its d
   // The picker of the overlay's column moves it to another dataset; that of
   // another column, or a column removed before it (its place shifts, its
   // dataset stays), leaves it where it was.
-  assert.equal(overlayMoved(shown, overlayTarget(0, columns(['max-quality', 'smallest']), '2026-11-20-1')), true);
-  assert.equal(overlayMoved(shown, overlayTarget(0, columns(['with-addresses', 'max-quality']), '2026-11-20-1')), false);
-  assert.equal(overlayMoved(overlayTarget(1, columns(['smallest', 'with-addresses']), '2026-11-20-1'),
-    overlayTarget(0, columns(['with-addresses']), '2026-11-20-1')), false);
+  assert.equal(overlayMoved(shown, overlayTarget(0, columns(['max', 'cities']), '2026-11-20-1')), true);
+  assert.equal(overlayMoved(shown, overlayTarget(0, columns(['addresses', 'max']), '2026-11-20-1')), false);
+  assert.equal(overlayMoved(overlayTarget(1, columns(['cities', 'addresses']), '2026-11-20-1'),
+    overlayTarget(0, columns(['addresses']), '2026-11-20-1')), false);
 });
 
 test('a polygon request is cancelled once another show or a clear comes after it', { timeout: 5000 }, async () => {
@@ -1187,8 +1187,8 @@ test('the search takes the full profile by default where a column is of the ever
   for (const d of c.datasets) d.search = { index: d.id, shipped: false, full: d.id === 'full.exact.everything.all' };
   c.presets.push({ id: 'everything', label: 'Everything', description: null, dataset: 'full.exact.everything.all', water: 'all-exact' });
   const columns = (tokens) => tokens.map((token) => resolveColumn(c, token));
-  const everything = columns(['smallest', 'everything']);
-  const immich = columns(['smallest', 'immich-recommended']);
+  const everything = columns(['cities', 'everything']);
+  const immich = columns(['cities', 'standard']);
   assert.equal(searchProfileFor(null, everything), 'full');
   assert.equal(searchProfileFor(null, columns(['full.exact.everything.all'])), 'full', 'its dataset picked by its axes');
   assert.equal(searchProfileFor(null, immich), 'immich');
@@ -1215,8 +1215,8 @@ test('a search answer keeps its results and timings, or the state of the index, 
   const paris = hit('Paris', 48.8566, 2.3522);
   assert.deepEqual(plain(searchAnswerOf(200, header, debugBody([paris]), 12.4)),
     { results: [paris], us: 1104.5, index: 'full.simplified.all.all', build: ID, dataset: 'full.simplified.all.all', ms: 12.4 });
-  const building = searchAnswerOf(503, header, '{"dataset":"smallest","index":"admin-minimal.simplified.none.en","since":"2026-11-21T18:57:07Z","status":"building"}', 1);
-  assert.deepEqual(plain(building), { building: { index: 'admin-minimal.simplified.none.en', since: '2026-11-21T18:57:07Z' }, retry: 5, dataset: 'smallest', ms: 1 });
+  const building = searchAnswerOf(503, header, '{"dataset":"cities","index":"admin-minimal.simplified.none.en","since":"2026-11-21T18:57:07Z","status":"building"}', 1);
+  assert.deepEqual(plain(building), { building: { index: 'admin-minimal.simplified.none.en', since: '2026-11-21T18:57:07Z' }, retry: 5, dataset: 'cities', ms: 1 });
   assert.equal(searchAnswerOf(503, () => null, '{"dataset":"x","index":"x","since":"t","status":"building"}', 1).retry, 5, 'Retry-After or 5 s');
   const failed = searchAnswerOf(503, () => null, '{"dataset":"x","index":"full.exact.all.all","reason":"dataset x: no room","since":"2026-11-21T19:00:00Z","status":"failed"}', 1);
   assert.deepEqual(plain(failed), { failed: { index: 'full.exact.all.all', since: '2026-11-21T19:00:00Z', reason: 'dataset x: no room' }, dataset: 'x', ms: 1 });
@@ -1670,7 +1670,7 @@ test('the page asks its own server only: no :3001 and no minimal_url', () => {
 
 // The link's state as the page has it: its columns, its selected point and
 // the search box's text.
-const PAGE = { columns: ['with-addresses', 'smallest'], point: { lat: 48.8584, lng: 2.2945 }, q: 'eiffel' };
+const PAGE = { columns: ['addresses', 'cities'], point: { lat: 48.8584, lng: 2.2945 }, q: 'eiffel' };
 
 // What a report of nothing expected says: no field of it.
 const NOTHING = { text: null, name: null, road: null, house_number: null, city: null, postcode: null, country: null, empty: false };
@@ -1689,7 +1689,7 @@ test("a report of a column's reverse answer names its dataset, build, point and 
     answer: data, answer_trimmed: false,
     expected: { ...NOTHING, text: 'the tower itself', name: 'Tour Eiffel', house_number: '5' },
     comment: 'right there',
-    page: { columns: ['with-addresses', 'smallest'], point: { lat: 48.8584, lon: 2.2945 }, q: 'eiffel' },
+    page: { columns: ['addresses', 'cities'], point: { lat: 48.8584, lon: 2.2945 }, q: 'eiffel' },
   });
   assert.equal(feedbackSays(report), true);
 });
@@ -1715,7 +1715,7 @@ test("a report of a column's search names the query, and the result picked with 
   const results = [hit('Paris', 48.8566, 2.3522), hit('Paris', 33.6609, -95.5555, { admin1name: 'Texas' })];
   const answer = { results, build: ID, dataset: 'full.simplified.all.all', index: 'full.simplified.all.all', ms: 7 };
   const target = searchTarget(searchView('With addresses', '#111', answer, { id: 'full.simplified.all.all' }), 'paris');
-  const page = { columns: ['with-addresses'], point: null, q: 'paris' };
+  const page = { columns: ['addresses'], point: null, q: 'paris' };
 
   const picked = plain(feedbackReport(target, { result: '1', text: 'Paris, Texas first' }, page));
   const whole = plain(feedbackReport(target, { result: '', empty: 'on' }, page));
@@ -1723,7 +1723,7 @@ test("a report of a column's search names the query, and the result picked with 
   assert.deepEqual([picked.kind, picked.q, picked.result_index, picked.lat, picked.lon, picked.dataset, picked.build],
     ['search', 'paris', 1, 33.6609, -95.5555, 'full.simplified.all.all', ID]);
   assert.deepEqual(picked.answer, plain(results));
-  assert.deepEqual(picked.page, { columns: ['with-addresses'], point: null, q: 'paris' });
+  assert.deepEqual(picked.page, { columns: ['addresses'], point: null, q: 'paris' });
   assert.deepEqual([whole.result_index, whole.lat, whole.lon, whole.expected], [null, null, null, { ...NOTHING, empty: true }]);
 });
 
@@ -1864,9 +1864,9 @@ test('the Immich column is one of the others: a link or the picker names it, and
   assert.deepEqual(plain(col.selection), { region: 'planet', mode: 'full', quality: 'simplified', poi_tier: 'all', names: 'all' });
   assert.match(resolveColumn(catalog(), 'immich-cities500').error, /^unknown dataset "immich-cities500"/);
 
-  const link = parseLink('?d=with-addresses&d=immich-cities500&at=48.8566,2.3522');
-  assert.deepEqual(plain(link.datasets), ['with-addresses', 'immich-cities500']);
-  assert.equal(linkSearch({ datasets: link.datasets, point: link.points[0] }), '?d=with-addresses&d=immich-cities500&at=48.8566,2.3522');
+  const link = parseLink('?d=addresses&d=immich-cities500&at=48.8566,2.3522');
+  assert.deepEqual(plain(link.datasets), ['addresses', 'immich-cities500']);
+  assert.equal(linkSearch({ datasets: link.datasets, point: link.points[0] }), '?d=addresses&d=immich-cities500&at=48.8566,2.3522');
 
   const picker = pickerHtml(c, col, 1, 2);
   assert.match(picker, /<option value="immich-cities500" selected title="What Immich v3\.4\.2 stores[^"]*">Immich today \(GeoNames cities500\)<\/option>/);
@@ -1875,15 +1875,15 @@ test('the Immich column is one of the others: a link or the picker names it, and
   assert.ok(!picker.includes('on disk'), picker);
   assert.ok(!picker.includes('data-axis='), picker);
   assert.ok(!picker.includes('<option value="" selected>'), picker);
-  const preset = pickerHtml(c, resolveColumn(c, 'with-addresses'), 0, 2);
+  const preset = pickerHtml(c, resolveColumn(c, 'addresses'), 0, 2);
   assert.match(preset, /<option value="immich-cities500" title="[^"]*">Immich today/);
-  assert.match(preset, /<option value="with-addresses" selected/);
+  assert.match(preset, /<option value="addresses" selected/);
 });
 
 test('the Immich column shows what Immich stores and how it found it, beside the other columns', () => {
   const { detailHtml, resolveColumn, answersDiffer } = core();
   const c = withImmich();
-  const geocoder = resolveColumn(c, 'with-addresses').dataset;
+  const geocoder = resolveColumn(c, 'addresses').dataset;
   const views = [
     { label: geocoder.label, color: '#111', dataset: geocoder,
       answer: { data: { display_name: 'Rue de Rivoli, Paris', address: { road: 'Rue de Rivoli', city: 'Paris', state: 'Île-de-France', country: 'France' } }, build: ID, ms: 3 } },
@@ -1929,7 +1929,7 @@ test('the Immich column shows what Immich stores and how it found it, beside the
 test('the Immich column has no search and no polygons, and says so in its search head', () => {
   const { resolveColumn, searchDatasets, searchHeadsHtml, searchMatrixHtml, searchRows, overlayTarget, polygonKey } = core();
   const c = withImmich();
-  const columns = ['with-addresses', 'immich-cities500', 'smallest'].map((token) => resolveColumn(c, token));
+  const columns = ['addresses', 'immich-cities500', 'cities'].map((token) => resolveColumn(c, token));
   assert.deepEqual(plain(searchDatasets(columns)), ['full.simplified.all.all', 'admin-minimal.simplified.none.en']);
 
   const results = { results: [hit('Paris', 48.85, 2.35)], us: 900, ms: 5, index: 'full.simplified.all.all' };
@@ -1950,12 +1950,12 @@ test("a report of the Immich column's answer names its dataset and no build", ()
   const data = immichData('cities500', { city: 'Paris', state: 'Île-de-France', country: 'France' }, { place: PARIS, in_box: 57 });
   const view = { label: IMMICH.label, color: '#222', dataset: IMMICH, answer: { data, build: null, dataset: IMMICH.id, ms: 2 } };
   const report = plain(feedbackReport(reverseTarget(view, { id: 'r1', lat: 48.8566, lng: 2.3522 }), { city: 'Paris 1er' },
-    { columns: ['with-addresses', 'immich-cities500'], point: { lat: 48.8566, lng: 2.3522 }, q: '' }));
+    { columns: ['addresses', 'immich-cities500'], point: { lat: 48.8566, lng: 2.3522 }, q: '' }));
   assert.equal(report.dataset, 'immich-cities500');
   assert.equal(report.build, null);
   assert.deepEqual(report.answer, data);
   assert.equal(report.expected.city, 'Paris 1er');
-  assert.deepEqual(report.page.columns, ['with-addresses', 'immich-cities500']);
+  assert.deepEqual(report.page.columns, ['addresses', 'immich-cities500']);
 });
 
 test('every string of the Immich column is escaped where the page shows it', () => {
@@ -1987,24 +1987,24 @@ function shownRows(datas, names = NAMES) {
   return Object.fromEntries(plain(displayRows(datas, names)).map((r) => [r.field, r]));
 }
 
-// Answers of our datasets at the Eiffel Tower and Paris, as with-addresses
-// and smallest give them.
+// Answers of our datasets at the Eiffel Tower and Paris, as addresses
+// and cities give them.
 const EIFFEL = {
   display_name: 'Eiffel Tower, Avenue Gustave Eiffel 5, Quartier du Gros-Caillou, 7th Arrondissement, Paris, Ile-de-France, Metropolitan France, 75007, France',
   address: { landmark: 'Eiffel Tower', house_number: '5', road: 'Avenue Gustave Eiffel', city: 'Paris', state: 'Ile-de-France', region: 'Metropolitan France',
     suburb: '7th Arrondissement', quarter: 'Quartier du Gros-Caillou', city_district: 'Paris', postcode: '75007', country: 'France', country_code: 'FR' },
 };
-const PARIS_SMALLEST = {
+const PARIS_CITIES = {
   display_name: 'Paris, Ile-de-France, Metropolitan France, France',
   address: { city: 'Paris', state: 'Ile-de-France', region: 'Metropolitan France', city_district: 'Paris', country: 'France', country_code: 'FR' },
 };
 
 test("the field table shows each answer whole: its full address and what Immich would show, a landmark first", () => {
   const passy = immichData('cities500', { city: 'Paris 16 Passy', state: 'Île-de-France', country: 'France' }, { place: PARIS, in_box: 459 });
-  const rows = shownRows([EIFFEL, PARIS_SMALLEST, passy]);
+  const rows = shownRows([EIFFEL, PARIS_CITIES, passy]);
   assert.deepEqual(rows['Full address'], {
     field: 'Full address',
-    values: [EIFFEL.display_name, PARIS_SMALLEST.display_name, 'Paris 16 Passy, Île-de-France, France'],
+    values: [EIFFEL.display_name, PARIS_CITIES.display_name, 'Paris 16 Passy, Île-de-France, France'],
     differs: true, missing: false,
   });
   assert.deepEqual(rows['In Immich'], {
@@ -2014,17 +2014,17 @@ test("the field table shows each answer whole: its full address and what Immich 
   });
   // Two answers Immich would show alike are no difference there, though
   // their full addresses differ.
-  const alike = shownRows([PARIS_SMALLEST, { display_name: 'Paris, France', address: { city: 'Paris', state: 'Ile-de-France', country_code: 'fr' } }]);
+  const alike = shownRows([PARIS_CITIES, { display_name: 'Paris, France', address: { city: 'Paris', state: 'Ile-de-France', country_code: 'fr' } }]);
   assert.equal(alike['Full address'].differs, true);
   assert.deepEqual([alike['In Immich'].values[1], alike['In Immich'].differs], ['Paris, Ile-de-France, France', false]);
 
   const { detailHtml, resolveColumn } = core();
   const c = withImmich();
-  const geocoder = resolveColumn(c, 'with-addresses').dataset;
-  const smallest = resolveColumn(c, 'smallest').dataset;
+  const geocoder = resolveColumn(c, 'addresses').dataset;
+  const cities = resolveColumn(c, 'cities').dataset;
   const out = detailHtml([
     { label: geocoder.label, color: '#111', dataset: geocoder, answer: { data: EIFFEL, build: ID } },
-    { label: smallest.label, color: '#222', dataset: smallest, answer: { data: PARIS_SMALLEST, build: ID } },
+    { label: cities.label, color: '#222', dataset: cities, answer: { data: PARIS_CITIES, build: ID } },
     { label: IMMICH.label, color: '#333', dataset: IMMICH, answer: { data: passy, dataset: IMMICH.id } },
   ], ID, NAMES);
   // The heading line stays the display name.
@@ -2077,7 +2077,7 @@ test("Immich shows nothing of a place without a country, and the full address jo
 test('an empty answer at sea shows no address, and falls back to what Immich stores as the integration does', () => {
   const { detailHtml, resolveColumn } = core();
   const c = withImmich();
-  const geocoder = resolveColumn(c, 'with-addresses').dataset;
+  const geocoder = resolveColumn(c, 'addresses').dataset;
   const sea = immichData('nothing', { city: null, state: null, country: null });
   const views = [
     { label: geocoder.label, color: '#111', dataset: geocoder, answer: { data: { address: {} }, build: ID } },
@@ -2140,7 +2140,7 @@ test("the page names our answers' countries by the Immich column's names, none w
 test('the address shown whole is escaped', () => {
   const { detailHtml, resolveColumn } = core();
   const c = withImmich();
-  const geocoder = resolveColumn(c, 'with-addresses').dataset;
+  const geocoder = resolveColumn(c, 'addresses').dataset;
   const data = { display_name: '<img src=x onerror=alert(1)>', address: { landmark: '<b>L</b>', city: '<i>c</i>', country_code: 'xx' } };
   const out = detailHtml([{ label: 'x', color: '#111', dataset: geocoder, answer: { data } }], ID, { XX: '<em>X</em>' });
   assertEscaped(out);
@@ -2395,7 +2395,7 @@ test('the water toggle offers the build\'s water, all by default, and nothing fo
 test('a column asks with the water the toggle picks, the Immich column without; each water\'s answers are kept apart', () => {
   const { resolveColumn, reverseUrl, answerKey, takesWater, columnKey } = core();
   const c = withImmich();
-  const geocoder = resolveColumn(c, 'with-addresses');
+  const geocoder = resolveColumn(c, 'addresses');
   const immich = resolveColumn(c, 'immich-cities500');
   const single = { single: true, token: null, dataset: null };
   assert.equal(reverseUrl(46.45, 6.55, geocoder, 'major'), '/reverse?lat=46.45&lon=6.55&key=test&dataset=full.simplified.all.all&water=major');
@@ -2415,10 +2415,10 @@ test('a column asks with the water the toggle picks, the Immich column without; 
 
 test('a link carries the water where it is not the build\'s default', () => {
   const { parseLink, linkSearch } = core();
-  const search = linkSearch({ datasets: ['with-addresses', 'smallest'], water: 'all-exact', point: { lat: 46.45, lng: 6.55 }, build: ID });
-  assert.equal(search, `?d=with-addresses&d=smallest&w=all-exact&at=46.45,6.55&b=${ID}`);
+  const search = linkSearch({ datasets: ['addresses', 'cities'], water: 'all-exact', point: { lat: 46.45, lng: 6.55 }, build: ID });
+  assert.equal(search, `?d=addresses&d=cities&w=all-exact&at=46.45,6.55&b=${ID}`);
   assert.equal(parseLink(search).water, 'all-exact');
-  assert.equal(parseLink('?d=smallest').water, null);
+  assert.equal(parseLink('?d=cities').water, null);
 });
 
 test('an answer keeps the water it was answered with', () => {
@@ -2433,12 +2433,12 @@ test('an answer keeps the water it was answered with', () => {
 test('each column shows its answer\'s water, which a row of the field table compares; the Immich column and Nominatim show none', () => {
   const { detailHtml, resolveColumn, cardHtml, nominatimView } = core();
   const c = withImmich();
-  const full = resolveColumn(c, 'with-addresses').dataset;
-  const smallest = resolveColumn(c, 'smallest').dataset;
+  const full = resolveColumn(c, 'addresses').dataset;
+  const cities = resolveColumn(c, 'cities').dataset;
   const answer = (water, extra = {}) => ({ data: { display_name: 'Lausanne', address: { city: 'Lausanne' }, ...(water ? { water } : {}) }, build: ID, water: 'all', ms: 3, ...extra });
   const views = [
     { label: full.label, color: '#111', dataset: full, answer: answer(GENEVA) },
-    { label: smallest.label, color: '#222', dataset: smallest, answer: answer(GENEVA) },
+    { label: cities.label, color: '#222', dataset: cities, answer: answer(GENEVA) },
     { label: IMMICH.label, color: '#333', dataset: IMMICH,
       answer: { data: immichData('cities500', { city: 'Lausanne', state: 'Vaud', country: 'Switzerland' }, { place: PARIS, in_box: 3 }), build: null, ms: 2 } },
     { ...nominatimView({ nominatim: { display_name: 'Lac Léman', address: { water: 'Lac Léman' } } }) },

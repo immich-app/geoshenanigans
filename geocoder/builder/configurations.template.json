@@ -1155,8 +1155,8 @@
   },
   "presets": [
     {
-      "id": "smallest",
-      "label": "Smallest useful",
+      "id": "cities",
+      "label": "Cities",
       "description": "Admin boundaries + cities500-level place names, no POIs.",
       "selections": {
         "region": "planet",
@@ -1168,8 +1168,8 @@
       }
     },
     {
-      "id": "immich-recommended",
-      "label": "Immich recommended",
+      "id": "standard",
+      "label": "Places and landmarks",
       "description": "Admin + major POIs (airports, parks, palaces). Best balance for photo apps.",
       "selections": {
         "region": "planet",
@@ -1182,8 +1182,8 @@
       "default": true
     },
     {
-      "id": "with-addresses",
-      "label": "With street addresses",
+      "id": "addresses",
+      "label": "Street addresses",
       "description": "Streets + addresses + interpolation. House-number resolution where tagged.",
       "selections": {
         "region": "planet",
@@ -1195,7 +1195,7 @@
       }
     },
     {
-      "id": "max-quality",
+      "id": "max",
       "label": "Maximum quality",
       "description": "Full mode with exact boundaries, every OSM point and all POIs, without water.",
       "selections": {
@@ -1209,7 +1209,7 @@
     },
     {
       "id": "everything",
-      "label": "Everything",
+      "label": "Everything (hosted search)",
       "description": "Full mode with exact boundaries, every feature of Nominatim's POI lane named or not with its full geometry, every water area with exact shores, all names, and the full place search (streets, addresses, postcodes and categories) with the host files it reads. Planet only.",
       "selections": {
         "region": "planet",

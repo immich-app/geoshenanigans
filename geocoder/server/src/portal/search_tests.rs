@@ -270,7 +270,7 @@ fn an_index_is_compared_with_the_published_one_by_each_files_sha256() {
 // with debug=1 the line place-search query prints (ImmichSearch::debug_json),
 // but the time it took: for queries of a place, a country, a typo, a prefix,
 // a context after a comma, none found, spaces around, and each limit, without
-// one the binding's default; with-addresses on the immich-profile core its
+// one the binding's default; addresses on the immich-profile core its
 // chain files pick, the others on the format 2 index. The index is the one
 // the sync built in the group's dir, which another opener finds built from
 // these files.
@@ -285,9 +285,9 @@ async fn a_search_answers_byte_for_byte_what_the_binding_answers_from_its_index(
     let build = format!("{DATE}-1");
 
     let mut found = 0;
-    for (dataset, group, engine) in [("with-addresses", "full.simplified.all.all", Engine::V3),
+    for (dataset, group, engine) in [("addresses", "full.simplified.all.all", Engine::V3),
                                      ("admin.exact.major.all", "no-addresses.exact.major.en", Engine::V2),
-                                     ("smallest", "admin-minimal.simplified.none.en", Engine::V2)] {
+                                     ("cities", "admin-minimal.simplified.none.en", Engine::V2)] {
         let id = p.served().unwrap().plan.datasets[p.served().unwrap().plan.find(dataset).unwrap()].id.clone();
         let set = data.path().join(BUILDS).join(&build).join(SETS).join(&id);
         let loaded = load(&set).unwrap();
@@ -323,7 +323,7 @@ async fn a_search_answers_byte_for_byte_what_the_binding_answers_from_its_index(
     assert!(found > 0, "no query found anything");
 }
 
-// A /search without dataset= searches with-addresses, as /reverse answers
+// A /search without dataset= searches addresses, as /reverse answers
 // from it; one of a dataset the build doesn't offer is a 400 naming what it
 // does, of one the constraints exclude a 400 with the constraint's message,
 // and with no build served a 503 with the reason.
@@ -342,7 +342,7 @@ async fn a_search_names_its_dataset_as_a_lookup_does() {
 
     let got = fetch(&search("")).await;
     assert_eq!((got.status, got.header("x-geocoder-dataset")), (200, Some("full.simplified.all.all")));
-    assert_eq!(got.body, fetch(&search("&dataset=with-addresses")).await.body);
+    assert_eq!(got.body, fetch(&search("&dataset=addresses")).await.body);
     let unknown = fetch(&search("&dataset=nowhere")).await;
     assert_eq!(unknown.status, 400);
     assert!(unknown.body.starts_with("unknown dataset \"nowhere\": this build offers the presets "), "{}", unknown.body);
@@ -475,7 +475,7 @@ async fn a_start_serves_at_once_and_its_place_search_answers_as_each_group_opens
     let body = building.json();
     assert_eq!((&body["status"], &body["dataset"], &body["index"]), (&"building".into(), &"full.simplified.all.all".into(), &"full.simplified.all.all".into()));
     assert!(body["since"].as_str().is_some_and(|s| s.ends_with('Z')), "{body}");
-    let broken = fetch(&format!("{url}/search?profile=immich&q=testville&key=test&dataset=max-quality")).await;
+    let broken = fetch(&format!("{url}/search?profile=immich&q=testville&key=test&dataset=max")).await;
     assert_eq!((broken.status, broken.header("retry-after")), (503, None));
     let body = broken.json();
     assert_eq!((&body["status"], &body["dataset"], &body["index"]), (&"failed".into(), &"full.exact.all.all".into(), &"full.exact.all.all".into()));
@@ -487,7 +487,7 @@ async fn a_start_serves_at_once_and_its_place_search_answers_as_each_group_opens
     assert_eq!(health["datasets"], 60);
     until("a group of another index open", || p.served().unwrap().search.json()["groups"].as_array().unwrap()
         .iter().any(|g| g["index"] == "admin-minimal.simplified.none.en" && g["state"] == "ready")).await;
-    assert_eq!(fetch(&format!("{url}/search?profile=immich&q=testville&key=test&dataset=smallest")).await.status, 200);
+    assert_eq!(fetch(&format!("{url}/search?profile=immich&q=testville&key=test&dataset=cities")).await.status, 200);
 
     gate.open();
     assert_eq!(round.await.unwrap(), Ok(format!("build {DATE} is served ({DATE}-1)")));
@@ -888,8 +888,8 @@ async fn searches_have_places_of_their_own() {
     assert_eq!(p.searches.available_permits(), 2);
 }
 
-// Each option is parsed on any dataset; smallest's format 2 index refuses
-// every option it doesn't honour, and with-addresses' immich-profile core
+// Each option is parsed on any dataset; cities' format 2 index refuses
+// every option it doesn't honour, and addresses' immich-profile core
 // (the default dataset's) answers them.
 #[tokio::test]
 async fn native_search_validates_each_option_and_refuses_unbuilt_searches() {
@@ -936,7 +936,7 @@ async fn native_search_validates_each_option_and_refuses_unbuilt_searches() {
         ("&profile=immich&dedupe=0", "Option not supported: dedupe"),
         ("&profile=immich&dedupe=true", "dedupe must be 0 or 1"),
     ] {
-        let answer = fetch(&format!("{url}/search?q=testville&key=test&dataset=smallest{params}")).await;
+        let answer = fetch(&format!("{url}/search?q=testville&key=test&dataset=cities{params}")).await;
         assert_eq!((answer.status, answer.body.as_str()), (400, message), "{params}");
     }
 

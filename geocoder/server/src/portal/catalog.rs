@@ -36,7 +36,7 @@ pub fn default_regions() -> Vec<String> {
 
 /// The preset a /reverse or /polygons without dataset= answers: the
 /// dataset :3002 served before the portal had more than one.
-pub const DEFAULT_PRESET: &str = "with-addresses";
+pub const DEFAULT_PRESET: &str = "addresses";
 
 /// The water axis of a client's selection, which the portal serves as water
 /// dirs beside its datasets (Water), not as an axis of theirs.

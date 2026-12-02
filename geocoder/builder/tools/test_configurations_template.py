@@ -33,7 +33,7 @@ class NamesAxisTest(unittest.TestCase):
         cfg = load_template()
         self.assertEqual(list(cfg["axes"]["names"]["values"]), ["en", "all"])
         self.assertEqual({p["id"]: p["selections"]["names"] for p in cfg["presets"]}, {
-            "smallest": "en", "immich-recommended": "en", "with-addresses": "all", "max-quality": "all",
+            "cities": "en", "standard": "en", "addresses": "all", "max": "all",
             "everything": "all",
         })
 
@@ -99,10 +99,10 @@ class WaterAxisTest(unittest.TestCase):
             self.assertEqual(component["files"], [f"{{region}}/islands/{d}/{name}" for name in land_files], mode)
         # The presets: the small ones take their modes' islands, the big ones every island.
         presets = {p["id"]: p["selections"] for p in cfg["presets"]}
-        self.assertEqual((presets["smallest"]["mode"], presets["smallest"]["quality"]), ("admin-minimal", "simplified"))
-        self.assertEqual((presets["immich-recommended"]["mode"], presets["immich-recommended"]["quality"]), ("admin", "simplified"))
-        self.assertEqual((presets["with-addresses"]["mode"], presets["with-addresses"]["quality"]), ("full", "simplified"))
-        self.assertEqual(presets["max-quality"]["quality"], "exact")
+        self.assertEqual((presets["cities"]["mode"], presets["cities"]["quality"]), ("admin-minimal", "simplified"))
+        self.assertEqual((presets["standard"]["mode"], presets["standard"]["quality"]), ("admin", "simplified"))
+        self.assertEqual((presets["addresses"]["mode"], presets["addresses"]["quality"]), ("full", "simplified"))
+        self.assertEqual(presets["max"]["quality"], "exact")
 
     def test_the_water_axis_offers_its_dirs_files_answered_in_a_water_field(self):
         description = load_template()["axes"]["water"]["description"]

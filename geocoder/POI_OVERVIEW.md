@@ -155,9 +155,9 @@ The presets of `builder/configurations.template.json`:
 
 | Configuration | Total Size | Use case |
 |---|---|---|
-| Admin-minimal (smallest) | 124 MiB | Smallest useful configuration |
-| Admin + simplified + major POIs (recommended) | 326 MiB | Best balance for photo apps |
-| Full + simplified + all POIs (with addresses) | 10.4 GiB | House-number resolution where tagged |
+| Admin-minimal (cities) | 124 MiB | Smallest useful configuration |
+| Admin + simplified + major POIs (standard) | 326 MiB | Best balance for photo apps |
+| Full + simplified + all POIs (addresses) | 10.4 GiB | House-number resolution where tagged |
 | Full + exact + all POIs (max) | 10.9 GiB | Maximum quality, all data |
 
 ### Regional Extracts
@@ -227,5 +227,5 @@ Run with Docker:
 cd geocoder/test-portal
 docker compose up --build --remove-orphans
 # Open http://localhost:3002/test (with street addresses beside the smallest
-# dataset; ?d=<dataset> per column picks others, e.g. ?d=with-addresses&d=immich-recommended)
+# dataset; ?d=<dataset> per column picks others, e.g. ?d=addresses&d=standard)
 ```

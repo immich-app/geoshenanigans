@@ -610,12 +610,12 @@ components' raw and wire bytes.
 ## Place search index
 
 Each engine ships only where it is used. The selections in
-`search_index.shipped` (the full mode beside every POI: with-addresses and
-max-quality) search with the immich-profile core, format 3 (`core.ent`,
+`search_index.shipped` (the full mode beside every POI: addresses and max)
+search with the immich-profile core, format 3 (`core.ent`,
 `core.chn`, `core.area`, `core.fst`, `core.post`, `core.pfx.fst`,
 `core.pfx`, `core.bounds` and `search_meta.json`). They download it, and the
 chain and importance files its rebuild after a patch reads. Every other
-selection (smallest, immich-recommended) builds the format 2 index described
+selection (cities, standard) builds the format 2 index described
 below on the device and takes none of those files. The binding
 (`openPlaceSearch`) searches a dataset holding `search_chains.bin` with the
 core, and any other with the format 2 index.
@@ -674,14 +674,14 @@ format 2 index):
 
 | Preset | Download MiB, main / before / after | On disk MiB, main / before / after | b→c patch bytes, main / before / after |
 |--------|------|------|------|
-| smallest | 87.87 / 92.28 / 88.21 | 188.17 / 201.41 / 191.27 | 68,467 / 76,319 / 71,071 |
-| immich-recommended | 250.41 / 289.20 / 278.19 | 466.34 / 534.39 / 509.03 | 258,006 / 301,559 / 288,245 |
-| with-addresses | 6,476.71 / 6,812.04 / 7,023.04 | 9,959.06 / 10,781.33 / 11,388.14 | 3,504,644 / 3,855,077 / 3,855,077 |
-| max-quality | 6,925.55 / 7,260.87 / 7,471.78 | 10,413.46 / 11,235.72 / 11,842.35 | 3,902,110 / 4,252,306 / 4,252,306 |
+| cities | 87.87 / 92.28 / 88.21 | 188.17 / 201.41 / 191.27 | 68,467 / 76,319 / 71,071 |
+| standard | 250.41 / 289.20 / 278.19 | 466.34 / 534.39 / 509.03 | 258,006 / 301,559 / 288,245 |
+| addresses | 6,476.71 / 6,812.04 / 7,023.04 | 9,959.06 / 10,781.33 / 11,388.14 | 3,504,644 / 3,855,077 / 3,855,077 |
+| max | 6,925.55 / 7,260.87 / 7,471.78 | 10,413.46 / 11,235.72 / 11,842.35 | 3,902,110 / 4,252,306 / 4,252,306 |
 
 A download counts the published index: 364.5 MiB (main) and 456.6 MiB
 (before) of format 2, then the core, 667.6 MiB (1,420.6 MiB on disk). On
-disk counts the device's format 2 index of smallest and recommended (main's
+disk counts the device's format 2 index of cities and standard (main's
 from the table below). Every other file is byte-identical to the build
 before; 90 chain dirs and their patches are gone (369 patched dirs to
 279). The nightly's index step builds the 18 cores in 166 s, the planet's
@@ -695,7 +695,7 @@ the same replay against main and the branch before it:
 
 | Preset | Download MiB, main / before / after | On disk MiB, main / before / after |
 |--------|------|------|
-| immich-recommended | 250.41 / 278.19 / 259.27 | 466.34 / 509.03 / 485.54 |
+| standard | 250.41 / 278.19 / 259.27 | 466.34 / 509.03 / 485.54 |
 
 The admin dir's place files hold 4,149,760 rows (6,932,636 before), and its
 places unit downloads 30,960,687 B (50,789,269 before, 30,462,904 on main).
@@ -716,18 +716,18 @@ below plus the corresponding name files, excluding the index. The index
 download is the sum of zstd -18 bytes for its files. Device builds use
 `place-search build --threads 1` on a single core with the source files
 evicted from the page cache first. The capped runs use 32 MiB without swap.
-The smallest row is from the published 2026-11-16 pack.
+The cities row is from the published 2026-11-16 pack.
 
 | Selection | Names indexed | Pack | Index | On disk | Adds | Ships | Device build | In 32 MiB |
 |-----------|---------------|------|-------|---------|------|-------|--------------|-----------|
-| smallest (historical) | stored | 95.8 MiB | 36.1 MiB | 56.3 MiB | +37.7% | no | 11 s | 26 s |
-| immich-recommended | stored (before) | 293.43 MiB | 57.50 MiB | 91.89 MiB | +19.60% | no | 18.22 s | 50.51 s |
-| immich-recommended | en | 246.57 MiB | 58.44 MiB | 93.91 MiB | +23.70% | no | 19.08 s | 51.82 s |
-| immich-recommended | all | 293.08 MiB | 95.50 MiB | 168.51 MiB | +32.58% | no | 38.29 s | 93.01 s |
-| with-addresses | stored (before) | 6,208.22 MiB | 364.49 MiB | 634.80 MiB | +5.87% | yes | — | — |
-| with-addresses | all | 6,205.46 MiB | 455.83 MiB | 812.29 MiB | +7.35% | yes | — | — |
-| max-quality | stored (before) | 6,652.48 MiB | 364.50 MiB | 634.80 MiB | +5.48% | yes | — | — |
-| max-quality | all | 6,649.72 MiB | 455.83 MiB | 812.29 MiB | +6.85% | yes | — | — |
+| cities (historical) | stored | 95.8 MiB | 36.1 MiB | 56.3 MiB | +37.7% | no | 11 s | 26 s |
+| standard | stored (before) | 293.43 MiB | 57.50 MiB | 91.89 MiB | +19.60% | no | 18.22 s | 50.51 s |
+| standard | en | 246.57 MiB | 58.44 MiB | 93.91 MiB | +23.70% | no | 19.08 s | 51.82 s |
+| standard | all | 293.08 MiB | 95.50 MiB | 168.51 MiB | +32.58% | no | 38.29 s | 93.01 s |
+| addresses | stored (before) | 6,208.22 MiB | 364.49 MiB | 634.80 MiB | +5.87% | yes | — | — |
+| addresses | all | 6,205.46 MiB | 455.83 MiB | 812.29 MiB | +7.35% | yes | — | — |
+| max | stored (before) | 6,652.48 MiB | 364.50 MiB | 634.80 MiB | +5.48% | yes | — | — |
+| max | all | 6,649.72 MiB | 455.83 MiB | 812.29 MiB | +6.85% | yes | — | — |
 
 The four-thread planet-only run built the two shipped selections
 sequentially. It took 178.58 s at 1,584,556 KiB peak RSS before and
@@ -736,20 +736,20 @@ across all regions used four threads per build with the normal job
 scheduler. It took 90.71 s at 1,583,832 KiB peak RSS before and
 125.35 s at 2,016,184 KiB peak RSS after.
 
-The earlier stored-name device runs of with-addresses and max-quality
+The earlier stored-name device runs of addresses and max
 took 132 and 134 s on one core, and 296 and 330 s under the 32 MiB cap.
 
 The earlier stored-name build used 15.4 MiB of peak anonymous memory for
-smallest and up to 24.6 MiB for the full selections. Its sort runs beside
+cities and up to 24.6 MiB for the full selections. Its sort runs beside
 the index used 151 MiB to 1,988 MiB of peak disk space.
 
 A shipped selection publishes an index in every region. In the earlier
-stored-name run, the with-addresses index added from +2.1% (north-america, 47.0 MiB) to +16.5% (africa, 19.9 MiB) to its
+stored-name run, the addresses index added from +2.1% (north-america, 47.0 MiB) to +16.5% (africa, 19.9 MiB) to its
 regional pack, and +19.2% to antarctica's 0.55 MiB (the same build, its
 regional packs measured on it at zstd -18).
 
 Why the index is rebuilt rather than patched, measured from 2026-10-18 to
-10-19 on planet with-addresses: 17.7% of the place keys and 98% of the POI
+10-19 on planet addresses: 17.7% of the place keys and 98% of the POI
 keys change postings (POI record indexes shift every day), so every index
 file changes. A zstd -18 `--patch-from` delta of the files is 382.4 MiB,
 against 412.0 MiB to download the new index and 4.5 MiB for the selection's
@@ -819,8 +819,8 @@ them, whichever way a client got them.
 
 Measured on the planet of 2026-10-18 (tip-b, every unit encoded, compressed,
 verified and decoded back byte for byte, 2026-11-17), the presets' data files
-download 85.22, 245.78, 6,097.08 and 6,541.34 MiB (smallest,
-immich-recommended, with-addresses, max-quality) against 95.61, 295.06,
+download 85.22, 245.78, 6,097.08 and 6,541.34 MiB (cities,
+standard, addresses, max) against 95.61, 295.06,
 6,345.99 and 6,794.44 as plain `.zst`: 10.4, 49.3, 248.9 and 253.1 MiB less
 (the full presets' shipped place search index is no unit: it goes as `.zst`
 either way, 364.4 MiB in the layout of format 2). Planet `poi/all` saves the
@@ -830,8 +830,8 @@ Those are build 23's files. Build 24's packed postcode centroids go as their
 `.zst`: on the same planet (measured 2026-11-18) postcode_centroids.bin and
 postcode_centroid_cells.bin download 12,308,773 B, against 12,166,908 B for
 build 23's unit of the old rows with their cells and entries files, and take
-13,869,529 B on disk against 49,005,849. So immich-recommended downloads
-257,858,727 B (245.91 MiB), and with-addresses and max-quality, whose full
+13,869,529 B on disk against 49,005,849. So standard downloads
+257,858,727 B (245.91 MiB), and addresses and max, whose full
 dir holds the same two files, 0.14 MiB more than above too.
 
 ## Patch Format (.gcpatch, version 32)

@@ -393,7 +393,7 @@ async fn a_dataset_answers_byte_for_byte_what_query_server_answers_from_its_file
         for q in &queries {
             let want = fetch(&format!("{theirs}/{route}?{q}")).await;
             *found.entry(route).or_insert(0) += usize::from(want.status == 200 && want.body.contains("Testland"));
-            for dataset in ["", "&dataset=with-addresses", "&dataset=full.simplified.all.all"] {
+            for dataset in ["", "&dataset=addresses", "&dataset=full.simplified.all.all"] {
                 let got = fetch(&format!("{ours}/{route}?{q}{dataset}")).await;
                 assert_eq!((got.status, &got.content_type, &got.body), (want.status, &want.content_type, &want.body), "/{route}?{q}{dataset}");
             }
@@ -582,7 +582,7 @@ async fn water_is_none_or_a_water_dir_of_the_build_and_all_by_default() {
 
     let lake = serde_json::json!({"name": "Test Lake", "class": "water", "type": "lake", "landmark": true});
     for (water, named) in [("", "all"), ("&water=all", "all"), ("&water=major", "major"), ("&water=all-exact", "all-exact"), ("&water=none", "none")] {
-        for dataset in ["", "&dataset=smallest"] {
+        for dataset in ["", "&dataset=cities"] {
             let got = fetch(&format!("{url}/reverse?lat=47.005&lon=8.002&key=test{water}{dataset}")).await;
             assert_eq!((got.status, got.header("x-geocoder-water")), (200, Some(named)), "{water}{dataset}");
             assert!(got.header("access-control-expose-headers").unwrap().contains("x-geocoder-water"));
@@ -668,7 +668,7 @@ async fn the_everything_tier_is_served_only_by_a_build_that_made_it() {
     let at = built.find("everything").unwrap();
     assert_eq!(built.datasets[at].id, "full.exact.everything.all");
     assert_eq!(built.datasets[at].preset.as_deref(), Some("everything"));
-    assert_eq!((built.preset_water(Some("everything")), built.preset_water(Some("max-quality")), built.preset_water(None)),
+    assert_eq!((built.preset_water(Some("everything")), built.preset_water(Some("max")), built.preset_water(None)),
                (Some("all-exact"), None, None));
     let listed = built.json("id", "dir");
     let preset = listed["presets"].as_array().unwrap().iter().find(|p| p["id"] == "everything").unwrap();
@@ -685,7 +685,7 @@ async fn the_everything_tier_is_served_only_by_a_build_that_made_it() {
     assert_eq!(ids(&nightly), Vec::<String>::new());
     assert!(nightly.excluded.iter().all(|x| x.selection.poi_tier != "everything"));
     assert!(nightly.presets.iter().all(|(p, _)| p.id != "everything"));
-    assert!(nightly.find("everything").unwrap_err().starts_with("unknown dataset \"everything\": this build offers the presets smallest, immich-recommended, with-addresses, max-quality and "));
+    assert!(nightly.find("everything").unwrap_err().starts_with("unknown dataset \"everything\": this build offers the presets cities, standard, addresses, max and "));
     let tiers: Vec<String> = nightly.json("id", "dir")["axes"].as_array().unwrap().iter()
         .find(|a| a["id"] == "poi_tier").unwrap()["values"].as_array().unwrap().iter()
         .map(|v| v["id"].as_str().unwrap().to_string())
@@ -724,10 +724,10 @@ async fn the_datasets_are_the_selections_without_water_and_the_water_dirs_sit_be
     .await
     .unwrap();
     let presets = |plan: &catalog::Plan| plan.presets.iter().map(|(p, at)| (p.id.clone(), *at)).collect::<Vec<_>>();
-    let smallest = plan.find("smallest").unwrap();
-    assert_eq!(presets(&wet), [presets(&plan), vec![("wet".to_string(), smallest)]].concat());
-    assert_eq!((wet.preset_water(Some("wet")), wet.preset_water(Some("smallest"))), (Some("all"), None));
-    assert_eq!(wet.datasets[smallest].preset.as_deref(), Some("smallest"));
+    let cities = plan.find("cities").unwrap();
+    assert_eq!(presets(&wet), [presets(&plan), vec![("wet".to_string(), cities)]].concat());
+    assert_eq!((wet.preset_water(Some("wet")), wet.preset_water(Some("cities"))), (Some("all"), None));
+    assert_eq!(wet.datasets[cities].preset.as_deref(), Some("cities"));
     let dry = plan_edited(&bucket, |m| {
         let mut wet = m["presets"][0].clone();
         wet["id"] = "wet".into();
@@ -916,7 +916,7 @@ async fn a_manifest_whose_constraints_or_presets_name_what_it_lacks_or_shares_ca
     })
     .await
     .map(|_| ());
-    assert_eq!(twice, Err("two presets have the id smallest".to_string()));
+    assert_eq!(twice, Err("two presets have the id cities".to_string()));
     for id in ["full.exact.none.en", "admin.simplified.major.en", "admin-minimal.exact.none.en"] {
         let got = plan_edited(&bucket, |m| m["presets"][1]["id"] = id.into()).await.map(|_| ());
         assert_eq!(got, Err(format!("preset {id} has the id of a selection, which dataset= names as such")), "{id}");
@@ -1668,10 +1668,10 @@ async fn a_build_published_again_under_its_date_is_fetched_into_a_new_dir_and_se
     p.round(true).await.unwrap();
     let before = bucket.requests().len();
 
-    bucket.edit_build(DATE, |m| m["presets"][2]["label"] = "With street addresses, corrected".into());
+    bucket.edit_build(DATE, |m| m["presets"][2]["label"] = "Street addresses, corrected".into());
 
     assert_eq!(p.round(false).await, Ok(format!("build {DATE} is served ({DATE}-2)")));
-    assert_eq!(p.served().unwrap().plan.datasets[p.served().unwrap().plan.default].label, "With street addresses, corrected");
+    assert_eq!(p.served().unwrap().plan.datasets[p.served().unwrap().plan.default].label, "Street addresses, corrected");
     assert_eq!(bucket.requests().len() - before, fetched(&bucket).await.len());
     assert_eq!(build_dirs(data.path()), [format!("{DATE}-2")]);
     assert_eq!(p.round(false).await, Ok(format!("build {DATE} is served ({DATE}-2)")));
@@ -1713,7 +1713,7 @@ async fn a_latest_json_version_other_than_its_manifests_fails_the_round_and_refu
     let (_fixtures, load) = fixtures();
     let p = portal(data.path(), config(&bucket, load));
     p.round(true).await.unwrap();
-    bucket.edit_build(DATE, |m| m["presets"][2]["label"] = "With street addresses, corrected".into());
+    bucket.edit_build(DATE, |m| m["presets"][2]["label"] = "Street addresses, corrected".into());
     bucket.set_latest(DATE, Some(BUILD_VERSION + 1));
 
     let failed = p.round(false).await.unwrap_err();
@@ -1782,7 +1782,7 @@ async fn a_sync_left_part_way_of_a_build_published_again_since_is_not_resumed() 
     tokio::time::sleep(Duration::from_millis(300)).await;
     drop(holding);
 
-    bucket.edit_build(DATE, |m| m["presets"][2]["label"] = "With street addresses, corrected".into());
+    bucket.edit_build(DATE, |m| m["presets"][2]["label"] = "Street addresses, corrected".into());
     let before = bucket.requests().len();
 
     assert_eq!(portal(data.path(), config(&bucket, load)).round(true).await, Ok(format!("build {DATE} is served ({DATE}-2)")));
@@ -1846,8 +1846,8 @@ async fn datasets_lists_the_offered_and_the_combinations_the_constraints_exclude
     assert_eq!(datasets.iter().map(|d| d["id"].as_str().unwrap()).collect::<Vec<_>>(), template_ids());
     assert_eq!(datasets.len(), 60);
     let presets: Vec<(&str, &str)> = json["presets"].as_array().unwrap().iter().map(|p| (p["id"].as_str().unwrap(), p["dataset"].as_str().unwrap())).collect();
-    assert_eq!(presets, [("smallest", "admin-minimal.simplified.none.en"), ("immich-recommended", "admin.simplified.major.en"),
-                         ("with-addresses", "full.simplified.all.all"), ("max-quality", "full.exact.all.all"),
+    assert_eq!(presets, [("cities", "admin-minimal.simplified.none.en"), ("standard", "admin.simplified.major.en"),
+                         ("addresses", "full.simplified.all.all"), ("max", "full.exact.all.all"),
                          ("everything", "full.exact.everything.all")]);
     for (got, want) in json["presets"].as_array().unwrap().iter().zip(t["presets"].as_array().unwrap()) {
         assert_eq!((&got["label"], &got["description"]), (&want["label"], &want["description"]), "preset {}", want["id"]);
@@ -1857,7 +1857,7 @@ async fn datasets_lists_the_offered_and_the_combinations_the_constraints_exclude
     let with_addresses = &t["presets"].as_array().unwrap()[2];
     assert_eq!(dataset("full.simplified.all.all")["label"], with_addresses["label"]);
     assert_eq!(dataset("full.simplified.all.all")["description"], with_addresses["description"]);
-    assert_eq!(dataset("full.simplified.all.all")["preset"], "with-addresses");
+    assert_eq!(dataset("full.simplified.all.all")["preset"], "addresses");
     assert_eq!(dataset("admin.exact.notable.all")["label"], "Admin only · Exact · Notable (~3.8M POIs) · All names");
     assert_eq!(dataset("admin.exact.notable.all")["preset"], serde_json::Value::Null);
     assert_eq!(dataset("admin.exact.notable.all")["selection"],
@@ -2036,7 +2036,7 @@ async fn a_lookup_holds_its_place_until_its_answers_body_is_released() {
     assert_eq!(p.lookups.available_permits(), 1);
 }
 
-// A /reverse or /polygons without dataset= answers from with-addresses, as
+// A /reverse or /polygons without dataset= answers from addresses, as
 // :3002 did; one names its dataset by a preset's id or its own, and the
 // headers name the dataset and build that answered. A combination the
 // constraints exclude is a 400 with the constraint's message, an unknown
@@ -2051,8 +2051,8 @@ async fn a_request_without_a_dataset_answers_with_addresses() {
     let url = serve(router(p, db())).await;
 
     for route in ["reverse", "polygons"] {
-        for (dataset, id) in [("", "full.simplified.all.all"), ("&dataset=with-addresses", "full.simplified.all.all"),
-                              ("&dataset=smallest", "admin-minimal.simplified.none.en"), ("&dataset=admin.simplified.major.en", "admin.simplified.major.en")] {
+        for (dataset, id) in [("", "full.simplified.all.all"), ("&dataset=addresses", "full.simplified.all.all"),
+                              ("&dataset=cities", "admin-minimal.simplified.none.en"), ("&dataset=admin.simplified.major.en", "admin.simplified.major.en")] {
             let got = fetch(&format!("{url}/{route}?lat=10.5&lon=20.5&key=test{dataset}")).await;
             assert_eq!(got.status, 200, "{route} {dataset}");
             assert!(got.body.contains(&format!("\"{id}\"")), "{route} {dataset}: {}", got.body);
@@ -2064,7 +2064,7 @@ async fn a_request_without_a_dataset_answers_with_addresses() {
                (400, format!("dataset admin-minimal.exact.none.en is not offered: {}", template()["constraints"][0]["message"].as_str().unwrap()).as_str()));
     let unknown = fetch(&format!("{url}/reverse?lat=10.5&lon=20.5&key=test&dataset=nowhere")).await;
     assert_eq!(unknown.status, 400);
-    assert!(unknown.body.starts_with("unknown dataset \"nowhere\": this build offers the presets smallest, immich-recommended, with-addresses, max-quality, everything and "), "{}", unknown.body);
+    assert!(unknown.body.starts_with("unknown dataset \"nowhere\": this build offers the presets cities, standard, addresses, max, everything and "), "{}", unknown.body);
 }
 
 // A /reverse the portal can't answer (no build served yet, a dataset it
@@ -2134,7 +2134,7 @@ async fn the_headers_health_and_datasets_name_the_build_served_by_its_publicatio
     let first = publication_of(&bucket, DATE).await;
     names_the_build(&url, &first, &format!("{DATE}-1")).await;
 
-    bucket.edit_build(DATE, |m| m["presets"][2]["label"] = "With street addresses, corrected".into());
+    bucket.edit_build(DATE, |m| m["presets"][2]["label"] = "Street addresses, corrected".into());
     assert_eq!(p.round(false).await, Ok(format!("build {DATE} is served ({DATE}-2)")));
 
     let again = publication_of(&bucket, DATE).await;
@@ -2154,7 +2154,7 @@ async fn two_publications_of_a_date_in_one_dir_of_two_volumes_have_ids_of_their_
     let first = portal(before.path(), config(&bucket, load.clone()));
     first.round(true).await.unwrap();
     let first_id = publication_of(&bucket, DATE).await;
-    bucket.edit_build(DATE, |m| m["presets"][2]["label"] = "With street addresses, corrected".into());
+    bucket.edit_build(DATE, |m| m["presets"][2]["label"] = "Street addresses, corrected".into());
     let second = portal(after.path(), config(&bucket, load.clone()));
     assert_eq!(second.round(true).await, Ok(format!("build {DATE} is served ({DATE}-1)")));
     let second_id = publication_of(&bucket, DATE).await;

@@ -107,8 +107,8 @@ POI files: `poi_records.bin`, `poi_vertices.bin`, `poi_cells.bin`, `poi_entries.
 ### Search names (pick one)
 
 The `names` axis offers `en` (the stored name, a distinct English name,
-`ISO3166-2` and `ref`) and `all` (all available search name keys). Smallest and
-Immich recommended select `en`. With-addresses and max-quality select `all`.
+`ISO3166-2` and `ref`) and `all` (all available search name keys). Cities and
+standard select `en`. Addresses and max select `all`.
 
 Take `strings_tags_core.bin`, `place_tags.bin` and `admin_tags.bin` from
 `names-<value>/` under the selected mode directory. With a POI tier, take
@@ -346,7 +346,7 @@ build's transport units:
   "axes":        { "region": { ... }, "mode": { ... }, ... },
   "components":  { "mode.full": { "files": ["{region}/full/...", ... ] }, ... },
   "constraints": [ { "when": { "mode": "admin-minimal" }, "requires": { "quality": "simplified" } } ],
-  "presets":     [ { "id": "smallest", "selections": { ... } }, ... ],
+  "presets":     [ { "id": "cities", "selections": { ... } }, ... ],
   "transport":   { "version": 1, "units": [ { "unit": "places.tt.zst", "kind": "places", "files": [ ... ] }, ... ] },
   "files": {
     "planet/full/admin_cells.bin": { "size_zst": 6393328, "size_raw": 24807168, "sha256": "..." },

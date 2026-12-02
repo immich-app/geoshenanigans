@@ -40,10 +40,10 @@ that makes the nightly read the importance, dispatch Update Importance Inputs
 once before the next nightly at 06:17 UTC: until a run publishes
 `geocoder/importance/latest.json`, every night fails.
 
-Place search per preset (owner decision, 2026-12-01): with-addresses and
-max-quality download the immich-profile core (v3) that the nightly builds,
-ranked by Nominatim's importance. Smallest and immich-recommended build the
-format 2 index (v2) on the device from their own files.
+Place search per preset (owner decision, 2026-12-01): addresses and max
+download the immich-profile core (v3) that the nightly builds, ranked by
+Nominatim's importance. Cities and standard build the format 2 index (v2) on
+the device from their own files.
 
 ## Monitoring
 
@@ -218,8 +218,8 @@ of a date alone stands for any build of its date. To run it:
 ```bash
 cd test-portal && docker compose up --build --remove-orphans
 # open http://localhost:3002/test
-# or http://localhost:3002/test?d=with-addresses&d=smallest&at=48.8584,2.2945
-# or http://localhost:3002/test?d=with-addresses&d=smallest&q=eiffel
+# or http://localhost:3002/test?d=addresses&d=cities&at=48.8584,2.2945
+# or http://localhost:3002/test?d=addresses&d=cities&q=eiffel
 ```
 
 Its volume, `geocoder-portal-data`, is not the old services' volumes: at its
@@ -228,9 +228,9 @@ keep the accounts of the old `geocoder-data-full` volume, copy that volume's
 `index/geocoder.json` to `geocoder.json` on the new one once, before the
 first start.
 
-Its `/reverse` and `/polygons` take `dataset=`: a preset's id (`smallest`)
+Its `/reverse` and `/polygons` take `dataset=`: a preset's id (`cities`)
 or `<mode>.<quality>.<poi_tier>` (`admin.simplified.major`), and
-`with-addresses` without one. They answer what a query-server serving that
+`addresses` without one. They answer what a query-server serving that
 selection's files answers, and name the dataset and build that answered in
 `X-Geocoder-Dataset`, `X-Geocoder-Build` (its date), `X-Geocoder-Build-Id`
 (its publication ID, as `/health` and `/datasets` name it) and
@@ -272,8 +272,8 @@ the original text. The limit is 1 to 50 and defaults to 10 for `full` or
 
 Malformed parameters return HTTP 400. `profile=immich` searches with the
 engine the dataset's selection ships, as the Node binding does: the
-immich-profile core for the full mode beside every POI (with-addresses,
-max-quality), which takes every option, and the format 2 index for the
+immich-profile core for the full mode beside every POI (addresses, max),
+which takes every option, and the format 2 index for the
 others. On the format 2 index, request `mode=photon`; it returns 400 for
 `full`, `nominatim`, a language preference, location bias, any of the
 filters, or `dedupe=0`. An explicit empty `lang=` clears the browser's
@@ -387,7 +387,7 @@ and no email, as the form says. A line (one line in the file):
  "expected": {"text": "the Eiffel Tower", "name": null, "road": "Avenue Gustave Eiffel",
               "house_number": null, "city": null, "postcode": null, "country": null, "empty": false},
  "comment": "the tower is right there",
- "page": {"columns": ["with-addresses", "smallest"], "point": {"lat": 48.8584, "lon": 2.2945}, "q": null}}
+ "page": {"columns": ["addresses", "cities"], "point": {"lat": 48.8584, "lon": 2.2945}, "q": null}}
 ```
 
 `kind` is `reverse` (at `lat`, `lon`), `search` (of `q`, and of its
@@ -414,7 +414,7 @@ and the build's manifest naming the build it serves fetches nothing else.
 `PORTAL_REGIONS` is a comma-separated list of regions to serve, defaulting
 to `planet`. For example, `europe,north-america` serves datasets such as
 `europe/full.simplified.all` and `north-america/full.simplified.all` in one
-process. The first selected region's with-addresses dataset is the default
+process. The first selected region's addresses dataset is the default
 when the planet preset is absent.
 
 The portal fetches a new build into a dir of its own in the volume and checks
@@ -525,9 +525,9 @@ GeoNames' Mc Lean is McLean. It is not a Nominatim field and never part of
 `display_name`. An answer has none whose postcode came from the nearest
 postcode centroid, nor one of a ZIP the dir's table has no row of (one too
 few addresses name, without GeoNames' name) or from a dir of no table. Every
-preset carries it where the answer has a ZIP of a row: in with-addresses and
-max-quality the house's, the street's, a TIGER line's, a postal area's or
-the postcode grid's; in immich-recommended and smallest, mostly the grid's.
+preset carries it where the answer has a ZIP of a row: in addresses and max
+the house's, the street's, a TIGER line's, a postal area's or the postcode
+grid's; in standard and cities, mostly the grid's.
 
 Every preset includes the smallest named OSM island, islet or archipelago
 whose polygon contains the point. Its name uses `name:en`, then `name`.
@@ -535,15 +535,14 @@ Where the answer has no local place and the location line names the island,
 the field includes `"landmark": true`. At a station or in a town the island
 can still appear beside the address.
 
-With-addresses and max-quality hold every island. Smallest and
-immich-recommended hold only the islands that can be the landmark in their
-answers (somewhere on their land the answer has no place of its own), each
-in a coarse outward outline: it holds the whole island, adds at most a
-quarter of its area or 1 km², and stops at other islands. A smaller island
-inside one of them, which the answer names first there, is held as it is.
-There the field is missing on an island that never names the location line,
-and may appear up to about 1 km off an island's shore, on the water or on a
-mainland shore that near.
+Addresses and max hold every island. Cities and standard hold only the
+islands that can be the landmark in their answers (somewhere on their land
+the answer has no place of its own), each in a coarse outward outline: it
+holds the whole island, adds at most a quarter of its area or 1 km², and
+stops at other islands. A smaller island inside one of them, which the
+answer names first there, is held as it is. There the field is missing on an
+island that never names the location line, and may appear up to about 1 km
+off an island's shore, on the water or on a mainland shore that near.
 
 ```json
 {
@@ -642,7 +641,7 @@ The project consists of four components:
 
 - **Builder** (`builder/`, C++) - `build-index` parses OSM PBF files and creates a compact binary index using S2 geometry cells for spatial lookup. `geocoder-diff` and `geocoder-patch` make and apply the daily patches ([builder/PATCHING.md](builder/PATCHING.md)), and `pbf-apply` applies OSM replication diffs to a PBF.
 - **Server** (`server/`, Rust) - Memory-maps the index files and serves queries via HTTP/HTTPS with sub-millisecond latency. It is also the `query_server` library the binding wraps.
-- **Node binding** (`node/`) - The native module Immich uses to geocode in-process: `Geocoder.load(dir)` (the dataset and its `water/` dir), then `reverseGeocode(lat, lng)` resolves to the response JSON as a string, `water` (and its `landmark` flag) among it. `openPlaceSearch()` opens the place search index of the dataset: the immich-profile core where the dataset holds the chain files (with-addresses and max-quality, which ship it), else the format 2 index, built on the device (see [builder/PATCHING.md](builder/PATCHING.md#place-search-index)); `openPlaceSearch({ profile: 'full' })` opens the full index the everything preset downloads into `full-search/`, which is never built on the device. Then `searchPlaces(query)` resolves to the results as a JSON string. `createTransportDecoder(dir, files)` decodes a downloading transport unit into the dir it is given, an existing one: the dataset dir for the units of the dataset's own dirs, `<dataset>/water/` for those of a water dir, whose files have the names of the boundary units' ([PATCHING.md](PATCHING.md#transport-units)).
+- **Node binding** (`node/`) - The native module Immich uses to geocode in-process: `Geocoder.load(dir)` (the dataset and its `water/` dir), then `reverseGeocode(lat, lng)` resolves to the response JSON as a string, `water` (and its `landmark` flag) among it. `openPlaceSearch()` opens the place search index of the dataset: the immich-profile core where the dataset holds the chain files (addresses and max, which ship it), else the format 2 index, built on the device (see [builder/PATCHING.md](builder/PATCHING.md#place-search-index)); `openPlaceSearch({ profile: 'full' })` opens the full index the everything preset downloads into `full-search/`, which is never built on the device. Then `searchPlaces(query)` resolves to the results as a JSON string. `createTransportDecoder(dir, files)` decodes a downloading transport unit into the dir it is given, an existing one: the dataset dir for the units of the dataset's own dirs, `<dataset>/water/` for those of a water dir, whose files have the names of the boundary units' ([PATCHING.md](PATCHING.md#transport-units)).
 - **Test portal** (`test-portal/`) - The map page served at `/test`, and the image and compose file of `query-portal`, which serves every dataset of the published planet build without water for the page to compare side by side.
 
 ### Index Structure
