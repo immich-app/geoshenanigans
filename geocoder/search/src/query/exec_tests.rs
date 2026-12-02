@@ -1222,7 +1222,7 @@ fn a_full_answer_names_its_street_in_the_requested_languages_else_by_its_name() 
 }
 
 #[test]
-fn a_full_answer_shows_a_postcode_in_its_countrys_form_and_passes_over_a_placeholder() {
+fn a_full_answer_shows_its_postcode_in_its_countrys_form_else_the_next_source_else_its_tag() {
     let tmp = TempDir::new("poi-postcode");
     let set = tmp.0.join("set");
     let mut f = Geo::default();
@@ -1230,9 +1230,13 @@ fn a_full_answer_shows_a_postcode_in_its_countrys_form_and_passes_over_a_placeho
     f.country(nl, *b"NL");
     f.poi("Mulders", 1., 1., 0);
     f.poi("Placeholder", 1.5, 1.5, 0);
+    f.poi("Covered", 0.5, 0.5, 0);
+    let postal = f.boundary("1011 AB", query_server::POSTCODE_AREA_LEVEL, [0.4, 0.4, 0.6, 0.6]);
+    f.country(postal, *b"NL");
     let geo = f.load(&set);
     let tags = [
         crate::tags::encode([("addr:housenumber", "301"), ("addr:postcode", "6541at"), ("addr:street", "Weurtseweg")]),
+        crate::tags::encode([("addr:postcode", "0000")]),
         crate::tags::encode([("addr:postcode", "0000")]),
     ];
     crate::index::street_tests::string_blob(&set.join("poi_addr.host"), &tags.map(Option::unwrap));
@@ -1244,9 +1248,13 @@ fn a_full_answer_shows_a_postcode_in_its_countrys_form_and_passes_over_a_placeho
     let mulders = &ask("Mulders")[0];
     assert_eq!(mulders.full.display_name, "Mulders, 301, Weurtseweg, 6541 AT, Netherlands");
     assert_eq!(mulders.full.address.get("postcode"), Some("6541 AT"));
-    let placeholder = &ask("Placeholder")[0];
-    assert_eq!(
-        (placeholder.full.display_name.as_str(), placeholder.full.address.get("postcode")),
-        ("Placeholder, Netherlands", None)
-    );
+    // A postcode its country's pattern rejects gives way to the next source, and is shown as
+    // tagged where there is none.
+    for (name, shown, postcode) in [
+        ("Covered", "Covered, 1011 AB, Netherlands", "1011 AB"),
+        ("Placeholder", "Placeholder, 0000, Netherlands", "0000"),
+    ] {
+        let answer = &ask(name)[0];
+        assert_eq!((answer.full.display_name.as_str(), answer.full.address.get("postcode")), (shown, Some(postcode)));
+    }
 }

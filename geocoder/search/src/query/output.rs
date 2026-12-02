@@ -456,7 +456,8 @@ pub(super) fn describe<'a>(
     };
     // A full answer shows the object's own postcode as Nominatim's clean-postcodes sanitizer leaves
     // it: in its country's format, and none where no pattern of the country reads it, so that the
-    // next source gives the postcode.
+    // next source gives the postcode. Where none does, the tag shows as it is: results.py takes the
+    // object's address postcode when it has no postcode of its own.
     let own_postcode = |code: Cow<'a, str>| match req.profile {
         Profile::Full => {
             crate::text::postcode::PostcodeFormats::get().formatted(&cc.to_ascii_lowercase(), &code).map(Cow::Owned)
@@ -482,6 +483,7 @@ pub(super) fn describe<'a>(
                 })
                 .flatten()
         })
+        .or_else(|| value("addr:postcode"))
     };
     // The object's own address under Nominatim's keys: addr:substreet is its place too.
     let house_tags = a.as_ref().and_then(|(i, _)| full?.1.address_tags(*i));
