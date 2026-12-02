@@ -1707,20 +1707,18 @@ mod tests {
         all
     }
 
+    // Each selection of en names beside its twin of all names (the everything
+    // tier, whose full index is built of all names, takes all alone).
     #[test]
     fn names_switches_only_the_tag_tiers_and_their_columns() {
         let (v, c) = template();
-        for all in template_selections(&v).into_iter().filter(|s| s.names == "all") {
-            let en = RegionSelection { names: "en".into(), ..all.clone() };
+        for en in template_selections(&v).into_iter().filter(|s| s.names == "en") {
+            let all = RegionSelection { names: "all".into(), ..en.clone() };
             let placed = |s: &RegionSelection| {
                 let files = resolve_files(&c, s).unwrap();
                 files.paths.iter().map(|path| (files.dest(path).to_string(), path.clone())).collect::<BTreeMap<_, _>>()
             };
-            let (mut all_files, en_files) = (placed(&all), placed(&en));
-            // The full index is built of the everything tier's files of all names alone.
-            let index: Vec<String> = all_files.keys().filter(|name| name.starts_with("full-search/")).cloned().collect();
-            assert_eq!(index.is_empty(), all.poi_tier != "everything" || all.quality != "exact", "{all:?}");
-            all_files.retain(|name, _| !index.contains(name));
+            let (all_files, en_files) = (placed(&all), placed(&en));
             assert!(all_files.keys().eq(en_files.keys()), "{all:?}");
             let mut changed = BTreeSet::from(["strings_tags_core.bin", "place_tags.bin", "admin_tags.bin"]);
             if all.poi_tier != "none" {
@@ -1744,8 +1742,7 @@ mod tests {
     // them downloads GiBs into a dir that can never load. A water dir loads
     // with all of its files or none. Every selection takes one mode dir, and
     // with it that dir's attribution.json, the credit of the data the dataset
-    // holds (admin-minimal-poi's beside a POI tier, the dir that mode takes
-    // there); one with a POI tier takes the tier dir's poi_attribution.json
+    // holds; one with a POI tier takes the tier dir's poi_attribution.json
     // too where the build wrote one (an optional file), the credit of the
     // sitelinks that rank its POIs, by a name of its own, as downloads outside
     // the water dir land flat by name; one with water takes the water dir's
@@ -1765,8 +1762,7 @@ mod tests {
             let water_credit = format!("{}/attribution.json", query_server::WATER_DIR);
             assert_eq!(has(&water_credit), s.water != "none", "{:?} {water_credit}", s);
             let credits: Vec<&String> = resolved.paths.iter().filter(|p| resolved.dest(p) == "attribution.json").collect();
-            let mode_dir = if s.mode == "admin-minimal" && s.poi_tier != "none" { "admin-minimal-poi" } else { s.mode.as_str() };
-            let credit = format!("{}/{}/attribution.json", s.region, mode_dir);
+            let credit = format!("{}/{}/attribution.json", s.region, s.mode);
             assert_eq!(credits, [&credit], "{:?}", s);
             assert!(!resolved.optional.contains(credits[0].as_str()), "{:?}", s);
             let poi_credits: Vec<&String> = resolved.paths.iter().filter(|p| resolved.dest(p) == "poi_attribution.json").collect();
@@ -1825,11 +1821,11 @@ mod tests {
         }
     }
 
-    // admin-minimal/ holds strings of its own, which a POI tier's names and
-    // parent polygons don't point into: beside a POI tier the mode takes
-    // admin-minimal-poi/, on the shared slots and strings.
+    // admin-minimal/ holds polygon slots and strings of its own, which no POI
+    // tier's parent polygons and names point into: the mode takes no POI tier,
+    // and its own dir in place of the quality dir's geometry.
     #[test]
-    fn template_admin_minimal_takes_its_poi_dir_beside_a_poi_tier() {
+    fn template_admin_minimal_takes_its_own_dir_without_a_poi_tier() {
         let (v, c) = template();
         let files = ["admin_cells.bin", "admin_entries.bin", "admin_own_names.bin", "admin_polygons.bin",
                      "admin_rings.bin", "admin_tags.bin", "arc_index.bin", "arc_vertices.bin", "attribution.json",
@@ -1838,22 +1834,18 @@ mod tests {
         let minimal: Vec<RegionSelection> = template_selections(&v).into_iter()
             .filter(|s| s.mode == "admin-minimal" && s.region == "europe" && s.names == "all")
             .collect();
-        let tiers = axis_values(&v, "poi_tier").into_iter().filter(|t| t != "everything").count();
-        assert_eq!(minimal.len(), tiers * axis_values(&v, "water").len());
+        assert!(!minimal.is_empty());
         for s in minimal {
+            assert_eq!(s.poi_tier, "none", "{:?}", s);
             let ResolvedFiles { paths, optional, .. } = resolve_files(&c, &s).unwrap();
-            let (dir, other) = if s.poi_tier == "none" {
-                ("europe/admin-minimal/", "europe/admin-minimal-poi/")
-            } else {
-                ("europe/admin-minimal-poi/", "europe/admin-minimal/")
-            };
+            let dir = "europe/admin-minimal/";
             let mut in_dir: Vec<&str> = paths.iter().filter_map(|p| p.strip_prefix(dir)).map(basename).collect();
             in_dir.sort_unstable();
             assert_eq!(in_dir, files, "{:?}", s);
             // A region of no grid has no postcode_grid.bin in its manifest: the dir's is optional.
             assert!(optional.contains(&format!("{dir}postcode_grid.bin")), "{:?}", s);
             let stray: Vec<&String> = paths.iter()
-                .filter(|p| p.starts_with(other) || p.starts_with("europe/quality/"))
+                .filter(|p| p.starts_with("europe/quality/") || p.contains("/poi/"))
                 .collect();
             assert!(stray.is_empty(), "{:?}: {:?}", s, stray);
         }
@@ -1869,18 +1861,13 @@ mod tests {
         for s in template_selections(&v) {
             let resolved = resolve_files(&c, &s).unwrap();
             let paths = &resolved.paths;
-            let dir = match (s.mode.as_str(), s.poi_tier.as_str()) {
-                ("admin-minimal", "none") => format!("{}/admin-minimal/", s.region),
-                ("admin-minimal", _) => format!("{}/admin-minimal-poi/", s.region),
+            let dir = match s.mode.as_str() {
+                "admin-minimal" => format!("{}/admin-minimal/", s.region),
                 _ => format!("{}/quality/{}/", s.region, s.quality),
             };
             // The postal cities, once, from the mode's own dir, and optional: a region of no US
             // ZIP has none.
-            let mode_dir = match (s.mode.as_str(), s.poi_tier.as_str()) {
-                ("admin-minimal", "none") => format!("{}/admin-minimal/", s.region),
-                ("admin-minimal", _) => format!("{}/admin-minimal-poi/", s.region),
-                (mode, _) => format!("{}/{mode}/", s.region),
-            };
+            let mode_dir = format!("{}/{}/", s.region, s.mode);
             let postal = format!("{mode_dir}postal_cities.bin");
             let tables: Vec<&String> = paths.iter().filter(|p| basename(p) == "postal_cities.bin").collect();
             assert_eq!(tables, [&postal], "{:?}", s);

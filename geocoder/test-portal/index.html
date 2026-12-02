@@ -850,21 +850,28 @@ function resolveColumn(catalog, token) {
 }
 
 // The values of the axis `axisId` as a custom pick of `selection`'s other
-// values offers them: 'offered'; 'moves' where a constraint requires other
-// values of the others, which the pick then takes; or 'excluded' where the
-// constraints rule the value out whatever the others. Each with the
-// selection it makes and the constraint's message.
+// values offers them: 'offered'; 'moves' where the constraints require other
+// values of the others (one after another: what one requires can break the
+// next), which the pick then takes; or 'excluded' where they rule the value
+// out whatever the others. Each with the selection it makes and the
+// constraints' messages.
 function axisChoices(catalog, selection, axisId) {
   const axis = catalog.axes.find((a) => a.id === axisId);
   return axis.values.map((value) => {
     const picked = { ...selection, [axisId]: value.id };
     if (datasetOf(catalog, picked)) return { ...value, state: 'offered', selection: picked, message: null };
-    const excluded = excludedOf(catalog, picked);
-    const moved = excluded ? { ...picked, ...excluded.requires } : null;
-    if (moved && moved[axisId] === value.id && datasetOf(catalog, moved)) {
-      return { ...value, state: 'moves', selection: moved, message: excluded.message };
+    const first = excludedOf(catalog, picked);
+    const messages = [];
+    let moved = picked;
+    for (let excluded = first; excluded && moved[axisId] === value.id; excluded = excludedOf(catalog, moved)) {
+      if (messages.includes(excluded.message)) break;
+      messages.push(excluded.message);
+      moved = { ...moved, ...excluded.requires };
     }
-    return { ...value, state: 'excluded', selection: null, message: excluded ? excluded.message : 'not in this build' };
+    if (moved !== picked && moved[axisId] === value.id && datasetOf(catalog, moved)) {
+      return { ...value, state: 'moves', selection: moved, message: messages.join(' ') };
+    }
+    return { ...value, state: 'excluded', selection: null, message: first ? first.message : 'not in this build' };
   });
 }
 

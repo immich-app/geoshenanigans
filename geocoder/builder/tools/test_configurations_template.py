@@ -62,10 +62,17 @@ class WaterAxisTest(unittest.TestCase):
                              preset["id"])
             # Water adds files to any selection, so a preset without it is never the largest.
             self.assertNotIn("largest", preset["description"].lower(), preset["id"])
-        # Any boundary precision with any water: no constraint names it.
-        for c in cfg["constraints"]:
-            self.assertNotIn("water", c["when"], c["id"])
-            self.assertNotIn("water", c["requires"], c["id"])
+
+    def test_exact_shores_go_with_exact_boundaries_and_any_boundaries_take_the_other_water(self):
+        cfg = load_template()
+        naming = [c for c in cfg["constraints"] if "water" in c["when"] or "water" in c["requires"]]
+        self.assertEqual([(c["id"], c["when"], c["requires"]) for c in naming],
+                         [("all-exact-water-needs-exact", {"water": "all-exact"}, {"quality": "exact"})])
+        sel = {"region": "planet", "mode": "full", "poi_tier": "all", "names": "all"}
+        for quality in cfg["axes"]["quality"]["values"]:
+            for water in cfg["axes"]["water"]["values"]:
+                self.assertEqual(allowed(cfg, dict(sel, quality=quality, water=water)),
+                                 water != "all-exact" or quality == "exact", (quality, water))
 
     def test_each_water_value_takes_one_water_dir_into_the_datasets_water_dir(self):
         cfg = load_template()
@@ -102,7 +109,7 @@ class WaterAxisTest(unittest.TestCase):
         self.assertNotIn("dir", chooser)
         land_files = [name for name in WATER_DIR_FILES if name not in ("water_meta.json", "water_cut_arcs.bin")]
         # admin's islands are those its answers beside the major POI tier name: without POIs it takes every island.
-        expected = {("admin-minimal", "none"): "admin-minimal", ("admin-minimal", "major"): "admin-minimal",
+        expected = {("admin-minimal", "none"): "admin-minimal",
                     ("admin", "major"): "admin", ("admin", "all"): "admin", ("admin", "none"): "simplified",
                     ("full", "all"): "simplified", ("no-addresses", "none"): "simplified"}
         for (mode, poi), d in expected.items():
@@ -203,6 +210,54 @@ def selections(cfg):
     return [sel for sel in (dict(zip(axes, values)) for values in every) if allowed(cfg, sel)]
 
 
+
+def taken(cfg, sel):
+    """The ids of the components the selection takes, as resolve visits them."""
+    seen = set()
+
+    def visit(cid):
+        if cid in seen:
+            return
+        seen.add(cid)
+        component = cfg["components"][cid]
+        if component.get("extends"):
+            visit(component["extends"])
+        for variant in component.get("variants", []):
+            if all(sel.get(axis) == value for axis, value in variant.get("when", {}).items()):
+                visit(variant["component"])
+                break
+
+    for axis in ("mode", "quality", "poi_tier", "water", "names"):
+        visit(f"{axis}.{sel[axis]}")
+    return seen
+
+
+class ConstraintsTest(unittest.TestCase):
+    def test_every_component_is_taken_by_a_selection_the_constraints_allow(self):
+        cfg = load_template()
+        used = set().union(*(taken(cfg, sel) for sel in selections(cfg)))
+        self.assertEqual(sorted(set(cfg["components"]) - used), [])
+
+    def test_admin_minimal_takes_no_poi_tier_and_one_dir_of_its_own(self):
+        cfg = load_template()
+        minimal = [sel for sel in selections(cfg) if sel["mode"] == "admin-minimal"]
+        self.assertTrue(minimal)
+        self.assertEqual({(sel["quality"], sel["poi_tier"]) for sel in minimal}, {("simplified", "none")})
+        for sel in minimal:
+            dirs = {os.path.dirname(p) for p in resolve(cfg, sel) if "/admin-minimal" in p}
+            self.assertEqual(dirs, {f"{sel['region']}/{d}" for d in ("admin-minimal", f"admin-minimal/names-{sel['names']}",
+                                                                      "islands/admin-minimal")}, sel)
+
+    def test_each_constraint_rules_out_what_it_names_and_nothing_else(self):
+        cfg = load_template()
+        for c in cfg["constraints"]:
+            others = dict(cfg, constraints=[x for x in cfg["constraints"] if x is not c])
+            gone = [sel for sel in selections(others) if not allowed(cfg, sel)]
+            self.assertTrue(gone, c["id"])
+            for sel in gone:
+                self.assertTrue(all(sel[axis] == value for axis, value in c["when"].items()), (c["id"], sel))
+                self.assertFalse(all(sel[axis] == value for axis, value in c["requires"].items()), (c["id"], sel))
+
 # What the everything selection takes beyond its parts: the host files of the full mode, of the everything tier
 # and of the exact boundaries, which the full place search reads, and that index in its own dir.
 HOST_SUFFIXES = (".host", ".osm_ids")
@@ -219,11 +274,12 @@ class EverythingTest(unittest.TestCase):
         self.assertNotIn("default", preset)
         self.assertIn("Planet only", preset["description"])
 
-    def test_the_everything_tier_is_built_for_the_planet_beside_full_coverage(self):
+    def test_the_everything_tier_is_built_for_the_planet_beside_full_coverage_exact_boundaries_and_all_names(self):
         cfg = load_template()
         everything = [sel for sel in selections(cfg) if sel["poi_tier"] == "everything"]
         self.assertTrue(everything)
-        self.assertEqual({(sel["region"], sel["mode"]) for sel in everything}, {("planet", "full")})
+        self.assertEqual({(sel["region"], sel["mode"], sel["quality"], sel["names"]) for sel in everything},
+                         {("planet", "full", "exact", "all")})
         self.assertIn("Planet only", cfg["axes"]["poi_tier"]["values"]["everything"]["description"])
 
     def test_the_everything_selection_takes_its_parts_its_host_files_and_the_full_index(self):
@@ -261,9 +317,6 @@ class EverythingTest(unittest.TestCase):
             theirs = [p for p in got if p.endswith(HOST_SUFFIXES) or "/everything/" in p or "/search/" in p]
             if sel["poi_tier"] != "everything":
                 self.assertEqual(theirs, [], sel)
-            elif sel["quality"] != "exact" or sel["names"] != "all":
-                # The full index is built of the everything preset's selection alone.
-                self.assertFalse([p for p in theirs if "/search/" in p], sel)
 
     def test_no_two_files_of_a_selection_go_to_one_place(self):
         cfg = load_template()

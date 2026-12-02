@@ -113,6 +113,8 @@ const ID = '2026-11-20-9bc04e7d1a25';
 const AGAIN = '2026-11-20-3fa2b1c4d5e6';
 
 const MESSAGE = template.constraints[0].message;
+// The message of the constraint admin-minimal breaks next: it takes no POI tier.
+const NO_POI_MESSAGE = template.constraints.find((c) => c.id === 'admin-minimal-needs-no-poi').message;
 const ADMIN_MINIMAL = { region: 'planet', mode: 'admin-minimal', quality: 'simplified', poi_tier: 'none', names: 'en' };
 const FULL_EXACT = { region: 'planet', mode: 'full', quality: 'exact', poi_tier: 'all', names: 'all' };
 
@@ -134,13 +136,13 @@ function hostile(t) {
 }
 const MAJOR = 'major"><u>';
 
-// `c` with the id of its axis `from` made `to`, in the axes and in each
-// selection.
+// `c` with the id of its axis `from` made `to`, in the axes, in each
+// selection and in what each exclusion requires.
 function renameAxis(c, from, to) {
+  const renamed = (o) => Object.fromEntries(Object.entries(o).map(([axis, value]) => [axis === from ? to : axis, value]));
   c.axes.find((a) => a.id === from).id = to;
-  for (const x of [...c.datasets, ...c.excluded]) {
-    x.selection = Object.fromEntries(Object.entries(x.selection).map(([axis, value]) => [axis === from ? to : axis, value]));
-  }
+  for (const x of [...c.datasets, ...c.excluded]) x.selection = renamed(x.selection);
+  for (const x of c.excluded) x.requires = renamed(x.requires);
   return c;
 }
 
@@ -312,16 +314,19 @@ test('a custom pick greys out a value the constraints exclude, with its message'
   assert.deepEqual(plain(quality.map((v) => [v.id, v.state, v.message])), [['exact', 'excluded', MESSAGE], ['simplified', 'offered', null]]);
   const mode = axisChoices(c, FULL_EXACT, 'mode');
   assert.deepEqual(plain(mode.map((v) => [v.id, v.state])), [['full', 'offered'], ['no-addresses', 'offered'], ['admin', 'offered'], ['admin-minimal', 'moves']]);
-  assert.equal(mode[3].message, MESSAGE);
-  assert.equal(mode[3].selection.quality, 'simplified');
+  assert.equal(mode[3].message, `${MESSAGE} ${NO_POI_MESSAGE}`);
+  assert.deepEqual([mode[3].selection.quality, mode[3].selection.poi_tier], ['simplified', 'none']);
 });
 
 test('a value whose constraint requires another moves that axis and says why', () => {
   const { pick } = core();
   const c = catalog();
   const moved = pick(c, FULL_EXACT, 'mode', 'admin-minimal');
-  assert.equal(moved.dataset.id, 'admin-minimal.simplified.all.all');
-  assert.equal(moved.note, `Boundary precision moves to Simplified: ${MESSAGE}`);
+  assert.equal(moved.dataset.id, 'admin-minimal.simplified.none.all');
+  assert.equal(moved.note, `Boundary precision moves to Simplified, Points of interest moves to None: ${MESSAGE} ${NO_POI_MESSAGE}`);
+  const once = pick(c, { ...FULL_EXACT, poi_tier: 'none' }, 'mode', 'admin-minimal');
+  assert.equal(once.dataset.id, 'admin-minimal.simplified.none.all');
+  assert.equal(once.note, `Boundary precision moves to Simplified: ${MESSAGE}`);
   const plain = pick(c, FULL_EXACT, 'poi_tier', 'none');
   assert.equal(plain.dataset.id, 'full.exact.none.all');
   assert.equal(plain.note, null);
@@ -343,7 +348,7 @@ test('the picker offers the presets with their sizes, and the axes of a custom p
   assert.ok(!preset.includes('data-axis='));
   assert.ok(!pickerHtml(c, resolveColumn(c, 'cities'), 0, 1).includes('data-action="remove"'));
 
-  const custom = pickerHtml(c, resolveColumn(c, 'admin-minimal.simplified.all.all'), 1, 2);
+  const custom = pickerHtml(c, resolveColumn(c, 'admin-minimal.simplified.none.all'), 1, 2);
   assert.match(custom, /<option value="" selected>Custom/);
   for (const axis of ['mode', 'quality', 'poi_tier', 'names']) {
     assert.ok(custom.includes(`data-axis="${axis}"`), axis);
@@ -368,7 +373,7 @@ test('each control of the pickers has a key of its own, which finds it once they
   assert.ok(drawn.every((key) => key !== null));
   assert.equal(new Set(drawn).size, drawn.length);
   // The second column's mode moved to admin-minimal: its controls keep their keys.
-  const moved = keys([columns[0], resolveColumn(c, 'admin-minimal.simplified.major.all')]);
+  const moved = keys([columns[0], resolveColumn(c, 'admin-minimal.simplified.none.all')]);
   assert.deepEqual(moved, drawn);
   assert.equal(controlKey({}), null);
 });
@@ -378,7 +383,7 @@ test('each control of the pickers has a key of its own, which finds it once they
 test('every string and id of the manifest, and a link\'s dataset, is escaped where the page shows it', () => {
   const { pickerHtml, resolveColumn, pick, detailHtml, cardHtml, statusHtml } = core();
   const c = renameAxis(catalog(hostile), 'poi_tier', 'poi"><b>');
-  const moved = pick(c, c.datasets.find((d) => d.id === 'full.exact.all.all').selection, 'mode', 'admin-minimal');
+  const moved = pick(c, c.datasets.find((d) => d.id === 'full.exact.none.all').selection, 'mode', 'admin-minimal');
   assert.ok(moved.note.includes('<em>no</em>'), moved.note);
   const linked = resolveColumn(c, '<script>alert(5)</script>');
   const columns = [resolveColumn(c, 'cities'), resolveColumn(c, 'admin-minimal.exact.none.en'), resolveColumn(c, 'full.exact.all.all'),

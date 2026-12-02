@@ -1072,11 +1072,11 @@ class TemplateAttributionTest(unittest.TestCase):
         # US place names, which name the ZIPs of the postal cities, in the admin-minimal dirs too.
         self.assertEqual(self.applies(self.entries[2]), index + centroids)
         postal = holding("postal_cities.bin")
-        self.assertEqual(postal, ["dir.admin-minimal", "dir.admin-minimal-poi", "mode.admin", "mode.full", "mode.no-addresses"])
+        self.assertEqual(postal, ["mode.admin", "mode.admin-minimal", "mode.full", "mode.no-addresses"])
         self.assertEqual(self.applies(self.entries[1]), sorted(set(centroids) | set(postal) | set(index)))
         # TIGER's ZIPs vote in the postcode grid, which the admin-minimal dirs hold too.
         grids = holding("postcode_grid.bin")
-        self.assertEqual(grids, ["dir.admin-minimal", "dir.admin-minimal-poi", "mode.admin", "mode.full", "mode.no-addresses"])
+        self.assertEqual(grids, ["mode.admin", "mode.admin-minimal", "mode.full", "mode.no-addresses"])
         self.assertEqual(self.applies(self.entries[3]), sorted(grids + index))
         # Wikidata's sitelinks rank the POIs of the tiers that hold any, and of the index of the everything tier.
         self.assertEqual(self.applies(self.entries[4]),
@@ -1093,8 +1093,11 @@ class TemplateAttributionTest(unittest.TestCase):
     def test_each_names_value_has_component_sizes_for_its_mode_and_poi_files(self):
         files, expected = {}, {}
         for names in ("en", "all"):
-            for folder in ("admin-minimal", "admin-minimal-poi", "admin", "no-addresses", "full",
-                           "poi/major", "poi/notable", "poi/all", "poi/everything"):
+            for folder in ("admin-minimal", "admin", "no-addresses", "full", "poi/major", "poi/notable", "poi/all",
+                           "poi/everything"):
+                # The everything tier takes all names alone.
+                if (names, folder) == ("en", "poi/everything"):
+                    continue
                 leaf = f"name-files.{names}-{folder.replace('/', '-')}"
                 columns = ("strings_tags_poi", "poi_tags") if folder.startswith("poi/") else (
                     "strings_tags_core", "place_tags", "admin_tags")
@@ -1119,7 +1122,7 @@ class TemplateAttributionTest(unittest.TestCase):
     def test_each_mode_and_polygon_layer_lists_its_attribution_json(self):
         holding = {c: f for c, comp in self.components.items() for f in comp.get("files", [])
                    if os.path.basename(f) == "attribution.json"}
-        self.assertEqual(set(holding), {"dir.admin-minimal", "dir.admin-minimal-poi", "mode.admin", "mode.full", "mode.no-addresses",
+        self.assertEqual(set(holding), {"mode.admin-minimal", "mode.admin", "mode.full", "mode.no-addresses",
                                         "water.all", "water.all-exact", "water.major", "islands.all-simplified", "islands.admin-minimal",
                                         "islands.admin", "islands.exact",
                                         "antarctic-land.simplified", "antarctic-land.exact"})

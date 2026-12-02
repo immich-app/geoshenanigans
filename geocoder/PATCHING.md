@@ -59,14 +59,14 @@ A complete geocoder index for a given region and configuration takes the followi
 | `full/` | 24 files (+6 optional) | Streets + addresses + interpolation + admin + postcodes |
 | `no-addresses/` | 17 files (+4 optional) | Streets + admin + postcodes (no address points) |
 | `admin/` | 9 files (+4 optional) | Admin cell indexes + place nodes + postcodes |
-| `admin-minimal/` | 13 files (+2 optional) | Admin levels 2-8 + place nodes, with its own polygons over the minimal arc set, simplified to within 37.5 m on an 11 m grid (a ring that grid would collapse keeps the 1.1 m one; takes the place of the quality dir, so pick simplified), and only the core strings its records name. For POI tier `none` |
-| `admin-minimal-poi/` | 13 files (+2 optional) | The same, on the shared polygon slots and core strings that a POI tier's parent polygons and names point into (a dropped polygon's slot holds a tombstone), with the same arc files. The admin-minimal mode's dir beside a POI tier |
+| `admin-minimal/` | 13 files (+2 optional) | Admin levels 2-8 + place nodes, with its own polygons over the minimal arc set, simplified to within 37.5 m on an 11 m grid (a ring that grid would collapse keeps the 1.1 m one; takes the place of the quality dir, so pick simplified), and only the core strings its records name. With POI tier `none` alone |
 
 Optional files are written only when the data has them; see `optional_files`
-under configurations.json below. The admin-minimal mode picks its dir by the
-POI tier (its component's `variants`, below): `admin-minimal/`'s strings and
-polygon ids are its own, so no other dir's offsets or ids can be read
-against it.
+under configurations.json below. `admin-minimal/`'s strings and polygon ids
+are its own, so no other dir's offsets or ids can be read against it: the
+admin-minimal mode takes no POI tier, whose parent polygons and names point
+into the shared ones (for landmarks, admin mode adds postcodes and suburbs
+too).
 
 The place nodes come as three files: `place_cells.bin` (each admin cell's
 first row), `place_nodes.bin` (the visible nodes in cell order, bit-packed)
@@ -124,7 +124,8 @@ select the `name-files.<value>-<variant>` components whose sizes appear in
 
 The `everything` preset selects the planet in full mode with exact
 boundaries, all names, water `all-exact` and the POI tier `everything`.
-That tier exists only for the planet, beside full coverage. A build makes
+That tier exists only for the planet, beside full coverage, exact boundaries and
+all names: the full place search is built of them alone. A build makes
 it with `build-index --host-data --poi-everything` and
 `build_search_indexes.py --full`. The nightly builds neither, so its
 configurations.json lists none of the tier's files. The tier takes:
@@ -135,13 +136,13 @@ configurations.json lists none of the tier's files. The tier takes:
   tier in place of the full mode's layout. Its curated rows keep their names
   in `poi/all/strings_poi.bin`, which the tier takes with `poi/all`'s
   `poi_attribution.json`.
-- `chains/{quality}/everything/` and the names of `poi/everything/names-{names}/`.
+- `chains/exact/everything/` and the names of `poi/everything/names-all/`.
 - The host files the full place search reads (`host.full`,
   `host.everything`): the `*.host` files and row maps (`*.osm_ids`) of `full/`
-  and `poi/everything/`, and `quality/{quality}/admin_polygons.osm_ids`.
+  and `poi/everything/`, and `quality/exact/admin_polygons.osm_ids`.
   Install them by basename like the other files.
-- With exact boundaries and all names, the full place search index
-  (`full-search.everything`, `search_index.full`). Install it in
+- The full place search index (`full-search.everything`,
+  `search_index.full`). Install it in
   `<dataset>/full-search/`. It is optional, like the immich-profile core: a
   build whose index step failed publishes none. Clients open it with the
   `full` profile and never build it on a device.
@@ -178,8 +179,10 @@ class, type and Nominatim rank) and `attribution.json`. The names of
 the admin geometry, but a set of their own: their records, slots, arcs,
 cells and strings point into nothing else, and nothing points into them. A
 client puts them in `<dataset>/water/` (their component's `dir`, below), not
-beside the other dirs' files, and patches that dir on its own. Any boundary
-precision takes any water value. The seas and oceans (Marine Regions'
+beside the other dirs' files, and patches that dir on its own. Exact
+shores (`all-exact`) go with exact boundaries alone, as they add no answer
+over `all`; either boundary precision takes the other water values. The
+seas and oceans (Marine Regions'
 sea areas, cut to OpenStreetMap's land) are in a continent's dirs where its
 region takes in the coastal sea; only the planet's reach the open ocean.
 

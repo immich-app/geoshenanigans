@@ -16,7 +16,6 @@
       ],
       "applies_to": [
         "mode.*",
-        "dir.*",
         "chains.*",
         "quality.*",
         "poi_tier.*",
@@ -46,8 +45,7 @@
         "mode.full",
         "mode.no-addresses",
         "mode.admin",
-        "dir.admin-minimal",
-        "dir.admin-minimal-poi",
+        "mode.admin-minimal",
         "full-search.*"
       ]
     },
@@ -82,8 +80,7 @@
         "mode.full",
         "mode.no-addresses",
         "mode.admin",
-        "dir.admin-minimal",
-        "dir.admin-minimal-poi",
+        "mode.admin-minimal",
         "full-search.*"
       ]
     },
@@ -264,7 +261,7 @@
     },
     "water": {
       "label": "Bodies of water",
-      "description": "Lakes, rivers, canals, bays, straits, wetlands and glaciers as areas, and the seas and oceans in builds that pin the marine areas. Install the files in `<dataset>/water/`. Reverse geocoding names the water holding the point in a `water` field without changing the address. Any boundary precision takes any water tier.",
+      "description": "Lakes, rivers, canals, bays, straits, wetlands and glaciers as areas, and the seas and oceans in builds that pin the marine areas. Install the files in `<dataset>/water/`. Reverse geocoding names the water holding the point in a `water` field without changing the address. Exact shores (all-exact) go with exact boundaries; either boundary precision takes the other water tiers.",
       "order": 5,
       "values": {
         "none": {
@@ -322,6 +319,16 @@
       "message": "Admin minimal mode is only built with simplified boundaries — the whole point is the smallest possible deployable."
     },
     {
+      "id": "admin-minimal-needs-no-poi",
+      "when": {
+        "mode": "admin-minimal"
+      },
+      "requires": {
+        "poi_tier": "none"
+      },
+      "message": "Admin minimal is the smallest set, without POIs; for landmarks, admin mode adds postcodes and suburbs too."
+    },
+    {
       "id": "everything-needs-planet",
       "when": {
         "poi_tier": "everything"
@@ -340,24 +347,41 @@
         "mode": "full"
       },
       "message": "The everything POI tier needs full coverage: its place search reads the full mode's streets and addresses."
+    },
+    {
+      "id": "everything-needs-exact",
+      "when": {
+        "poi_tier": "everything"
+      },
+      "requires": {
+        "quality": "exact"
+      },
+      "message": "The everything POI tier is the full place search, which is built with exact boundaries only."
+    },
+    {
+      "id": "everything-needs-all-names",
+      "when": {
+        "poi_tier": "everything"
+      },
+      "requires": {
+        "names": "all"
+      },
+      "message": "The everything POI tier is the full place search, which is built with all names only."
+    },
+    {
+      "id": "all-exact-water-needs-exact",
+      "when": {
+        "water": "all-exact"
+      },
+      "requires": {
+        "quality": "exact"
+      },
+      "message": "Exact shores add no answers over water all; they go with exact boundaries."
     }
   ],
   "components": {
     "mode.admin-minimal": {
-      "variants": [
-        {
-          "when": {
-            "poi_tier": "none"
-          },
-          "component": "dir.admin-minimal"
-        },
-        {
-          "component": "dir.admin-minimal-poi"
-        }
-      ]
-    },
-    "dir.admin-minimal": {
-      "description": "Admin minimal without POIs: its own polygon slots and only the core strings its records name.",
+      "description": "Its own polygon slots and only the core strings its records name.",
       "files": [
         "{region}/admin-minimal/admin_cells.bin",
         "{region}/admin-minimal/admin_entries.bin",
@@ -376,35 +400,6 @@
       "optional_files": [
         "{region}/admin-minimal/postcode_grid.bin",
         "{region}/admin-minimal/postal_cities.bin"
-      ],
-      "replaces": [
-        "{region}/quality/{quality}/admin_own_names.bin",
-        "{region}/quality/{quality}/admin_polygons.bin",
-        "{region}/quality/{quality}/admin_rings.bin",
-        "{region}/quality/{quality}/arc_index.bin",
-        "{region}/quality/{quality}/arc_vertices.bin"
-      ]
-    },
-    "dir.admin-minimal-poi": {
-      "description": "Admin minimal beside a POI tier: the shared polygon slots and core strings, which the POI tier's parent polygons and names point into.",
-      "files": [
-        "{region}/admin-minimal-poi/admin_cells.bin",
-        "{region}/admin-minimal-poi/admin_entries.bin",
-        "{region}/admin-minimal-poi/admin_own_names.bin",
-        "{region}/admin-minimal-poi/admin_polygons.bin",
-        "{region}/admin-minimal-poi/admin_rings.bin",
-        "{region}/admin-minimal-poi/arc_index.bin",
-        "{region}/admin-minimal-poi/arc_vertices.bin",
-        "{region}/admin-minimal-poi/place_cells.bin",
-        "{region}/admin-minimal-poi/place_hidden.bin",
-        "{region}/admin-minimal-poi/place_nodes.bin",
-        "{region}/admin-minimal-poi/strings_core.bin",
-        "{region}/admin-minimal-poi/strings_layout.json",
-        "{region}/admin-minimal-poi/attribution.json"
-      ],
-      "optional_files": [
-        "{region}/admin-minimal-poi/postcode_grid.bin",
-        "{region}/admin-minimal-poi/postal_cities.bin"
       ],
       "replaces": [
         "{region}/quality/{quality}/admin_own_names.bin",
@@ -604,13 +599,6 @@
             "quality": "exact"
           },
           "component": "everything.exact"
-        },
-        {
-          "when": {
-            "mode": "full",
-            "quality": "simplified"
-          },
-          "component": "everything.simplified"
         }
       ]
     },
@@ -808,14 +796,6 @@
         "{region}/chains/exact/everything/poi_chains.bin"
       ]
     },
-    "chains.simplified.everything": {
-      "files": [
-        "{region}/chains/simplified/everything/search_chains.bin",
-        "{region}/chains/simplified/everything/place_chains.bin",
-        "{region}/chains/simplified/everything/admin_chains.bin",
-        "{region}/chains/simplified/everything/poi_chains.bin"
-      ]
-    },
     "everything.exact": {
       "extends": "chains.exact.everything",
       "files": [
@@ -828,12 +808,6 @@
           },
           "component": "full-search.everything"
         }
-      ]
-    },
-    "everything.simplified": {
-      "extends": "chains.simplified.everything",
-      "files": [
-        "{region}/quality/simplified/admin_polygons.osm_ids"
       ]
     },
     "host.everything": {
@@ -911,16 +885,9 @@
       "variants": [
         {
           "when": {
-            "mode": "admin-minimal",
-            "poi_tier": "none"
-          },
-          "component": "name-files.en-admin-minimal"
-        },
-        {
-          "when": {
             "mode": "admin-minimal"
           },
-          "component": "name-files.en-admin-minimal-poi"
+          "component": "name-files.en-admin-minimal"
         },
         {
           "when": {
@@ -961,12 +928,6 @@
             "poi_tier": "all"
           },
           "component": "name-files.en-poi-all"
-        },
-        {
-          "when": {
-            "poi_tier": "everything"
-          },
-          "component": "name-files.en-poi-everything"
         }
       ]
     },
@@ -975,13 +936,6 @@
         "{region}/admin-minimal/names-en/strings_tags_core.bin",
         "{region}/admin-minimal/names-en/place_tags.bin",
         "{region}/admin-minimal/names-en/admin_tags.bin"
-      ]
-    },
-    "name-files.en-admin-minimal-poi": {
-      "optional_files": [
-        "{region}/admin-minimal-poi/names-en/strings_tags_core.bin",
-        "{region}/admin-minimal-poi/names-en/place_tags.bin",
-        "{region}/admin-minimal-poi/names-en/admin_tags.bin"
       ]
     },
     "name-files.en-admin": {
@@ -1023,27 +977,14 @@
         "{region}/poi/all/names-en/poi_tags.bin"
       ]
     },
-    "name-files.en-poi-everything": {
-      "optional_files": [
-        "{region}/poi/everything/names-en/strings_tags_poi.bin",
-        "{region}/poi/everything/names-en/poi_tags.bin"
-      ]
-    },
     "names.all": {
       "extends": "name-files.all-poi",
       "variants": [
         {
           "when": {
-            "mode": "admin-minimal",
-            "poi_tier": "none"
-          },
-          "component": "name-files.all-admin-minimal"
-        },
-        {
-          "when": {
             "mode": "admin-minimal"
           },
-          "component": "name-files.all-admin-minimal-poi"
+          "component": "name-files.all-admin-minimal"
         },
         {
           "when": {
@@ -1098,13 +1039,6 @@
         "{region}/admin-minimal/names-all/strings_tags_core.bin",
         "{region}/admin-minimal/names-all/place_tags.bin",
         "{region}/admin-minimal/names-all/admin_tags.bin"
-      ]
-    },
-    "name-files.all-admin-minimal-poi": {
-      "optional_files": [
-        "{region}/admin-minimal-poi/names-all/strings_tags_core.bin",
-        "{region}/admin-minimal-poi/names-all/place_tags.bin",
-        "{region}/admin-minimal-poi/names-all/admin_tags.bin"
       ]
     },
     "name-files.all-admin": {

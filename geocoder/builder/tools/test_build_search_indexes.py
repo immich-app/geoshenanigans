@@ -91,7 +91,8 @@ class BuildSearchIndexesTest(unittest.TestCase):
             self.assertEqual("strings_tags_poi.bin" in names, sel["poi_tier"] != "none", sel)
 
     def test_switching_names_changes_only_the_tag_files(self):
-        for sel in selections(self.cfg):
+        # Each selection of en names beside its twin of all names (the everything tier takes all alone).
+        for sel in (s for s in selections(self.cfg) if s["names"] == "en"):
             all_paths = set(sut.resolve(self.cfg, dict(sel, names="all"))[0])
             en_paths = set(sut.resolve(self.cfg, dict(sel, names="en"))[0])
             changed = {"place_tags.bin", "admin_tags.bin", "strings_tags_core.bin"}
@@ -408,20 +409,19 @@ class TemplateTest(unittest.TestCase):
                      "place_cells.bin", "place_hidden.bin", "place_nodes.bin", "place_tags.bin",
                      "postal_cities.bin", "postcode_grid.bin", "strings_core.bin", "strings_layout.json", "strings_tags_core.bin"]
 
-    def test_admin_minimal_takes_its_poi_dir_beside_a_poi_tier(self):
-        # admin-minimal/ holds strings of its own, which a POI tier's names and parent polygons don't
-        # point into: beside a POI tier the mode takes admin-minimal-poi/, on the shared slots and strings.
+    def test_admin_minimal_takes_its_own_dir_without_a_poi_tier(self):
+        # admin-minimal/ holds polygon slots and strings of its own, which no POI tier's parent polygons
+        # and names point into: the mode takes no POI tier.
         cfg = load_template()
         minimal = [sel for sel in selections(cfg) if sel["mode"] == "admin-minimal"]
-        tiers = [t for t in cfg["axes"]["poi_tier"]["values"] if t != "everything"]
-        self.assertEqual(len(minimal), len(tiers) * len(cfg["axes"]["names"]["values"]))
+        self.assertEqual(len(minimal), len(cfg["axes"]["names"]["values"]))
         for sel in minimal:
             paths, _ = sut.resolve(cfg, sel)
-            own, poi = "planet/admin-minimal/", "planet/admin-minimal-poi/"
-            dir_, other = (own, poi) if sel["poi_tier"] == "none" else (poi, own)
 
-            self.assertEqual(sorted(os.path.basename(p) for p in paths if p.startswith(dir_)), self.MINIMAL_FILES, sel)
-            self.assertEqual([p for p in paths if p.startswith(other) or p.startswith("planet/quality/")], [], sel)
+            self.assertEqual(sel["poi_tier"], "none")
+            self.assertEqual(sorted(os.path.basename(p) for p in paths if p.startswith("planet/admin-minimal/")),
+                             self.MINIMAL_FILES, sel)
+            self.assertEqual([p for p in paths if p.startswith("planet/quality/") or "/poi/" in p], [], sel)
 
     def test_every_selection_takes_each_admin_geometry_file_once_from_its_dir(self):
         # Downloads land flat by name: a second copy of an admin geometry file, or a .bin name twice,
@@ -431,7 +431,7 @@ class TemplateTest(unittest.TestCase):
         for sel in selections(cfg) + presets:
             paths, _ = sut.resolve(cfg, sel)
             if sel["mode"] == "admin-minimal":
-                dir_ = "planet/admin-minimal" if sel["poi_tier"] == "none" else "planet/admin-minimal-poi"
+                dir_ = "planet/admin-minimal"
             else:
                 dir_ = f"planet/quality/{sel['quality']}"
             names = [os.path.basename(p) for p in paths]

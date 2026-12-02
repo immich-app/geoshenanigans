@@ -653,8 +653,8 @@ async fn a_build_lacking_a_water_values_files_serves_no_water_dir_of_it() {
 // build's), as a water value is of those that have its files: the nightly
 // makes none, and the portal serves no dataset, exclusion or preset of it
 // then, and offers no such value, where it would fail to plan the build
-// otherwise. A build that made it serves the full mode's datasets of it, and
-// the everything preset names the one of exact boundaries and all names,
+// otherwise. A build that made it serves its one dataset, of the full mode
+// with exact boundaries and all names, which the everything preset names
 // with its water, which answers its lookups without water=, and with the
 // full index its selection takes.
 #[tokio::test]
@@ -664,7 +664,7 @@ async fn the_everything_tier_is_served_only_by_a_build_that_made_it() {
     let ids = |plan: &catalog::Plan| -> Vec<String> {
         plan.datasets.iter().filter(|d| d.selection.poi_tier == "everything").map(|d| d.id.clone()).collect()
     };
-    assert_eq!(ids(&built), ["full.exact.everything.en", "full.exact.everything.all", "full.simplified.everything.en", "full.simplified.everything.all"]);
+    assert_eq!(ids(&built), ["full.exact.everything.all"]);
     let at = built.find("everything").unwrap();
     assert_eq!(built.datasets[at].id, "full.exact.everything.all");
     assert_eq!(built.datasets[at].preset.as_deref(), Some("everything"));
@@ -691,7 +691,7 @@ async fn the_everything_tier_is_served_only_by_a_build_that_made_it() {
         .map(|v| v["id"].as_str().unwrap().to_string())
         .collect();
     assert_eq!(tiers, ["none", "major", "notable", "all"]);
-    assert_eq!(nightly.datasets.len() + 4, built.datasets.len());
+    assert_eq!(nightly.datasets.len() + 1, built.datasets.len());
 }
 
 // The portal's datasets are the selections without water
@@ -1854,7 +1854,7 @@ async fn datasets_lists_the_offered_and_the_combinations_the_constraints_exclude
     assert_eq!(json["default"], "full.simplified.all.all");
     let datasets = json["datasets"].as_array().unwrap();
     assert_eq!(datasets.iter().map(|d| d["id"].as_str().unwrap()).collect::<Vec<_>>(), template_ids());
-    assert_eq!(datasets.len(), 60);
+    assert_eq!(datasets.len(), 51);
     let presets: Vec<(&str, &str)> = json["presets"].as_array().unwrap().iter().map(|p| (p["id"].as_str().unwrap(), p["dataset"].as_str().unwrap())).collect();
     assert_eq!(presets, [("cities", "admin-minimal.simplified.none.en"), ("standard", "admin.simplified.major.all"),
                          ("streets", "no-addresses.simplified.major.all"), ("addresses", "full.simplified.all.all"),
@@ -1908,7 +1908,7 @@ async fn datasets_lists_the_offered_and_the_combinations_the_constraints_exclude
             })
         })
         .collect();
-    assert_eq!(excluded.len(), 20);
+    assert_eq!(excluded.len(), 29);
     assert_eq!(json["excluded"].as_array().unwrap(), &excluded);
 
     let axes: Vec<(&str, Vec<&str>)> = json["axes"].as_array().unwrap().iter()
@@ -1965,7 +1965,7 @@ async fn datasets_lists_the_ids_of_the_builds_components() {
     let bucket = test_bucket::serve(test_bucket::template_components()).await;
     let mut ids: Vec<String> = template()["components"].as_object().unwrap().keys().cloned().collect();
     ids.sort();
-    assert!(ids.contains(&"water.major".to_string()) && ids.contains(&"dir.admin-minimal".to_string()), "{ids:?}");
+    assert!(ids.contains(&"water.major".to_string()) && ids.contains(&"mode.admin-minimal".to_string()), "{ids:?}");
     let plan = plan_edited(&bucket, |_| {}).await.unwrap();
     assert_eq!(plan.json("id", "dir")["components"], serde_json::json!(ids));
 }
