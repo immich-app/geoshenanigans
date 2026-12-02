@@ -1411,7 +1411,9 @@ fn a_house_shows_an_addr_place_that_names_no_place_it_was_filed_under() {
     f.area_rank(mitte, 20);
     f.address("089", 0.5, 0.5, None, None);
     f.address("7", 0.6, 0.6, None, None);
-    let places: [&[(&str, &str)]; 2] = [&[("addr:place", "Stadtbahnbogen")], &[("addr:place", "Mitte")]];
+    f.address("5", 0.4, 0.4, None, None);
+    let places: [&[(&str, &str)]; 3] =
+        [&[("addr:place", "Stadtbahnbogen")], &[("addr:place", "Mitte")], &[("addr:substreet", "Bow Terrace")]];
     let full = filed_fixture(&tmp.0, f, &[], &places);
     let set = tmp.0.join("data");
     let geo = query_server::Index::load(
@@ -1435,6 +1437,12 @@ fn a_house_shows_an_addr_place_that_names_no_place_it_was_filed_under() {
     // An addr:place that names the place the house was filed under is that place's line alone.
     let listed = &ask("Mitte 7").results[0];
     assert_eq!((listed.result.kind, listed.full.display_name.as_str()), (ResultKind::House, "7, Mitte, Germany"));
+    // addr:substreet is Nominatim's other key of the place (presets.lua ADDRESS_TAGS.houses).
+    let substreet = &ask("Bow Terrace 5").results[0];
+    assert_eq!(
+        (substreet.result.kind, substreet.full.display_name.as_str()),
+        (ResultKind::House, "5, Bow Terrace, Mitte, Germany")
+    );
 }
 
 #[test]

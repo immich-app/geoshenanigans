@@ -470,14 +470,16 @@ pub(super) fn describe<'a>(
                 .flatten()
         })
     };
+    // The object's own address under Nominatim's keys: addr:substreet is its place too.
+    let house_tags = a.as_ref().and_then(|(i, _)| full?.1.address_tags(*i));
+    let own_address =
+        tags.as_ref().or(house_tags.as_ref()).map(|t| crate::text::sanitize::Place::from_tags(t.iter()).address);
+    let address_part = |kind: &str| {
+        own_address.as_ref()?.iter().find(|a| a.kind == kind && a.suffix.is_none()).map(|a| a.name.as_str())
+    };
     // An object of an addr:place and no addr:street shows the place on a line of its own where the
     // parent it was filed under has no name equal to it (placex_triggers.sql's _unlisted_place).
-    let house_tags = a.as_ref().and_then(|(i, _)| full?.1.address_tags(*i));
-    let place_address = tags
-        .as_ref()
-        .or(house_tags.as_ref())
-        .filter(|t| t.get("addr:street").is_none())
-        .and_then(|t| t.get("addr:place"));
+    let place_address = address_part("place").filter(|_| address_part("street").is_none());
     let parent_tags = match filing.and_then(|f| f.parent) {
         Some(FiledParent::Place(p)) => records.tags(p),
         Some(FiledParent::Way(i)) => full.and_then(|(_, ways)| ways.way_tags(i)),
