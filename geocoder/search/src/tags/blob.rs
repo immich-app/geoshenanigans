@@ -297,6 +297,7 @@ fn in_parallel<T: Sync, S>(
 #[cfg(feature = "chain-writer")]
 mod builder {
     use std::ffi::{c_char, c_void, CStr};
+    use std::io::Write;
     use std::path::Path;
 
     /// The builder's row: a pointer to its bytes, valid until the calling thread's next call. A
@@ -331,7 +332,8 @@ mod builder {
         match result {
             Ok(Ok(())) => true,
             Ok(Err(e)) => {
-                eprintln!("Writing {}: {e}", CStr::from_ptr(path).to_string_lossy());
+                // A failed write to stderr must not panic out of an extern "C" function.
+                let _ = writeln!(std::io::stderr(), "Writing {}: {e}", CStr::from_ptr(path).to_string_lossy());
                 false
             }
             Err(_) => false,
