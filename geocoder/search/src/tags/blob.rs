@@ -37,6 +37,10 @@ impl TagBlob {
             return Err("not a tag blob".into());
         }
         let (dict_len, rows) = (word(0) as usize, word(1));
+        // The decoder copies the dictionary, so a damaged length must not reach it.
+        if dict_len > TAG_BLOB_DICT_BYTES {
+            return Err("tag blob dictionary past its size".into());
+        }
         let blocks = (rows as usize).div_ceil(N);
         let groups = blocks.div_ceil(G);
         let directory = groups * size_of::<u64>() + blocks * size_of::<u32>();
@@ -496,6 +500,20 @@ mod tests {
         }
         assert_eq!(open(&frame).unwrap().get(0), None);
         assert_eq!(open(&frame).unwrap().get(N as u32).as_ref(), Some(&rows[N]));
+    }
+
+    #[test]
+    fn a_column_saying_its_dictionary_is_longer_than_a_writer_makes_is_refused() {
+        // A column of no rows whose dictionary is the bytes before its footer.
+        let column = |dict_len: usize| {
+            let mut bytes = vec![b'x'; dict_len];
+            for word in [dict_len as u32, 0, TAG_BLOB_MAGIC] {
+                bytes.extend(word.to_le_bytes());
+            }
+            open(&bytes)
+        };
+        assert_eq!(column(TAG_BLOB_DICT_BYTES).map(|blob| blob.count()), Ok(0));
+        assert!(column(TAG_BLOB_DICT_BYTES + 1).is_err());
     }
 
     #[test]
