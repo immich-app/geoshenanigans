@@ -253,7 +253,7 @@ thread_local! { pub(crate) static DESCRIPTIONS: std::cell::Cell<usize> = const {
 
 pub(super) fn describe<'a>(
     records: &'a CoreRecords,
-    addr_index: Option<&crate::index::streets::AddrIndex>,
+    full: Option<(&crate::index::streets::AddrIndex, &crate::index::streets::AddrRecords)>,
     boxes: &AreaBoxes,
     req: &SearchRequest,
     mut r: SearchResult<'a>,
@@ -388,7 +388,7 @@ pub(super) fn describe<'a>(
         r.bbox = outline(&vertices);
     }
     use crate::index::streets::{FiledParent, NumberTarget};
-    let filing = entity.and_then(|e| addr_index?.filing(e));
+    let filing = entity.and_then(|e| full?.0.filing(e));
     // A house the index filed on no street (a coordinate answer off every street group) is shown
     // from its own record: its addr:street and its postcode.
     let unfiled = entity.filter(|e| e.kind() == EntityKind::Address && filing.is_none()).map(|e| e.record());
@@ -421,7 +421,10 @@ pub(super) fn describe<'a>(
     };
     let road = street
         .as_ref()
-        .and_then(|(_, w)| string(w.name))
+        .and_then(|(i, w)| {
+            let tags = full.and_then(|(_, ways)| ways.way_tags(*i));
+            Some(localized(req, string(w.name)?, tags.as_ref(), r.country_code))
+        })
         .or_else(|| value("addr:street"))
         .or_else(|| poi.as_ref().and_then(|p| string(p.parent_street_id)))
         .or_else(|| a.as_ref().filter(|_| unfiled.is_some()).and_then(|(_, a)| string(a.street_id)));

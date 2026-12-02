@@ -1161,3 +1161,48 @@ fn a_name_counts_as_the_name_in_its_countrys_language() {
     shown.sort();
     assert_eq!(shown, [(Some(*b"de"), "Bowie".to_string()), (Some(*b"us"), "Bowie County".to_string())]);
 }
+
+#[test]
+fn a_full_answer_names_its_street_in_the_requested_languages_else_by_its_name() {
+    use crate::{index::street_tests::filed_fixture, result::ResultKind};
+    let tmp = TempDir::new("street-language");
+    let mut f = Geo::default();
+    let tw = f.boundary("Taiwan", 2, [0., 0., 1., 1.]);
+    f.country(tw, *b"TW");
+    f.area_tags(tw, &[("name", "臺灣"), ("name:en", "Taiwan")]);
+    f.street("Tayi Road", &[(0.05, 0.02), (0.05, 0.04)]);
+    f.address("12", 0.0501, 0.03, Some("Tayi Road"), None);
+    let road = [("highway", "tertiary"), ("name", "大義路"), ("name:en", "Tayi Road")];
+    let full = filed_fixture(&tmp.0, f, &[&road[..]], &[&[]]);
+    let set = tmp.0.join("data");
+    let geo = query_server::Index::load(
+        set.to_str().unwrap(),
+        query_server::DEFAULT_STREET_CELL_LEVEL,
+        query_server::DEFAULT_ADMIN_CELL_LEVEL,
+        query_server::DEFAULT_SEARCH_DISTANCE,
+    )
+    .unwrap();
+    let engine = CoreSearch::full(&full, &geo, &set).unwrap();
+    let ask = |q: &str, langs: &[&str]| {
+        let langs = langs.iter().map(|l| l.to_string()).collect();
+        engine
+            .search(&SearchRequest { mode: MatchMode::Nominatim, langs, ..SearchRequest::new(q, Profile::Full) })
+            .unwrap()
+    };
+    // No language asked: each line by its name tag (localization.py), the street's too.
+    let street = &ask("Tayi Road", &[]).results[0];
+    assert_eq!(street.result.kind, ResultKind::Street);
+    assert_eq!((street.result.name.as_ref(), street.full.display_name.as_str()), ("大義路", "大義路, 臺灣"));
+    assert_eq!(street.full.address.get("road"), Some("大義路"));
+    let house = &ask("12 Tayi Road", &[]).results[0];
+    assert_eq!(house.result.kind, ResultKind::House);
+    assert_eq!(house.full.display_name, "12, 大義路, 臺灣");
+    assert_eq!(house.full.address.get("road"), Some("大義路"));
+    // A list: the first language a line has a name in.
+    for langs in [&["en"][..], &["de", "en"]] {
+        let house = &ask("12 大義路", langs).results[0];
+        assert_eq!(house.full.display_name, "12, Tayi Road, Taiwan", "{langs:?}");
+        assert_eq!(house.full.address.get("road"), Some("Tayi Road"), "{langs:?}");
+        assert_eq!(ask("大義路", langs).results[0].full.display_name, "Tayi Road, Taiwan", "{langs:?}");
+    }
+}
