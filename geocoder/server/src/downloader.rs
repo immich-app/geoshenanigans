@@ -28,6 +28,8 @@ pub enum DownloadError {
     /// names) that the build has no component for; `offered` lists those it
     /// has.
     NotOffered { axis: &'static str, value: String, offered: Vec<String> },
+    /// A constraint of the build rules the selection out: its id and why.
+    RuledOut { constraint: String, message: String },
     /// The manifest names a component (as a parent or a variant) that it
     /// doesn't define.
     MissingComponent(String),
@@ -61,6 +63,9 @@ impl std::fmt::Display for DownloadError {
                 let offered = if offered.is_empty() { "(none)".to_string() } else { offered.join(", ") };
                 write!(f, "this build has no {axis} \"{value}\"; it offers {axis}: {offered}")
             }
+            DownloadError::RuledOut { constraint, message } => {
+                write!(f, "this build's constraint {constraint} rules the selection out: {message}")
+            }
             DownloadError::MissingComponent(id) => {
                 write!(f, "the manifest names component \"{id}\" but does not define it")
             }
@@ -81,6 +86,9 @@ impl std::error::Error for DownloadError {}
 #[derive(Deserialize, Debug, Clone)]
 pub struct Configurations {
     pub build: BuildMeta,
+    /// The rules a selection keeps: one they rule out can't be downloaded.
+    #[serde(default)]
+    pub constraints: Vec<Constraint>,
     pub components: BTreeMap<String, Component>,
     pub files: BTreeMap<String, FileEntry>,
     /// The build's transport units, by path.
@@ -91,6 +99,27 @@ pub struct Configurations {
 #[derive(Deserialize, Debug, Clone)]
 pub struct BuildMeta {
     pub date: String,
+}
+
+/// A selection with every value `when` names must have every value
+/// `requires` names.
+#[derive(Deserialize, Debug, Clone)]
+pub struct Constraint {
+    pub id: String,
+    #[serde(default)]
+    pub when: BTreeMap<String, String>,
+    #[serde(default)]
+    pub requires: BTreeMap<String, String>,
+    pub message: String,
+}
+
+impl Constraint {
+    /// Whether `sel` has every value `when` names but not every value
+    /// `requires` names.
+    pub fn rules_out(&self, sel: &RegionSelection) -> bool {
+        let has = |values: &BTreeMap<String, String>| values.iter().all(|(axis, value)| sel.axis(axis) == Some(value.as_str()));
+        has(&self.when) && !has(&self.requires)
+    }
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -1051,6 +1080,9 @@ pub async fn download_region(
     root: &Path,
     progress: impl Fn(DownloadProgress) + Send + Sync,
 ) -> Result<(), DownloadError> {
+    if let Some(c) = cfg.constraints.iter().find(|c| c.rules_out(sel)) {
+        return Err(DownloadError::RuledOut { constraint: c.id.clone(), message: c.message.clone() });
+    }
     let resolved = resolve_files(cfg, sel)?;
     if resolved.paths.is_empty() {
         return Err(DownloadError::UnknownRegion(sel.region.clone()));
@@ -1401,6 +1433,7 @@ mod tests {
         }
         Configurations {
             build: BuildMeta { date: "2026-01-01".into() },
+            constraints: Vec::new(),
             components,
             files: BTreeMap::new(),
             units: BTreeMap::new(),
@@ -1533,6 +1566,7 @@ mod tests {
         let missing = |components: serde_json::Value| {
             let c = Configurations {
                 build: BuildMeta { date: "2026-01-01".into() },
+                constraints: Vec::new(),
                 components: serde_json::from_value(components).unwrap(),
                 files: BTreeMap::new(),
                 units: BTreeMap::new(),
@@ -1558,6 +1592,7 @@ mod tests {
     fn resolve_files_takes_the_first_variant_the_selection_matches() {
         let c = Configurations {
             build: BuildMeta { date: "2026-01-01".into() },
+            constraints: Vec::new(),
             components: serde_json::from_value(serde_json::json!({
                 "mode.small": {
                     "files": ["{region}/small/a.bin"],
@@ -1661,6 +1696,7 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(include_str!("../../builder/configurations.template.json")).unwrap();
         let c = Configurations {
             build: BuildMeta { date: "2026-01-01".into() },
+            constraints: serde_json::from_value(v["constraints"].clone()).unwrap(),
             components: serde_json::from_value(v["components"].clone()).unwrap(),
             files: BTreeMap::new(),
             units: BTreeMap::new(),
@@ -1672,13 +1708,10 @@ mod tests {
         v["axes"][axis]["values"].as_object().unwrap().keys().cloned().collect()
     }
 
-    /// Whether `s` keeps the template's constraints: a selection with every
-    /// value a constraint's `when` names has every value its `requires` names.
+    /// Whether `s` keeps the template's constraints.
     fn allowed(v: &serde_json::Value, s: &RegionSelection) -> bool {
-        v["constraints"].as_array().unwrap().iter().all(|c| {
-            let has = |key: &str| c[key].as_object().unwrap().iter().all(|(axis, value)| s.axis(axis) == value.as_str());
-            !has("when") || has("requires")
-        })
+        let constraints: Vec<Constraint> = serde_json::from_value(v["constraints"].clone()).unwrap();
+        !constraints.iter().any(|c| c.rules_out(s))
     }
 
     /// Every mode × quality × poi_tier × water × names the template's constraints
@@ -1933,6 +1966,26 @@ mod tests {
             assert!(!root.path().join(&s.region).exists(), "{s:?}");
         }
         assert_eq!(bucket.files_served(), 0);
+    }
+
+    // A selection the build's constraints rule out never loads right:
+    // admin-minimal/ holds polygon slots and strings of its own, which a POI
+    // tier's parents and names don't point into. Its download fails naming
+    // the constraint before it fetches a file; one the constraints allow
+    // downloads.
+    #[tokio::test]
+    async fn a_download_of_a_selection_the_constraints_rule_out_fails_naming_one_before_fetching_a_file() {
+        let bucket = test_bucket::serve(test_bucket::template_components()).await;
+        let root = ScratchDir::new();
+
+        let got = download(&bucket, &sel("europe", "admin-minimal", "simplified", "major"), root.path()).await.map_err(|e| e.to_string());
+
+        assert_eq!(got, Err("this build's constraint admin-minimal-needs-no-poi rules the selection out: Admin minimal is the smallest \
+                             set, without POIs; for landmarks, admin mode adds postcodes and suburbs too.".to_string()));
+        assert!(!root.path().join("europe").exists());
+        assert_eq!(bucket.files_served(), 0);
+        download(&bucket, &sel("europe", "admin-minimal", "simplified", "none"), root.path()).await.unwrap();
+        assert!(bucket.files_served() > 0);
     }
 
     #[tokio::test]
@@ -2359,14 +2412,15 @@ mod tests {
 
     // A switch between water values replaces the water dir's files with the
     // new value's; a switch to none removes them, their ledger lines with
-    // them, and the boundaries' files stay.
+    // them, and the boundaries' files stay. Exact boundaries, which exact
+    // shores go with.
     #[tokio::test]
     async fn a_switch_of_water_leaves_the_water_dir_holding_the_new_values_files_only() {
         let bucket = test_bucket::serve(test_bucket::template_components()).await;
         let root = ScratchDir::new();
         let dir = root.path().join("europe");
         for water in ["all", "all-exact", "none", "major", "none"] {
-            let s = wet("europe", "admin", "simplified", "none", water);
+            let s = wet("europe", "admin", "exact", "none", water);
 
             download(&bucket, &s, root.path()).await.unwrap();
 
@@ -3001,14 +3055,14 @@ mod tests {
     // selection doesn't take, before it fetches anything: stopped there, as a
     // kill would, it leaves the dir with no stamp, none of those files and
     // nothing fetched, and the ledger as it was (made only where there is
-    // none, it is never truncated); retried, it finishes. A switch from poi
-    // tier major to none, in a mode whose dir the switch fetches, and in one
-    // whose it doesn't.
+    // none, it is never truncated); retried, it finishes. A switch from admin
+    // beside poi tier major to admin-minimal without POIs, whose dir the
+    // switch fetches, and to admin without POIs, whose dir it doesn't.
     #[tokio::test]
     async fn a_download_removes_the_stamp_then_the_files_its_selection_doesnt_take_before_it_fetches() {
         let bucket = test_bucket::serve(test_bucket::template_components()).await;
         for mode in ["admin-minimal", "admin"] {
-            let (before, after) = (sel("europe", mode, "simplified", "major"), sel("europe", mode, "simplified", "none"));
+            let (before, after) = (sel("europe", "admin", "simplified", "major"), sel("europe", mode, "simplified", "none"));
             let root = ScratchDir::new();
             let dir = root.path().join("europe");
             download(&bucket, &before, root.path()).await.unwrap();
@@ -3022,7 +3076,7 @@ mod tests {
             let kept = std::fs::read_to_string(dir.join(FILE_LEDGER)).unwrap() == ledger;
             download(&bucket, &after, root.path()).await.unwrap();
 
-            assert!(theirs.len() > 1 && theirs.iter().all(|n| n.starts_with("poi_") || matches!(n.as_str(), "strings_poi.bin" | "strings_tags_poi.bin")), "{mode}: {theirs:?}");
+            assert!(theirs.len() > 1 && theirs.iter().any(|n| n.starts_with("poi_")), "{mode}: {theirs:?}");
             assert_eq!(stopped, Err("I/O error: stopped once the files the selection doesn't take were removed".to_string()), "{mode}");
             assert_eq!((left, stamped, fetched, kept), (Vec::<&String>::new(), false, 0, true), "{mode}");
             assert_eq!(differing(&held(&dir), &files_of(&bucket, &after)), Vec::<String>::new(), "{mode}");

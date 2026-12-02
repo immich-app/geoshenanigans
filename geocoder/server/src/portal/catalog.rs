@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::Deserialize;
 
-use crate::downloader::{self, basename, Configurations, RegionSelection};
+use crate::downloader::{self, basename, Configurations, Constraint, RegionSelection};
 use query_server::WATER_DIR;
 use place_search::constants::DATASET_FULL_SEARCH_DIR;
 use place_search::dataset::DATASET_FILES;
@@ -108,18 +108,6 @@ pub struct AxisValue {
     pub description: Option<String>,
     #[serde(default)]
     pub order: i64,
-}
-
-/// A selection with every value `when` names must have every value
-/// `requires` names.
-#[derive(Deserialize, Debug, Clone)]
-pub struct Constraint {
-    pub id: String,
-    #[serde(default)]
-    pub when: BTreeMap<String, String>,
-    #[serde(default)]
-    pub requires: BTreeMap<String, String>,
-    pub message: String,
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -343,8 +331,7 @@ fn check_path(path: &str, region: &str) -> Result<(), String> {
 /// The first constraint of `manifest` that `sel` breaks: it has every value
 /// the constraint's `when` names and lacks one its `requires` names.
 fn broken<'a>(manifest: &'a Manifest, sel: &RegionSelection) -> Option<&'a Constraint> {
-    let has = |values: &BTreeMap<String, String>| values.iter().all(|(axis, value)| sel.axis(axis) == Some(value.as_str()));
-    manifest.constraints.iter().find(|c| has(&c.when) && !has(&c.requires))
+    manifest.constraints.iter().find(|c| c.rules_out(sel))
 }
 
 pub fn validate_regions(regions: &[String]) -> Result<(), String> {
