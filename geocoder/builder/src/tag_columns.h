@@ -37,9 +37,13 @@ struct CallbackFailure {
 };
 
 // Writes rows 0..count, value(i) each, as a host tag column. value is called from
-// several threads at once.
+// several threads at once, and returns a std::string or a std::string_view whose bytes
+// outlive the call.
 template <class Value>
 void write_blob(const std::string& path, size_t count, Value value) {
+    using Row = decltype(value(size_t{}));
+    static_assert(std::is_same_v<Row, std::string> || std::is_same_v<Row, std::string_view>,
+                  "a row is a std::string or a std::string_view");
     if (count > UINT32_MAX) throw std::length_error(path);
     struct Rows {
         Value& value;
