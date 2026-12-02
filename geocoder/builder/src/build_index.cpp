@@ -1283,7 +1283,7 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
         auto write_admin_minimal_set = [&] {
             // Written for a region without admin polygons too: every
             // configuration of the region lists the tier's files.
-            if (multi_output && !d.place_nodes.empty()) write_admin_minimal(d, base_dir, region_prev, &layout);
+            if (multi_output && !d.place_nodes.empty()) write_admin_minimal(d, base_dir, region_prev);
         };
         auto write_poi_tiers = [&] {
             // Write POI tier variants
@@ -1765,8 +1765,8 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
             const uint64_t filter_bytes =
                 filter_cost(planet_counts, continent_pairs[c], planet_water_polygons, planet_water_arcs);
             // Its write runs without a budget (run_continent), so its
-            // reservation holds every stage, the boundary tiers and both
-            // admin-minimal dirs included.
+            // reservation holds every stage, the boundary tiers and the
+            // admin-minimal dir included.
             pending.push_back({c, continent_cost(bytes, counts, filter_bytes, budget.capacity(),
                                                  at(continent_pairs[c], RecordKind::Waters),
                                                  water_slots_before(kContinents[c].name),

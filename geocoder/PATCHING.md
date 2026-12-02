@@ -16,7 +16,6 @@ builds/
       no-addresses/    ... (places, street_ways units)
       admin/           ... (places unit)
       admin-minimal/   ... (places, arcs, admin_polygons units)
-      admin-minimal-poi/ ...
       quality/
         simplified/    admin_rings.bin.zst + arcs.tt.zst + admin_polygons.tt.zst
                        + patch.gcpatch
@@ -90,7 +89,7 @@ Both hold the admin polygons (postcode areas among them, at level 13) as
 both. Each ring is a list of refs to the arcs of `arc_index.bin` and
 `arc_vertices.bin`, the borders the polygons on either side of them share, each
 stored once; those two files are what the tiers differ in.
-`admin_own_names.bin` beside them (and in the admin-minimal dirs) holds the
+`admin_own_names.bin` beside them (and in the admin-minimal dir) holds the
 own name of each polygon that goes by the English name of the place node it
 links, which the addr:city crosscheck and place search read too.
 
@@ -207,10 +206,10 @@ has the format). Every dir holding all of a unit's files publishes the unit as
 
 | Unit | Files | Dirs |
 |------|-------|------|
-| `places.tt.zst` | `place_cells.bin`, `place_nodes.bin`, `place_hidden.bin` | `full/`, `no-addresses/`, `admin/`, `admin-minimal/`, `admin-minimal-poi/` |
+| `places.tt.zst` | `place_cells.bin`, `place_nodes.bin`, `place_hidden.bin` | `full/`, `no-addresses/`, `admin/`, `admin-minimal/` |
 | `pois.tt.zst` | `poi_records.bin`, `poi_vertices.bin` | `poi/*/` |
-| `arcs.tt.zst` | `arc_index.bin`, `arc_vertices.bin` | `quality/*/`, `admin-minimal/`, `admin-minimal-poi/`, `water/*/*/` |
-| `admin_polygons.tt.zst` | `admin_polygons.bin` | `quality/*/`, `admin-minimal/`, `admin-minimal-poi/`, `water/*/*/` |
+| `arcs.tt.zst` | `arc_index.bin`, `arc_vertices.bin` | `quality/*/`, `admin-minimal/`, `water/*/*/` |
+| `admin_polygons.tt.zst` | `admin_polygons.bin` | `quality/*/`, `admin-minimal/`, `water/*/*/` |
 | `street_ways.tt.zst` | `street_ways.bin` | `full/`, `no-addresses/` |
 | `interp_ways.tt.zst` | `interp_ways.bin` | `full/` |
 | `addr_index.tt.zst` | `addr_index.bin` | `full/` |
@@ -429,15 +428,15 @@ The data is owed credit, and the dataset carries it in two places:
   | `id` | Source | Licence | In |
   |---|---|---|---|
   | `osm` | OpenStreetMap: the dataset is a derivative database of it | ODbL 1.0 | every dir |
-  | `geonames` | GeoNames: postcode centroids where OSM has none (`--external-postcodes`; GB_full, which the nightly loads), and the US place names the postal cities name a ZIP with where its votes take them (`--postal-places`; US.zip, which the nightly loads), with the notices of its readme (the Royal Mail one GB_full's, where a GB centroid is there) and the changes the dataset made to each (CC BY 4.0 section 3(a)(1)(B)) | CC BY 4.0 | the dirs of `full`, `no-addresses` and `admin`, the ones holding postcode centroids, and the admin-minimal dirs, which hold the postal cities |
+  | `geonames` | GeoNames: postcode centroids where OSM has none (`--external-postcodes`; GB_full, which the nightly loads), and the US place names the postal cities name a ZIP with where its votes take them (`--postal-places`; US.zip, which the nightly loads), with the notices of its readme (the Royal Mail one GB_full's, where a GB centroid is there) and the changes the dataset made to each (CC BY 4.0 section 3(a)(1)(B)) | CC BY 4.0 | the dirs of `full`, `no-addresses` and `admin`, the ones holding postcode centroids, and the admin-minimal dir, which holds the postal cities |
   | `codepoint-open` | Ordnance Survey Code-Point Open, which GB_full is derived from, with the Ordnance Survey, Royal Mail and National Statistics statements of its licence | OGL v3.0 | the dirs of `full`, `no-addresses` and `admin`, beside `geonames` where a GB centroid is there |
-  | `tiger` | US Census Bureau TIGER/Line: US address ranges and ZIPs, postcode centroids where OSM has none, and the postcode grid's votes of the ranges' ZIPs | Public domain, credited as a courtesy | the dirs of `full`, `no-addresses` and `admin`, and the admin-minimal dirs, which hold the postcode grid |
+  | `tiger` | US Census Bureau TIGER/Line: US address ranges and ZIPs, postcode centroids where OSM has none, and the postcode grid's votes of the ranges' ZIPs | Public domain, credited as a courtesy | the dirs of `full`, `no-addresses` and `admin`, and the admin-minimal dir, which holds the postcode grid |
   | `wikidata` | Wikidata: the sitelink counts of the POIs' items, which their importance takes (`--wikidata-sitelinks`, which the nightly passes) | CC0 1.0 | the POI tier dirs holding a POI whose importance took one |
   | `wikipedia-importance` | Nominatim's Wikipedia importance (`wikimedia-importance.csv.gz`, made by osm-search/wikipedia-wikidata from Wikimedia's dumps): the importance of the places, boundaries and POIs that link a Wikipedia article or Wikidata item (`--wikimedia-importance`, which the nightly passes), with the licences of the Wikipedia and Wikidata data it was made of and the changes the dataset made (CC BY-SA 4.0 section 3(a)(1)(B)). A notice names the secondary importance raster (`wikimedia-secondary-importance.sql.gz`, made by osm-search/secondary-importance from the Wikipedia importance of OpenStreetMap's areas), which a host build samples into its host files. Neither nominatim.org nor those projects state a licence for either file | CC BY-SA 4.0 | the dirs whose shipped importance files took a score from it, `full/` and `poi/all/`, in a host build too; and in the template the everything tier, the host files and the full place search index |
   | `marine-regions` | Marine Regions (Flanders Marine Institute): the seas and oceans, its intersect of the EEZs and IHO sea areas, with the changes the dataset made (cut to OpenStreetMap's land, which makes them part of its ODbL derivative database) | CC BY 4.0 | the water dirs holding a sea or ocean (`--marine`, in builds that pin the marine areas) |
 
 - **`attribution.json`** in every mode dir (`full/`, `no-addresses/`,
-  `admin/`, `admin-minimal/`, `admin-minimal-poi/`) and every water dir
+  `admin/`, `admin-minimal/`) and every water dir
   (`water/<value>/<tier>/`): a JSON array of the entries above, without
   `applies_to`, of the sources of the data that dir holds, in the list's
   order. OSM's is always there; GeoNames's where the

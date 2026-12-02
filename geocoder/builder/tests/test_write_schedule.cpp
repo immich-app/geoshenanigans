@@ -263,7 +263,7 @@ TEST(region_peak_holds_the_arc_geometry_stages_beside_the_steps_at_once_or_as_on
     const KindValues bytes = kinds(4 * kGiB, 8 * kGiB, kGiB, 3 * kGiB, kGiB / 8, 24 * kGiB);
     const KindValues counts = kinds(0, 0, 0, 0, 0, 0);  // no strategy-2 passes past the steps
     const StageCosts stages = stage_costs(bytes);
-    // The boundary tiers and both admin-minimal dirs, which write the arcs;
+    // The boundary tiers and the admin-minimal dir, which write the arcs;
     // an admin-minimal dir also holds its place nodes and their writer's.
     CHECK_EQ(stages.admin_tiers, 24 * kGiB / kAdminTierAdminDivisor);
     CHECK_EQ(stages.admin_minimal, 24 * kGiB / kAdminMinimalAdminDivisor + kGiB / 8 * (1 + kPlaceWriterTimes));

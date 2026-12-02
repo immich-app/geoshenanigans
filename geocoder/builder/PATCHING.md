@@ -705,7 +705,7 @@ loc-to-city points (the same point in Libreville) lose the borough Nominatim
 names; the format 2 index gives the 32,152 Immich queries the same results.
 strings_core.bin still holds the five types' names: 17,519,267 B as `.zst`,
 11,681,413 on main. The build has one core tier, whose offsets the boundary
-tiers and the POI tiers name, so admin and admin-minimal-poi carry it whole.
+tiers and the POI tiers name, so admin carries it whole.
 
 The index meets the shipping size target when it adds at most 5% (zstd) to
 the selection's planet pack. The nightly publishes the two full-mode
@@ -1294,10 +1294,10 @@ selections that ship that core take them: the full mode beside every POI
 takes its dictionary and columns from `chains/{simplified,exact}/all` under
 its region, by its boundary precision, and every other selection takes none.
 The builder writes those two dirs alone. With `--host-data` it keeps
-`chains/{simplified,exact,minimal}/{none,major,notable,all}`, for the host's
-indexes of every selection. The geometry determines membership. Admin-minimal
-alone has its own polygon slots. With POIs it uses the minimal boundaries in
-shared slots. Each chain directory patches independently. POI tiers on the
+`chains/{simplified,exact}/{none,major,notable,all}` and `chains/minimal/none`,
+for the host's indexes of every selection. The geometry determines
+membership. Admin-minimal has its own polygon slots and takes no POI tier.
+Each chain directory patches independently. POI tiers on the
 same geometry share identical dictionary, place and admin bytes, so `all`
 written alone holds the bytes it holds beside the other tiers. A standalone
 build keeps one dictionary in the base directory and each POI tier's column
@@ -1367,8 +1367,7 @@ tier 6 and each POI directory ships a prefix ordered by the first tier
 that needs each bundle. The seven entries in `strings_layout.json` give
 the global offsets even for selections that omit tiers. The planet's
 `poi/everything` layout alone lists an eighth, its own name tier. Admin-minimal
-compacts its rows, slots and bundles. Its POI-compatible variant retains
-the shared tier bases.
+compacts its rows, slots and bundles.
 
 With `--host-data`, street, address, interpolation and POI address tags
 are row-indexed in `street_tags.host`, `addr_tags.host`, `interp_tags.host`

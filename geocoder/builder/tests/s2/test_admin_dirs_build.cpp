@@ -1,5 +1,5 @@
 // build-index's admin dirs: every region's boundary tiers (with
-// --multi-quality) and both admin-minimal dirs (with --multi-output) hold
+// --multi-quality) and the admin-minimal dir (with --multi-output) hold
 // their admin geometry as arcs, and nothing else does; a chained build of the
 // same data (--prev-output) writes them again unchanged. A chained build of
 // edited data keeps the slot of every arc the previous day had, which a fresh
@@ -197,14 +197,14 @@ const std::vector<std::string> kRegions = {"planet",        "africa",        "as
 const std::set<std::string> kRegionsHeld = {"planet", "europe"};
 
 // The admin geometry files of every region's boundary tiers and, where it
-// has place nodes, its admin-minimal dirs, the own names of the polygons
+// has place nodes, its admin-minimal dir, the own names of the polygons
 // beside them.
 std::set<std::string> admin_dir_layout() {
     const std::vector<std::string> client = {"admin_polygons.bin", "admin_rings.bin", "arc_index.bin", "arc_vertices.bin",
                                              kAdminOwnNamesFile};
     std::set<std::string> out;
     for (const std::string& region : kRegions)
-        for (const char* dir : {"quality/simplified", "quality/exact", "admin-minimal", "admin-minimal-poi"})
+        for (const char* dir : {"quality/simplified", "quality/exact", "admin-minimal"})
             if (kRegionsHeld.count(region) || std::string(dir).rfind("quality/", 0) == 0)
                 for (const std::string& f : client) out.insert(region + "/" + dir + "/" + f);
     return out;
@@ -681,21 +681,18 @@ TEST(build_index_writes_every_regions_admin_dirs_as_arcs_and_a_chained_build_wri
         CHECK(files.count(region + "/quality/exact/arc_index.osm_ids"));
         CHECK_EQ(files.count(region + "/admin-minimal/arc_index.osm_ids") > 0, held);
         CHECK(!files.count(region + "/quality/simplified/admin_polygons.osm_ids"));
-        CHECK(!files.count(region + "/admin-minimal-poi/arc_index.osm_ids"));
     }
     auto file = [&](const std::string& region, const std::string& name) { return files.at(region + "/" + name); };
-    // The tiers' records and rings are one; the minimal dirs' arcs are one.
+    // The tiers' records and rings are one.
     CHECK(file("planet", "quality/simplified/admin_polygons.bin") == file("planet", "quality/exact/admin_polygons.bin"));
     CHECK(file("planet", "quality/simplified/admin_rings.bin") == file("planet", "quality/exact/admin_rings.bin"));
-    for (const char* f : {"arc_index.bin", "arc_vertices.bin"})
-        CHECK(file("planet", std::string("admin-minimal/") + f) == file("planet", std::string("admin-minimal-poi/") + f));
     // In the shared slots, one 16 B record each: the seven boundaries.
     CHECK_EQ(file("planet", "quality/exact/admin_polygons.bin").size(), 7 * sizeof(AdminPolygonRecord));
     CHECK(file("planet", "quality/exact/arc_vertices.bin").size() > file("planet", "quality/simplified/arc_vertices.bin").size());
     CHECK(!file("planet", "admin-minimal/admin_rings.bin").empty());
     // Every polygon is in Europe, whose arcs are then the planet's in the
     // same slots; Asia has none.
-    for (const char* dir : {"quality/simplified", "quality/exact", "admin-minimal", "admin-minimal-poi"})
+    for (const char* dir : {"quality/simplified", "quality/exact", "admin-minimal"})
         for (const char* f : {"admin_rings.bin", "arc_index.bin", "arc_vertices.bin"})
             CHECK(file("europe", std::string(dir) + "/" + f) == file("planet", std::string(dir) + "/" + f));
     CHECK(file("asia", "quality/exact/arc_vertices.bin").empty());
@@ -1119,7 +1116,6 @@ TEST(a_chained_build_keeps_the_slot_of_an_arc_whose_key_changes_by_its_way_set_o
         CHECK(files.count(region + "/quality/exact/arc_index.fallback.osm_ids"));
         CHECK_EQ(files.count(region + "/admin-minimal/arc_index.fallback.osm_ids") > 0, held);
         CHECK(!files.count(region + "/quality/simplified/arc_index.fallback.osm_ids"));
-        CHECK(!files.count(region + "/admin-minimal-poi/arc_index.fallback.osm_ids"));
     }
 
     struct Case {
@@ -2329,7 +2325,7 @@ TEST(a_build_writes_the_postcode_grid_of_its_us_addresses_in_every_mode_dir_and_
     REQUIRE(files.count("planet/admin/" + name));
     const std::vector<char>& grid = files.at("planet/admin/" + name);
     for (const char* region : {"planet", "europe"})
-        for (const char* mode : {"admin", "no-addresses", "full", "admin-minimal", "admin-minimal-poi"}) {
+        for (const char* mode : {"admin", "no-addresses", "full", "admin-minimal"}) {
             const std::string at = std::string(region) + "/" + mode + "/" + name;
             REQUIRE(files.count(at));
             CHECK(files.at(at) == grid);
@@ -2471,7 +2467,7 @@ TEST(a_build_writes_the_postal_cities_of_its_us_zips_in_every_mode_dir_and_a_cha
     REQUIRE(files.count("planet/admin/" + name));
     const std::vector<char>& table = files.at("planet/admin/" + name);
     for (const char* region : {"planet", "europe"})
-        for (const char* mode : {"admin", "no-addresses", "full", "admin-minimal", "admin-minimal-poi"}) {
+        for (const char* mode : {"admin", "no-addresses", "full", "admin-minimal"}) {
             const std::string at = std::string(region) + "/" + mode + "/" + name;
             REQUIRE(files.count(at));
             CHECK(files.at(at) == table);
@@ -2833,7 +2829,7 @@ TEST(each_mode_dir_credits_the_sources_of_its_data) {
 
     // London's centroid is in the planet and Europe, New York's range and
     // its ZIP's centroid in the planet and North America, of no country there
-    // to vote in a postcode grid; the admin-minimal dirs hold no postcode
+    // to vote in a postcode grid; the admin-minimal dir holds no postcode
     // centroids, nor do boundary tiers or POI tiers credit.
     const auto files = build("multi", {"--continents", "--multi-output", "--multi-quality", "--external-postcodes", london,
                                        "--tiger-data", tiger});
@@ -2849,8 +2845,7 @@ TEST(each_mode_dir_credits_the_sources_of_its_data) {
             if (got != (it == want.end() ? osm : it->second)) std::printf("    %s\n", at.c_str());
             CHECK(got == (it == want.end() ? osm : it->second));
         }
-        for (const char* dir : {"admin-minimal", "admin-minimal-poi"})
-            if (kRegionsHeld.count(region)) CHECK(credited(files, region + "/" + dir + "/attribution.json") == osm);
+        if (kRegionsHeld.count(region)) CHECK(credited(files, region + "/admin-minimal/attribution.json") == osm);
     }
     // The three water dirs, both tiers of each land layer and the small
     // presets' island dirs credit OSM.
@@ -2866,7 +2861,7 @@ TEST(each_mode_dir_credits_the_sources_of_its_data) {
         credits++;
         CHECK(name.find("/quality/") == std::string::npos && name.find("/poi/") == std::string::npos);
     }
-    CHECK_EQ(credits, kRegions.size() * 3 + kRegionsHeld.size() * 2);
+    CHECK_EQ(credits, kRegions.size() * 3 + kRegionsHeld.size());
     CHECK_EQ(layer_credits, kRegions.size() * (3 + 2 * std::size(land::kTiers) + std::size(land::kPresetModes)));
 
     // A GeoNames row whose pair OSM holds gives no centroid, so no credit.
@@ -2915,7 +2910,7 @@ TEST(each_mode_dir_credits_the_sources_of_its_data) {
 
 // The postcode grid holds the ZIPs of the TIGER ranges that vote in it, so
 // every mode dir holding a grid of their votes credits TIGER, the
-// admin-minimal dirs too, which hold no centroid; a grid of OSM's houses'
+// admin-minimal dir too, which holds no centroid; a grid of OSM's houses'
 // votes alone is OpenStreetMap's data. Testland is the United States, with
 // 19026's houses along 47.05 N, and a range of 19026 among them, whose ZIP
 // gives no centroid: OSM's houses have one of it.
@@ -2946,7 +2941,7 @@ TEST(a_mode_dir_holding_a_postcode_grid_of_tiger_ranges_credits_tiger) {
         const auto files = tree(out);
         const Ids want = ranges ? Ids{"osm", "tiger"} : Ids{"osm"};
         for (const char* region : {"planet", "europe"})
-            for (const char* mode : {"admin", "no-addresses", "full", "admin-minimal", "admin-minimal-poi"}) {
+            for (const char* mode : {"admin", "no-addresses", "full", "admin-minimal"}) {
                 const std::string dir = std::string(region) + "/" + mode + "/";
                 CHECK(files.count(dir + postcode_grid::FILE_NAME));
                 if (credited(files, dir + "attribution.json") != want) std::printf("    %s\n", dir.c_str());
@@ -2957,7 +2952,7 @@ TEST(a_mode_dir_holding_a_postcode_grid_of_tiger_ranges_credits_tiger) {
 
 // The postal cities name a ZIP with GeoNames's place name where its votes
 // take it (--postal-places), so every mode dir holding them credits
-// GeoNames, the admin-minimal dirs too, with the notice of how the votes
+// GeoNames, the admin-minimal dir too, with the notice of how the votes
 // take its names and not that of its centroids, which no dir of the build
 // holds; a build of the votes alone, of OpenStreetMap's data, credits OSM
 // alone.
@@ -2980,7 +2975,7 @@ TEST(a_mode_dir_holding_postal_cities_of_geonames_names_credits_geonames) {
         const auto files = tree(out);
         const Ids want = geonames ? Ids{"osm", "geonames"} : Ids{"osm"};
         for (const char* region : {"planet", "europe"})
-            for (const char* mode : {"admin", "no-addresses", "full", "admin-minimal", "admin-minimal-poi"}) {
+            for (const char* mode : {"admin", "no-addresses", "full", "admin-minimal"}) {
                 const std::string dir = std::string(region) + "/" + mode + "/", at = dir + "attribution.json";
                 REQUIRE(files.count(dir + postal_cities::FILE_NAME));
                 if (credited(files, at) != want) std::printf("    %s\n", at.c_str());

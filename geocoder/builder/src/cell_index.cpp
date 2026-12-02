@@ -1481,13 +1481,13 @@ static AdminMinimalSlots shared_admin_minimal_slots(const ParsedData& data, cons
 }
 
 // The core strings a dir ships, their layout, and the subset its records'
-// names move into (none: they keep their shared offsets).
+// names move into.
 struct AdminMinimalStrings {
     const std::vector<char>& core;
     std::array<uint32_t, STR_TIER_COUNT + 1> bases;
-    const StringSubset* subset = nullptr;
+    const StringSubset& subset;
 
-    uint32_t name(uint32_t shared) const { return subset ? subset->offset_of(shared) : shared; }
+    uint32_t name(uint32_t shared) const { return subset.offset_of(shared); }
 };
 
 // The core strings admin-minimal's records name: its polygons' (their own
@@ -1577,7 +1577,7 @@ SlotRecords records_at(const ParsedData& data, const AdminMinimalSlots& slots, N
 
 uint32_t shared_name(uint32_t name) { return name; }
 
-// The minimal set's tier, which both admin-minimal dirs hold.
+// The minimal set's tier, which admin-minimal holds.
 size_t minimal_tier() {
     for (size_t t = 0; t < kArcTierCount; t++)
         if (kArcTiers[t].set == ArcSet::Minimal) return t;
@@ -1634,10 +1634,8 @@ void write_admin_minimal_dir(const ParsedData& data, const std::string& dir, con
     const auto tags = search_files::core(data, places.size(), place, slots.count, admin);
     const auto en = search_files::core<tag_bundles::Use::CoreEn>(data, places.size(), place, slots.count, admin);
     auto bases = strings.bases;
-    if (strings.subset) {
-        bases[STR_TIER_TAGS_POI] = search_files::tier_end(bases[STR_TIER_TAGS_CORE], tags.bytes.size());
-        bases[STR_TIER_POI_EVERYTHING] = bases.back() = bases[STR_TIER_TAGS_POI];
-    }
+    bases[STR_TIER_TAGS_POI] = search_files::tier_end(bases[STR_TIER_TAGS_CORE], tags.bytes.size());
+    bases[STR_TIER_POI_EVERYTHING] = bases.back() = bases[STR_TIER_TAGS_POI];
     search_files::write_core(search_files::names_dir(dir, ALL_NAMES_DIR), tags, places.size());
     search_files::write_core(search_files::names_dir(dir, EN_NAMES_DIR), en, places.size());
     if (data.search_tags->host) search_files::write_core_importance(data, dir, places.size(), place, slots.count, admin);
@@ -1672,8 +1670,7 @@ void write_admin_minimal_dir(const ParsedData& data, const std::string& dir, con
 
 }  // namespace
 
-void write_admin_minimal(const ParsedData& data, const std::string& region_dir, const std::string& region_prev,
-                         const std::array<uint32_t, STR_TIER_COUNT + 1>* layout) {
+void write_admin_minimal(const ParsedData& data, const std::string& region_dir, const std::string& region_prev) {
     require_arcs_in_step(data);
     const std::vector<uint32_t> kept = polygons_holding(data, ArcSet::Minimal);
 
@@ -1681,15 +1678,10 @@ void write_admin_minimal(const ParsedData& data, const std::string& region_dir, 
     ensure_dir(own_dir);
     const StringSubset names = admin_minimal_names(data, kept);
     write_admin_minimal_dir(data, own_dir, own_admin_minimal_slots(data, kept, region_prev, own_dir),
-                            {names.bytes(), core_only_strings_layout(names.bytes().size()), &names});
+                            {names.bytes(), core_only_strings_layout(names.bytes().size()), names});
     gc::id_alloc::IdAllocator::write_sidecar(arc_sidecar_path(region_dir, ArcSet::Minimal),
                                              data.admin_arcs.set(ArcSet::Minimal).sidecar);
     write_arc_fallback_sidecar(arc_fallback_sidecar_path(region_dir, ArcSet::Minimal), data.admin_arcs.set(ArcSet::Minimal));
-
-    const std::string poi_dir = region_dir + "/" + kAdminMinimalPoiDir;
-    ensure_dir(poi_dir);
-    write_admin_minimal_dir(data, poi_dir, shared_admin_minimal_slots(data, kept),
-                            {data.strings_tiers[0], layout ? *layout : data.strings_tier_bases});
 }
 
 void write_admin_tiers(const ParsedData& data, const std::string& region_dir) {

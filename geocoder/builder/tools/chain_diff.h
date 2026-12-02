@@ -189,7 +189,7 @@ inline std::vector<RowKey> parent_keys(std::filesystem::path dir, PatchFileId fi
         unmap_file(m);
     } else if (fid == PatchFileId::PLACE_CHAINS) {
         auto parent = region / "full";
-        if (geometry.filename() == "minimal") parent = region / (dir.filename() == "none" ? "admin-minimal" : "admin-minimal-poi");
+        if (geometry.filename() == "minimal") parent = region / "admin-minimal";
         if (!std::filesystem::exists(parent / place_files::NODES_FILE)) return keys;
         auto c = mmap_file(parent / place_files::CELLS_FILE), n = mmap_file(parent / place_files::NODES_FILE);
         auto h = mmap_file(parent / place_files::HIDDEN_FILE);

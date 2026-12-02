@@ -161,10 +161,9 @@ std::vector<uint32_t> place_file_order(const std::vector<PlaceNode>& nodes, std:
                                        IndexMode mode = IndexMode::Full);
 void write_place_files(const std::string& dir, const std::vector<PlaceNode>& nodes, IndexMode mode = IndexMode::Full);
 
-// Writes admin-minimal, the smallest useful set, in two dirs under
-// region_dir. Both hold the minimal arc set (admin_minimal_keeps' polygons:
-// its ring blocks, arc_index.bin and arc_vertices.bin, the same arc files in
-// both) and drop:
+// Writes admin-minimal, the smallest useful set, in admin-minimal/ under
+// region_dir. It holds the minimal arc set (admin_minimal_keeps' polygons:
+// its ring blocks, arc_index.bin and arc_vertices.bin) and drops:
 //   - place_nodes of other types than admin_minimal_keeps_place's (suburbs,
 //     neighbourhoods, quarters)
 //   - the admin polygons admin_minimal_keeps leaves out: L9 borough, L10
@@ -174,15 +173,10 @@ void write_place_files(const std::string& dir, const std::vector<PlaceNode>& nod
 //     claims answers here as a place, since nothing here stands
 //     for it (an L9 or L10 boundary claims Banja Luka, Mildura and
 //     many Dutch villages).
-// so neither needs a boundary tier. They differ in what other dirs they can
-// be read beside:
-//   - admin-minimal/, for a set without POIs: its polygons in its own stable
-//     slots (region_prev's admin-minimal sidecar), and a core of its own,
-//     only the strings its records name, in the shared core's order, with
-//     a layout of that core alone. It holds the minimal set's arc sidecars.
-//   - admin-minimal-poi/, for a set with a POI tier: the shared polygon
-//     slots, which a POI's parent_poly_id names (a tombstone at each slot
-//     it drops), and the shared core strings and layout, which the POI
-//     tier's names extend.
-void write_admin_minimal(const ParsedData& data, const std::string& region_dir, const std::string& region_prev,
-                         const std::array<uint32_t, STR_TIER_COUNT + 1>* layout = nullptr);
+// so it needs no boundary tier. Its polygons are in its own stable slots
+// (region_prev's admin-minimal sidecar), and its core is its own, only the
+// strings its records name, in the shared core's order, with a layout of
+// that core alone, so no POI tier, whose parent_poly_ids and names point
+// into the shared ones, is read beside it. It holds the minimal set's arc
+// sidecars.
+void write_admin_minimal(const ParsedData& data, const std::string& region_dir, const std::string& region_prev);

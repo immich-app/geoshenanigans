@@ -350,8 +350,8 @@ TEST(the_ranks_are_the_same_in_every_dir_and_in_a_chained_build) {
                 CHECK(ranks_in(at + dir).by_level == levels);
                 dirs++;
             }
-            for (const char* dir : {"admin-minimal", "admin-minimal-poi"}) {
-                const DirRanks ranks = ranks_in(at + dir);
+            {
+                const DirRanks ranks = ranks_in(at + "admin-minimal");
                 CHECK(ranks.by_level == minimal_levels);
                 CHECK((ranks.by_place_type == std::multimap<uint8_t, uint8_t>{{village, 18}, {town, 16}}));
                 dirs++;
@@ -361,7 +361,7 @@ TEST(the_ranks_are_the_same_in_every_dir_and_in_a_chained_build) {
                 dirs++;
             }
         }
-    CHECK_EQ(dirs, size_t(28));
+    CHECK_EQ(dirs, size_t(24));
 }
 
 TEST(place_nodes_rank_by_their_type_in_an_extract_without_boundaries) {

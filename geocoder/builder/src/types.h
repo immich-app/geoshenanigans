@@ -374,7 +374,7 @@ static constexpr double ADMIN_COVER_REACH_RAD =
 static constexpr uint32_t kArcPartitions = 4096;
 
 // The arc sets: every admin polygon's rings, and admin-minimal's
-// (admin_minimal_keeps), which admin-minimal-poi shares.
+// (admin_minimal_keeps).
 enum class ArcSet : uint8_t { Full, Minimal };
 
 // The simplified tiers' Douglas-Peucker tolerance at every level, and its cap
@@ -562,10 +562,6 @@ inline constexpr ArcStage kOutlineStage{"Island outline", "outline", kOutlineTie
                                         ArcCuts::Junctions, "."};
 }  // namespace land
 static_assert(kWaterArcTierCount <= kArcTierCount, "the encoded arcs hold kArcTierCount tiers at most");
-
-// The dir beside admin-minimal that holds the minimal set's arcs too, in the
-// shared polygon slots a POI's parent names (write_admin_minimal).
-inline constexpr const char* kAdminMinimalPoiDir = "admin-minimal-poi";
 
 // The arc files' blocks (arc_blocks.h). An arc block of this many stored
 // vertices or more carries its box.

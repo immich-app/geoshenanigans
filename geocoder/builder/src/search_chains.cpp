@@ -50,12 +50,7 @@ void write_search_chains(const fs::path& region, bool multi_output, unsigned thr
         else write(set.path(), chains / quality, &shipped, 1);
         if (everything) write(set.path(), chains / quality, &extra, 1);
     }
-    if (fs::exists(region / "admin-minimal")) {
-        // The two minimal dirs have different slot numbers even for a polygon they both hold.
-        if (every_selection) {
-            write(region / "admin-minimal", chains / "minimal", tiers.data(), 1);
-            write(region / "admin-minimal-poi", chains / "minimal", tiers.data() + 1, tiers.size() - 1);
-        }
-        if (everything) write(region / "admin-minimal-poi", chains / "minimal", &extra, 1);
-    }
+    // Admin-minimal takes no POI tier: its own slots and strings, which no POI points into.
+    if (every_selection && fs::exists(region / "admin-minimal"))
+        write(region / "admin-minimal", chains / "minimal", tiers.data(), 1);
 }

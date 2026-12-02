@@ -1,9 +1,9 @@
-// write_admin_minimal (cell_index.h) writes the smallest set twice, both on
-// the minimal arc set: admin-minimal/, read without a POI tier, ships only
-// the core strings its records name; admin-minimal-poi/, read beside one,
-// keeps the shared polygon slots and strings that the POI tier's
-// parent_poly_ids and names point into. write_admin_tiers writes the full
-// set's boundary tiers, quality/simplified and quality/exact.
+// write_admin_minimal (cell_index.h) writes the smallest set once, on the
+// minimal arc set: admin-minimal/, read without a POI tier, ships only the
+// core strings its records name, in polygon slots of its own.
+// write_admin_tiers writes the full set's boundary tiers, quality/simplified
+// and quality/exact.
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -134,35 +134,6 @@ std::vector<std::string> strings_of(const std::vector<char>& pool) {
 // The level-10 cell of number n: the index holds cells of one level.
 uint64_t c10(uint64_t n) { return cell_pairs::cell_of(n, 10); }
 
-// A file's bytes behind the size() / at(off, n) interface cell_pairs::Reader reads through.
-struct Bytes {
-    std::vector<char> data;
-    uint64_t size() const { return data.size(); }
-    const char* at(uint64_t off, size_t) const { return data.data() + off; }
-};
-
-// The admin cell index of a dir as (cell, id) pairs in file order.
-std::vector<std::pair<uint64_t, uint32_t>> admin_pairs_of(const std::string& dir) {
-    Bytes cells{file_bytes(dir + "/admin_cells.bin")}, entries{file_bytes(dir + "/admin_entries.bin")};
-    cell_pairs::Reader reader(cells, entries, cell_pairs::ADMIN);
-    std::vector<std::pair<uint64_t, uint32_t>> out;
-    uint64_t cell;
-    std::vector<uint32_t> ids;
-    while (reader.next(cell, ids))
-        for (uint32_t id : ids) out.push_back({cell, id});
-    return out;
-}
-
-// A polygon's ring block in a dir.
-std::vector<char> ring_block(const std::string& dir, uint32_t slot) {
-    const std::vector<AdminPolygonRecord> polygons = polygons_of(dir);
-    const std::vector<char> rings = file_bytes(dir + "/admin_rings.bin");
-    REQUIRE(slot < polygons.size());
-    const uint32_t bytes = block_bytes(polygons, slot, rings.size());
-    REQUIRE(bytes > 0 && size_t(polygons[slot].ring_offset) + bytes <= rings.size());
-    return {rings.begin() + polygons[slot].ring_offset, rings.begin() + polygons[slot].ring_offset + bytes};
-}
-
 // A record but for where its ring block lies.
 AdminPolygonRecord unplaced(AdminPolygonRecord p) {
     p.ring_offset = 0;
@@ -181,7 +152,7 @@ uint8_t pt(PlaceType t) { return static_cast<uint8_t>(t); }
 struct Region {
     ParsedData data;
     TempDir tmp;
-    std::string simplified_dir, exact_dir, own_dir, poi_dir;
+    std::string simplified_dir, exact_dir, own_dir;
 
     // The place nodes, in the order they are added.
     enum Places : size_t { HARBOUR_CITY, MILL_VILLAGE, DOCKS_SUBURB, FORD_HAMLET, ATLANTIS_TOWN };
@@ -263,7 +234,6 @@ struct Region {
         simplified_dir = (tmp.path / "quality" / "simplified").string();
         exact_dir = (tmp.path / "quality" / "exact").string();
         own_dir = (tmp.path / "admin-minimal").string();
-        poi_dir = (tmp.path / "admin-minimal-poi").string();
         write_admin_tiers(data, tmp.path.string());
         write_admin_minimal(data, tmp.path.string(), "");
     }
@@ -310,78 +280,21 @@ TEST(admin_minimal_ships_only_the_core_strings_its_records_name) {
     CHECK_EQ(places[3]._pad1, uint8_t(PLACE_FLAG_HIDDEN | PLACE_FLAG_LABEL_OF));
 }
 
-TEST(admin_minimal_poi_keeps_the_shared_polygon_slots) {
+TEST(the_minimal_set_is_written_once_in_its_own_dir_with_its_own_arcs) {
     const Region r;
-    const std::vector<AdminPolygonRecord> shared = polygons_of(r.exact_dir), polygons = polygons_of(r.poi_dir),
-                                          own = polygons_of(r.own_dir);
-    REQUIRE(shared.size() == r.data.admin_polygons.size());
-    REQUIRE(polygons.size() == shared.size());
-    REQUIRE(own.size() == 3);
-
-    // A kept polygon is the boundary tiers' at the same slot, but for where
-    // its ring block lies, which holds the minimal set's arcs as in
-    // admin-minimal/; a dropped one is the builder's tombstone, which the
-    // reader takes for no polygon.
-    const uint32_t own_slot[] = {0, NO_DATA, 1, NO_DATA, NO_DATA, 2, NO_DATA};
-    for (uint32_t slot : {0u, 2u, 5u}) {
-        CHECK(same_bytes(unplaced(polygons[slot]), unplaced(shared[slot])));
-        CHECK(ring_block(r.poi_dir, slot) == ring_block(r.own_dir, own_slot[slot]));
-    }
-    for (uint32_t slot : {1u, 3u, 4u, 6u}) {
-        CHECK(same_bytes(unplaced(polygons[slot]), tombstone_record()));
-        CHECK_EQ(block_bytes(polygons, slot, file_bytes(r.poi_dir + "/admin_rings.bin").size()), 0u);
-    }
-
-    // So a POI's parent_poly_id names its own polygon: the city, or nothing
-    // where admin-minimal drops the borough.
-    CHECK(r.shared_name(polygons[r.data.poi_records[0].parent_poly_id].name_id) == "Harbour");
-    CHECK_EQ(polygons[r.data.poi_records[1].parent_poly_id].name_id, NO_DATA);
-
-    // Its cell index lists the shared ids.
-    CHECK(admin_pairs_of(r.poi_dir) == (std::vector<std::pair<uint64_t, uint32_t>>{
-                                       {c10(100), 0}, {c10(100), 2 | INTERIOR_FLAG}, {c10(200), 5},
-                                       {c10(200), 0 | INTERIOR_FLAG}, {c10(300), 5 | INTERIOR_FLAG}}));
-}
-
-TEST(admin_minimal_poi_places_name_the_shared_slots_and_strings) {
-    const Region r;
-    const std::vector<PlaceNode> places = places_of(r.poi_dir);
-    REQUIRE(places.size() == 4);
-
-    // The city stays the label of its polygon, in the shared slot; the village
-    // the dropped borough claimed is a place again, as in admin-minimal/.
-    const PlaceNode& city = places[3];
-    CHECK_EQ(city.parent_poly_id, 2u);
-    CHECK_EQ(city._pad1, uint8_t(PLACE_FLAG_HIDDEN | PLACE_FLAG_LABEL_OF));
-    const PlaceNode& village = places[0];
-    CHECK_EQ(village.parent_poly_id, NO_DATA);
-    CHECK_EQ(village._pad1, uint8_t(0));
-
-    // Names keep their shared offsets, read through the shared core and
-    // layout that the POI tier's names extend.
-    const size_t kept_places[] = {Region::MILL_VILLAGE, Region::FORD_HAMLET, Region::ATLANTIS_TOWN, Region::HARBOUR_CITY};
-    for (size_t k = 0; k < places.size(); k++) CHECK_EQ(places[k].name_id, r.data.place_nodes[kept_places[k]].name_id);
-    CHECK(pool_bytes(r.poi_dir + "/strings_core.bin") == r.data.strings_tiers[0]);
-    std::vector<std::pair<uint32_t, uint32_t>> bases;
-    for (size_t t = 0; t < STR_TIER_POI_EVERYTHING; t++)
-        bases.push_back({r.data.strings_tier_bases[t], r.data.strings_tier_bases[t + 1]});
-    CHECK(layout_of(r.poi_dir) == bases);
-    CHECK(r.data.strings_tier_bases[STR_TIER_POI] < r.data.strings_tier_bases[STR_TIER_POI + 1]);
-}
-
-TEST(both_admin_minimal_dirs_hold_the_same_minimal_arcs) {
-    const Region r;
+    std::vector<std::string> dirs;
+    for (const auto& entry : std::filesystem::directory_iterator(r.tmp.path))
+        if (entry.is_directory()) dirs.push_back(entry.path().filename().string());
+    std::sort(dirs.begin(), dirs.end());
+    CHECK(dirs == (std::vector<std::string>{"admin-minimal", "quality"}));
     for (const char* file : {"/arc_index.bin", "/arc_vertices.bin"}) {
         CHECK(!file_bytes(r.own_dir + file).empty());
-        CHECK(file_bytes(r.own_dir + file) == file_bytes(r.poi_dir + file));
         // Not the full set's: the minimal set's own arcs.
         CHECK(file_bytes(r.own_dir + file) != file_bytes(r.simplified_dir + file));
     }
-    // The minimal set's slot sidecars, in admin-minimal/ alone.
-    for (const char* sidecar : {"/arc_index.osm_ids", "/arc_index.fallback.osm_ids"}) {
+    // The minimal set's slot sidecars.
+    for (const char* sidecar : {"/arc_index.osm_ids", "/arc_index.fallback.osm_ids"})
         CHECK(std::filesystem::exists(r.own_dir + sidecar));
-        CHECK(!std::filesystem::exists(r.poi_dir + sidecar));
-    }
 }
 
 TEST(the_boundary_tiers_share_their_records_and_rings_and_postcode_areas_are_records_there) {
@@ -422,8 +335,7 @@ TEST(each_dir_of_polygons_holds_the_own_names_of_those_named_by_their_nodes) {
     // admin_own_names.bin beside each admin_polygons.bin: the slot and the own name of each
     // polygon that goes by its place node's English name, ascending by slot. The boundary tiers
     // hold the borough's and the city's at their slots, the same bytes in both; admin-minimal/
-    // the city's alone at its own slot, in its own core strings, and admin-minimal-poi/ the
-    // city's at the shared slot, of the shared strings.
+    // the city's alone at its own slot, in its own core strings.
     const Region r;
     const std::vector<std::pair<uint32_t, uint32_t>> tiers = own_names_of(r.exact_dir);
     REQUIRE(tiers.size() == 2);
@@ -437,8 +349,4 @@ TEST(each_dir_of_polygons_holds_the_own_names_of_those_named_by_their_nodes) {
     CHECK_EQ(own[0].first, 1u);
     CHECK_EQ(name_in(r.own_dir, own[0].second), std::string("Hafen"));
     CHECK_EQ(name_in(r.own_dir, polygons_of(r.own_dir)[1].name_id), std::string("Harbour"));
-
-    const std::vector<std::pair<uint32_t, uint32_t>> poi = own_names_of(r.poi_dir);
-    REQUIRE(poi.size() == 1);
-    CHECK(poi[0] == tiers[1]);
 }

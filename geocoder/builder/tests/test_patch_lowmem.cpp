@@ -2612,10 +2612,10 @@ TEST(chain_columns_align_to_the_places_and_pois_of_the_selected_geometry) {
     const auto chains = root / "chains";
     // The chains of the boundary tiers go with the full mode, whose place rows the admin dir's
     // are not.
-    for (auto mode : {"full", "admin", "admin-minimal", "admin-minimal-poi"}) {
+    for (auto mode : {"full", "admin", "admin-minimal"}) {
         BuildDir parent;
         const std::string m = mode;
-        const float lat = m == "full" ? 1 : m == "admin" ? 4 : m == "admin-minimal" ? 2 : 3;
+        const float lat = m == "full" ? 1 : m == "admin" ? 4 : 2;
         put_places(parent, {test_place(lat, 1, 0)});
         REQUIRE(write_dir((root / mode).string(), parent));
     }
@@ -2628,7 +2628,6 @@ TEST(chain_columns_align_to_the_places_and_pois_of_the_selected_geometry) {
     CHECK(lat_of("simplified/all") == 1);
     CHECK(lat_of("exact/major/") == 1);
     CHECK(lat_of("minimal/none") == 2);
-    CHECK(lat_of("minimal/notable") == 3);
 
     BuildDir parent;
     put_pois(parent, {{17, {}}, {31, {}}});
@@ -5129,7 +5128,7 @@ TEST(patch_dir_without_admin_geometry_sends_no_admin_geometry_section) {
 }
 
 // A dir whose four admin geometry files are empty on both days (Antarctica's
-// admin-minimal, admin-minimal-poi and quality dirs hold no admin polygon),
+// admin-minimal and quality dirs hold no admin polygon),
 // one POI edited and on identical days: each of the four goes as a full
 // replacement of nothing (a 36-byte section, as the parent sent it), not as
 // an empty merge (56 bytes); COPY_OLD never stands for an empty file. Every

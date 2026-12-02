@@ -261,7 +261,7 @@ inline uint64_t filter_cost(const KindValues& planet_counts, const KindValues& c
 }
 
 // What each write stage holds while it runs: every stage a region's write
-// runs, the boundary tiers and both admin-minimal dirs (which write the arc
+// runs, the boundary tiers and the admin-minimal dir (which write the arc
 // geometry) among them.
 struct StageCosts {
     uint64_t modes = 0, admin_tiers = 0, places = 0, admin_minimal = 0, poi_tiers = 0, water = 0;
