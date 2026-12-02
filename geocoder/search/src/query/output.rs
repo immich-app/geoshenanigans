@@ -441,10 +441,19 @@ pub(super) fn describe<'a>(
         }
         _ => None,
     };
+    // A full answer shows the object's own postcode as Nominatim's clean-postcodes sanitizer leaves
+    // it: in its country's format, and none where no pattern of the country reads it, so that the
+    // next source gives the postcode.
+    let own_postcode = |code: Cow<'a, str>| match req.profile {
+        Profile::Full => {
+            crate::text::postcode::PostcodeFormats::get().formatted(&cc.to_ascii_lowercase(), &code).map(Cow::Owned)
+        }
+        Profile::Immich => Some(code),
+    };
     let postcode = if r.kind == ResultKind::Postcode {
         Some(r.name.clone())
     } else {
-        section_code.or_else(|| value("addr:postcode")).or_else(|| {
+        section_code.and_then(own_postcode).or_else(|| value("addr:postcode").and_then(own_postcode)).or_else(|| {
             (rank >= MAX_ADDRESS_RANK)
                 .then(|| {
                     geo.resolve_postcode(

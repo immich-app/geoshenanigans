@@ -1206,3 +1206,33 @@ fn a_full_answer_names_its_street_in_the_requested_languages_else_by_its_name() 
         assert_eq!(ask("大義路", langs).results[0].full.display_name, "Tayi Road, Taiwan", "{langs:?}");
     }
 }
+
+#[test]
+fn a_full_answer_shows_a_postcode_in_its_countrys_form_and_passes_over_a_placeholder() {
+    let tmp = TempDir::new("poi-postcode");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    let nl = f.boundary("Netherlands", 2, [0., 0., 2., 2.]);
+    f.country(nl, *b"NL");
+    f.poi("Mulders", 1., 1., 0);
+    f.poi("Placeholder", 1.5, 1.5, 0);
+    let geo = f.load(&set);
+    let tags = [
+        crate::tags::encode([("addr:housenumber", "301"), ("addr:postcode", "6541at"), ("addr:street", "Weurtseweg")]),
+        crate::tags::encode([("addr:postcode", "0000")]),
+    ];
+    crate::index::street_tests::string_blob(&set.join("poi_addr.host"), &tags.map(Option::unwrap));
+    let profile = Profile::Full;
+    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    let core = CoreIndex::open(&tmp.0).unwrap();
+    let engine = CoreSearch::new(&core, &geo, &set).unwrap();
+    let ask = |q: &str| engine.search(&SearchRequest::new(q, profile)).unwrap().results;
+    let mulders = &ask("Mulders")[0];
+    assert_eq!(mulders.full.display_name, "Mulders, 301, Weurtseweg, 6541 AT, Netherlands");
+    assert_eq!(mulders.full.address.get("postcode"), Some("6541 AT"));
+    let placeholder = &ask("Placeholder")[0];
+    assert_eq!(
+        (placeholder.full.display_name.as_str(), placeholder.full.address.get("postcode")),
+        ("Placeholder, Netherlands", None)
+    );
+}
