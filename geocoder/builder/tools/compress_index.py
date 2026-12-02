@@ -30,7 +30,7 @@ estimate: a download of them takes the whole unit. A component counts only
 the files the region has, and a region lists only the components it has a
 file of. Each is that component's own files alone, so a selection's bytes
 are not the sum of its axes' components: one of variants alone
-(mode.admin-minimal) has none, and the files a variant replaces stay in
+(names.en) has none, and the files a variant replaces stay in
 the sizes of the components that list them. A selection's wire bytes,
 exactly, come from configurations.json["files"] and ["units"]: resolve its
 variants and the files they replace, as a download does, and take each
