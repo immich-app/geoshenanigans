@@ -1179,6 +1179,25 @@ test('search links restore profile and mode and requests carry the search contro
   });
 });
 
+test('the search takes the full profile by default where a column is of the everything preset, unless one was picked', () => {
+  const { parseLink, resolveColumn, searchProfileFor } = core();
+  // As catalog.rs: the everything preset names its dataset beside its
+  // water, and only that dataset takes the full index.
+  const c = catalog();
+  for (const d of c.datasets) d.search = { index: d.id, shipped: false, full: d.id === 'full.exact.everything.all' };
+  c.presets.push({ id: 'everything', label: 'Everything', description: null, dataset: 'full.exact.everything.all', water: 'all-exact' });
+  const columns = (tokens) => tokens.map((token) => resolveColumn(c, token));
+  const everything = columns(['smallest', 'everything']);
+  const immich = columns(['smallest', 'immich-recommended']);
+  assert.equal(searchProfileFor(null, everything), 'full');
+  assert.equal(searchProfileFor(null, columns(['full.exact.everything.all'])), 'full', 'its dataset picked by its axes');
+  assert.equal(searchProfileFor(null, immich), 'immich');
+  assert.equal(searchProfileFor(null, columns(['full.exact.everything.en'])), 'immich', 'an everything pick without the full index');
+  assert.equal(searchProfileFor(parseLink('?d=everything&p=immich').profile, everything), 'immich', 'the link\'s p=');
+  assert.equal(searchProfileFor('immich', everything), 'immich', 'a choice made on the page');
+  assert.equal(searchProfileFor('full', immich), 'full', 'a choice made on the page');
+});
+
 test('address result kinds have labels and stay distinct from other results', () => {
   const { SEARCH_KINDS, searchRows } = core();
   for (const [kind, label] of Object.entries({ S: 'street', H: 'house', I: 'interpolation', T: 'TIGER', Z: 'postcode', N: 'named address' })) {

@@ -1430,6 +1430,15 @@ function searchOffered(mode, catalog) {
     && catalog.datasets.every((d) => d.search && d.search.index);
 }
 
+// The profile the search asks with: the one `picked` (the link's p=, else
+// the one chosen on the page), else the full one where a column's dataset
+// takes the full index (the everything preset's), else SEARCH_PROFILE.
+function searchProfileFor(picked, columns) {
+  if (picked) return picked;
+
+  return columns.some((c) => c.dataset && c.dataset.search && c.dataset.search.full) ? 'full' : SEARCH_PROFILE;
+}
+
 // The search of `q` in `dataset`, its results with how each was found.
 function searchUrl(q, dataset, limit = SEARCH_LIMIT, options = {}) {
   const { profile, mode, bias, lang, countrycodes, layer } = options;
@@ -2710,6 +2719,7 @@ async function loadCatalog() {
   renderBanner();
   renderCredits();
   updatePolygonsBtn();
+  updateSearchProfile();
   updateLink();
   updateSearch();
   results.forEach(placeMarker);
@@ -2816,7 +2826,8 @@ function changeColumns(change) {
   }
   renderResults();
   saveResults();
-  placeSearch.ask();
+  if (updateSearchProfile()) placeSearch.again();
+  else placeSearch.ask();
   renderSearch();
 }
 
@@ -2879,7 +2890,7 @@ function updateLink() {
     point: entry ? { lat: entry.lat, lng: entry.lng } : null,
     build: entry ? linkBuild(entry.answers, keys, served) : served,
     q: mode === 'single' || !searchBox.value.trim() ? '' : searchBox.value,
-    profile: searchProfile.value === SEARCH_PROFILE ? null : searchProfile.value,
+    profile: pickedProfile,
     mode: searchMode.value === SEARCH_MODE ? null : searchMode.value,
   });
   history.replaceState(null, '', location.pathname + search + location.hash);
@@ -2907,8 +2918,18 @@ const searchLanguage = document.getElementById('searchLanguage');
 const searchCountries = document.getElementById('searchCountries');
 const searchLayers = document.getElementById('searchLayers');
 const searchBias = document.getElementById('searchBias');
-searchProfile.value = link.profile || SEARCH_PROFILE;
+// The profile picked, the link's p= or the one chosen on the page: none
+// while the search takes the columns' default (searchProfileFor).
+let pickedProfile = link.profile;
+updateSearchProfile();
 searchMode.value = link.mode || SEARCH_MODE;
+
+// Shows the profile the search asks with; whether that changed it.
+function updateSearchProfile() {
+  const shown = searchProfile.value;
+  searchProfile.value = searchProfileFor(pickedProfile, columns);
+  return searchProfile.value !== shown;
+}
 
 function searchOptions() {
   const centre = searchBias.checked ? map.getCenter().wrap() : null;
@@ -3024,7 +3045,8 @@ function pickSearchRow(n) {
   if (row) reverseGeocode(row.lat, row.lng, searchSource(placeSearch.q, row, columns.map(columnLabel)));
 }
 
-document.getElementById('searchControls').addEventListener('change', () => {
+document.getElementById('searchControls').addEventListener('change', (e) => {
+  if (e.target === searchProfile) pickedProfile = searchProfile.value;
   placeSearch.submit(searchBox.value);
   updateLink();
 });
