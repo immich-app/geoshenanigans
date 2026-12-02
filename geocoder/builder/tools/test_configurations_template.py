@@ -33,7 +33,7 @@ class NamesAxisTest(unittest.TestCase):
         cfg = load_template()
         self.assertEqual(list(cfg["axes"]["names"]["values"]), ["en", "all"])
         self.assertEqual({p["id"]: p["selections"]["names"] for p in cfg["presets"]}, {
-            "cities": "en", "standard": "en", "addresses": "all", "max": "all",
+            "cities": "en", "standard": "all", "addresses": "all", "max": "all",
             "everything": "all",
         })
 

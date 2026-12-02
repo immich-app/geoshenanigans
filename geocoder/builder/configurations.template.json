@@ -1179,7 +1179,7 @@
         "quality": "simplified",
         "poi_tier": "major",
         "water": "none",
-        "names": "en"
+        "names": "all"
       },
       "default": true
     },

@@ -107,8 +107,9 @@ POI files: `poi_records.bin`, `poi_vertices.bin`, `poi_cells.bin`, `poi_entries.
 ### Search names (pick one)
 
 The `names` axis offers `en` (the stored name, a distinct English name,
-`ISO3166-2` and `ref`) and `all` (all available search name keys). Cities and
-standard select `en`. Addresses and max select `all`.
+`ISO3166-2` and `ref`) and `all` (all available search name keys). Cities
+selects `en`. Standard, addresses and max select `all`: a place search over
+`en` finds no place by its native name (München, 東京).
 
 Take `strings_tags_core.bin`, `place_tags.bin` and `admin_tags.bin` from
 `names-<value>/` under the selected mode directory. With a POI tier, take

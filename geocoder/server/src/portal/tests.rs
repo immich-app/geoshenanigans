@@ -1846,7 +1846,7 @@ async fn datasets_lists_the_offered_and_the_combinations_the_constraints_exclude
     assert_eq!(datasets.iter().map(|d| d["id"].as_str().unwrap()).collect::<Vec<_>>(), template_ids());
     assert_eq!(datasets.len(), 60);
     let presets: Vec<(&str, &str)> = json["presets"].as_array().unwrap().iter().map(|p| (p["id"].as_str().unwrap(), p["dataset"].as_str().unwrap())).collect();
-    assert_eq!(presets, [("cities", "admin-minimal.simplified.none.en"), ("standard", "admin.simplified.major.en"),
+    assert_eq!(presets, [("cities", "admin-minimal.simplified.none.en"), ("standard", "admin.simplified.major.all"),
                          ("addresses", "full.simplified.all.all"), ("max", "full.exact.all.all"),
                          ("everything", "full.exact.everything.all")]);
     for (got, want) in json["presets"].as_array().unwrap().iter().zip(t["presets"].as_array().unwrap()) {

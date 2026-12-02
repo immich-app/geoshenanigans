@@ -267,7 +267,7 @@ test('a column added shows a preset whose dataset no column shows', () => {
   const c = catalog();
   const columns = (tokens) => tokens.map((token) => resolveColumn(c, token));
   assert.equal(addedToken(c, columns(['addresses', 'admin-minimal.simplified.none.en'])), 'standard');
-  assert.equal(addedToken(c, columns(['cities', 'admin.simplified.major.en', 'full.simplified.all.all'])), 'max');
+  assert.equal(addedToken(c, columns(['cities', 'admin.simplified.major.all', 'full.simplified.all.all'])), 'max');
   assert.equal(addedToken(c, columns(['cities', 'standard', 'addresses', 'max'])), 'full.exact.none.en');
   assert.equal(addedToken(c, columns(['everything'])), 'cities');
 });
@@ -290,8 +290,8 @@ test('a column names its dataset by a preset id or its own, and says why it has 
   assert.equal(preset.dataset.id, 'full.simplified.all.all');
   assert.equal(preset.custom, false);
   assert.equal(preset.error, null);
-  const custom = resolveColumn(c, 'admin.simplified.major.en');
-  assert.equal(custom.dataset.id, 'admin.simplified.major.en');
+  const custom = resolveColumn(c, 'admin.simplified.major.all');
+  assert.equal(custom.dataset.id, 'admin.simplified.major.all');
   assert.equal(custom.dataset.label, 'Places and landmarks');
   assert.equal(custom.custom, true);
   const excluded = resolveColumn(c, 'admin-minimal.exact.none.en');
