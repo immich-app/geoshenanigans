@@ -10,7 +10,7 @@ use crate::{
     profile::{Dedupe, DefaultName, Profile, SearchRequest},
     result::{SearchResult, Target},
 };
-use query_server::{format_address, polygon_field, AddressDetails, AdminScan, PlaceFeature};
+use query_server::{polygon_field, AddressDetails, AdminScan, PlaceFeature};
 use serde_json::{json, Value};
 use std::{borrow::Cow, collections::HashSet};
 
@@ -37,8 +37,46 @@ impl ImmichPlace {
 #[derive(Clone)]
 pub struct NominatimJsonV2 {
     pub display_name: String,
-    pub address: Value,
+    pub address: Address,
     pub address_type: String,
+}
+
+/// A full answer's address: its keys and values in Nominatim's order (v1/format_json.py
+/// _write_typed_address).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Address(Vec<(String, String)>);
+
+impl Address {
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.0.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+    }
+
+    pub fn keys(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(|(k, _)| k.as_str())
+    }
+
+    /// `key` set to `value` unless a line before set it: a key names its first line.
+    fn first(&mut self, key: &str, value: &str) {
+        if self.get(key).is_none() {
+            self.0.push((key.to_owned(), value.to_owned()));
+        }
+    }
+
+    /// `key` set to `value`, in the place it had where it was set before, as a Python dict keeps it.
+    fn set(&mut self, key: &str, value: &str) {
+        match self.0.iter_mut().find(|(k, _)| k == key) {
+            Some((_, v)) => value.clone_into(v),
+            None => self.0.push((key.to_owned(), value.to_owned())),
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        self.0.iter().map(|(k, v)| k.len() + v.len()).sum()
+    }
+
+    fn to_value(&self) -> Value {
+        Value::Object(self.0.iter().map(|(k, v)| (k.clone(), Value::from(v.as_str()))).collect())
+    }
 }
 
 pub struct PlaceMatch<'a> {
@@ -98,13 +136,7 @@ impl Descriptions {
         .map(|s| s.len())
         .sum::<usize>()
             + m.country_names.iter().map(String::len).sum::<usize>()
-            + m.full
-                .address
-                .as_object()
-                .into_iter()
-                .flatten()
-                .map(|(k, v)| k.len() + v.as_str().map_or(0, str::len))
-                .sum::<usize>();
+            + m.full.address.bytes();
         if bytes <= DEVICE_DESCRIPTION_ENTRY_BYTES {
             self.0.put(
                 e,
@@ -422,35 +454,23 @@ pub(super) fn describe<'a>(
                 .flatten()
         })
     };
-    let landmark = (!r.name.is_empty()
-        && !matches!(r.kind, ResultKind::Postcode | ResultKind::Street)
-        && house_number.as_deref() != Some(r.name.as_ref()))
-    .then(|| r.name.clone());
     if let Some(FiledParent::Place(parent)) = filing.and_then(|f| f.parent) {
         if let Some(place) = filed_place(records, req, parent) {
             rows.retain(|r| r.rank < place.rank && r.name != place.name);
             rows.insert(0, place);
         }
     }
-    if let Some(n) = house_number.as_ref().filter(|_| road.is_none()) {
-        rows.insert(0, query_server::AddressRow { rank: POI_SEARCH_RANK, name: n.clone(), label: None });
-    }
     let mut addr = AddressDetails {
         road,
         house_number,
         country_code: (!cc.is_empty()).then_some(cc),
         postcode,
-        landmark,
         ..Default::default()
     };
     addr.label(rows);
-    let display_name = format_address(&addr).unwrap_or_default();
-    let mut address = json!(&addr);
-    let obj = address.as_object_mut().unwrap();
-    obj.remove("landmark");
-    if !r.name.is_empty() && r.kind != ResultKind::Street {
-        obj.insert(address_type.clone(), json!(r.name));
-    }
+    // A street's own name is its road line.
+    let own = (!r.name.is_empty() && r.kind != ResultKind::Street).then_some((address_type.as_str(), r.name.as_ref()));
+    let (display_name, address) = nominatim_address(own, &addr);
     let mut country_names = Vec::new();
     if rank == COUNTRY_ADDRESS_RANK {
         if let Some(tags) = entity.and_then(|e| records.tags(e)) {
@@ -466,6 +486,54 @@ pub(super) fn describe<'a>(
         country_names.push(r.name.to_string());
     }
     PlaceMatch { result: r, kind, immich, full: NominatimJsonV2 { display_name, address, address_type }, country_names }
+}
+
+/// An answer's display_name and address, both from its lines as Nominatim lists them (results.py
+/// _setup_address_details, complete_address_details, _finalize_entry): its own name under `own`'s
+/// key, its house number, its street, its places finest first, its postcode where the code holds
+/// no list separator, and its country. A postcode answer's own name is its postcode line.
+/// display_name joins the names, leaving out one that repeats the name before it
+/// (BaseResult.display_name); the address takes each key from its first line and ends with the
+/// country code (v1/format_json.py _write_typed_address).
+fn nominatim_address(own: Option<(&str, &str)>, addr: &AddressDetails<'_>) -> (String, Address) {
+    // The place parts AddressDetails::label filled: each label's first row.
+    let parts = serde_json::to_value(addr).unwrap_or_default();
+    let country = addr.country.as_deref();
+    let mut lines: Vec<(&str, Option<&str>)> = own.map(|(key, name)| (name, Some(key))).into_iter().collect();
+    lines.extend(addr.house_number.as_deref().map(|n| (n, Some("house_number"))));
+    lines.extend(addr.road.as_deref().map(|n| (n, Some("road"))));
+    for row in addr.rows.iter().filter(|row| row.label != Some("country")) {
+        let name = &*row.name;
+        let key = match row.label {
+            // Nominatim labels this region by its linked place=country node (classtypes.py get_label_tag).
+            Some("region") if country == Some(name) => Some("country"),
+            Some(label)
+                if !matches!(label, "house_number" | "road" | "postcode" | "country_code")
+                    && parts.get(label).and_then(Value::as_str) == Some(name) =>
+            {
+                Some(label)
+            }
+            _ => None,
+        };
+        lines.push((name, key));
+    }
+    if own.is_none_or(|(key, _)| key != "postcode") {
+        lines.extend(addr.postcode.as_deref().filter(|p| !p.contains([',', ';'])).map(|p| (p, Some("postcode"))));
+    }
+    lines.extend(country.map(|c| (c, Some("country"))));
+    let (mut shown, mut address) = (Vec::new(), Address::default());
+    for (name, key) in lines.into_iter().filter(|(name, _)| !name.is_empty()) {
+        if shown.last() != Some(&name) {
+            shown.push(name);
+        }
+        if let Some(key) = key {
+            address.first(key, name);
+        }
+    }
+    if let Some(cc) = &addr.country_code {
+        address.set("country_code", cc);
+    }
+    (shown.join(", "), address)
 }
 
 pub(super) fn area(b: Option<BBox>) -> f64 {
@@ -560,7 +628,7 @@ impl PlaceMatch<'_> {
         });
         let mut value = json!({"licence":query_server::OSM_LICENCE,"category":r.category.class,"type":r.category.typ,"place_rank":r.rank_search,
               "importance":r.importance,"name":r.name,"lat":format!("{lat:.7}"),"lon":format!("{lon:.7}"),
-              "display_name":self.full.display_name,"addresstype":self.full.address_type,"address":self.full.address,
+              "display_name":self.full.display_name,"addresstype":self.full.address_type,"address":self.full.address.to_value(),
               "boundingbox":([bbox.min_lat,bbox.max_lat,bbox.min_lon,bbox.max_lon].map(|v|format!("{v:.7}"))),"kind":r.kind.as_str()});
         value["place_id"] = json!(r.target.place_id());
         if let Some(o) = r.osm {
@@ -640,7 +708,11 @@ mod tests {
                 country_code: String::new(),
                 typ: "cafe".into(),
             },
-            full: NominatimJsonV2 { display_name: "label".into(), address: json!({}), address_type: "amenity".into() },
+            full: NominatimJsonV2 {
+                display_name: "label".into(),
+                address: Address::default(),
+                address_type: "amenity".into(),
+            },
             country_names: Vec::new(),
         }
     }
@@ -682,6 +754,106 @@ mod tests {
         let mut results = vec![hit(1, 0., 30, 1.), hit(1, 0., 30, 1.)];
         dedupe_and_limit(&req, &mut results);
         assert_eq!(results.len(), 1);
+    }
+    fn row(rank: u8, name: &'static str, label: &'static str) -> query_server::AddressRow<'static> {
+        query_server::AddressRow { rank, name: name.into(), label: Some(label) }
+    }
+    fn lines(
+        own: Option<(&str, &str)>,
+        house_number: Option<&'static str>,
+        road: Option<&'static str>,
+        rows: Vec<query_server::AddressRow<'static>>,
+        postcode: Option<&'static str>,
+    ) -> (String, Address) {
+        let mut addr = AddressDetails {
+            house_number: house_number.map(Into::into),
+            road: road.map(Into::into),
+            postcode: postcode.map(Into::into),
+            country_code: Some("us".into()),
+            ..Default::default()
+        };
+        addr.label(rows);
+        nominatim_address(own, &addr)
+    }
+    fn keys(address: &Address) -> Vec<&str> {
+        address.keys().collect()
+    }
+    #[test]
+    fn the_house_number_is_its_own_line_between_the_name_and_the_street() {
+        let texas = || {
+            vec![
+                row(16, "Austin", "city"),
+                row(12, "Travis County", "county"),
+                row(8, "Texas", "state"),
+                row(4, "United States", "country"),
+            ]
+        };
+        let (shown, address) =
+            lines(Some(("building", "FUTO")), Some("1044"), Some("Liberty Park Drive"), texas(), Some("78746"));
+        assert_eq!(shown, "FUTO, 1044, Liberty Park Drive, Austin, Travis County, Texas, 78746, United States");
+        assert_eq!(
+            keys(&address),
+            ["building", "house_number", "road", "city", "county", "state", "postcode", "country", "country_code"]
+        );
+        assert_eq!(address.get("house_number"), Some("1044"));
+        let (shown, _) = lines(None, Some("1044"), Some("Liberty Park Drive"), texas(), Some("78746"));
+        assert_eq!(shown, "1044, Liberty Park Drive, Austin, Travis County, Texas, 78746, United States");
+        let (shown, address) = lines(None, Some("8"), None, vec![row(16, "Broad Parish", "village")], None);
+        assert_eq!(
+            (shown.as_str(), keys(&address)),
+            ("8, Broad Parish", vec!["house_number", "village", "country_code"])
+        );
+        // A name equal to the number is shown once, as Nominatim drops a part repeating the one before.
+        let (shown, address) = lines(Some(("building", "8")), Some("8"), Some("Mill Road"), Vec::new(), None);
+        assert_eq!((shown.as_str(), address.get("building")), ("8, Mill Road", Some("8")));
+    }
+    #[test]
+    fn a_postcode_answer_leads_with_its_code_and_shows_it_once() {
+        let rows =
+            vec![row(16, "West Lake Hills", "village"), row(8, "Texas", "state"), row(4, "United States", "country")];
+        let (shown, address) = lines(Some(("postcode", "78746")), None, None, rows, Some("78746"));
+        assert_eq!(shown, "78746, West Lake Hills, Texas, United States");
+        assert_eq!(keys(&address), ["postcode", "village", "state", "country", "country_code"]);
+    }
+    #[test]
+    fn a_postcode_list_is_neither_shown_nor_an_address_key() {
+        for code in ["78746;78703", "78746,78703"] {
+            let (shown, address) =
+                lines(None, Some("1"), Some("Mill Road"), vec![row(4, "United States", "country")], Some(code));
+            assert_eq!((shown.as_str(), address.get("postcode")), ("1, Mill Road, United States", None), "{code}");
+        }
+    }
+    #[test]
+    fn a_region_named_as_the_country_is_shown_and_places_the_country_key() {
+        let rows = vec![
+            row(16, "Warmond", "village"),
+            row(14, "Teylingen", "municipality"),
+            row(8, "South Holland", "state"),
+            row(6, "Netherlands", "region"),
+            row(4, "Netherlands", "country"),
+        ];
+        let (shown, address) = lines(None, Some("8a"), Some("Zijldijk"), rows, Some("2362 AE"));
+        assert_eq!(shown, "8a, Zijldijk, Warmond, Teylingen, South Holland, Netherlands, 2362 AE, Netherlands");
+        assert_eq!(
+            keys(&address),
+            ["house_number", "road", "village", "municipality", "state", "country", "postcode", "country_code"]
+        );
+        assert_eq!(address.get("region"), None);
+    }
+    #[test]
+    fn a_line_repeating_the_one_before_is_shown_once_and_a_label_keeps_its_first_line() {
+        let rows = vec![
+            row(20, "Mitte", "suburb"),
+            row(18, "Mitte", "borough"),
+            row(16, "Berlin", "city"),
+            row(8, "Berlin", "state"),
+        ];
+        let (shown, address) = lines(Some(("amenity", "Cafe")), None, Some("Mitte"), rows, None);
+        assert_eq!(shown, "Cafe, Mitte, Berlin");
+        assert_eq!(keys(&address), ["amenity", "road", "suburb", "borough", "city", "state", "country_code"]);
+        let rows = vec![row(20, "Moabit", "suburb"), row(19, "Hansaviertel", "suburb")];
+        let (_, address) = lines(None, None, Some("Turmstraße"), rows, None);
+        assert_eq!(address.get("suburb"), Some("Moabit"));
     }
     #[test]
     fn immich_serializes_exactly_the_binding_fields() {

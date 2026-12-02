@@ -1151,7 +1151,7 @@ fn a_name_counts_as_the_name_in_its_countrys_language() {
         .unwrap()
         .results
         .iter()
-        .map(|r| (r.result.country_code, r.full.address["county"].as_str().unwrap_or("").to_string()))
+        .map(|r| (r.result.country_code, r.full.address.get("county").unwrap_or("").to_string()))
         .collect();
     shown.sort();
     assert_eq!(shown, [(Some(*b"de"), "Bowie".to_string()), (Some(*b"us"), "Bowie County".to_string())]);
