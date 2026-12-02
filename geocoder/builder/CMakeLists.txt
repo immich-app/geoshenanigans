@@ -300,6 +300,9 @@ add_custom_target(chain-writer
     BYPRODUCTS "${CHAIN_LIBRARY}")
 add_dependencies(build-index chain-writer)
 target_link_libraries(build-index PRIVATE "${CHAIN_LIBRARY}" ${CMAKE_DL_LIBS})
+# The host tag columns' writer and reader are the search crate's too (src/tag_columns.h).
+add_dependencies(geocoder-s2-tests chain-writer)
+target_link_libraries(geocoder-s2-tests PRIVATE "${CHAIN_LIBRARY}" ${CMAKE_DL_LIBS})
 
 if(GEOCODER_CARGO)
     set(GEOCODER_GRID_QUERY_TARGET_DIR "${CMAKE_CURRENT_BINARY_DIR}/grid-query")

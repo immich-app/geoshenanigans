@@ -383,13 +383,7 @@ fn an_addressed_poi_matches_both_layers_and_shows_its_number_and_street() {
     f.poi("Company", 1., 1., 0);
     let geo = f.load(&set);
     let tag = crate::tags::encode([("addr:housenumber", "12A"), ("addr:street", "Long Road")]).unwrap();
-    let mut blob = Vec::new();
-    blob.extend(0u32.to_le_bytes());
-    blob.extend((tag.len() as u32).to_le_bytes());
-    blob.extend(tag.as_bytes());
-    blob.extend(0u64.to_le_bytes());
-    blob.extend(1u32.to_le_bytes());
-    std::fs::write(set.join("poi_addr.host"), blob).unwrap();
+    crate::index::street_tests::string_blob(&set.join("poi_addr.host"), &[tag]);
     let profile = Profile::Full;
     build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
     let core = CoreIndex::open(&tmp.0).unwrap();

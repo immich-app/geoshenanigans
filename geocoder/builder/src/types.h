@@ -1486,7 +1486,6 @@ struct CollectedPoiRelation {
 // Search tag files share these wire constants with place-search.
 inline constexpr char TAG_KEY_SEP = '\x1f', TAG_PAIR_SEP = '\x1e';
 inline constexpr size_t TAG_ARENA_BLOCK_BYTES = size_t(1) << 20;
-inline constexpr uint32_t TAG_BLOB_BLOCK_ROWS = 4096;
 inline constexpr char EN_NAMES_DIR[] = "names-en", ALL_NAMES_DIR[] = "names-all";
 // Only the immich-profile core's build reads the chain and wiki importance
 // files, and only the full mode beside every POI ships that core. A client dir

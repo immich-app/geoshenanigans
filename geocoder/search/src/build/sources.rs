@@ -209,7 +209,7 @@ pub struct CoreRecords<'a> {
     osm: [Option<OsmRows>; 3],
     boundary_parts: std::sync::OnceLock<std::collections::HashMap<OsmRef, Box<[u32]>>>,
     raster: [Option<SideBlocks>; 3],
-    classes: Option<(SideBlocks, crate::tags::TagBlob)>,
+    classes: Option<(SideBlocks, Box<[Box<str>]>)>,
     poi_addresses: Option<crate::tags::TagBlob>,
     display_labels: std::sync::OnceLock<Box<[(u32, u32)]>>,
 }
@@ -227,9 +227,13 @@ impl<'a> CoreRecords<'a> {
         Ok(records)
     }
 
-    fn poi_classes(set: &Path, rows: u32) -> io::Result<Option<(SideBlocks, crate::tags::TagBlob)>> {
+    /// The class names are read whole: every POI candidate looks one up, at random.
+    fn poi_classes(set: &Path, rows: u32) -> io::Result<Option<(SideBlocks, Box<[Box<str>]>)>> {
         let Some(ids) = side(&set.join("poi_classes.host"), rows)? else { return Ok(None) };
-        let names = crate::dataset::host_tags(&set.join("poi_class_names.host")).map_err(invalid)?;
+        let table = crate::dataset::host_tags(&set.join("poi_class_names.host")).map_err(invalid)?;
+        let names = (0..table.count())
+            .map(|i| table.get(i).map(String::into_boxed_str).ok_or_else(|| invalid("unreadable POI class name")))
+            .collect::<io::Result<_>>()?;
         Ok(Some((ids, names)))
     }
 
@@ -524,7 +528,7 @@ impl<'a> CoreRecords<'a> {
 
     fn class_names(&self, e: EntityRef) -> Option<&str> {
         let (ids, names) = self.classes.as_ref()?;
-        names.get(ids.get(e.record())?)
+        names.get(ids.get(e.record())? as usize).map(|name| &**name)
     }
 
     pub(super) fn categories(&self, e: EntityRef, row: SourceRow) -> impl Iterator<Item = Category<'_>> {

@@ -3,6 +3,7 @@
 #include "cell_index.h"
 #include "polygon_rings.h"
 #include "record_files_io.h"
+#include "tag_columns.h"
 
 namespace search_files {
 
@@ -171,34 +172,6 @@ inline void write_poi(const std::string& dir, const LaidOutTier& tier, size_t ti
                       const std::vector<uint32_t>& selected) {
     string_files::write_file(dir + "/" + STR_TIER_FILENAMES[STR_TIER_TAGS_POI], tier.bytes.data(), tier.group_ends[tier_limit]);
     write_rows(dir, "poi", tier, selected.size(), [&](size_t i) { return selected[i]; });
-}
-
-// A block's offsets fit u32 even when the complete planet address blob exceeds 4 GiB.
-// Each block holds (rows+1) local offsets, then its UTF-8 payload. The footer
-// lists the blocks' u64 starts and the u32 row count.
-template <class Value>
-void write_blob(const std::string& path, size_t count, Value value) {
-    if (count > UINT32_MAX) throw std::length_error(path);
-    std::ofstream out(path, std::ios::binary);
-    std::vector<uint64_t> blocks;
-    std::vector<uint32_t> offsets;
-    std::string bytes;
-    for (size_t first = 0; first < count; first += TAG_BLOB_BLOCK_ROWS) {
-        blocks.push_back(static_cast<uint64_t>(out.tellp()));
-        offsets.assign(1, 0);
-        bytes.clear();
-        for (size_t i = first; i < std::min(count, first + TAG_BLOB_BLOCK_ROWS); ++i) {
-            bytes.append(value(i));
-            offsets.push_back(tier_end(0, bytes.size()));
-        }
-        out.write(reinterpret_cast<const char*>(offsets.data()), offsets.size() * sizeof(uint32_t));
-        out.write(bytes.data(), bytes.size());
-    }
-    out.write(reinterpret_cast<const char*>(blocks.data()), blocks.size() * sizeof(uint64_t));
-    const auto n = static_cast<uint32_t>(count);
-    out.write(reinterpret_cast<const char*>(&n), sizeof(n));
-    out.close();
-    if (!out) throw std::runtime_error("failed to write " + path);
 }
 
 inline void write_host_mode(const ParsedData& d, const std::string& dir, IndexMode mode) {

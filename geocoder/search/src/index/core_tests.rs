@@ -1143,14 +1143,7 @@ fn only_full_records_expose_the_host_poi_main_tag() {
     let mut f = Geo::default();
     f.poi("Company", 1., 1., 0);
     let geo = f.load(&set);
-    let tag = b"office=company";
-    let mut blob = Vec::new();
-    blob.extend(0u32.to_le_bytes());
-    blob.extend((tag.len() as u32).to_le_bytes());
-    blob.extend(tag);
-    blob.extend(0u64.to_le_bytes());
-    blob.extend(1u32.to_le_bytes());
-    fs::write(set.join("poi_class_names.host"), blob).unwrap();
+    crate::index::street_tests::string_blob(&set.join("poi_class_names.host"), &["office=company"]);
     fs::write(set.join("poi_classes.host"), query_server::side_blocks::encode(&[0])).unwrap();
     for profile in [Profile::Full, Profile::Immich] {
         build_core(
@@ -1167,6 +1160,27 @@ fn only_full_records_expose_the_host_poi_main_tag() {
         let row = records.read(EntityRef::new(EntityKind::Poi, 0).unwrap()).unwrap();
         assert_eq!(row.category.class == "office" && row.category.typ == "company", profile == Profile::Full);
     }
+}
+
+#[test]
+fn full_records_refuse_a_class_name_table_that_does_not_read() {
+    let tmp = TempDir::new("poi-class-names-damaged");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    f.poi("Company", 1., 1., 0);
+    let geo = f.load(&set);
+    let names = set.join("poi_class_names.host");
+    crate::index::street_tests::string_blob(&names, &["office=company"]);
+    fs::write(set.join("poi_classes.host"), query_server::side_blocks::encode(&[0])).unwrap();
+    let stamps = crate::dataset::core_stamps(&set).unwrap();
+    build_core(&geo, &stamps, &set, &tmp.0, Profile::Full, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    let core = CoreIndex::open(&tmp.0).unwrap();
+    assert!(CoreRecords::for_index(&geo, &set, &core).is_ok());
+    // So small a column has no dictionary: its first byte is its one frame's.
+    let mut bytes = fs::read(&names).unwrap();
+    bytes[0] ^= 0xFF;
+    fs::write(&names, bytes).unwrap();
+    assert!(CoreRecords::for_index(&geo, &set, &core).is_err());
 }
 
 #[test]

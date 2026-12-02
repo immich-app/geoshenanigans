@@ -1,4 +1,5 @@
 #include "pbf_fixture.h"
+#include "tag_columns.h"
 
 TEST(addresses_use_the_house_then_street_then_conscription_number) {
     Fixture f;
@@ -77,8 +78,8 @@ TEST(split_interpolation_rows_keep_the_ways_own_or_inherited_address_tags) {
     write_test_pbf(pbf, f.objects(), 1000);
     REQUIRE(gctest::run({GEOCODER_BUILD_INDEX_BIN, out, pbf, "--multi-output", "--multi-quality", "--host-data"},
                         root.path() + "/build.log"));
-    std::ifstream file(out + "/planet/full/interp_tags.host", std::ios::binary);
-    const std::string payload{std::istreambuf_iterator<char>(file), {}};
+    std::string payload;
+    for (const auto& row : search_files::read_blob(out + "/planet/full/interp_tags.host")) payload += row + '\n';
     for (const auto* place : {"Lower Meadow", "Upper Meadow"}) {
         const std::string tag = std::string("addr:place\x1f") + place;
         const auto first = payload.find(tag);

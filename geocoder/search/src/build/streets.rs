@@ -83,7 +83,7 @@ fn entity(kind: K, row: u32) -> io::Result<E> {
 fn bundle(blob: Option<&TagBlob>, row: u32) -> io::Result<Option<TagBundle<'_>>> {
     let Some(blob) = blob else { return Ok(None) };
     match blob.get(row) {
-        Some("") => Ok(None),
+        Some(s) if s.is_empty() => Ok(None),
         Some(s) => TagBundle::parse(s).map(Some).ok_or_else(|| invalid(format!("invalid tag bundle at row {row}"))),
         None => Err(invalid(format!("unreadable tag blob at row {row}"))),
     }
@@ -667,7 +667,7 @@ fn write_numeric_refs(set: &Path, out: &Path) -> io::Result<()> {
         let refs = host_tags(&path).map_err(invalid)?;
         for i in 0..refs.count() {
             let value = refs.get(i).ok_or_else(|| invalid("invalid numeric reference"))?;
-            let name = Place::from_tags([("ref", value)]).sanitized("");
+            let name = Place::from_tags([("ref", value.as_str())]).sanitized("");
             for key in name_keys(&name) {
                 let word = token(&key);
                 if word.len() == US_ZIP_DIGITS && word.bytes().all(|c| c.is_ascii_digit()) {

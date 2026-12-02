@@ -229,8 +229,29 @@ pub const REF_MAX_CHARS: usize = 40;
 /// (the clean-postcodes default-pattern of Nominatim's settings/sanitizers.yaml).
 pub const POSTCODE_DEFAULT_PATTERN: &str = "[A-Z0-9- ]{3,12}";
 
-/// Host TagBlob block geometry, shared with the builder's search_files.h.
-pub const TAG_BLOB_BLOCK_ROWS: usize = 4096;
+// ---- host tag columns (tags/blob.rs): zstd frames of TAG_BLOB_BLOCK_ROWS rows each
+/// Rows a frame holds: a random read decodes this many. A full-profile query reads tens of street
+/// rows at random, so a frame of more rows than this costs it more in decoding than it saves.
+pub const TAG_BLOB_BLOCK_ROWS: usize = 16;
+/// Frames whose ends the directory gives from one u64 start.
+pub const TAG_BLOB_GROUP_BLOCKS: usize = 1024;
+pub const TAG_BLOB_LEVEL: i32 = 9;
+/// The most bytes of the dictionary trained on the frames, and the rows of the frames sampled for it.
+pub const TAG_BLOB_DICT_BYTES: usize = 64 << 10;
+pub const TAG_BLOB_DICT_SAMPLE_ROWS: usize = 1 << 17;
+/// Samples of fewer bytes than this train no dictionary.
+pub const TAG_BLOB_DICT_MIN_SAMPLES: usize = 1 << 20;
+/// Frames compressed at once between writes.
+pub const TAG_BLOB_CHUNK_BLOCKS: usize = 8192;
+/// A frame that says it decodes to more bytes than this is damage.
+pub const TAG_BLOB_MAX_BLOCK_BYTES: u64 = 1 << 26;
+/// Decoded frames a thread keeps, of whichever columns it reads.
+pub const TAG_BLOB_CACHED_BLOCKS: usize = 16;
+/// The footer: the dictionary's bytes, the rows, then this.
+pub const TAG_BLOB_MAGIC: u32 = u32::from_le_bytes(*b"GCTB");
+pub const TAG_BLOB_FOOTER_BYTES: usize = 12;
+
+// ---- tag and importance files of a dataset dir
 pub const TAG_TIERS: [&str; 2] = ["strings_tags_core.bin", "strings_tags_poi.bin"];
 pub const IMPORTANCE_FILES: [&str; 3] = ["place_imp.bin", "admin_imp.bin", "poi_imp.bin"];
 pub const RASTER_FILES: [&str; 3] = ["place_raster.host", "admin_raster.host", "poi_raster.host"];

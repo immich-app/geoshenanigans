@@ -15,23 +15,12 @@ fn blob(path: &Path, rows: &[&[(&str, &str)]]) {
     string_blob(path, &data);
 }
 
-pub(crate) fn string_blob(path: &Path, rows: &[impl AsRef<str>]) {
-    let mut bytes = Vec::new();
-    let mut starts = Vec::new();
-    for block in rows.chunks(crate::constants::TAG_BLOB_BLOCK_ROWS) {
-        starts.push(bytes.len() as u64);
-        let mut offsets = vec![0u32];
-        let mut data = Vec::<u8>::new();
-        for row in block {
-            data.extend(row.as_ref().as_bytes());
-            offsets.push(data.len() as u32);
-        }
-        bytes.extend(offsets.into_iter().flat_map(u32::to_le_bytes));
-        bytes.extend(data);
-    }
-    bytes.extend(starts.into_iter().flat_map(u64::to_le_bytes));
-    bytes.extend((rows.len() as u32).to_le_bytes());
-    fs::write(path, bytes).unwrap();
+pub(crate) fn string_blob(path: &Path, rows: &[impl AsRef<str> + Sync]) {
+    tags::write_blob(path, rows.len() as u32, 2, |i, out| {
+        out.extend(rows[i as usize].as_ref().as_bytes());
+        Ok(())
+    })
+    .unwrap();
 }
 
 pub(crate) fn osm(path: &Path, rows: &[(u8, u64)]) {

@@ -37,6 +37,7 @@
 #include "poi_files.h"
 #include "side_blocks.h"
 #include "string_files.h"
+#include "tag_columns.h"
 #include "test_framework.h"
 #include "types.h"
 
@@ -97,11 +98,7 @@ TEST(ref_only_points_supply_numeric_name_frequency_without_unfiled_road_parents)
     const auto pbf = scratch.path() + "/fixture.pbf", out = scratch.path() + "/out";
     write_test_pbf(pbf, f.objects(), 1000);
     REQUIRE(gctest::run({GEOCODER_BUILD_INDEX_BIN, out, pbf, "--multi-output", "--multi-quality", "--host-data"}, out + ".log"));
-    const auto bytes = file_bytes(out + "/planet/full/numeric_refs.host");
-    REQUIRE(bytes.size() >= sizeof(uint32_t));
-    uint32_t count;
-    std::memcpy(&count, bytes.data() + bytes.size() - sizeof(count), sizeof(count));
-    CHECK(count == 2);
+    CHECK(search_files::read_blob(out + "/planet/full/numeric_refs.host").size() == 2);
 }
 
 TEST(wikimedia_importance_uses_tag_precedence_and_the_linked_place_maximum) {
@@ -1401,8 +1398,9 @@ TEST(search_tags_follow_the_pbf_records_and_host_data_is_optional) {
         const auto full = out + "/planet/full/";
         const auto minimal = out + "/planet/admin-minimal/";
         auto contains = [&](const std::string& path, std::string_view value) {
-            const auto bytes = file_bytes(path);
-            return std::search(bytes.begin(), bytes.end(), value.begin(), value.end()) != bytes.end();
+            for (const auto& row : search_files::read_blob(path))
+                if (row.find(value) != row.npos) return true;
+            return false;
         };
         for (const auto& dir : {full, minimal}) {
             const auto bytes = file_bytes(dir + "names-all/strings_tags_core.bin");

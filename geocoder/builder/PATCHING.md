@@ -1372,11 +1372,16 @@ the shared tier bases.
 
 With `--host-data`, street, address, interpolation and POI address tags
 are row-indexed in `street_tags.host`, `addr_tags.host`, `interp_tags.host`
-and `poi_addr.host`. Each block of up to 4,096 rows starts with count+1
-little-endian u32 offsets relative to its UTF-8 payload. The footer holds
-one u64 file offset per block and a u32 total row count. Each POI
+and `poi_addr.host`. The search crate writes them (`search/src/tags/blob.rs`,
+called through `src/tag_columns.h`): each block of 16 rows is one zstd frame,
+compressed at level 9 with a dictionary trained on blocks of about 131,072
+sampled rows (none when the samples hold under 1 MiB). A frame decodes to its rows' byte
+lengths as LEB128 varints, then their UTF-8 bytes. The file holds the
+dictionary, the frames, one u64 file offset per group of 1,024 frames, each
+frame's u32 end relative to its group's offset, and a footer of three u32s:
+the dictionary's length, the row count and the magic `GCTB`. Each POI
 directory has an SDB1 `poi_classes.host` of ids into its local
-`poi_class_names.host` dictionary in the same block format. A dictionary entry starts with the
+`poi_class_names.host` dictionary in the same column format. A dictionary entry starts with the
 displayed `class=type`. When the searchable categories differ from that
 single pair, U+001F introduces their complete list, sorted and separated
 by U+001E. The list may be empty. Place and
