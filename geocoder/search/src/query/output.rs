@@ -480,6 +480,8 @@ pub(super) fn describe<'a>(
     // An object of an addr:place and no addr:street shows the place on a line of its own where the
     // parent it was filed under has no name equal to it (placex_triggers.sql's _unlisted_place).
     let place_address = address_part("place").filter(|_| address_part("street").is_none());
+    // An address object's addr:parentstreet is a road line of its own after its street.
+    let parent_street = address_part("parentstreet").filter(|_| req.profile == Profile::Full && rank > MINOR_STREET_RANK);
     let parent_tags = match filing.and_then(|f| f.parent) {
         Some(FiledParent::Place(p)) => records.tags(p),
         Some(FiledParent::Way(i)) => full.and_then(|(_, ways)| ways.way_tags(i)),
@@ -508,7 +510,7 @@ pub(super) fn describe<'a>(
     let own_code = area.filter(|_| req.profile == Profile::Full).and_then(|e| {
         subdivision_code(records, &query_server::RankedPoly::of(e.record(), geo.admin_polygon(e.record())?))
     });
-    let lines = OwnLines { own, code: own_code.as_ref(), unlisted };
+    let lines = OwnLines { own, code: own_code.as_ref(), unlisted, parent_street };
     let (display_name, address) = nominatim_address(req.profile, &lines, &addr, &codes);
     let mut country_names = Vec::new();
     if rank == COUNTRY_ADDRESS_RANK {
@@ -549,6 +551,8 @@ struct OwnLines<'s> {
     code: Option<&'s (String, String)>,
     /// Its addr:place where the parent it was filed under has no name equal to it.
     unlisted: Option<&'s str>,
+    /// Its addr:parentstreet.
+    parent_street: Option<&'s str>,
 }
 
 /// A line of an answer: its name, its address key, and the subdivision code that follows it.
@@ -560,10 +564,10 @@ struct Line<'s> {
 
 /// An answer's display_name and address, both from its lines as Nominatim lists them (results.py
 /// _setup_address_details, complete_address_details, _finalize_entry): its own name under its
-/// key and its own code, its house number, its unlisted place as its locality, its street, its places finest
-/// first, its postcode, and its country. A postcode answer's own name is its postcode line. A full
-/// answer shows no postcode holding a list separator; an immich answer, whose display_name only
-/// ranks it, shows the postcode as it was found.
+/// key and its own code, its house number, its unlisted place as its locality, its street, its
+/// parent street, its places finest first, its postcode, and its country. A postcode answer's own
+/// name is its postcode line. A full answer shows no postcode holding a list separator; an immich
+/// answer, whose display_name only ranks it, shows the postcode as it was found.
 /// display_name joins the names, leaving out one that repeats the name before it
 /// (BaseResult.display_name); the address takes each key from its first line, a row's subdivision
 /// code after it (the last code of a level in the place of the first), and ends with the country
@@ -587,6 +591,7 @@ fn nominatim_address(
     lines.extend(addr.house_number.as_deref().map(|n| keyed(n, "house_number")));
     lines.extend(answer.unlisted.map(|p| keyed(p, "locality")));
     lines.extend(addr.road.as_deref().map(|n| keyed(n, "road")));
+    lines.extend(answer.parent_street.map(|n| keyed(n, "road")));
     for row in addr.rows.iter().filter(|row| row.label != Some("country")) {
         let name = &*row.name;
         let key = match row.label {

@@ -1446,6 +1446,55 @@ fn a_house_shows_an_addr_place_that_names_no_place_it_was_filed_under() {
 }
 
 #[test]
+fn a_house_shows_its_addr_parentstreet_as_a_road_after_its_own_street() {
+    use crate::{
+        profile::{MatchMode, Profile, SearchRequest},
+        query::exec::CoreSearch,
+        result::ResultKind,
+    };
+    let tmp = TempDir::new("parent-street");
+    let mut f = Geo::default();
+    let de = f.boundary("Germany", 2, [0., 0., 1., 1.]);
+    f.country(de, *b"DE");
+    let mitte = f.boundary("Mitte", 10, [0., 0., 1., 1.]);
+    f.area_rank(mitte, 20);
+    f.street("Short Road", &[(0.6, 0.59), (0.6, 0.61)]);
+    f.address("5", 0.5, 0.5, None, None);
+    f.address("8", 0.6001, 0.6, Some("Short Road"), None);
+    let tags: [&[(&str, &str)]; 2] = [
+        &[("addr:place", "Bow Terrace"), ("addr:parentstreet", "Garden Way")],
+        &[("addr:street", "Short Road"), ("addr:parentstreet", "Garden Way")],
+    ];
+    let full = filed_fixture(&tmp.0, f, &[&[("highway", "residential")]], &tags);
+    let set = tmp.0.join("data");
+    let geo = query_server::Index::load(
+        set.to_str().unwrap(),
+        query_server::DEFAULT_STREET_CELL_LEVEL,
+        query_server::DEFAULT_ADMIN_CELL_LEVEL,
+        query_server::DEFAULT_SEARCH_DISTANCE,
+    )
+    .unwrap();
+    let engine = CoreSearch::full(&full, &geo, &set).unwrap();
+    let ask = |q: &str| {
+        engine.search(&SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new(q, Profile::Full) }).unwrap()
+    };
+    // A terrace: the place, then the parent street (uk.feature).
+    let terrace = &ask("Bow Terrace 5").results[0];
+    assert_eq!(terrace.result.kind, ResultKind::House);
+    assert_eq!(terrace.full.display_name, "5, Bow Terrace, Garden Way, Mitte, Germany");
+    assert_eq!(
+        terrace.full.address.keys().collect::<Vec<_>>(),
+        ["house_number", "locality", "road", "suburb", "country", "country_code"]
+    );
+    assert_eq!(terrace.full.address.get("road"), Some("Garden Way"));
+    // A dependent street: its own street keeps the road key.
+    let dependent = &ask("Short Road 8").results[0];
+    assert_eq!(dependent.result.kind, ResultKind::House);
+    assert_eq!(dependent.full.display_name, "8, Short Road, Garden Way, Mitte, Germany");
+    assert_eq!(dependent.full.address.get("road"), Some("Short Road"));
+}
+
+#[test]
 fn full_answers_show_their_lines_in_nominatims_order() {
     use crate::{
         profile::{MatchMode, Profile, SearchRequest},
