@@ -4,6 +4,7 @@
 
 #include <array>
 #include <stdexcept>
+#include <string_view>
 
 namespace fs = std::filesystem;
 
@@ -48,7 +49,8 @@ void write_search_chains(const fs::path& region, bool multi_output, unsigned thr
         // poi/all's columns come out the same written alone.
         if (every_selection) write(set.path(), chains / quality, tiers.data(), tiers.size());
         else write(set.path(), chains / quality, &shipped, 1);
-        if (everything) write(set.path(), chains / quality, &extra, 1);
+        // The everything tier's full place search is built with exact boundaries alone.
+        if (everything && std::string_view(quality) == "exact") write(set.path(), chains / quality, &extra, 1);
     }
     // Admin-minimal takes no POI tier: its own slots and strings, which no POI points into.
     if (every_selection && fs::exists(region / "admin-minimal"))

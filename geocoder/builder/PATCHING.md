@@ -1301,9 +1301,9 @@ Each chain directory patches independently. POI tiers on the
 same geometry share identical dictionary, place and admin bytes, so `all`
 written alone holds the bytes it holds beside the other tiers. A standalone
 build keeps one dictionary in the base directory and each POI tier's column
-beside its records. With `--poi-everything`, the planet also has an
-`everything` directory for each geometry quality with its own dictionary and
-columns.
+beside its records. With `--poi-everything`, the planet also has
+`chains/exact/everything`, with its own dictionary and columns: the
+everything tier takes exact boundaries alone.
 
 Dictionary rows follow lexicographic level-tuple order. Each is an unsigned
 varint count followed by that many absolute varint polygon slots. Columns

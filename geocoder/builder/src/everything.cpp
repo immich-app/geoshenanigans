@@ -28,7 +28,7 @@ using tag_bundles::Use;
 struct Row {
     PoiRecord record{};
     uint64_t id, object;
-    uint32_t name, all, en, address, cls, street;
+    uint32_t name, all, address, cls, street;
     uint32_t outer_count;
     uint8_t rank;
 };
@@ -127,7 +127,6 @@ void add(Worker &w, const Tags &tags, const Feature &f, Geometry geom, uint64_t 
     auto all = tag_bundles::select(Use::Poi, each);
     if (tag_bundles::name_alone(all) && Text(all).substr(all.find(TAG_KEY_SEP) + 1) == f.name) all.clear();
     row.all = intern(all);
-    row.en = intern(tag_bundles::without_stored_english(tag_bundles::select(Use::PoiEn, each), f.name));
     row.street = intern(tag_bundles::poi_street(each));
     row.address = host ? intern(tag_bundles::select(Use::PoiAddress, each)) : NO_DATA;
     row.cls = host ? intern(tag_bundles::poi_categories(tags, f.key, geom == Geometry::Area,
@@ -431,10 +430,11 @@ void EverythingLayer::extract(const std::vector<std::string> &inputs, const std:
     name_bytes = names.bytes.size();
     string_files::write_file(dir + "/" + STR_TIER_FILENAMES[STR_TIER_POI_EVERYTHING], names.bytes.data(), name_bytes);
     free_storage(names.bytes);
-    for (const auto english : {false, true}) {
-        const auto nd = search_files::names_dir(dir, english ? EN_NAMES_DIR : ALL_NAMES_DIR);
-        const auto tier = layout_names(english ? &Row::en : &Row::all);
-        if (!english) tag_bytes = tier.bytes.size();
+    // The full place search, the tier's one use, is built of all names alone.
+    {
+        const auto nd = search_files::names_dir(dir, ALL_NAMES_DIR);
+        const auto tier = layout_names(&Row::all);
+        tag_bytes = tier.bytes.size();
         string_files::write_file(nd + "/" + STR_TIER_FILENAMES[STR_TIER_TAGS_POI], tier.bytes.data(),
                                  tier.bytes.size());
         write_side_file(nd, "poi_tags.bin", tier.offsets, "poi_records.bin", slots);

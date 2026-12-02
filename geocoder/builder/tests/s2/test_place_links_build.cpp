@@ -1528,7 +1528,11 @@ TEST(everything_keeps_open_waterways_and_unnamed_parking_in_its_own_planet_tier)
     for (const auto& file : std::filesystem::recursive_directory_iterator(off))
         CHECK(std::filesystem::exists(std::filesystem::path(on) / file.path().lexically_relative(off)));
     const auto dir = std::filesystem::path(on) / sub;
+    // Built for its one selection: exact boundaries and all names.
     CHECK(std::filesystem::exists(std::filesystem::path(on) / "planet/chains/exact/everything/poi_chains.bin"));
+    CHECK(!std::filesystem::exists(std::filesystem::path(on) / "planet/chains/simplified/everything"));
+    CHECK(std::filesystem::exists(dir / "names-all/poi_tags.bin"));
+    CHECK(!std::filesystem::exists(dir / "names-en"));
     REQUIRE(file_bytes(dir / "poi_classes.host").size() > 0);
     CHECK(importance_values(dir / "poi_classes.host").size() == 7);
     const auto names = file_bytes(dir / "strings_poi_everything.bin");
