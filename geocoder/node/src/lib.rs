@@ -5,6 +5,7 @@
 //! transport units decode into its files through `createTransportDecoder`,
 //! fed as they download.
 
+use geocoder_client::{location, patch, plan, resolve, stage, verify};
 use napi::bindgen_prelude::*;
 use napi::Env;
 use napi_derive::napi;
@@ -13,20 +14,66 @@ use place_search::multi::ProfileSearch;
 use place_search::profile::{Profile, SearchRequest};
 use place_search::request_params::{self, LanguageInput};
 use query_server::transport::{self, ChunkReader, Expected};
+use serde::{de::DeserializeOwned, Serialize};
+use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::SyncSender;
+use std::sync::Condvar;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::thread::JoinHandle;
 
-#[napi]
+#[cfg_attr(feature = "native-core", napi(namespace = "geocoder"))]
+#[cfg_attr(not(feature = "native-core"), napi)]
 pub struct Geocoder {
-    inner: Arc<query_server::MultiIndex>,
-    search: Arc<RwLock<Option<Arc<ProfileSearch>>>>,
+    data: Mutex<Option<Arc<Loaded>>>,
+    closed: Arc<(Mutex<bool>, Condvar)>,
+}
+
+struct Loaded {
+    index: query_server::MultiIndex,
+    search: RwLock<Option<Arc<ProfileSearch>>>,
+    info: Value,
+    // Dropped after both engines. Every admitted call holds Loaded until it settles.
+    _drained: Drained,
+}
+
+struct Drained(Arc<(Mutex<bool>, Condvar)>);
+impl Drop for Drained {
+    fn drop(&mut self) {
+        let (closed, changed) = &*self.0;
+        *closed.lock().unwrap() = true;
+        changed.notify_all();
+    }
+}
+
+fn reason(e: impl ToString) -> Error {
+    Error::from_reason(e.to_string())
+}
+
+fn background<'a, T: ToNapiValue + Send + 'static>(env: &'a Env, work: impl FnOnce() -> Result<T> + Send + 'static) -> Result<Object<'a>> {
+    let (deferred, promise) = env.create_deferred()?;
+    std::thread::spawn(move || match work() {
+        Ok(value) => deferred.resolve(move |_| Ok(value)),
+        Err(error) => deferred.reject(error),
+    });
+    Ok(promise)
+}
+
+impl Geocoder {
+    fn data(&self) -> Result<Arc<Loaded>> {
+        self.data.lock().unwrap().clone().ok_or_else(|| reason("geocoder is closed"))
+    }
+}
+
+#[cfg_attr(feature = "native-core", napi(namespace = "geocoder", ts_return_type = "Promise<Geocoder>"))]
+#[cfg_attr(not(feature = "native-core"), napi(ts_return_type = "Promise<Geocoder>"))]
+pub fn open(env: &Env, dir: String) -> Result<Object<'_>> {
+    background(env, move || Geocoder::load(dir))
 }
 
 pub struct QueryTask {
-    inner: Arc<query_server::MultiIndex>,
+    inner: Arc<Loaded>,
     lat: f64,
     lng: f64,
 }
@@ -36,7 +83,7 @@ impl Task for QueryTask {
     type JsValue = String;
 
     fn compute(&mut self) -> Result<Self::Output> {
-        Ok(self.inner.query_json(self.lat, self.lng))
+        Ok(self.inner.index.query_json(self.lat, self.lng))
     }
 
     fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
@@ -44,7 +91,20 @@ impl Task for QueryTask {
     }
 }
 
+pub struct TypedQueryTask(QueryTask);
+impl<'task> napi::ScopedTask<'task> for TypedQueryTask {
+    type Output = Value;
+    type JsValue = Unknown<'task>;
+    fn compute(&mut self) -> Result<Value> {
+        serde_json::from_str(&Task::compute(&mut self.0)?).map_err(reason)
+    }
+    fn resolve(&mut self, env: &'task Env, value: Value) -> Result<Self::JsValue> {
+        env.to_js_value(&value)
+    }
+}
+
 pub struct SearchTask {
+    _data: Arc<Loaded>,
     search: Arc<ProfileSearch>,
     request: SearchRequest,
 }
@@ -65,6 +125,7 @@ impl Task for SearchTask {
 #[derive(Default)]
 #[napi(object)]
 pub struct PlaceSearchOptions {
+    pub build: Option<String>,
     /// Override the default `search` directory beside each region's dataset files. An
     /// override for a continental layout holds subdirectories named by region.
     pub index_dir: Option<String>,
@@ -99,16 +160,23 @@ impl SearchPlacesOptions {
         if let Some(limit) = limit {
             req.limit = limit as usize;
         }
-        req.langs = request_params::languages(self.lang.as_deref().unwrap_or_default(), LanguageInput::Explicit).map_err(Error::from_reason)?;
+        req.langs =
+            request_params::languages(self.lang.as_deref().unwrap_or_default(), LanguageInput::Explicit).map_err(Error::from_reason)?;
         req.bias = request_params::bias(self.lat, self.lon, self.zoom, None).map_err(Error::from_reason)?;
-        req.viewbox = self.bbox.as_deref().map(request_params::bbox).transpose().map_err(Error::from_reason)?;
+        req.viewbox = self
+            .bbox
+            .as_deref()
+            .map(request_params::bbox)
+            .transpose()
+            .map_err(Error::from_reason)?;
         req.countries = request_params::countries(self.countrycodes.as_deref().unwrap_or_default()).map_err(Error::from_reason)?;
         req.layers = request_params::layers(self.layer.as_deref().unwrap_or_default()).map_err(|e| Error::from_reason(e.to_string()))?;
         Ok(req)
     }
 }
 
-#[napi]
+#[cfg_attr(feature = "native-core", napi(namespace = "geocoder"))]
+#[cfg_attr(not(feature = "native-core"), napi)]
 impl Geocoder {
     /// Load an index directory and its optional `water/` layer. Index data is memory-mapped;
     /// opening a water layer also reads its metadata, validates its cell index and checks that
@@ -127,7 +195,82 @@ impl Geocoder {
             )
         })
         .map_err(Error::from_reason)?;
-        Ok(Geocoder { inner: Arc::new(idx), search: Arc::default() })
+        if idx.loaded_count() == 0 {
+            return Err(reason("dataset has no loaded regions"));
+        }
+        let mut info = match verify::optional_stamp(Path::new(&dir)).map_err(reason)? {
+            Some(generation) => json!(generation.stamp),
+            None => {
+                json!({"buildDate":null,"buildVersion":null,"patchVersion":null,"preset":null,"selection":null})
+            }
+        };
+        let mut regions = Vec::new();
+        let mut has_water = false;
+        let mut engines = std::collections::BTreeSet::new();
+        for slot in &idx.continents {
+            if let Some(region) = slot.index.load_full() {
+                has_water |= region.water.is_some();
+                let path = if slot.continent.is_some() {
+                    Path::new(&dir).join(slot.name)
+                } else {
+                    PathBuf::from(&dir)
+                };
+                regions.push(
+                    if slot.continent.is_none() {
+                        info["selection"]["region"].as_str().unwrap_or(slot.name)
+                    } else {
+                        slot.name
+                    }
+                    .to_owned(),
+                );
+                engines.insert(match dataset::Engine::of(&path).map_err(reason)? {
+                    dataset::Engine::V2 => "v2",
+                    dataset::Engine::V3 => "v3",
+                });
+            }
+        }
+        info["regions"] = json!(regions);
+        info["searchEngine"] = json!(if engines.len() == 1 { *engines.first().unwrap() } else { "mixed" });
+        info["hasWater"] = json!(has_water);
+        let closed = Arc::new((Mutex::new(false), Condvar::new()));
+        let data = Loaded {
+            index: idx,
+            search: RwLock::default(),
+            info,
+            _drained: Drained(closed.clone()),
+        };
+        Ok(Geocoder {
+            data: Mutex::new(Some(Arc::new(data))),
+            closed,
+        })
+    }
+
+    #[napi(ts_return_type = "Promise<void>")]
+    pub fn close<'e>(&self, env: &'e Env) -> Result<Object<'e>> {
+        let last = self.data.lock().unwrap().take();
+        let closed = self.closed.clone();
+        background(env, move || {
+            drop(last);
+            drop(closed.1.wait_while(closed.0.lock().unwrap(), |done| !*done).unwrap());
+            Ok(())
+        })
+    }
+    #[napi]
+    pub fn info(&self) -> Result<Value> {
+        Ok(self.data()?.info.clone())
+    }
+    #[napi]
+    pub fn credits(&self) -> Result<Value> {
+        Ok(json!(self.data()?.index.credits()))
+    }
+
+    #[napi(ts_return_type = "Promise<ReverseAnswer>")]
+    pub fn reverse(&self, lat: f64, lng: f64) -> Result<AsyncTask<TypedQueryTask>> {
+        Ok(AsyncTask::new(TypedQueryTask(QueryTask {
+            inner: self.data()?,
+            lat,
+            lng,
+        })))
     }
 
     /// Lookup on the libuv worker pool — cold-cache page faults never
@@ -136,8 +279,12 @@ impl Geocoder {
     /// Each has a name, class and type, with `landmark: true` when the location
     /// line names it (geocoder/README.md).
     #[napi(ts_return_type = "Promise<string>")]
-    pub fn reverse_geocode(&self, lat: f64, lng: f64) -> AsyncTask<QueryTask> {
-        AsyncTask::new(QueryTask { inner: self.inner.clone(), lat, lng })
+    pub fn reverse_geocode(&self, lat: f64, lng: f64) -> Result<AsyncTask<QueryTask>> {
+        Ok(AsyncTask::new(QueryTask {
+            inner: self.data()?,
+            lat,
+            lng,
+        }))
     }
 
     /// Opens place search for this dataset: the index in `indexDir` when it was built from these
@@ -153,12 +300,24 @@ impl Geocoder {
     /// region needed a build, or "current" if all were reused.
     #[napi(ts_return_type = "Promise<'current' | 'built'>")]
     pub fn open_place_search<'env>(&self, env: &'env Env, options: Option<PlaceSearchOptions>) -> Result<Object<'env>> {
-        let PlaceSearchOptions { index_dir, build_memory_mb, threads, profile } = options.unwrap_or_default();
+        let PlaceSearchOptions {
+            index_dir,
+            build_memory_mb,
+            threads,
+            profile,
+            build,
+        } = options.unwrap_or_default();
         let profile = match profile {
             Some(profile) => profile.parse::<Profile>().map_err(|e| Error::from_reason(e.to_string()))?,
             None => Profile::Immich,
         };
         let mut on_device = BuildOnDevice::default();
+        on_device.portable = build.is_some();
+        on_device.never_build = match build.as_deref().unwrap_or("ifStale") {
+            "never" => true,
+            "ifStale" => false,
+            _ => return Err(reason("unknown build policy")),
+        };
         if let Some(threads) = threads {
             if !(1.0..=f64::from(u32::MAX)).contains(&threads) || threads.fract() != 0.0 {
                 return Err(Error::from_reason("Invalid threads"));
@@ -168,13 +327,12 @@ impl Geocoder {
         if let Some(mem_mb) = build_memory_mb {
             on_device.mem_mb = mem_mb as usize;
         }
-        let dataset = self.inner.clone();
+        let data = self.data()?;
         let index_dir = index_dir.map(PathBuf::from);
-        let slot = self.search.clone();
         let (deferred, promise) = env.create_deferred()?;
         std::thread::spawn(move || {
-            let opened = ProfileSearch::open(&dataset, index_dir.as_deref(), profile, &on_device).map(|(search, origin)| {
-                *slot.write().unwrap() = Some(Arc::new(search));
+            let opened = ProfileSearch::open(&data.index, index_dir.as_deref(), profile, &on_device).map(|(search, origin)| {
+                *data.search.write().unwrap() = Some(Arc::new(search));
                 origin
             });
             match opened {
@@ -191,9 +349,19 @@ impl Geocoder {
     /// the full profile each result is Nominatim's jsonv2 answer and its kind, 10 without a limit.
     #[napi(ts_return_type = "Promise<string>")]
     pub fn search_places(&self, query: String, limit: Option<u32>, options: Option<SearchPlacesOptions>) -> Result<AsyncTask<SearchTask>> {
-        let search = self.search.read().unwrap().clone().ok_or_else(|| Error::from_reason("Place search is not open"))?;
+        let data = self.data()?;
+        let search = data
+            .search
+            .read()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| Error::from_reason("Place search is not open"))?;
         let request = options.unwrap_or_default().into_request(query, limit, search.profile())?;
-        Ok(AsyncTask::new(SearchTask { search, request }))
+        Ok(AsyncTask::new(SearchTask {
+            _data: data,
+            search,
+            request,
+        }))
     }
 }
 
@@ -229,11 +397,13 @@ const QUEUED_CHUNKS: usize = 8;
 /// later's standing. On a file system without locks decoders take none, and finish nothing; a
 /// dir that several machines share (NFS, SMB) is to be decoded into from one at a time
 /// (transport::decode_into_dir).
-#[napi]
+#[cfg_attr(feature = "native-core", napi(namespace = "geocoder"))]
+#[cfg_attr(not(feature = "native-core"), napi)]
 pub struct TransportDecoder {
     /// The channel to the decode, here between writes; a write holds it until it settles.
     sender: Arc<Mutex<Option<SyncSender<Vec<u8>>>>>,
-    finished: AtomicBool,
+    finished: Arc<AtomicBool>,
+    cancelled: Arc<AtomicBool>,
     decode: Mutex<Option<JoinHandle<std::result::Result<Vec<String>, String>>>>,
     /// Why the decode stopped, set before its channel closes.
     failed: Arc<OnceLock<String>>,
@@ -241,18 +411,31 @@ pub struct TransportDecoder {
 
 /// Starts the decode of a transport unit into `dir`, an existing dir, which must decode to
 /// `files`: each by its name and sha256, in any order.
-#[napi]
+#[cfg_attr(feature = "native-core", napi(namespace = "geocoder"))]
+#[cfg_attr(not(feature = "native-core"), napi)]
 pub fn create_transport_decoder(dir: String, files: Vec<TransportFile>) -> Result<TransportDecoder> {
     let dir = PathBuf::from(dir);
     if !dir.is_dir() {
         return Err(Error::from_reason(format!("{} is no directory", dir.display())));
     }
-    let expect: Vec<Expected> = files.into_iter().map(|f| Expected { name: f.name, sha256: f.sha256.to_ascii_lowercase(), size: None }).collect();
+    let expect: Vec<Expected> = files
+        .into_iter()
+        .map(|f| Expected {
+            name: f.name,
+            sha256: f.sha256.to_ascii_lowercase(),
+            size: None,
+        })
+        .collect();
     let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(QUEUED_CHUNKS);
     let failed = Arc::new(OnceLock::new());
     let failure = failed.clone();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let stopping = cancelled.clone();
     let decode = std::thread::spawn(move || {
-        let mut unit = ChunkReader::new(rx);
+        let mut unit = CancelReader {
+            reader: ChunkReader::new(rx),
+            cancelled: stopping,
+        };
         let decoded = transport::decode_into_dir(&mut unit, &dir, Some(&expect))
             .map(|(_, members)| members.into_iter().map(|m| m.name).collect())
             .map_err(|e| e.to_string());
@@ -263,86 +446,237 @@ pub fn create_transport_decoder(dir: String, files: Vec<TransportFile>) -> Resul
         drop(unit);
         decoded
     });
-    Ok(TransportDecoder { sender: Arc::new(Mutex::new(Some(tx))), finished: AtomicBool::new(false), decode: Mutex::new(Some(decode)), failed })
+    Ok(TransportDecoder {
+        sender: Arc::new(Mutex::new(Some(tx))),
+        finished: Arc::default(),
+        cancelled,
+        decode: Mutex::new(Some(decode)),
+        failed,
+    })
 }
 
-pub struct WriteTask {
-    sender: Arc<Mutex<Option<SyncSender<Vec<u8>>>>>,
-    tx: Option<SyncSender<Vec<u8>>>,
-    chunk: Vec<u8>,
-    failed: Arc<OnceLock<String>>,
+struct CancelReader {
+    reader: ChunkReader<Vec<u8>>,
+    cancelled: Arc<AtomicBool>,
 }
-
-impl WriteTask {
-    /// The channel goes back to its decoder on the JS thread, once the write settles: a write
-    /// before then finds none.
-    fn settle(&mut self) {
-        *self.sender.lock().unwrap() = self.tx.take();
-    }
-}
-
-impl Task for WriteTask {
-    type Output = ();
-    type JsValue = ();
-
-    fn compute(&mut self) -> Result<Self::Output> {
-        let tx = self.tx.as_ref().expect("a write runs once");
-        tx.send(std::mem::take(&mut self.chunk))
-            .map_err(|_| Error::from_reason(self.failed.get().cloned().unwrap_or_else(|| "The unit's decode stopped".to_string())))
-    }
-
-    fn resolve(&mut self, _env: Env, _output: Self::Output) -> Result<Self::JsValue> {
-        self.settle();
-        Ok(())
-    }
-
-    fn reject(&mut self, _env: Env, err: Error) -> Result<Self::JsValue> {
-        self.settle();
-        Err(err)
+impl std::io::Read for CancelReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.reader.read(buf)?;
+        if self.cancelled.load(Ordering::Acquire) {
+            return Err(std::io::Error::other("decode cancelled"));
+        }
+        Ok(n)
     }
 }
-
-pub struct FinishTask {
-    decode: Option<JoinHandle<std::result::Result<Vec<String>, String>>>,
-}
-
-impl Task for FinishTask {
-    type Output = Vec<String>;
-    type JsValue = Vec<String>;
-
-    fn compute(&mut self) -> Result<Self::Output> {
-        let decode = self.decode.take().expect("a finish runs once");
-        decode.join().map_err(|_| Error::from_reason("The unit's decode panicked"))?.map_err(Error::from_reason)
-    }
-
-    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
-        Ok(output)
+impl Drop for TransportDecoder {
+    fn drop(&mut self) {
+        if !self.finished.load(Ordering::Acquire) {
+            self.cancelled.store(true, Ordering::Release);
+        }
     }
 }
-
-#[napi]
+#[cfg_attr(feature = "native-core", napi(namespace = "geocoder"))]
+#[cfg_attr(not(feature = "native-core"), napi)]
 impl TransportDecoder {
-    /// Hands the decode the unit's next bytes, on the libuv worker pool: resolves once it has room
-    /// for them, rejects once the decode has failed (with why). One write at a time.
     #[napi(ts_return_type = "Promise<void>")]
-    pub fn write(&self, chunk: Buffer) -> Result<AsyncTask<WriteTask>> {
+    pub fn write<'a>(&self, env: &'a Env, chunk: Buffer) -> Result<Object<'a>> {
+        let (deferred, promise) = env.create_deferred()?;
         let tx = self.take_sender()?;
-        Ok(AsyncTask::new(WriteTask { sender: self.sender.clone(), tx: Some(tx), chunk: chunk.to_vec(), failed: self.failed.clone() }))
+        let slot = self.sender.clone();
+        let failed = self.failed.clone();
+        let finished = self.finished.clone();
+        let complete = move |tx, sent: bool| {
+            deferred.resolve(move |_| {
+                if !finished.load(Ordering::Acquire) {
+                    *slot.lock().unwrap() = Some(tx);
+                }
+                if sent {
+                    Ok(())
+                } else {
+                    Err(reason(failed.get().map_or("decode stopped", String::as_str)))
+                }
+            })
+        };
+        match tx.try_send(chunk.to_vec()) {
+            Ok(()) => complete(tx, true),
+            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => complete(tx, false),
+            Err(std::sync::mpsc::TrySendError::Full(chunk)) => {
+                std::thread::spawn(move || {
+                    let sent = tx.send(chunk).is_ok();
+                    complete(tx, sent)
+                });
+            }
+        }
+        Ok(promise)
     }
 
-    /// Ends the unit: resolves to its files' names, in the unit's order, once they are all in
-    /// place; rejects with why the decode failed, leaving none of them.
     #[napi(ts_return_type = "Promise<string[]>")]
-    pub fn finish(&self) -> Result<AsyncTask<FinishTask>> {
+    pub fn finish<'a>(&self, env: &'a Env) -> Result<Object<'a>> {
         drop(self.take_sender()?);
-        self.finished.store(true, Ordering::SeqCst);
-        Ok(AsyncTask::new(FinishTask { decode: self.decode.lock().unwrap().take() }))
+        self.finished.store(true, Ordering::Release);
+        let decode = self.decode.lock().unwrap().take().unwrap();
+        background(env, move || decode.join().map_err(|_| reason("decoder panicked"))?.map_err(reason))
+    }
+
+    #[napi(ts_return_type = "Promise<void>")]
+    pub fn cancel<'a>(&self, env: &'a Env) -> Result<Object<'a>> {
+        if self.finished.swap(true, Ordering::AcqRel) {
+            return Err(reason("the decoder is finished"));
+        }
+        self.cancelled.store(true, Ordering::Release);
+        drop(self.sender.lock().unwrap().take());
+        let decode = self.decode.lock().unwrap().take().unwrap();
+        background(env, move || {
+            let _ = decode.join().map_err(|_| reason("decoder panicked"))?;
+            Ok(())
+        })
     }
 
     fn take_sender(&self) -> Result<SyncSender<Vec<u8>>> {
         if self.finished.load(Ordering::SeqCst) {
             return Err(Error::from_reason("The decoder is finished"));
         }
-        self.sender.lock().unwrap().take().ok_or_else(|| Error::from_reason("A write is still running: await each write before the next"))
+        self.sender
+            .lock()
+            .unwrap()
+            .take()
+            .ok_or_else(|| Error::from_reason("A write is still running: await each write before the next"))
     }
+}
+
+fn parse<T: DeserializeOwned>(value: Value) -> Result<T> {
+    serde_json::from_value(value).map_err(reason)
+}
+fn value(result: impl Serialize) -> Result<Value> {
+    serde_json::to_value(result).map_err(reason)
+}
+
+#[cfg_attr(feature = "native-core", napi(namespace = "geocoder"))]
+#[cfg_attr(not(feature = "native-core"), napi)]
+pub fn resolve_files(manifest: Value, selection: Value, shipped_search: bool) -> Result<Value> {
+    value(
+        parse::<resolve::Manifest>(manifest)?
+            .resolve(&parse(selection)?, shipped_search)
+            .map_err(reason)?,
+    )
+}
+
+#[cfg_attr(feature = "native-core", napi(namespace = "geocoder"))]
+#[cfg_attr(not(feature = "native-core"), napi)]
+pub fn plan_update(input: Value) -> Result<Value> {
+    value(plan::plan(&parse(input)?).map_err(reason)?)
+}
+
+#[cfg_attr(feature = "native-core", napi(namespace = "geocoder"))]
+#[cfg_attr(not(feature = "native-core"), napi)]
+pub fn immich_line(answer: Value) -> Result<Value> {
+    value(location::immich_line(&answer).map_err(reason)?)
+}
+
+#[napi(object)]
+pub struct PatchOptions {
+    pub threads: bool,
+    pub scratch: String,
+}
+
+#[cfg_attr(feature = "native-core", napi(namespace = "geocoder"))]
+#[cfg_attr(not(feature = "native-core"), napi)]
+pub fn apply_patch(old_dir: String, patch_file: String, out_dir: String, options: PatchOptions) -> Result<()> {
+    patch::apply(
+        Path::new(&old_dir),
+        Path::new(&patch_file),
+        Path::new(&out_dir),
+        options.threads,
+        Path::new(&options.scratch),
+    )
+    .map_err(reason)
+}
+
+#[cfg_attr(feature = "native-core", napi(namespace = "geocoder", ts_return_type = "Promise<void>"))]
+#[cfg_attr(not(feature = "native-core"), napi(ts_return_type = "Promise<void>"))]
+pub fn assemble(env: &Env, source: String, target: String, files: Value) -> Result<Object<'_>> {
+    background(env, move || {
+        stage::assemble(Path::new(&source), Path::new(&target), &parse(files)?).map_err(reason)
+    })
+}
+#[cfg_attr(feature = "native-core", napi(namespace = "geocoder", ts_return_type = "Promise<void>"))]
+#[cfg_attr(not(feature = "native-core"), napi(ts_return_type = "Promise<void>"))]
+pub fn prepare_patch_base(env: &Env, generation: String, target: String) -> Result<Object<'_>> {
+    background(env, move || {
+        stage::patch_base(Path::new(&generation), Path::new(&target)).map_err(reason)
+    })
+}
+#[cfg_attr(
+    feature = "native-core",
+    napi(namespace = "geocoder", ts_return_type = "Promise<Record<string, string>>")
+)]
+#[cfg_attr(not(feature = "native-core"), napi(ts_return_type = "Promise<Record<string, string>>"))]
+pub fn verify_files(env: &Env, dir: String, files: Value) -> Result<Object<'_>> {
+    background(env, move || value(verify::verify(Path::new(&dir), &parse(files)?).map_err(reason)?))
+}
+
+#[napi(object)]
+pub struct SmokePoints {
+    pub land_lat: f64,
+    pub land_lon: f64,
+    pub ocean_lat: f64,
+    pub ocean_lon: f64,
+    pub query: String,
+}
+fn smoke(dir: &Path, points: &SmokePoints) -> Result<()> {
+    let valid = |lat, lon| (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon);
+    if !valid(points.land_lat, points.land_lon) || !valid(points.ocean_lat, points.ocean_lon) || points.query.trim().is_empty() {
+        return Err(reason("invalid smoke points or search query"));
+    }
+    let geo = Geocoder::load(dir.to_str().ok_or_else(|| reason("invalid dataset path"))?.into())?;
+    let index = &geo.data()?.index;
+    let lookup = |lat, lon| serde_json::from_str::<Value>(&index.query_json(lat, lon)).map_err(reason);
+    if !lookup(points.land_lat, points.land_lon)?["address"]["country"].is_string()
+        || !lookup(points.ocean_lat, points.ocean_lon)?["address"]["country"].is_null()
+    {
+        return Err(reason("land or ocean reverse smoke lookup failed"));
+    }
+    let (search, _) = ProfileSearch::open(
+        index,
+        None,
+        Profile::Immich,
+        &BuildOnDevice {
+            never_build: true,
+            ..Default::default()
+        },
+    )
+    .map_err(reason)?;
+    let result = search
+        .search_json(&SearchRequest::new(points.query.clone(), Profile::Immich))
+        .map_err(reason)?;
+    if serde_json::from_str::<Vec<Value>>(&result).map_err(reason)?.is_empty() {
+        return Err(reason("empty search smoke lookup"));
+    }
+    Ok(())
+}
+
+#[cfg_attr(feature = "native-core", napi(namespace = "geocoder", ts_return_type = "Promise<void>"))]
+#[cfg_attr(not(feature = "native-core"), napi(ts_return_type = "Promise<void>"))]
+pub fn publish(
+    env: &Env,
+    root: String,
+    staging: String,
+    name: String,
+    stamp: Value,
+    manifest: Value,
+    shipped_search: bool,
+    points: SmokePoints,
+) -> Result<Object<'_>> {
+    background(env, move || {
+        verify::publish(
+            Path::new(&root),
+            Path::new(&staging),
+            &name,
+            &parse(stamp)?,
+            &parse(manifest)?,
+            shipped_search,
+            |dir| smoke(dir, &points).map_err(std::io::Error::other),
+        )
+        .map_err(reason)
+    })
 }

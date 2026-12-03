@@ -23,7 +23,8 @@ import { fileURLToPath } from 'node:url';
 const here = dirname(fileURLToPath(import.meta.url));
 const addon = { exports: {} };
 process.dlopen(addon, process.env.GEOCODER_NODE ?? join(here, '../target/release/libgeocoder_node.so'));
-const { Geocoder, createTransportDecoder } = addon.exports;
+const api = addon.exports.geocoder ?? addon.exports;
+const { Geocoder, createTransportDecoder } = api;
 
 const root = mkdtempSync(join(tmpdir(), 'geocoder-node-search-'));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -644,4 +645,215 @@ test('a decoder takes one write at a time and none after its finish', async () =
   await decoder.finish();
   assert.throws(() => decoder.write(unit), /finished/);
   assert.throws(() => decoder.finish(), /finished/);
+});
+
+test('the asynchronous handle drains queries and exposes dataset provenance', async () => {
+  const dir = dataset(['Testville', 'Otherton']);
+  const selection = {
+    region: 'oceania',
+    mode: 'admin',
+    quality: 'exact',
+    poi_tier: 'none',
+    water: 'none',
+    names: 'en',
+  };
+  const stamp = { buildDate: '2026-12-01', buildVersion: 3, patchVersion: 4, preset: 'cities', selection };
+  writeFileSync(join(dir, '.generation.json'), JSON.stringify({ ...stamp, files: {}, sources: {} }));
+  const handle = await api.open(dir);
+  assert.deepEqual(handle.info(), { ...stamp, regions: ['oceania'], searchEngine: 'v2', hasWater: false });
+  assert.equal(handle.credits()[0].id, 'osm');
+  let settled = 0;
+  const calls = Array.from({ length: 16 }, () =>
+    handle.reverse(10.2, 20.5).then((answer) => {
+      settled++;
+      return answer;
+    }),
+  );
+  const closing = handle.close();
+  assert.throws(() => handle.info(), /closed/);
+  assert.throws(() => handle.reverseGeocode(10.2, 20.5), /closed/);
+  await closing;
+  assert.equal(settled, calls.length);
+  const answers = await Promise.all(calls);
+  assert.equal(answers[0].address.town, 'Testville');
+  // The town's fixture cell has no country. Immich only displays a settlement with a country.
+  assert.equal(api.immichLine(answers[0]).city, null);
+  assert.equal(api.immichLine({ address: { ...answers[0].address, country: 'Testland' } }).city, 'Testville');
+  assert.throws(() => api.immichLine({ address: { town: 23 } }));
+  assert.equal(api.immichLine({ address: { country: 'Testland', newField: true } }).country, 'Testland');
+  await handle.close();
+  await assert.rejects(api.open(join(root, 'absent')));
+  writeFileSync(join(dir, '.generation.json'), 'invalid');
+  await assert.rejects(api.open(dir));
+});
+
+test('info reports the engines and water in the loaded regions', async () => {
+  const dir = mkdtempSync(join(root, 'info-'));
+  const asia = join(dir, 'asia');
+  cpSync(dataset(['Testville', 'Testland']), join(dir, 'europe'), { recursive: true });
+  cpSync(dataset(['Testville', 'Testford']), asia, { recursive: true });
+  writeChains(asia);
+  writeWater(join(asia, 'water'));
+  const handle = await api.open(dir);
+  const info = handle.info();
+  assert.equal(info.buildDate, null);
+  assert.equal(info.searchEngine, 'mixed');
+  assert.deepEqual(info.regions.sort(), ['asia', 'europe']);
+  assert.equal(info.hasWater, true);
+  await handle.close();
+});
+
+test('a serving handle refuses a missing or stale search index without changing its files', async () => {
+  for (const core of [true, false]) {
+    const dir = dataset(['Testville', 'Otherton']);
+    if (core) writeChains(dir);
+    const handle = await api.open(dir);
+    await assert.rejects(handle.openPlaceSearch({ build: 'never' }), /stale|missing/);
+    assert.ok(!readdirSync(dir).includes('search'));
+    assert.equal(await handle.openPlaceSearch({ build: 'ifStale' }), 'built');
+    const meta = JSON.parse(readFileSync(join(dir, 'search', 'search_meta.json'), 'utf8'));
+    assert.equal(core ? meta.core.wall_s : meta.places, undefined);
+    assert.ok(!readdirSync(join(dir, 'search')).includes('dataset_hashes.json'));
+    assert.equal(await handle.openPlaceSearch({ build: 'never' }), 'current');
+    const other = dataset(['Nestville', 'Otherton']);
+    if (core) writeChains(other);
+    cpSync(join(dir, 'search'), join(other, 'search'), { recursive: true });
+    const next = await api.open(other);
+    await assert.rejects(next.openPlaceSearch({ build: 'never' }), /stale/);
+    assert.throws(() => next.openPlaceSearch({ build: 'sometimes' }), /build/);
+    await next.close();
+    await handle.close();
+  }
+});
+
+test('cancelling an outstanding transport write drains the decoder and discards the unit', async () => {
+  const { members, stream } = goldenUnits()[0];
+  const dir = mkdtempSync(join(root, 'cancel-'));
+  const decoder = createTransportDecoder(dir, filesOf(members));
+  const write = decoder.write(published(stream));
+  const cancelled = decoder.cancel();
+  await Promise.allSettled([write]);
+  await cancelled;
+  assert.deepEqual(readdirSync(dir), []);
+  assert.throws(() => decoder.finish(), /finished/);
+});
+
+test('a resolved fresh install verifies, smoke tests and publishes before serving', async () => {
+  const source = mkdtempSync(join(root, 'install-'));
+  const parts = join(source, 'parts'),
+    region = 'oceania',
+    variant = join(parts, region, 'admin');
+  mkdirSync(variant, { recursive: true });
+  writeDataset(variant, ['Testville', 'Otherton']);
+  const paths = readdirSync(variant).map((name) => region + '/admin/' + name);
+  const files = Object.fromEntries(
+    paths.map((path) => {
+      const data = readFileSync(join(parts, path));
+      return [path, { sha256: sha256(data), size_raw: data.length, size_zst: data.length }];
+    }),
+  );
+  const selection = { region, mode: 'admin', quality: 'exact', poi_tier: 'none', water: 'none', names: 'en' };
+  const stamp = { buildDate: '2026-12-03', buildVersion: 3, patchVersion: 4, preset: 'custom', selection };
+  const manifest = {
+    build: { date: stamp.buildDate, version: 3, patch_version: 4 },
+    files,
+    components: {
+      'mode.admin': { files: paths },
+      'quality.exact': {},
+      'poi_tier.none': {},
+      'water.none': {},
+      'names.en': {},
+    },
+  };
+  const resolved = api.resolveFiles(manifest, selection, false);
+  assert.equal(Object.keys(resolved.files).length, paths.length);
+  assert.throws(() => api.resolveFiles(manifest, { ...selection, mode: 'bad' }, false));
+  const latest = { latest: stamp.buildDate, oldest_patches: stamp.buildDate, build_version: 3, patch_version: 4 };
+  const request = {
+    latest,
+    builds: { [latest.latest]: { manifest } },
+    local: null,
+    wanted: selection,
+    searchBytes: 10,
+    searchScratch: 11,
+  };
+  assert.equal(api.planUpdate(request).kind, 'fresh');
+  assert.throws(() => api.planUpdate({ ...request, builds: {} }));
+  const staging = join(source, 'staging', 'next');
+  mkdirSync(dirname(staging));
+  await api.assemble(parts, staging, resolved);
+  await assert.rejects(api.assemble(parts, staging, resolved));
+  assert.equal(
+    (await api.verifyFiles(staging, resolved))['admin_cells.bin'],
+    files[region + '/admin/admin_cells.bin'].sha256,
+  );
+  const broken = structuredClone(resolved);
+  broken.files['admin_cells.bin'].sha256 = '0'.repeat(64);
+  await assert.rejects(api.verifyFiles(staging, broken), /mismatch/);
+  const probe = { landLat: 10.5, landLon: 20.5, oceanLat: 0, oceanLon: 0, query: 'Testville' };
+  await assert.rejects(api.publish(source, staging, 'day', stamp, manifest, false, probe), /missing/);
+  await assert.rejects(
+    api.publish(source, staging, 'day', stamp, manifest, false, { ...probe, oceanLat: 100 }),
+    /invalid smoke/,
+  );
+  const h = await api.open(staging);
+  await h.openPlaceSearch({ build: 'ifStale' });
+  await h.close();
+  await assert.rejects(api.publish(source, staging, 'day', stamp, manifest, false, { ...probe, landLat: 0 }), /smoke/);
+  await assert.rejects(
+    api.publish(source, staging, 'day', stamp, manifest, false, { ...probe, query: 'ZZZmissing' }),
+    /smoke/,
+  );
+  await api.publish(source, staging, 'day', stamp, manifest, false, probe);
+  assert.equal(readFileSync(join(source, 'current'), 'utf8'), 'day\n');
+  const installed = join(source, 'generations', 'day');
+  const base = join(source, 'base');
+  await api.preparePatchBase(installed, base);
+  assert.deepEqual(readFileSync(join(base, paths[0])), readFileSync(join(parts, paths[0])));
+  const serving = await api.open(installed);
+  assert.equal(await serving.openPlaceSearch({ build: 'never' }), 'current');
+  assert.equal(serving.info().buildDate, stamp.buildDate);
+  await serving.close();
+});
+
+test('a patch child applies the directory command and propagates a failed patch', () => {
+  const dir = mkdtempSync(join(root, 'patch-'));
+  const old = join(dir, 'old'),
+    delta = join(dir, 'delta'),
+    out = join(dir, 'out');
+  mkdirSync(old);
+  writeFileSync(join(old, 'attribution.json'), '[]\n');
+  // geocoder-diff of the old attribution file and "[1]\n", using --identity-slots.
+  writeFileSync(
+    delta,
+    Buffer.from(
+      'KLUv/QRoLQUAgoocIZDPZpxz8f//////c2tj/DZ6jLKRUZoaRv3DBrskFiEyBXd3DQsJd6f62ceetbK6vl5OuX3S8cftjdgVJ0+EPFC74PasdsDDse+ulXER8VBS+6DwsXiwGal0GlVIJREqFRKZUCjQxbG7W43cZDoYTkYTHagQECvcOXsHwBVqNiBCIyjj//+8G5qzv5R/P4k+Ofe9ffbcd255OKQ0OJN4ukMCVTM5ZQ==',
+      'base64',
+    ),
+  );
+  const run = (patch, output) =>
+    execFileSync(
+      process.execPath,
+      [
+        '-e',
+        `
+    const [lib,old,delta,out,scratch]=process.argv.slice(1);
+    const addon={exports:{}}; process.dlopen(addon,lib);
+    const api = addon.exports.geocoder ?? addon.exports;
+    const assert = require('node:assert/strict');
+    assert.throws(() => api.applyPatch(old,delta,out,{threads:false,scratch:scratch+String.fromCharCode(0)}));
+    api.applyPatch(old,delta,out,{threads:false,scratch});
+    assert.throws(() => api.applyPatch(old,delta,out,{threads:false,scratch}), /new patch child/);
+  `,
+        process.env.GEOCODER_NODE ?? join(here, '../target/release/libgeocoder_node.so'),
+        old,
+        patch,
+        output,
+        dir,
+      ],
+      { stdio: 'pipe' },
+    );
+  run(delta, out);
+  assert.equal(readFileSync(join(out, 'attribution.json'), 'utf8'), '[1]\n');
+  assert.throws(() => run(join(dir, 'absent'), join(dir, 'failed')), /patch failed/);
 });

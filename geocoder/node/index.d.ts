@@ -1,4 +1,6 @@
 export interface PlaceSearchOptions {
+  /** API workers open the existing index with never. Defaults to ifStale. */
+  build?: 'never' | 'ifStale';
   /** Overrides the search directory beside each dataset. Regional indexes go in subdirectories. */
   indexDir?: string;
   /** Sort memory in MiB when building the index. Defaults to 16. */
@@ -32,6 +34,10 @@ export interface SearchPlacesOptions {
 export declare class Geocoder {
   private constructor();
   static load(dir: string): Geocoder;
+  close(): Promise<void>;
+  info(): DatasetInfo;
+  credits(): DataCredit[];
+  reverse(lat: number, lng: number): Promise<ReverseAnswer>;
   reverseGeocode(lat: number, lng: number): Promise<string>;
   openPlaceSearch(options?: PlaceSearchOptions): Promise<'current' | 'built'>;
   searchPlaces(query: string, limit?: number, options?: SearchPlacesOptions): Promise<string>;
@@ -45,7 +51,115 @@ export interface TransportFile {
 export declare class TransportDecoder {
   private constructor();
   write(chunk: Buffer): Promise<void>;
+  cancel(): Promise<void>;
   finish(): Promise<string[]>;
 }
 
 export declare function createTransportDecoder(dir: string, files: TransportFile[]): TransportDecoder;
+
+export interface Selection {
+  region: string;
+  mode: string;
+  quality: string;
+  poi_tier: string;
+  water: string;
+  names: string;
+}
+export interface Stamp {
+  buildDate: string;
+  buildVersion: number;
+  patchVersion: number;
+  preset: string;
+  selection: Selection;
+}
+export interface DatasetInfo {
+  buildDate: string | null;
+  buildVersion: number | null;
+  patchVersion: number | null;
+  preset: string | null;
+  selection: Selection | null;
+  regions: string[];
+  searchEngine: 'v2' | 'v3' | 'mixed';
+  hasWater: boolean;
+}
+export interface DataCredit {
+  id: string;
+  text: string;
+  url: string;
+  licence: string;
+  notices?: string[];
+}
+export interface NamedFeature { name: string; class: string; type: string; landmark?: boolean }
+export type AddressField = 'landmark' | 'house_number' | 'road' | 'city' | 'town' | 'village' |
+  'hamlet' | 'municipality' | 'state' | 'province' | 'region' | 'state_district' | 'county' |
+  'district' | 'borough' | 'suburb' | 'quarter' | 'city_district' | 'neighbourhood' | 'city_block' |
+  'locality' | 'isolated_dwelling' | 'farm' | 'square' | 'postcode' | 'postal_city' | 'country' | 'country_code';
+export interface ReverseAnswer {
+  licence?: string;
+  display_name?: string;
+  address?: Partial<Record<AddressField, string>>;
+  places?: Array<{name: string; category: string; distance_m: number}>;
+  water?: NamedFeature;
+  island?: NamedFeature;
+}
+export interface LocationLine {
+  city: string | null;
+  state: string | null;
+  country: string | null;
+  countryCode: string | null;
+  landmark: string | null;
+  landmarkSource: 'poi' | 'water' | 'island' | null;
+}
+export declare function open(directory: string): Promise<Geocoder>;
+export declare function immichLine(answer: ReverseAnswer): LocationLine;
+
+export interface Manifest {
+  build: { date: string; version: number; patch_version: number; previous?: string | null };
+  components: Record<string, {
+    files?: string[]; optional_files?: string[]; replaces?: string[]; extends?: string; dir?: string;
+    variants?: Array<{ when?: Partial<Selection>; component: string }>;
+  }>;
+  files: Record<string, { size_raw: number; size_zst?: number; sha256: string; unit?: string }>;
+  units?: Record<string, { transport_version: number; size: number; files: string[] }>;
+  constraints?: Array<{ id: string; message: string; when?: Partial<Selection>; requires?: Partial<Selection> }>;
+  search_index?: { dir: string; files: string[]; optional_files?: string[]; shipped?: Array<Partial<Selection>> };
+}
+export interface SelectionFiles {
+  files: Record<string, { source: string; size: number; sha256: string }>;
+  objects: Array<{path: string; bytes: number; files: string[]; unit: boolean}>;
+}
+export interface PlanRequest {
+  latest: { latest: string; oldest_patches: string; build_version: number; patch_version: number };
+  builds: Record<string, {
+    manifest: Manifest;
+    /** Contents of the day's checksums.sha256. */
+    checksums?: string | null;
+    /** Content lengths keyed by relative patch path. */
+    patchSizes?: Record<string, number>;
+  }>;
+  local: Stamp | null;
+  wanted: Selection;
+  searchBytes: number;
+  searchScratch: number;
+  /** Old dataset bytes copied into scratch if the first hop cannot use hard links. */
+  baseCopyBytes?: number;
+  availableBytes?: number;
+}
+export interface DiskBudget {
+  staging: number; intermediate: number; transport: number; searchScratch: number; total: number; shortfall: number | null;
+}
+export type UpdatePlan = {kind: 'current'; disk: DiskBudget} |
+  {kind: 'fresh'; reason: string; bytes: number; disk: DiskBudget} |
+  {kind: 'patch'; dates: string[]; dirs: string[]; bytes: number; disk: DiskBudget;
+    patches: Array<{date: string; path: string; bytes: number; sha256: string}>};
+export declare function resolveFiles(manifest: Manifest, selection: Selection, shippedSearch: boolean): SelectionFiles;
+export declare function planUpdate(request: PlanRequest): UpdatePlan;
+/** Run once in a forked child after checking the patch's on-wire SHA-256. */
+export declare function applyPatch(oldDir: string, patchFile: string, outDir: string, options: {threads: boolean; scratch: string}): void;
+export declare function preparePatchBase(generation: string, destination: string): Promise<void>;
+export declare function assemble(source: string, staging: string, files: SelectionFiles): Promise<void>;
+export declare function verifyFiles(staging: string, files: SelectionFiles): Promise<Record<string, string>>;
+export interface SmokePoints { landLat: number; landLon: number; oceanLat: number; oceanLon: number; query: string }
+/** Called under the dataset writer lock after opening/building the selected index in staging. */
+export declare function publish(root: string, staging: string, name: string, stamp: Stamp, manifest: Manifest,
+  shippedSearch: boolean, smoke: SmokePoints): Promise<void>;

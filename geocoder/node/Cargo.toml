@@ -6,12 +6,19 @@ rust-version = "1.89"
 license = "Apache-2.0"
 
 [lib]
-crate-type = ["cdylib"]
+crate-type = ["rlib", "cdylib"]
+
+[features]
+# Register under native_core_node.geocoder when linked into the Immich addon.
+native-core = []
 
 [dependencies]
-napi = { version = "3", default-features = false, features = ["napi8"] }
-napi-derive = "3"
-query-server = { path = "../server" }
+napi = { version = "3", default-features = false, features = ["napi4", "dyn-symbols", "serde-json"] }
+napi-derive = { version = "3", default-features = false, features = ["type-def", "strict"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+geocoder-client = { path = "../client" }
+query-server = { path = "../server", default-features = false }
 place-search = { path = "../search" }
 
 [build-dependencies]
