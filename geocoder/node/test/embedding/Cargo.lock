@@ -283,6 +283,7 @@ name = "geocoder-node"
 version = "0.1.0"
 dependencies = [
  "geocoder-client",
+ "libc",
  "napi",
  "napi-build",
  "napi-derive",

@@ -21,6 +21,9 @@ geocoder-client = { path = "../client" }
 query-server = { path = "../server", default-features = false }
 place-search = { path = "../search" }
 
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+libc = "0.2"
+
 [build-dependencies]
 napi-build = "2"
 

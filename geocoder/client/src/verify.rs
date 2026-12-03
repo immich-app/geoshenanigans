@@ -41,6 +41,7 @@ fn inspect(
     spec: &SelectionFiles,
     saved: Option<&Generation>,
     hashes: &mut VerifiedFiles,
+    durable: bool,
 ) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
@@ -55,7 +56,7 @@ fn inspect(
             continue;
         }
         if ty.is_dir() {
-            inspect(root, &path, spec, saved, hashes)?;
+            inspect(root, &path, spec, saved, hashes, durable)?;
             continue;
         }
         let local_index = name.starts_with(&format!("{SEARCH_DIR}/"));
@@ -82,10 +83,15 @@ fn inspect(
                 return Err(invalid(format!("hash or size mismatch for {name}")));
             }
         }
-        file.sync_all()?;
+        if durable {
+            file.sync_all()?;
+        }
         hashes.insert(name.into(), VerifiedFile { sha256: hash, size });
     }
-    sync(dir)
+    if durable {
+        sync(dir)?;
+    }
+    Ok(())
 }
 
 pub fn verify(stage: &Path, spec: &SelectionFiles) -> io::Result<BTreeMap<String, String>> {
@@ -96,9 +102,25 @@ pub fn verify(stage: &Path, spec: &SelectionFiles) -> io::Result<BTreeMap<String
 }
 
 fn verified_files(stage: &Path, spec: &SelectionFiles) -> io::Result<VerifiedFiles> {
-    let mut hashes = BTreeMap::new();
     let saved = optional_stamp(stage)?;
-    inspect(stage, stage, spec, saved.as_ref(), &mut hashes)?;
+    check_files(stage, spec, saved.as_ref(), true)
+}
+
+/// Re-read all serving bytes against the required stamp. The generation is already durable.
+pub fn audit(dir: &Path) -> io::Result<Stamp> {
+    let saved = read_stamp(dir)?;
+    check_files(dir, &SelectionFiles::default(), Some(&saved), false)?;
+    Ok(saved.stamp)
+}
+
+fn check_files(
+    stage: &Path,
+    spec: &SelectionFiles,
+    saved: Option<&Generation>,
+    durable: bool,
+) -> io::Result<VerifiedFiles> {
+    let mut hashes = BTreeMap::new();
+    inspect(stage, stage, spec, saved, &mut hashes, durable)?;
     for name in spec.files.keys() {
         if !hashes.contains_key(name) {
             return Err(invalid(format!("missing file {name}")));

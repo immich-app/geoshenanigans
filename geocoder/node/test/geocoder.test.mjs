@@ -884,6 +884,26 @@ test('a resolved fresh install verifies, smoke tests and publishes before servin
   assert.equal(serving.info().buildDate, stamp.buildDate);
   await serving.close();
 
+  await t.test('the daily check requests a full reinstall after a same-length overwrite', async () => {
+    const copy = join(source, 'audit-copy');
+    cpSync(installed, copy, { recursive: true });
+    const daily = { ...request, local: null };
+    assert.equal((await api.planDailyUpdate(copy, daily)).kind, 'current');
+    await assert.rejects(api.planDailyUpdate(join(copy, '.generation.json'), daily), /cannot audit/);
+    const name = join(copy, 'strings_core.bin');
+    const damaged = readFileSync(name);
+    damaged[damaged.length - 1] ^= 1;
+    writeFileSync(name, damaged);
+    const reinstall = await api.planDailyUpdate(copy, daily);
+    const fresh = api.planUpdate(daily);
+    assert.deepEqual(reinstall, { ...fresh, reason: 'integrity' });
+    assert.equal(reinstall.kind, 'fresh');
+    rmSync(join(copy, '.generation.json'));
+    assert.deepEqual(await api.planDailyUpdate(copy, daily), reinstall);
+    writeFileSync(join(copy, '.generation.json'), '{');
+    assert.deepEqual(await api.planDailyUpdate(copy, daily), reinstall);
+  });
+
   await t.test('a killed publisher resumes a restaged update while the old pointer still serves', { skip: process.platform !== 'linux' }, async () => {
     const restage = async () => {
       await api.assemble(parts, staging, resolved);

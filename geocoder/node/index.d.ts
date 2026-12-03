@@ -158,6 +158,10 @@ export type UpdatePlan = {kind: 'ahead'; disk: DiskBudget} | {kind: 'current'; d
     patches: Array<{date: string; path: string; bytes: number; sha256: string}>};
 export declare function resolveFiles(manifest: Manifest, selection: Selection, shippedSearch: boolean): SelectionFiles;
 export declare function planUpdate(request: PlanRequest): UpdatePlan;
+/** Run under the dataset locks in the nightly job. Re-hashes the serving generation at background
+ * priority. On fresh reason 'integrity', mark the serving name bad and reinstall under a new name.
+ * A rejected audit is retryable. */
+export declare function planDailyUpdate(serving: string, request: PlanRequest): Promise<UpdatePlan>;
 /** Run once per child with an absent or empty outDir and capture stderr for codec diagnostics.
  * The output becomes visible after success. After killing and reaping a child, sweep its
  * .geocoder-patch-output-* staging and scratch/geocoder-patch-* under the dataset writer lock. */

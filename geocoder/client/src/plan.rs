@@ -123,6 +123,31 @@ fn raw(files: &SelectionFiles) -> Result<u64, String> {
 }
 
 pub fn plan(input: &Request) -> Result<Plan, String> {
+    plan_from(input, input.local.as_ref(), "uninstalled")
+}
+
+/// Daily reconciliation under the writer locks uses the serving directory as its source of truth.
+pub fn daily(input: &Request, serving: &std::path::Path) -> Result<Plan, String> {
+    use std::io::ErrorKind;
+    match crate::verify::audit(serving) {
+        Ok(stamp) => plan_from(input, Some(&stamp), "uninstalled"),
+        Err(e)
+            if matches!(
+                e.kind(),
+                ErrorKind::InvalidData | ErrorKind::NotFound | ErrorKind::UnexpectedEof
+            ) =>
+        {
+            plan_from(input, None, "integrity")
+        }
+        Err(e) => Err(format!("cannot audit {}: {e}", serving.display())),
+    }
+}
+
+fn plan_from(
+    input: &Request,
+    local: Option<&Stamp>,
+    absent_reason: &'static str,
+) -> Result<Plan, String> {
     let latest = &input.latest;
     let target = &input
         .builds
@@ -153,8 +178,8 @@ pub fn plan(input: &Request) -> Result<Plan, String> {
             disk,
         })
     };
-    let Some(local) = &input.local else {
-        return fresh("uninstalled");
+    let Some(local) = local else {
+        return fresh(absent_reason);
     };
     if local.selection != input.wanted {
         return fresh("selection");

@@ -609,6 +609,18 @@ pub fn plan_update(input: Value) -> Result<Value> {
     value(plan::plan(&parse(input)?).map_err(reason)?)
 }
 
+/// Run from the nightly dataset job under the dataset locks. Re-hashes the serving generation
+/// at background priority. Mark the serving name bad and install the full target with a new
+/// name when the result is fresh with reason "integrity". A rejected audit is retryable.
+#[cfg_attr(feature = "native-core", napi(namespace = "geocoder", ts_args_type = "serving: string, request: PlanRequest", ts_return_type = "Promise<UpdatePlan>"))]
+#[cfg_attr(not(feature = "native-core"), napi(ts_args_type = "serving: string, request: PlanRequest", ts_return_type = "Promise<UpdatePlan>"))]
+pub fn plan_daily_update(env: &Env, serving: String, request: Value) -> Result<Object<'_>> {
+    background(env, move || {
+        worker::background_priority()?;
+        value(plan::daily(&parse(request)?, Path::new(&serving)).map_err(reason)?)
+    })
+}
+
 #[cfg_attr(
     feature = "native-core",
     napi(namespace = "geocoder", ts_args_type = "answer: ReverseAnswer", ts_return_type = "LocationLine")

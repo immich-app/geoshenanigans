@@ -15,6 +15,8 @@ async function useGeocoder(dir: string, req: geocoder.PlanRequest, probe: geocod
   const road: number = answer.address?.road;
   const line = geocoder.immichLine(answer);
   typed<typeof line.city>(true);
+  const daily = await geocoder.planDailyUpdate(dir, req);
+  typed<typeof daily.kind>(true);
   const plan = geocoder.planUpdate(req);
   if (plan.kind === 'patch') {
     typed<typeof plan.patches[number]['bytes']>(true);
