@@ -1,0 +1,33 @@
+case	latitude	longitude	country_code	cities_address
+IMG_2682.heic	41.2203	-96.071625	US	{"town":"Ralston","state":"Nebraska","country":"United States","country_code":"US"}
+thompson-springs.jpg	39.115	-108.4009683	US	{"town":"Palisade","state":"Colorado","postcode":"81526","country":"United States","country_code":"US"}
+datetimeoriginal-gps.jpg	39	-108	US	{"village":"Fixture Crossing","state":"Colorado","country":"United States","country_code":"US"}
+gps-datetime.jpg	37.7749	-122.4194	US	{"city":"San Francisco","state":"California","country":"United States","country_code":"US"}
+Ricoh_GR3-450.DNG	36.61324	-121.89785	US	{"city":"Monterey","state":"California","country":"United States","country_code":"US"}
+map Vaucluse	-33.85897705866313	151.27849073027048	AU	{"town":"Vaucluse","state":"New South Wales","country":"Australia","country_code":"AU"}
+map Ravenhall	-37.76573239917475	144.7524531648833	AU	{"town":"Ravenhall","state":"Victoria","country":"Australia","country_code":"AU"}
+map Scarborough	-31.894346156789997	115.75761710390464	AU	{"town":"Scarborough","state":"Western Australia","country":"Australia","country_code":"AU"}
+search Paris	48.85341	2.3488	FR	{"city":"Paris","country":"France","country_code":"FR"}
+search Tokyo	35.6895	139.69171	JP	{"country":"Japan","country_code":"JP"}
+search Berlin	52.52437	13.41053	DE	{"city":"Berlin","country":"Germany","country_code":"DE"}
+search Singapore	1.3146631	103.8454093	SG	{"city":"Singapore","country":"Singapore","country_code":"SG"}
+search Istanbul	41.01384	28.94966	TR	{"town":"Fatih","country":"Türkiye","country_code":"TR"}
+search Accra	5.55602	-0.1969	GH	{"city":"Accra","country":"Ghana","country_code":"GH"}
+search Andalusia	37.5442706	-4.7277528	ES	{"state":"Andalusia","country":"Spain","country_code":"ES"}
+search Havana	23.13302	-82.38304	CU	{"city":"Havana","country":"Cuba","country_code":"CU"}
+search Tbilisi	41.69411	44.83368	GE	{"city":"Tbilisi","country":"Georgia","country_code":"GE"}
+search Shanghai	31.22222	121.45806	CN	{"city":"Shanghai","country":"China","country_code":"CN"}
+search Thompson Springs	38.9711	-109.7137	US	{"hamlet":"Thompson Springs","state":"Utah","country":"United States","country_code":"US"}
+search New York	40.71427	-74.00597	US	{"city":"New York","state":"New York","country":"United States","country_code":"US"}
+search Glarus	47.04057	9.06804	CH	{"town":"Glarus","country":"Switzerland","country_code":"CH"}
+search Philadelphia	32.77152	-89.11673	US	{"town":"Philadelphia","country":"United States","country_code":"US"}
+search Marrakesh	31.63416	-7.99994	MA	{"city":"Marrakesh","country":"Morocco","country_code":"MA"}
+search Tanners Ridge	38.5237354	-78.4886194	US	{"country":"United States","country_code":"US"}
+search Saint Petersburg	59.93863	30.31413	RU	{"city":"Saint Petersburg","country":"Russia","country_code":"RU"}
+search Null Island	0	0		{}
+workflow Vancouver near	49.27335322114536	-123.10387144078764	CA	{"city":"Vancouver","state":"British Columbia","country":"Canada","country_code":"CA"}
+workflow Vancouver far	49.26126605257035	-123.24895939078196	CA	{"state":"British Columbia","country":"Canada","country_code":"CA"}
+duplicate New York	40.7128	-74.006	US	{"city":"New York","state":"New York","country":"United States","country_code":"US"}
+islet Alcatraz	37.8269	-122.4228		{"city":"San Francisco"}
+water The Serpentine	51.5052	-0.1658	GB	{"city":"Westminster","country":"United Kingdom","country_code":"GB"}
+island Lundy	51.177	-4.671		{}
