@@ -707,14 +707,14 @@ fn write_categories(
         let entity = E::unpack(number(b, 0).unwrap()).unwrap();
         let Some(row) = records.row(entity) else { continue };
         let id = number(b, 4).unwrap();
-        let point = if entity.kind() == K::Area {
-            areas.label(entity.record()).map(|label| label.point).or_else(|| row.point(geo))
+        let (label, cc) = if entity.kind() == K::Area {
+            let outer = number(b, 8).filter(|&slot| slot != NO_DATA);
+            records.indexed_area(entity, row, outer, &areas)
         } else {
-            row.point(geo)
+            (None, None)
         };
-        let (lat, lon) = point.ok_or_else(|| invalid("missing indexed category point"))?;
+        let (lat, lon) = label.map(|l| l.point).or_else(|| row.point(geo)).ok_or_else(|| invalid("missing indexed category point"))?;
         blocks.add(id, Envelope::point((lat, lon)).0);
-        let cc = row.country().or_else(|| query_server::country_code_bytes(number(b, 8).unwrap() as u16));
         let cc = cc.unwrap_or_default().map(|v| v.to_ascii_uppercase());
         let imp = records.importance(entity, row, std::str::from_utf8(&cc).unwrap_or(""));
         let (lat, lon) = (lat as f32, lon as f32);

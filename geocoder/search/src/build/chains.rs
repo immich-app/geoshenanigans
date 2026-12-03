@@ -215,7 +215,6 @@ pub(super) fn build(
     let mut previous_rank = 0;
     let mut n = 0u32;
     let mut named = counts::NamedRows::default();
-    let mut cc = 0;
     let mut chain_has_country = false;
     let mut blob = Vec::new();
     let mut point_bounds = (profile == Profile::Immich)
@@ -260,12 +259,7 @@ pub(super) fn build(
             }
             chains.begin(&[n])?;
             chains.append(&blob)?;
-            cc = slots
-                .first()
-                .and_then(|&s| records.geo.admin_polygon(s))
-                .filter(|p| p.admin_level == COUNTRY_LEVEL)
-                .map_or(0, |p| p.country_code as u32);
-            chain_has_country = cc != 0 && records.chain_country(slots.first().copied()).is_some();
+            chain_has_country = records.chain_country(slots.first().copied()).is_some();
             prev.get_or_insert_with(Vec::new).clone_from(&key);
         }
         let e = EntityRef::unpack(packed).unwrap();
@@ -290,7 +284,7 @@ pub(super) fn build(
             }
         }
         ents.push(n, e)?;
-        by_record.push(&[], [packed, n, cc])?;
+        by_record.push(&[], [packed, n, slots.first().copied().unwrap_or(NO_DATA)])?;
         let end = n.checked_add(1).ok_or_else(|| invalid("too many entities"))?;
         if let counts::AreaDetails::Bounds(file) = &mut details {
             if e.kind() == EntityKind::Area {

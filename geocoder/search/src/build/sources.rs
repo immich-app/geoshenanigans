@@ -510,13 +510,34 @@ impl<'a> CoreRecords<'a> {
         query_server::country_code_bytes(poly.country_code)
     }
 
+    pub(super) fn indexed_area(
+        &self,
+        e: EntityRef,
+        row: SourceRow,
+        outer: Option<u32>,
+        areas: &crate::index::areas::AreaRanges,
+    ) -> (Option<AreaLabel>, Option<[u8; 2]>) {
+        let label = areas.label(e.record());
+        let country = label.map_or_else(
+            || row.country().or_else(|| self.chain_country(outer)).or_else(|| areas.fallback_country(e.record())),
+            |label| label.country,
+        );
+        (label, country)
+    }
+
     fn centre(&self, e: EntityRef, row: SourceRow, outer: Option<u32>) -> Option<AreaLabel> {
         if e.kind() != EntityKind::Area {
             return Some(AreaLabel { point: row.point(self.geo)?, country: None });
         }
-        if let Some(label) = self.area_label(e) {
-            return Some(label);
-        }
+        let indexed_country = if let Some(areas) = self.areas.filter(|_| self.indexed_centres) {
+            let (label, country) = self.indexed_area(e, row, outer, areas);
+            if label.is_some() {
+                return label;
+            }
+            country
+        } else {
+            row.country()
+        };
         let pos = e.record() as usize % AREA_CENTRE_CACHE_SIZE;
         if let Some((slot, label)) = self.area_centres.lock().unwrap().get(pos).copied().flatten() {
             if slot == e.record() {
@@ -528,11 +549,7 @@ impl<'a> CoreRecords<'a> {
         let point = row.point(self.geo)?;
         // Both chain writers sample an area's label point. A standalone reader
         // has no associated chain generation, so it resolves that point itself.
-        let country = row
-            .country()
-            .or_else(|| self.indexed_centres.then(|| self.chain_country(outer)).flatten())
-            .or_else(|| self.areas?.fallback_country(e.record()))
-            .or_else(|| self.country_at(point));
+        let country = indexed_country.or_else(|| self.country_at(point));
         let label = AreaLabel { point, country };
         let mut cache = self.area_centres.lock().unwrap();
         if cache.is_empty() {
@@ -549,20 +566,12 @@ impl<'a> CoreRecords<'a> {
         {
             return None;
         }
-        let label = match row {
-            SourceRow::Area(_) if self.indexed_centres => self.area_label(e),
-            _ => Some(self.centre(e, row, outer)?),
-        };
-        let area_country = match row {
-            SourceRow::Area(_) => label.map_or_else(
-                || {
-                    row.country()
-                        .or_else(|| self.chain_country(outer))
-                        .or_else(|| self.areas?.fallback_country(e.record()))
-                },
-                |l| l.country,
-            ),
-            _ => None,
+        let (label, area_country) = match (row, self.areas) {
+            (SourceRow::Area(_), Some(areas)) if self.indexed_centres => self.indexed_area(e, row, outer, areas),
+            _ => {
+                let label = self.centre(e, row, outer)?;
+                (Some(label), label.country)
+            }
         };
         let centre = label.map_or_else(std::cell::OnceCell::new, |l| std::cell::OnceCell::from(Some(l)));
         let cc = area_country.unwrap_or_default().map(|b| b.to_ascii_uppercase());
@@ -631,13 +640,6 @@ impl<'a> CoreRecords<'a> {
                 }),
         };
         Category { class: class.into(), typ: typ.into() }
-    }
-    fn area_label(&self, e: EntityRef) -> Option<AreaLabel> {
-        if e.kind() == EntityKind::Area {
-            self.areas?.label(e.record())
-        } else {
-            None
-        }
     }
     pub(crate) fn read_candidate(&self, candidate: &Candidate, with_tags: bool) -> Option<EntityRecord<'_>> {
         #[cfg(test)]

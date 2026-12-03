@@ -229,18 +229,21 @@ fn name_keys(records: &CoreRecords, input: NameInput, country: &str, cache: &mut
 }
 
 impl CoreRecords<'_> {
-    /// Recreate the dictionary keys behind a prefix table entity. Its table row
-    /// holds only the entity id, while the query needs the matched spelling.
-    pub(crate) fn entity_keys(&self, e: EntityRef, outer_slot: Option<u32>) -> Vec<Vec<u8>> {
+    fn spelling_country(&self, e: EntityRef, row: SourceRow, outer: Option<u32>, areas: &AreaRanges) -> [u8; 2] {
+        let cc = if e.kind() == EntityKind::Area {
+            self.indexed_area(e, row, outer, areas).1
+        } else {
+            outer.and_then(|slot| self.geo.admin_polygon(slot))
+                .filter(|p| p.admin_level == COUNTRY_LEVEL)
+                .and_then(|p| query_server::country_code_bytes(p.country_code))
+        };
+        cc.unwrap_or(*b"  ").map(|c| c.to_ascii_lowercase())
+    }
+
+    /// Recreate the dictionary keys behind a prefix table entity.
+    pub(crate) fn entity_keys(&self, e: EntityRef, outer: Option<u32>, areas: &AreaRanges) -> Vec<Vec<u8>> {
         let Some(row) = self.row(e) else { return Vec::new() };
-        let cc = row
-            .country()
-            .or_else(|| {
-                let outer = self.geo.admin_polygon(outer_slot?)?;
-                (outer.admin_level == COUNTRY_LEVEL).then(|| query_server::country_code_bytes(outer.country_code))?
-            })
-            .unwrap_or(*b"  ")
-            .map(|c| c.to_ascii_lowercase());
+        let cc = self.spelling_country(e, row, outer, areas);
         let country = std::str::from_utf8(&cc).unwrap_or("").trim();
         name_keys(self, NameInput::new(self, e, row, cc), country, &mut SpellingCache::new(0))
     }
@@ -309,8 +312,9 @@ fn emit(
         if row.is_unnamed_poi() {
             continue;
         }
-        let cc = row.country().or_else(|| query_server::country_code_bytes(number(b, 8).unwrap() as u16));
-        let upper = cc.unwrap_or(*b"  ").map(|v| v.to_ascii_uppercase());
+        let outer = number(b, 8).filter(|&slot| slot != query_server::NO_DATA);
+        let cc = records.spelling_country(e, row, outer, areas);
+        let upper = cc.map(|b| b.to_ascii_uppercase());
         let country = std::str::from_utf8(&upper).unwrap_or("").trim();
         let imp = records.importance(e, row, country);
         // The device walks the head before the tail. A settlement tied with many
@@ -320,7 +324,7 @@ fn emit(
         } else {
             imp
         };
-        let input = NameInput::new(records, e, row, upper.map(|b| b.to_ascii_lowercase()));
+        let input = NameInput::new(records, e, row, cc);
         order.push(&[], input.sort_row(e, id, imp))?;
     }
     let mut ordered = order.finish()?.merge(tmp, &format!("string-merge-{worker}"))?;
@@ -600,6 +604,7 @@ fn prefix_files(
         let mut rows = occurrences.finish()?.merge(tmp, "prefix-uses")?;
         let entities = crate::index::entities::EntityTable::open(out)?;
         let chains = crate::index::chains::ChainTable::open(out, entities.len())?;
+        let areas = AreaRanges::open(out, entities.len(), crate::profile::Profile::Immich)?;
         let records = CoreRecords::open(geo, set)?;
         let mut previous: Option<(Vec<u8>, u64)> = None;
         let mut last = None;
@@ -612,7 +617,7 @@ fn prefix_files(
             uses += 1;
             if uses == PREFIX_SPELLING_MIN_USES {
                 let entity = entities.get(id).ok_or_else(|| invalid("invalid prefix entity"))?;
-                let packed = crate::index::prefix::pack_spellings(records.entity_keys(entity, chains.outer_slot(id)));
+                let packed = crate::index::prefix::pack_spellings(records.entity_keys(entity, chains.outer_slot(id), &areas));
                 let offset = match &previous {
                     Some((bytes, offset)) if *bytes == packed => *offset,
                     _ => {

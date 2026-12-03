@@ -131,7 +131,7 @@ fn core_membership_counts_and_names_follow_the_dataset() {
         assert_eq!(core.terms.fuzzy(TermKind::Word, "ftuo", Fuzz { edits: 1, anchor: 1 }, 1)[0].token, "futo");
         assert_eq!(core.terms.exact(TermKind::Country, "us")[0].info, TermInfo::Country(*b"us"));
         let meta: serde_json::Value = serde_json::from_slice(&fs::read(out.join("search_meta.json")).unwrap()).unwrap();
-        assert_eq!(meta["format"], 5);
+        assert_eq!(meta["format"], 6);
         assert!(meta["core"]["dataset"]["poi_tags.bin"].is_string());
     }
 }
@@ -186,6 +186,48 @@ fn a_frequent_term_seeks_and_walks_past_its_importance_head() {
 }
 
 #[test]
+fn frequent_heads_match_the_query_key_for_every_stored_row() {
+    use crate::constants::TOPK_MIN_DF;
+    use crate::model::default_importance_units;
+    use std::cmp::Reverse;
+    let tmp = TempDir::new("head-order");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    let country = f.boundary("Belgium", 2, [0., 0., 1., 1.]);
+    f.country(country, *b"BE");
+    f.area_rank(country, 0);
+    let area = f.boundary("Common", 8, [0.2, 0.2, 0.4, 0.4]);
+    f.place("Common", 1, 0.3, 0.3);
+    for _ in 0..TOPK_MIN_DF {
+        f.poi("Common", 0.3, 0.3, 0);
+    }
+    let geo = f.load(&set);
+    let middle = default_importance_units(15);
+    let imps = vec![middle; TOPK_MIN_DF as usize];
+    fs::write(set.join("poi_imp.bin"), query_server::side_blocks::encode(&imps)).unwrap();
+    let stamps = crate::dataset::core_stamps(&set).unwrap();
+    for profile in Profile::ALL {
+        let out = tmp.0.join(profile.as_str());
+        build_core(&geo, &stamps, &set, &out, profile, &BuildOpts::new(out.join("runs"))).unwrap();
+        let core = CoreIndex::open(&out).unwrap();
+        let records = CoreRecords::for_index(&geo, &set, &core).unwrap();
+        let term = &core.terms.exact(TermKind::Word, "common")[0];
+        let list = core.terms.posting(term.postings[0]).unwrap();
+        let mut expected: Vec<_> = list.ids().collect();
+        assert!(list.df >= TOPK_MIN_DF);
+        expected.sort_unstable_by_key(|&id| {
+            let row = core.candidate(id, &records).unwrap();
+            if row.entity.kind() == EntityKind::Area && row.entity.record() == area {
+                assert_eq!(row.rank_search, 14);
+            }
+            (Reverse(row.importance), Reverse(profile == Profile::Immich && row.settlement(&core.areas)), id)
+        });
+        expected.truncate(profile.policy().posting_head);
+        assert_eq!(list.head().collect::<Vec<_>>(), expected, "{profile:?}");
+    }
+}
+
+#[test]
 fn earlier_core_formats_are_rebuilt_on_open_for_each_profile() {
     use crate::dataset::{open_core, BuildOnDevice, Origin};
     let tmp = TempDir::new("older-core-format");
@@ -200,7 +242,7 @@ fn earlier_core_formats_are_rebuilt_on_open_for_each_profile() {
         assert_eq!(open(), Origin::Built);
         let file = out.join(crate::constants::META_FILE);
         let mut meta: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-        for format in [3, 4] {
+        for format in [3, 4, 5] {
             meta["format"] = format.into();
             fs::write(&file, serde_json::to_vec(&meta).unwrap()).unwrap();
             assert_eq!(open(), Origin::Built, "format {format}");

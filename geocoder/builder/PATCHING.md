@@ -634,7 +634,7 @@ components' raw and wire bytes.
 
 Each engine ships only where it is used. A mode dir beside every POI (full,
 no-addresses or admin with POI all) searches with the immich-profile core,
-format 5 (`core.ent`, `core.chn`, `core.area`, `core.fst`, `core.post`,
+format 6 (`core.ent`, `core.chn`, `core.area`, `core.fst`, `core.post`,
 `core.pfx.fst`, `core.pfx`, `core.bounds` and `search_meta.json`), and takes
 the chain and importance files its device build reads. The selections in
 `search_index.shipped` (the full mode beside every POI: addresses and max)

@@ -120,7 +120,7 @@ impl CoreSearch<'_> {
             NameRow::Core(id) => {
                 #[cfg(test)]
                 KEY_BUILDS.with(|n| n.set(n.get() + 1));
-                self.records.entity_keys(self.core.entities.get(id)?, self.core.chains.outer_slot(id))
+                self.records.entity_keys(self.core.entities.get(id)?, self.core.chains.outer_slot(id), &self.core.areas)
             }
             NameRow::Way(way) => self.full.as_ref()?.1.way_name_keys(way)?,
         };
