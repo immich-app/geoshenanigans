@@ -460,7 +460,7 @@ pub fn create_transport_decoder(dir: String, files: Vec<TransportFile>) -> Resul
                 .map(|(_, members)| members.into_iter().map(|m| m.name).collect())
                 .map_err(reason)
         })
-        .map_err(|e| e.reason);
+        .map_err(|e| e.reason.clone());
         if let Err(e) = &decoded {
             let _ = failure.set(e.clone());
         }
