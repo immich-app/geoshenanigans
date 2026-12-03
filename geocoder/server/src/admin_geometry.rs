@@ -246,7 +246,7 @@ impl AdminGeometry {
     }
 
     /// Cross the edges once for a longitude-ordered group of points in the same cell.
-    pub(crate) fn contains_many(&self, poly: &AdminPolygon, points: &[PointE7], inside: &mut [bool]) {
+    pub fn contains_many(&self, poly: &AdminPolygon, points: &[PointE7], inside: &mut [bool]) {
         if let [p] = points {
             inside[0] = self.contains_once(poly, AdminPoint(*p));
             return;

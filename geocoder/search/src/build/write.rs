@@ -228,9 +228,7 @@ pub(crate) fn build_profile_held(
             let records = CoreRecords::for_build(geo, set, profile)?;
             let (n, named) = chains::build(&records, set, &stage, &tmp, opts, profile)?;
             if profile == Profile::Immich {
-                let mut cover = writer(&stage.join(POLYGON_GRID_FILE))?;
-                crate::index::polygon_grid::write(geo, &mut cover)?;
-                cover.flush()?;
+                super::members::build(&records, n, &stage, &tmp, opts)?;
             }
             let chain_s = start.elapsed().as_secs_f64();
             let stats = terms::build(records, set, &stage, &tmp, opts, (n, named), profile)?;

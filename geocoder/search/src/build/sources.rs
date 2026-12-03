@@ -273,8 +273,8 @@ pub struct CoreRecords<'a> {
     files: crate::dataset::SearchFiles,
     pub(super) sizes: [u32; 3],
     areas: Option<&'a crate::index::areas::AreaRanges>,
+    members: Option<&'a (crate::index::BlobTable, SideBlocks)>,
     ranks: Option<&'a SideBlocks>,
-    pub(crate) polygon_grid: Option<&'a crate::index::polygon_grid::PolygonGrid>,
     osm: [Option<OsmRows>; 3],
     boundary_parts: std::sync::OnceLock<std::collections::HashMap<OsmRef, Box<[u32]>>>,
     raster: [Option<SideBlocks>; 3],
@@ -336,8 +336,8 @@ impl<'a> CoreRecords<'a> {
             return Err(invalid("wrong posting rank count"));
         }
         records.ranks = core.ranks.as_ref();
+        records.members = core.members.as_ref();
         records.indexed_centres = true;
-        records.polygon_grid = core.polygon_grid.as_ref();
         Ok(records)
     }
 
@@ -388,8 +388,8 @@ impl<'a> CoreRecords<'a> {
             files: crate::dataset::SearchFiles::with_access(set, geo, sequential).map_err(invalid)?,
             sizes,
             areas,
-            polygon_grid: None,
             ranks: None,
+            members: None,
             osm,
             boundary_parts: Default::default(),
             raster,
@@ -476,6 +476,20 @@ impl<'a> CoreRecords<'a> {
         (e.record() < *self.sizes.get(k)?).then(|| {
             self.sizes[..k].iter().try_fold(e.record(), |n, &len| n.checked_add(len))
         })?
+    }
+
+    pub(crate) fn description_members(&self, id: u32, e: EntityRef, point: (f64, f64)) -> Option<Vec<u32>> {
+        let (lists, ids) = self.members?;
+        let sample = match e.kind() {
+            EntityKind::Area => self.areas?.device_point(e.record())?,
+            _ => self.row(e)?.point(self.geo)?,
+        };
+        if sample != point { return None; }
+        let bytes = lists.slice(ids.get(id)? as usize)?;
+        let mut slots = Vec::new();
+        let mut at = 0;
+        while at < bytes.len() { slots.push(crate::index::small(bytes, &mut at)?); }
+        Some(slots)
     }
 
     pub(crate) fn posting_rank(&self, e: EntityRef) -> Option<(u32, bool)> {

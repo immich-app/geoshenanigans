@@ -293,22 +293,21 @@ pub(super) fn describe<'a>(
     } else {
         r.rank_address
     };
-    let slots = chain.and_then(|(table, id)| table.of_entity(id));
-    #[cfg(test)]
-    CONFIRMED_CHAINS.with(|n| n.set(n.get() + usize::from(slots.as_ref().is_some_and(|ids| !ids.is_empty()))));
-    let mut scan = match records.polygon_grid {
-        Some(grid) => {
-            let levels = slots.iter().flatten().filter_map(|&s| grid.level(s)).filter(|&l| l < u16::BITS as u8)
-                .fold(0u16, |levels, level| levels | 1 << level);
-            AdminScan::with_membership(geo, lat, lon, |slot, point| {
-                grid.membership(slot, point, slots.as_deref(), levels, rank > query_server::CurrentBoundaries::CITY)
-            })
+    let raw = chain.and_then(|(_, id)| records.description_members(id, entity?, (lat, lon)));
+    let mut scan = if let Some(slots) = raw {
+        #[cfg(test)]
+        CONFIRMED_CHAINS.with(|n| n.set(n.get() + usize::from(!slots.is_empty())));
+        AdminScan::from_members(geo, lat, lon, &slots)
+    } else {
+        let mut scan = AdminScan::new(geo, lat, lon);
+        if entity.is_some_and(|e| matches!(e.kind(), EntityKind::Place | EntityKind::Poi)) {
+            if let Some(slots) = chain.and_then(|(table, id)| table.of_entity(id)) {
+                #[cfg(test)]
+                CONFIRMED_CHAINS.with(|n| n.set(n.get() + usize::from(!slots.is_empty())));
+                scan.confirm_members(&slots);
+            }
         }
-        None => {
-            let mut scan = AdminScan::new(geo, lat, lon);
-            if let Some(slots) = &slots { scan.confirm_members(slots); }
-            scan
-        }
+        scan
     };
     let point = PlaceFeature::Point(lat, lon);
     let mut admin = geo.find_admin_in(&mut scan, point);

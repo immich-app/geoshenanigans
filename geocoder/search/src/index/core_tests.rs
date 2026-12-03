@@ -1819,44 +1819,6 @@ fn a_geographic_walk_finds_each_chain_end_moving_forward() {
 }
 
 #[test]
-fn a_device_polygon_envelope_only_rejects_points_outside_its_rings() {
-    let tmp = TempDir::new("polygon-grid");
-    let mut f = Geo::default();
-    let outer = [(0., 0.), (0., 8.), (8., 8.), (8., 0.), (0., 0.)];
-    let hole = [(2., 2.), (2., 6.), (6., 6.), (6., 2.), (2., 2.)];
-    let slot = f.shaped_boundary("District", 6, &outer, &[&hole]);
-    let geo = f.load(&tmp.0);
-    let out = tmp.0.join("index");
-    let stamps = crate::dataset::core_stamps(&tmp.0).unwrap();
-    build_core(&geo, &stamps, &tmp.0, &out, Profile::Immich, &BuildOpts::new(out.join("tmp"))).unwrap();
-    let core = CoreIndex::open(&out).unwrap();
-    let grid = core.polygon_grid.as_ref().unwrap();
-    let at = |lat, lng| grid.holds(slot, query_server::AdminPoint::new(lat, lng).e7());
-    assert_eq!(at(-1., 2.), Some(false));
-    assert_eq!(at(1.5, 1.5), None);
-    assert_eq!(at(4.5, 4.5), None);
-    assert_eq!(at(2., 2.), None);
-    assert_eq!(at(8., 8.), None);
-    assert_eq!(grid.holds(u32::MAX, query_server::AdminPoint::new(0., 0.).e7()), None);
-    let level = grid.level(slot).unwrap();
-    let point = query_server::AdminPoint::new(1., 1.).e7();
-    assert_eq!(grid.membership(slot, point, Some(&[slot]), 1 << level, true), Some(true));
-    assert_eq!(grid.membership(slot, point, Some(&[]), 0, true), Some(false));
-    assert_eq!(grid.membership(slot, point, Some(&[]), 1 << level, true), None);
-    assert_eq!(grid.membership(slot, point, Some(&[]), 1 << level, false), Some(false));
-    assert_eq!(grid.membership(slot, point, None, 0, false), None);
-    let poly = geo.admin_polygon(slot).unwrap();
-    for i in -2..=34 {
-        for j in -2..=34 {
-            let pt = query_server::AdminPoint::new(f64::from(i) / 4., f64::from(j) / 4.);
-            if let Some(inside) = grid.holds(slot, pt.e7()) {
-                assert_eq!(inside, geo.admin_geometry.contains_once(&poly, pt), "{i} {j}");
-            }
-        }
-    }
-}
-
-#[test]
 fn a_device_area_displays_the_exact_point_sampled_for_its_chain() {
     use crate::index::{entities::EntityRef, AREA_CENTRES};
     let tmp = TempDir::new("indexed-area-centres");
@@ -1877,4 +1839,43 @@ fn a_device_area_displays_the_exact_point_sampled_for_its_chain() {
         assert_eq!(Some(p), geo.area_centre(&geo.admin_polygon(slot).unwrap()));
     }
     assert_eq!(AREA_CENTRES.with(|n| n.get()), 0);
+}
+
+#[test]
+fn stored_description_memberships_include_unranked_and_postal_polygons_in_cell_order() {
+    let tmp = TempDir::new("description-memberships");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    let a = f.boundary("First", 8, [0., 0., 2., 2.]);
+    let b = f.boundary("Peer", 8, [1., 1., 3., 3.]);
+    let postal = f.boundary("1234", 13, [1., 1., 2., 2.]);
+    let unranked = f.boundary("Country way", 2, [-2., -2., 3., 3.]);
+    f.country(unranked, *b"XY");
+    f.area_rank(unranked, 0);
+    let shop = f.poi("Market", 1.5, 1.5, 1);
+    f.place("Vertex", 1, 1., 1.);
+    f.poi("Outside", -5., -6., 1);
+    let geo = f.load(&set);
+    let out = tmp.0.join("index");
+    build_core(&geo, &crate::dataset::core_stamps(&set).unwrap(), &set, &out, Profile::Immich,
+        &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    let core = CoreIndex::open(&out).unwrap();
+    let records = CoreRecords::for_index(&geo, &set, &core).unwrap();
+    for id in 0..core.entities.len() {
+        let e = core.entities.get(id).unwrap();
+        let (lat, lng) = core.record(id, &records).unwrap().point;
+        let p = query_server::AdminPoint::new(lat, lng);
+        let (y, x) = p.degrees();
+        let raw = geo.admin_index.ids(query_server::cell_id_at_level(y, x, geo.admin_cell_level));
+        let expected: Vec<_> = raw.into_iter().filter_map(|entry| {
+            let slot = entry & query_server::ID_MASK;
+            let poly = geo.admin_polygon(slot)?;
+            (entry & query_server::INTERIOR_FLAG != 0 || geo.admin_geometry.contains_once(&poly, p)).then_some(slot)
+        }).collect();
+        assert_eq!(records.description_members(id, e, (lat, lng)), Some(expected.clone()));
+        assert_eq!(records.description_members(id, e, (lat + 1., lng)), None);
+        if e.kind() == EntityKind::Poi && e.record() == shop {
+            for slot in [a, b, postal, unranked] { assert!(expected.contains(&slot)); }
+        }
+    }
 }

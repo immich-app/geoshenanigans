@@ -10,6 +10,7 @@
 #[cfg(any(test, feature = "chain-writer"))]
 pub(crate) mod chain_export;
 mod chains;
+mod members;
 mod counts;
 mod dictionary;
 mod fst_writer;

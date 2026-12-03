@@ -1238,8 +1238,9 @@
       "core.pfx.fst",
       "core.pfx",
       "core.bounds",
-      "core.cover",
       "core.rank",
+      "core.members",
+      "core.member_ids",
       "search_meta.json"
     ],
     "shipped": [

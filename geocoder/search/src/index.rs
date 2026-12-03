@@ -37,7 +37,6 @@ pub mod chains;
 mod dictionary;
 mod expansions;
 pub(crate) mod point_bounds;
-pub(crate) mod polygon_grid;
 mod posting;
 pub mod prefix;
 pub use crate::build::sources::CoreRecords;
@@ -96,8 +95,8 @@ pub struct CoreIndex {
     pub entities: entities::EntityTable,
     pub chains: chains::ChainTable,
     pub areas: areas::AreaRanges,
+    pub(crate) members: Option<(BlobTable, query_server::SideBlocks)>,
     pub(crate) ranks: Option<query_server::SideBlocks>,
-    pub(crate) polygon_grid: Option<polygon_grid::PolygonGrid>,
     pub(crate) point_bounds: Option<point_bounds::PointBounds>,
     pub terms: Dictionary,
     pub prefix: prefix::PrefixTable,
@@ -123,13 +122,15 @@ impl CoreIndex {
         let entities = entities::EntityTable::open(dir)?;
         Ok(Self {
             geographic_postings: Default::default(),
+            members: (profile == crate::profile::Profile::Immich).then(|| {
+                let file = crate::constants::MEMBER_IDS_FILE;
+                let ids = query_server::SideBlocks::open(query_server::FileBytes::Mmap(map_paged(&dir.join(file), Paging::Sparse)?), file).map_err(invalid)?;
+                Ok::<_, io::Error>((BlobTable::open(&dir.join(crate::constants::MEMBERS_FILE), size_of::<u32>())?, ids))
+            }).transpose()?,
             ranks: (profile == crate::profile::Profile::Immich).then(|| {
                 let file = crate::constants::RANK_FILE;
                 query_server::SideBlocks::open(query_server::FileBytes::Mmap(map_paged(&dir.join(file), Paging::Sparse)?), file).map_err(invalid)
             }).transpose()?,
-            polygon_grid: (profile == crate::profile::Profile::Immich)
-                .then(|| polygon_grid::PolygonGrid::open(dir))
-                .transpose()?,
             point_bounds: (profile == crate::profile::Profile::Immich)
                 .then(|| point_bounds::PointBounds::open(dir, entities.len()))
                 .transpose()?,
@@ -240,7 +241,7 @@ impl BlobTable {
         }
         number(&self.bytes, 4 + row * self.stride + col)
     }
-    fn slice(&self, row: usize) -> Option<&[u8]> {
+    pub(crate) fn slice(&self, row: usize) -> Option<&[u8]> {
         if row >= self.rows {
             return None;
         }

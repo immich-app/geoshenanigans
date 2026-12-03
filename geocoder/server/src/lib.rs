@@ -1363,16 +1363,6 @@ impl AdminScan {
     /// lists none: S2 would wrap it onto a cell of the globe ((10, 380) onto the cell of (10, 20)),
     /// whose interior entries hold that cell's points, not this one.
     pub fn new(index: &Index, lat: f64, lng: f64) -> Self {
-        Self::scan(index, lat, lng, None::<fn(u32, PointE7) -> Option<bool>>)
-    }
-
-    /// A spatial index may resolve a cell entry at the rounded scan point. Uncertain
-    /// entries use the same scalar ring tests and visiting order as an ordinary scan.
-    pub fn with_membership(index: &Index, lat: f64, lng: f64, holds: impl FnMut(u32, PointE7) -> Option<bool>) -> Self {
-        Self::scan(index, lat, lng, Some(holds))
-    }
-
-    fn scan(index: &Index, lat: f64, lng: f64, mut holds: Option<impl FnMut(u32, PointE7) -> Option<bool>>) -> Self {
         let point = AdminPoint::new(lat, lng);
         if !coords_in_range(lat, lng) {
             return AdminScan { rings: Vec::new(), pip: ScanPip { point, memo: PipMemo::new() } };
@@ -1383,27 +1373,21 @@ impl AdminScan {
         let record_bytes = ADMIN_POLYGON_RECORD_BYTES;
         let mut rings = Vec::new();
         index.admin_index.with_ids(cell_id_at_level(lat, lng, index.admin_cell_level), |ids| {
-            let selected;
-            let ids = if let Some(check) = &mut holds {
-                selected = ids.iter().filter_map(|&id| {
-                    if id & INTERIOR_FLAG != 0 { return Some(id); }
-                    match check(id & ID_MASK, point.e7()) {
-                        Some(false) => None,
-                        Some(true) => Some(id | INTERIOR_FLAG),
-                        None => Some(id),
-                    }
-                }).collect::<Vec<_>>();
-                &selected
-            } else { ids };
             ids.iter().for_each(|&id| index.admin_polygons.prefetch((id & ID_MASK) as u64 * record_bytes));
             for &id in ids {
                 if let Some(poly) = index.admin_polygon(id & ID_MASK) { rings.push((id, poly)); }
             }
         });
-        for (id, poly) in &rings {
-            if holds.is_none() || id & INTERIOR_FLAG == 0 { index.admin_geometry.prefetch(poly); }
+        for (_, poly) in &rings {
+            index.admin_geometry.prefetch(poly);
         }
         AdminScan { rings, pip: ScanPip { point, memo: PipMemo::new() } }
+    }
+
+    /// A complete list of scalar membership hits, in the point's original cell order.
+    pub fn from_members(index: &Index, lat: f64, lng: f64, slots: &[u32]) -> Self {
+        let rings = slots.iter().filter_map(|&slot| Some((slot | INTERIOR_FLAG, index.admin_polygon(slot)?))).collect();
+        Self { rings, pip: ScanPip { point: AdminPoint::new(lat, lng), memo: PipMemo::new() } }
     }
 
     /// The supplied slots have already been tested at this exact point. Other
