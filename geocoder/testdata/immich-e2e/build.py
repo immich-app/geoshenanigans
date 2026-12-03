@@ -70,7 +70,7 @@ def build_dataset(raw, pbf, *options):
     run("build-index", raw, pbf, "--multi-output", "--multi-quality", *options)
 
 
-def publish_day(raw, dest, config, day, previous, scratch):
+def publish_day(raw, dest, config, day, previous, scratch, patch_sizes):
     # build-index calls its aggregate region planet, whatever the PBF covers.
     (raw / "planet").rename(raw / REGION)
     write_json(raw / "configurations.json", config)
@@ -85,7 +85,7 @@ def publish_day(raw, dest, config, day, previous, scratch):
     tool("compress_index.py", raw, "--transport-bin", shutil.which("geocoder-transport"))
 
     manifest = read_json(raw / "configurations.json")
-    manifest["patch_raw_sizes"] = raw_sizes(raw)
+    manifest["patch_raw_sizes"] = patch_sizes
     manifest["build"].update(
         date=day, previous=previous, built_at=f"{day}T00:00:00Z",
         wikidata_date=None, postal_cities_previous=None, postal_cities_previous_sha256=None,
@@ -187,8 +187,11 @@ def build(bundle, scratch):
     verify_patches(fresh, second, results)
     builds = bundle / "mirror/builds"
     config = fixture_template()
-    old = publish_day(first, builds / DAY_ONE, config, DAY_ONE, None, scratch)
-    new = publish_day(second, builds / DAY_TWO, config, DAY_TWO, DAY_ONE, scratch)
+    old = publish_day(first, builds / DAY_ONE, config, DAY_ONE, None, scratch, {})
+    # The fixture publishes the builder's planet region under its own name.
+    sizes = {f"{REGION}/{name.removeprefix('planet/')}": size
+             for name, size in raw_sizes(scratch / "patch-logs").items()}
+    new = publish_day(second, builds / DAY_TWO, config, DAY_TWO, DAY_ONE, scratch, sizes)
     write_json(builds / "latest.json", {
         "build_version": new["build"]["version"],
         "patch_version": new["build"]["patch_version"],

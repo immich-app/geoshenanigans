@@ -1620,7 +1620,7 @@ jobs:
           # build yesterday's names, and its sha256 theirs, which a rerun of
           # this day takes again.
           PREV_VAL="$( [ "$HAS_PREVIOUS" = "true" ] && [ -z "${PATCH_VERIFY_FAILED:-}" ] && echo "$OLD_DATE" || echo "null" )"
-          python3 -I "$GITHUB_WORKSPACE/geocoder/builder/tools/patch_sizes.py" "$WORKDIR/output" > "$WORKDIR/patch-sizes.json"
+          python3 -I "$GITHUB_WORKSPACE/geocoder/builder/tools/patch_sizes.py" "$WORKDIR/diff-logs" > "$WORKDIR/patch-sizes.json"
           jq --slurpfile raw_sizes "$WORKDIR/patch-sizes.json" --arg date "$NEW_DATE" \
              --arg previous "$PREV_VAL" \
              --arg built_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \

@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 import unittest
 from unittest import mock
 
@@ -15,6 +16,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 WORKFLOWS = os.path.join(HERE, "..", "..", "..", ".github", "workflows")
 sys.path.insert(0, HERE)
 import compress_index  # noqa: E402
+from patch_sizes import raw_sizes  # noqa: E402
 from test_cpu_budget import fake_cpus  # noqa: E402
 
 MIB = 1 << 10  # in KiB
@@ -387,6 +389,15 @@ class GeneratePatchesTest(unittest.TestCase):
                          % (1 + PATCHER_SCRATCH_KIB, GIB // 2))
         self.assertIn("diff:r/a", night.events)
         self.assertNotIn("verify:r/a", night.events)
+
+    def test_raw_patch_lengths_stay_in_the_build_log(self):
+        night = Night(self, ["r/a", "r/b"])
+        night.scenario["raw"]["r/a"] = 317
+        night.run()
+        self.assertEqual(sorted(os.listdir(night.new("r/a"))),
+                         ["patch.gcpatch", "street_nodes.bin", "street_ways.bin"])
+        self.assertEqual(raw_sizes(Path(night.logs)), {"r/a/patch.gcpatch": 317})
+        self.assertEqual(raw_sizes(Path(night.root, "no-patches")), {})
 
     # A variant whose client files pass 2 GiB (a sparse file of 3 GiB here) is
     # counted whole: its verify does not start in 3.5 GiB.

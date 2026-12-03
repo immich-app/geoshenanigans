@@ -86,6 +86,7 @@ reserve_kib=${GEOCODER_PATCH_SCRATCH_RESERVE_KIB:-0}
 # (queue_verify).
 patcher_scratch_kib=$((1024 * 1024))
 mkdir -p "$results_dir" "$log_dir"
+: > "$log_dir/patch-raw-sizes.tsv"
 
 bin_count() { find "$1" -maxdepth 1 -name '*.bin' 2>/dev/null | wc -l; }
 size_kib() { [ -f "$1" ] && echo $(( $(stat -c%s "$1") / 1024 )) || echo 0; }
@@ -292,7 +293,7 @@ queue_verify() {
   local variant=$1 raw
   raw=$(sed -n 's/^Uncompressed patch: \([0-9][0-9]*\) bytes.*/\1/p' "$log_dir/${variant//\//_}.log" 2> /dev/null | tail -1) || true
   if [ -n "$raw" ]; then
-    echo "$raw" > "$new_root/$variant/.patch-raw-size"
+    printf '%s/patch.gcpatch\t%s\n' "$variant" "$raw" >> "$log_dir/patch-raw-sizes.tsv"
   fi
   verify_scratch[$variant]=$(( verify_scratch[$variant] + $(kib_of "${raw:-0}") ))
   verifies+=("$variant")

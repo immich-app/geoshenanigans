@@ -382,16 +382,24 @@ class NightlyPostalCitiesTest(unittest.TestCase):
         out = os.path.join(self.work, "output")
         os.makedirs(out)
 
+        logs = os.path.join(self.work, "diff-logs")
+        os.makedirs(logs)
+        with open(os.path.join(logs, "patch-raw-sizes.tsv"), "w") as f:
+            f.write("planet/admin/patch.gcpatch\t931\n")
+
         def spliced(postal, sha):
             with open(os.path.join(out, "configurations.json"), "w") as f:
                 json.dump({"build": {"version": 24, "patch_version": 23}, "files": {}}, f)
             env = {"PATH": os.environ["PATH"], "WORKDIR": self.work, "NEW_DATE": "2026-11-23", "OLD_DATE": "2026-11-22",
                    "HAS_PREVIOUS": "false", "WIKIDATA_DATE": "null", "POSTAL_CITIES_PREVIOUS": postal,
+                   "GITHUB_WORKSPACE": os.path.abspath(os.path.join(HERE, "../../..")),
                    "POSTAL_CITIES_PREVIOUS_SHA256": sha}
             r = subprocess.run(["bash", "-eo", "pipefail", "-c", block], env=env, capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             with open(os.path.join(out, "configurations.json")) as f:
-                return json.load(f)["build"]
+                manifest = json.load(f)
+            self.assertEqual(manifest["patch_raw_sizes"], {"planet/admin/patch.gcpatch": 931})
+            return manifest["build"]
 
         build = spliced("2026-11-20", "ab" * 32)
         self.assertEqual(build["postal_cities_previous"], "2026-11-20")
