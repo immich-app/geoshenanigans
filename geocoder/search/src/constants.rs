@@ -456,7 +456,7 @@ pub const BOTH_PARTIALS_TERMS: usize = 3;
 /// that many are wrapped (geocoder.py:276).
 pub const SEARCHES_MAX: usize = 50;
 
-pub const INDEX_FORMAT: u64 = 11;
+pub const INDEX_FORMAT: u64 = 12;
 pub const SUB_INDEXES: &[&str] = &["core", "addr"];
 pub const CORE_FILES: &[&str] =
     &["core.ent", "core.chn", "core.area", "core.fst", "core.post", "core.pfx.fst", "core.pfx"];

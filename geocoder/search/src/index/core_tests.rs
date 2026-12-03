@@ -974,7 +974,8 @@ fn sparse_dictionary_blocks_preserve_order_across_variant_sources() {
     use fst::Streamer;
     let mut stream = fst.stream();
     let mut blocks = 0;
-    while stream.next().is_some() {
+    while let Some((route, _)) = stream.next() {
+        assert_ne!(route.first(), Some(&(TermKind::Partial as u8)), "a second spelling tree");
         blocks += 1;
     }
     assert!(blocks < 100, "{blocks} entries for two families of 200 adjacent terms");

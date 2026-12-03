@@ -343,6 +343,7 @@ fn emit(
         tmp,
         format!("names-{worker}"),
     )?;
+    let mut partial = Vec::new();
     while let Some(row) = ordered.next(&mut key)? {
         let (input, e, id, imp) = NameInput::from_row(row);
         keys.with(
@@ -350,6 +351,11 @@ fn emit(
             || name_keys(records, input, std::str::from_utf8(&input.country).unwrap_or("").trim(), &mut cache),
             |keys| -> io::Result<()> {
                 for k in keys {
+                    let k = if areas.profile == crate::profile::Profile::Immich && k[0] == TermKind::Partial as u8 {
+                        partial.clone_from(k);
+                        partial[0] = TermKind::Word as u8;
+                        partial.as_slice()
+                    } else { k.as_slice() };
                     sort.push(k, occurrence(id, NAME_OCCURRENCE, imp))?;
                     if e.kind() == EntityKind::Area && k[0] != TermKind::Country as u8 {
                         for r in areas.ranges(e.record()) {
@@ -777,9 +783,10 @@ pub(super) fn merge(
         terms += 1;
         let value = list.finish(&mut post, &mut pos, &mut top, sub)?;
         dictionary.add(k, value, &mut post, &mut pos)?;
-        if k[0] == TermKind::Word as u8 || k[0] == TermKind::Partial as u8 {
+        let kind = TermKind::stored(k, profile == crate::profile::Profile::Immich);
+        if matches!(kind, Some(TermKind::Word | TermKind::Partial)) {
             let token = std::str::from_utf8(k[1..].split(|&b| b == 0).next().unwrap()).map_err(io::Error::other)?;
-            let first = if k[0] == TermKind::Word as u8 { 0 } else { PREFIX_TABLE_MAX_CHARS };
+            let first = if kind == Some(TermKind::Word) { 0 } else { PREFIX_TABLE_MAX_CHARS };
             for ((i, c), slot) in token.char_indices().zip(&mut prefixes[first..first + PREFIX_TABLE_MAX_CHARS]) {
                 let prefix = &token[..i + c.len_utf8()];
                 if slot.key != prefix {
