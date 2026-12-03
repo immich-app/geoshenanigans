@@ -349,9 +349,8 @@ jobs:
             SEED_TO="s3://$S3_BUCKET/$S3_PREFIX/builds/$PREV_DATE"
             SEED_S5="s5cmd --endpoint-url $S3_ENDPOINT --retry-count 5 --numworkers 32"
             echo "Seeding $S3_PREFIX/builds/$PREV_DATE with the live build of $PREV_DATE"
-            # A live build past the full-index window (KEEP_FULL_DAYS) keeps
-            # its patches and configurations.json alone: the run would build
-            # fresh from such a seed, not patch.
+            # A live build past the full-index window (KEEP_FULL_DAYS) only
+            # holds patch-chain objects, so it cannot seed a nightly patch.
             if [ -z "$($SEED_S5 ls "$SEED_FROM/planet/full/*.bin.zst" 2> /dev/null)" ]; then
               echo "::error::The live build of $PREV_DATE has no full index (planet/full/*.bin.zst) to seed $S3_PREFIX/builds/$PREV_DATE with"
               exit 1
@@ -1717,11 +1716,17 @@ jobs:
             BUILD_V=$(jq -r .build.version "$GITHUB_WORKSPACE/geocoder/builder/configurations.template.json")
             PATCH_V=$(jq -r .build.patch_version "$GITHUB_WORKSPACE/geocoder/builder/configurations.template.json")
             BUILDS="s3://$S3_BUCKET/$S3_PREFIX/builds"
-            # The cleanup step below applies these same cutoffs.
-            FULL_CUTOFF=$(date -u -d "$NEW_DATE -${KEEP_FULL_DAYS} days +1 day" +%Y-%m-%d)
-            PATCH_CUTOFF=$(date -u -d "$NEW_DATE -${KEEP_PATCH_DAYS} days +1 day" +%Y-%m-%d)
+            source "$GITHUB_WORKSPACE/geocoder/builder/tools/build_retention.sh"
+            FULL_CUTOFF=$(retention_cutoff "$NEW_DATE" "$KEEP_FULL_DAYS")
+            PATCH_CUTOFF=$(retention_cutoff "$NEW_DATE" "$KEEP_PATCH_DAYS")
             build_field() {
               $S5 cat "$BUILDS/$1/configurations.json" 2>/dev/null | jq -r "$2 // empty" 2>/dev/null || true
+            }
+            patch_hop_available() {
+              local keys checksums
+              keys=$(set -o pipefail; $S5 ls "$BUILDS/$1/*" | awk '{print $NF}') || return 1
+              checksums=$($S5 cat "$BUILDS/$1/checksums.sha256") || return 1
+              patch_hop_complete "$keys" "$checksums"
             }
 
             # Oldest date whose full index survives cleanup and has this
@@ -1734,14 +1739,16 @@ jobs:
             done
 
             # Oldest local date that can patch to latest: walk build.previous
-            # back from latest. A client at `prev` needs only cur's patches
-            # and configurations.json, so `cur` must be inside the retention
-            # window but `prev` need not be. A build without patches (fresh,
-            # or verify failed) has no previous and ends the chain.
+            # back from latest. A client at `prev` needs cur's manifest,
+            # patches and checksums, so only `cur` must be within retention.
             OLDEST_PATCHES=$NEW_DATE
             cur=$NEW_DATE
             prev=$(jq -r '.build.previous // empty' "$WORKDIR/output/configurations.json")
-            while [ -n "$prev" ] && ! [ "$cur" \< "$PATCH_CUTOFF" ]; do
+            while [[ -n "$prev" && "$prev" < "$cur" && ! "$cur" < "$PATCH_CUTOFF" ]]; do
+              if ! patch_hop_available "$cur"; then
+                echo "::warning::Incomplete patch hop from $prev to $cur"
+                break
+              fi
               OLDEST_PATCHES=$prev
               cur=$prev
               prev=$(build_field "$cur" .build.previous)
@@ -1830,7 +1837,7 @@ jobs:
       # ── Cleanup old Tigris builds ──────────────────────────────────────
       # Retention policy:
       #   - Full builds (every .bin.zst, etc.): keep 3 days
-      #   - Patches (patch.gcpatch + configurations.json): keep next 11 days (14 total)
+      #   - Patches, configurations.json and checksums.sha256: keep 14 days total
       #   - Older than 14 days: delete entirely
       # Skip cleanup if:
       #   - This run had patch verify failures or a failed transport unit
@@ -1849,8 +1856,9 @@ jobs:
           BUILDS_PREFIX="s3://$S3_BUCKET/$S3_PREFIX/builds"
 
           # Cutoff dates (inclusive of the cutoff day itself).
-          FULL_CUTOFF=$(date -u -d "$NEW_DATE -${KEEP_FULL_DAYS} days +1 day" +%Y-%m-%d)
-          PATCH_CUTOFF=$(date -u -d "$NEW_DATE -${KEEP_PATCH_DAYS} days +1 day" +%Y-%m-%d)
+          source "$GITHUB_WORKSPACE/geocoder/builder/tools/build_retention.sh"
+          FULL_CUTOFF=$(retention_cutoff "$NEW_DATE" "$KEEP_FULL_DAYS")
+          PATCH_CUTOFF=$(retention_cutoff "$NEW_DATE" "$KEEP_PATCH_DAYS")
 
           # Defensive: verify today's build is reachable. Without this,
           # a misconfigured run with the wrong NEW_DATE could nuke
@@ -1874,13 +1882,10 @@ jobs:
             if [ "$d" \> "$FULL_CUTOFF" ] || [ "$d" = "$FULL_CUTOFF" ]; then
               echo "  $d: KEEP (full)"
             elif [ "$d" \> "$PATCH_CUTOFF" ] || [ "$d" = "$PATCH_CUTOFF" ]; then
-              echo "  $d: KEEP patches + configurations.json — pruning the rest"
-              # rm everything under this date but the patches and
-              # configurations.json: clients walk build.previous through
-              # it to find the patch chain.
+              echo "  $d: KEEP patches, manifest and checksums — pruning the rest"
               KEYS=$($S5 ls "$BUILDS_PREFIX/$d/*" 2>/dev/null \
                 | awk '{print $NF}' \
-                | grep -v -E '\.gcpatch$|^configurations\.json$' || true)
+                | prunable_patch_window_keys || true)
               # One batch (s5cmd's workers) rather than a process per key:
               # a build is ~1000 keys.
               if [ -n "$KEYS" ]; then
