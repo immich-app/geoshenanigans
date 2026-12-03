@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::SyncSender;
 use std::sync::Condvar;
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
 use std::thread::JoinHandle;
 
 type DecodeThread = JoinHandle<std::result::Result<Vec<String>, String>>;
@@ -106,9 +106,10 @@ impl<'task> napi::ScopedTask<'task> for TypedQueryTask {
 }
 
 pub struct SearchTask {
-    _data: Arc<Loaded>,
     search: Arc<ProfileSearch>,
     request: SearchRequest,
+    // Release the mapped search before the last admitted call wakes close.
+    _data: Arc<Loaded>,
 }
 
 impl Task for SearchTask {
@@ -340,10 +341,12 @@ impl Geocoder {
                 *data.search.write().unwrap() = Some(Arc::new(search));
                 origin
             });
-            match opened {
-                Ok(origin) => deferred.resolve(move |_| Ok(if origin == Origin::Current { "current" } else { "built" })),
-                Err(e) => deferred.reject(Error::from_reason(e)),
-            }
+            deferred.resolve(move |_| {
+                drop(data);
+                opened
+                    .map(|origin| if origin == Origin::Current { "current" } else { "built" })
+                    .map_err(reason)
+            });
         });
         Ok(promise)
     }
@@ -363,9 +366,9 @@ impl Geocoder {
             .ok_or_else(|| Error::from_reason("Place search is not open"))?;
         let request = options.unwrap_or_default().into_request(query, limit, search.profile())?;
         Ok(AsyncTask::new(SearchTask {
-            _data: data,
             search,
             request,
+            _data: data,
         }))
     }
 }
@@ -485,8 +488,11 @@ impl Drop for TransportDecoder {
 impl TransportDecoder {
     #[napi(ts_return_type = "Promise<void>")]
     pub fn write<'a>(&self, env: &'a Env, chunk: Buffer) -> Result<Object<'a>> {
+        // napi4 callers that reject synchronously must never create an unsettled deferred.
+        let mut sender = self.ready_sender()?;
         let (deferred, promise) = env.create_deferred()?;
-        let tx = self.take_sender()?;
+        let tx = sender.take().unwrap();
+        drop(sender);
         let slot = self.sender.clone();
         let failed = self.failed.clone();
         let finished = self.finished.clone();
@@ -517,7 +523,7 @@ impl TransportDecoder {
 
     #[napi(ts_return_type = "Promise<string[]>")]
     pub fn finish<'a>(&self, env: &'a Env) -> Result<Object<'a>> {
-        drop(self.take_sender()?);
+        drop(self.ready_sender()?.take());
         self.finished.store(true, Ordering::Release);
         let decode = self.decode.lock().unwrap().take().unwrap();
         background(env, move || decode.join().map_err(|_| reason("decoder panicked"))?.map_err(reason))
@@ -537,15 +543,15 @@ impl TransportDecoder {
         })
     }
 
-    fn take_sender(&self) -> Result<SyncSender<Vec<u8>>> {
+    fn ready_sender(&self) -> Result<MutexGuard<'_, Option<SyncSender<Vec<u8>>>>> {
         if self.finished.load(Ordering::SeqCst) {
             return Err(Error::from_reason("The decoder is finished"));
         }
-        self.sender
-            .lock()
-            .unwrap()
-            .take()
-            .ok_or_else(|| Error::from_reason("A write is still running: await each write before the next"))
+        let sender = self.sender.lock().unwrap();
+        if sender.is_none() {
+            return Err(reason("A write is still running: await each write before the next"));
+        }
+        Ok(sender)
     }
 }
 

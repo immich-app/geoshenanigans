@@ -663,9 +663,15 @@ test('the asynchronous handle drains queries and exposes dataset provenance', as
   const handle = await api.open(dir);
   assert.deepEqual(handle.info(), { ...stamp, regions: ['oceania'], searchEngine: 'v2', hasWater: false });
   assert.equal(handle.credits()[0].id, 'osm');
+  await handle.openPlaceSearch({ build: 'ifStale' });
   let settled = 0;
-  const calls = Array.from({ length: 16 }, () =>
-    handle.reverse(10.2, 20.5).then((answer) => {
+  const admitted = [
+    ...Array.from({ length: 16 }, () => handle.reverse(10.2, 20.5)),
+    handle.searchPlaces('Testville'),
+    handle.openPlaceSearch({ build: 'never' }),
+  ];
+  const calls = admitted.map((call) =>
+    call.then((answer) => {
       settled++;
       return answer;
     }),
@@ -737,6 +743,20 @@ test('cancelling an outstanding transport write drains the decoder and discards 
   await cancelled;
   assert.deepEqual(readdirSync(dir), []);
   assert.throws(() => decoder.finish(), /finished/);
+});
+
+test('a rejected decoder write lets the child exit normally', () => {
+  const dir = mkdtempSync(join(root, 'exit-'));
+  const child = `
+    const assert = require('node:assert/strict');
+    const [library, dir] = process.argv.slice(1);
+    const addon = { exports: {} };
+    process.dlopen(addon, library);
+    const { createTransportDecoder } = addon.exports.geocoder ?? addon.exports;
+    const decoder = createTransportDecoder(dir, []);
+    decoder.cancel().then(() => assert.throws(() => decoder.write(Buffer.alloc(0)), /finished/));
+  `;
+  execFileSync(process.execPath, ['-e', child, library, dir], { timeout: 5000 });
 });
 
 test('a resolved fresh install verifies, smoke tests and publishes before serving', async () => {
