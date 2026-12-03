@@ -227,10 +227,14 @@ pub(crate) fn build_profile_held(
             let start = Instant::now();
             let records = CoreRecords::for_build(geo, set, profile)?;
             let (n, named) = chains::build(&records, set, &stage, &tmp, opts, profile)?;
-            if profile == Profile::Immich {
-                super::members::build(&records, n, &stage, &tmp, opts)?;
-            }
             let chain_s = start.elapsed().as_secs_f64();
+            let members_s = if profile == Profile::Immich {
+                let members_start = Instant::now();
+                super::members::build(&records, n, &stage, &tmp, opts)?;
+                members_start.elapsed().as_secs_f64()
+            } else {
+                0.
+            };
             let stats = terms::build(records, set, &stage, &tmp, opts, (n, named), profile)?;
             let core_wall = start.elapsed().as_secs_f64();
             let core_rss = super::vm_hwm_kb();
@@ -272,6 +276,7 @@ pub(crate) fn build_profile_held(
                     "merge_passes": stats.merge_passes,
                     "bytes": bytes,
                     "chain_s": chain_s,
+                    "members_s": members_s,
                     "wall_s": core_wall,
                     "vm_hwm_kb": core_rss,
                     "dataset": dataset

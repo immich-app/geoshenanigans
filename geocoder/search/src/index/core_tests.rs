@@ -885,7 +885,7 @@ fn core_stats_account_for_the_term_build() {
     build_core(&geo, &stamps, &set, &tmp.0, Profile::Immich, &BuildOpts::new(tmp.0.join("tmp"))).unwrap();
     let meta: serde_json::Value = serde_json::from_slice(&fs::read(tmp.0.join("search_meta.json")).unwrap()).unwrap();
     let stats = &meta["core"];
-    for field in ["emit_s", "sort_s", "merge_s", "fst_s", "prefix_s"] {
+    for field in ["chain_s", "members_s", "emit_s", "sort_s", "merge_s", "fst_s", "prefix_s"] {
         assert!(stats[field].as_f64().is_some_and(|seconds| seconds > 0.), "{field}");
     }
     assert_eq!(stats["sort_runs"], 1);
