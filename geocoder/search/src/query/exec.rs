@@ -931,7 +931,11 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             if bias.is_none() && ids.len() > cap {
                 let mut ranked = Vec::with_capacity(ids.len());
                 self.engine.core.rank_candidates(&ids, &self.engine.records, |id, units| {
-                    ranked.push((std::cmp::Reverse(units), id))
+                    let settlement = req.profile == Profile::Immich
+                        && self.engine.core.entities.kind(id) != Some(EntityKind::Poi)
+                        && self.engine.core.candidate(id, &self.engine.records)
+                            .is_some_and(|row| row.settlement(&self.engine.core.areas));
+                    ranked.push((std::cmp::Reverse((units, settlement)), id))
                 });
                 ranked.sort_unstable();
                 for (_, id) in ranked {
@@ -945,7 +949,9 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                 }
                 if scored.len() > cap {
                     scored.select_nth_unstable_by(cap, |a, b| {
-                        b.walk_importance.total_cmp(&a.walk_importance).then(a.id.cmp(&b.id))
+                        b.walk_importance.total_cmp(&a.walk_importance)
+                            .then(b.settlement.cmp(&a.settlement))
+                            .then(a.id.cmp(&b.id))
                     });
                     scored.truncate(cap);
                 }

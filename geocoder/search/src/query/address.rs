@@ -1763,6 +1763,49 @@ mod tests {
     }
 
     #[test]
+    fn a_joined_device_lookup_keeps_a_tied_city_at_both_candidate_cuts() {
+        use crate::{
+            build::{build_core, BuildOpts},
+            dataset::core_stamps,
+            fixture::{Geo, TempDir},
+            profile::Bias,
+        };
+        use plan::FieldLookup;
+        let tmp = TempDir::new("joined-settlement-cut");
+        let set = tmp.0.join("set");
+        let mut f = Geo::default();
+        for _ in 0..PLACE_CANDIDATES {
+            f.place("Maple Elm", 3, 1., 1.);
+        }
+        f.place("Maple Elm", 0, 1., 1.);
+        let geo = f.load(&set);
+        let wiki = vec![400_000_000; PLACE_CANDIDATES + 1];
+        std::fs::write(set.join("place_imp.bin"), query_server::side_blocks::encode(&wiki)).unwrap();
+        let profile = Profile::Immich;
+        let opts = BuildOpts::new(tmp.0.join("runs"));
+        build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &opts).unwrap();
+        let index = CoreIndex::open(&tmp.0).unwrap();
+        let engine = CoreSearch::new(&index, &geo, &set).unwrap();
+        let mut req = SearchRequest::new("Maple Elm", profile);
+        let plan = plan::read(&req, &engine, Pass::First).unwrap();
+        let terms = ["maple", "elm"].map(|word| {
+            TermId(plan.terms.iter().position(|t| t.kind == TermKind::Partial && t.token == word).unwrap() as u32)
+        });
+        let data = SearchData {
+            lookups: vec![FieldLookup { field: Field::Name, kind: LookupKind::All, terms: terms.to_vec() }],
+            ..Default::default()
+        };
+        let kept = [None, Some(Bias::at(1., 1.))].map(|bias| {
+            req.bias = bias;
+            let vectors = Vectors::new(&engine, &plan);
+            let scores = vectors.place_scores(&req, 0., &data, false, true);
+            assert_eq!(scores.len(), PLACE_CANDIDATES);
+            scores.iter().any(|row| row.settlement)
+        });
+        assert_eq!(kept, [true, true]);
+    }
+
+    #[test]
     fn candidate_ids_intersect_required_words_before_decoding_rows() {
         use super::plan::FieldLookup;
         use crate::{
