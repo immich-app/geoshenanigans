@@ -652,6 +652,23 @@ of hidden nodes through sorting and deduplication. It took 77.97s for
 447,364 labelled polygons, about half the 157.97s wall-time difference.
 The measurements do not isolate the remaining difference.
 
+A paired planet-b run compared the admin core with all POIs at
+`87d0f4be` and `9f68ce3b`. Each run held the timing lock on core 43
+with swap disabled and evicted its private dataset and index copies.
+The 256 MiB query run warmed up on 300 names, then timed all 28,325
+names in order. The 32 MiB device build used one thread and a 16 MiB
+sort budget.
+
+| Measurement | `87d0f4be` | `9f68ce3b` |
+|---|---:|---:|
+| Full gate user / system CPU, seconds | 779.85 / 231.75 | 210.76 / 232.13 |
+| Full gate CPU per query, ms | 35.71 | 15.64 |
+| Full gate wall-clock p99, ms | 709.85 | 391.71 |
+| Device build wall time | 22m 04.37s | 21m 43.15s |
+
+Both device builds peaked at 32 MiB. Each produced eight core payloads
+byte-identical to its revision's host build.
+
 The everything preset searches with the full profile instead
 (`search_index.full`). That index has the `core` and `addr` sub-indexes,
 `CORE_FILES` and `ADDR_FILES` with `search_meta.json`, and is published
