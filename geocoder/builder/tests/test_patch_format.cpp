@@ -2919,7 +2919,7 @@ TEST(patch_format_string_remap_maps_shipped_and_sent_tiers_and_tier_moves) {
         runs_only.finish();
         // The hinted lookup answers alike, front to back as a replay looks
         // offsets up in record order, and back to front.
-        size_t forward = 0, backward = 0;
+        StringRemap::Hint forward, backward;
         for (int t = 0; t < n_tiers; t++)
             for (uint32_t v : starts_of(olds[t], ob[t])) {
                 auto it = D.find(v);
@@ -2932,6 +2932,19 @@ TEST(patch_format_string_remap_maps_shipped_and_sent_tiers_and_tier_moves) {
         }
         for (auto [a, b] : moves) CHECK_EQ(runs_only.lookup(a), a);
     }
+}
+
+TEST(string_remap_hints_follow_gaps_overlaps_explicit_pairs_and_the_missing_value) {
+    const auto moved = pair_bytes({{14, 90}, {UINT32_MAX, 11}});
+    StringRemap remap(scratch_tables());
+    remap.add_run(10, 20, 3);
+    remap.add_run(16, 25, 5);
+    remap.add_run(30, 35, 7);
+    remap.finish(pair_table(moved));
+    StringRemap::Hint hint;
+    for (uint32_t off : {1u, 9u, 10u, 14u, 15u, 16u, 24u, 25u, 29u, 30u, 35u, UINT32_MAX, 19u, 2u})
+        CHECK_EQ(remap.lookup(off, hint), remap.lookup(off));
+    CHECK_EQ(remap.lookup(UINT32_MAX, hint), 11u);
 }
 
 TEST(patch_format_referenced_string_tiers_reads_the_listed_fields) {

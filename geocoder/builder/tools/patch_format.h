@@ -2603,6 +2603,8 @@ public:
     void finish(SortedTable<RemapPair> pairs = {}) {
         runs_.finish();
         pairs_ = std::move(pairs);
+        const auto missing = pairs_.find(UINT32_MAX);
+        missing_ = missing ? missing->to : UINT32_MAX;
     }
     bool empty() const { return runs_.size() == 0 && pairs_.empty(); }
     size_t run_count() const { return runs_.size(); }
@@ -2611,15 +2613,40 @@ public:
         if (const std::optional<RemapPair> p = pairs_.find(off)) return p->to;
         return through_run(off, runs_.table().floor(off));
     }
-    // lookup with a run hint, for offsets that mostly ascend (a record
-    // file's names in record order, as the POI tier is).
-    uint32_t lookup(uint32_t off, size_t& hint) const {
+    struct Hint {
+        size_t index = 0;
+        uint32_t start = 0, end = 0, shift = 0;
+    };
+    // A field often stays in the same run or gap for many records. A
+    // missing street or postcode needn't change that field's hint.
+    uint32_t lookup(uint32_t off, Hint& hint) const {
+        if (off == UINT32_MAX) return missing_;
         if (const std::optional<RemapPair> p = pairs_.find(off)) return p->to;
-        return through_run(off, runs_.table().floor(off, hint));
+        if (off >= hint.start && off < hint.end) return off + hint.shift;
+        return update_hint(off, hint);
     }
 
 private:
     struct Run { uint32_t start, end, shift; };
+    [[gnu::noinline]] uint32_t update_hint(uint32_t off, Hint& hint) const {
+        const auto& table = runs_.table();
+        const size_t at = table.floor(off, hint.index);
+        const size_t next = at == table.size() ? 0 : at + 1;
+        hint.end = next < table.size() ? table[next].start : UINT32_MAX;
+        hint.start = 0;
+        hint.shift = 0;
+        if (at != table.size()) {
+            const Run r = table[at];
+            if (off < r.end) {
+                hint.start = r.start;
+                hint.end = std::min(hint.end, r.end);
+                hint.shift = r.shift;
+            } else {
+                hint.start = r.end;
+            }
+        }
+        return off + hint.shift;
+    }
     // off shifted by the run at `at`, its floor (the table's size for none).
     uint32_t through_run(uint32_t off, size_t at) const {
         const SortedTable<Run>& t = runs_.table();
@@ -2630,6 +2657,7 @@ private:
 
     ScratchTable<Run> runs_;
     SortedTable<RemapPair> pairs_;
+    uint32_t missing_ = UINT32_MAX;
 };
 
 // The string tiers that the given fields of a record file reference, as a

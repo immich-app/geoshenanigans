@@ -375,7 +375,7 @@ static void require_old_file_hash(const std::string& cur_dir, PatchFileId file, 
     PatchBytes P, size_t patch_size, size_t seq_at, size_t seq_end, const std::string& cur_dir, const std::string& to,
     uint64_t old_size, uint64_t new_size, uint32_t file_records_max, const poi_replay::Hashes& hashes, bool has_fixups,
     size_t fixup_off, OffsetFixupReader& fixups, StringFixupReader& string_fixups, const StringRemap& str_remap,
-    const std::vector<size_t>& remap_offs, std::vector<size_t>& remap_hints, RecordRemap* remap) {
+    const std::vector<size_t>& remap_offs, std::vector<StringRemap::Hint>& remap_hints, RecordRemap* remap) {
     auto fix = [&](uint8_t* rec, uint64_t old_index, uint32_t k, uint64_t run_first, uint32_t run_count) {
         if (has_fixups && k < OffsetFixupReader::reach(run_first, run_count)) {
             uint32_t old_off;
@@ -418,7 +418,7 @@ static void require_old_file_hash(const std::string& cur_dir, PatchFileId file, 
     const std::string& cur_dir, const std::string& to, uint64_t old_size, uint64_t new_size, uint32_t file_records_max,
     const std::map<uint32_t, uint64_t>& old_file_hashes, bool has_fixups, OffsetFixupReader& fixups,
     StringFixupReader& string_fixups, const StringRemap& str_remap, const std::vector<size_t>& remap_offs,
-    std::vector<size_t>& remap_hints, RecordRemap* remap) {
+    std::vector<StringRemap::Hint>& remap_hints, RecordRemap* remap) {
     auto hash_of = [&](PatchFileId file) {
         const auto hash = old_file_hashes.find(static_cast<uint32_t>(file));
         if (hash == old_file_hashes.end())
@@ -1038,7 +1038,7 @@ static int run(int argc, char* argv[]) {
                 memcpy(every_way + 1, &ways, 4);
                 OffsetFixupReader no_fixups(nullptr, 0, 0, nullptr, 0, 0);
                 StringFixupReader no_string_fixups(nullptr, 0, 0);
-                std::vector<size_t> no_hints;
+                std::vector<StringRemap::Hint> no_hints;
                 const way_replay::Result r =
                     replay_way_section(*kind, every_way, sizeof every_way, P, patch_size, pos, cur_dir, listed.count(fname) ? out_dir : tmpdir,
                                        old_size, new_size, file_records_max, old_file_hashes, false, no_fixups, no_string_fixups,
@@ -1306,7 +1306,7 @@ static int run(int argc, char* argv[]) {
         if (!str_remap.empty() || n_string_fixups > 0) remap_offs = string_fields;
         // A run hint per field: a field whose offsets ascend in record order
         // (POI names, the POI tier's order) mostly skips the run search.
-        std::vector<size_t> remap_hints(remap_offs.size(), 0);
+        std::vector<StringRemap::Hint> remap_hints(remap_offs.size());
 
         // A way pair's records and their nodes replay on the pair's files as they sit
         // (way_replay.h): a group of ways whose nodes the day leaves whole is copied, the rest

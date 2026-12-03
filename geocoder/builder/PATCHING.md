@@ -277,7 +277,9 @@ finish the last frame and close the raw file before opening dataset outputs.
   lists are validated as they are read. Key lookups use a directory of at
   most 4,096 sampled keys, at most 4,096 buckets and a 4 KiB key filter.
   A single 512 KiB cache retains complete lookup tables that fit. Once
-  that budget is used, further tables use the positional windows.
+  that budget is used, further tables use the positional windows. Each
+  string field remembers its current range of old offsets and the shift
+  for that range. Explicit string pairs still take precedence.
 - **Old files and strings.** Old records and their geometry advance in
   bounded windows. Long unchanged spans use `copy_file_range` where
   supported. FCC2 has independent table, body and lookahead positions so

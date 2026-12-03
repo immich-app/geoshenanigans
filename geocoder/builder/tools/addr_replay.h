@@ -307,7 +307,7 @@ struct FieldMoves {
     StringFixupReader& string_fixups;
     const StringRemap& strings;
     const std::vector<size_t>& remap_offs;
-    std::vector<size_t>& remap_hints;
+    std::vector<StringRemap::Hint>& remap_hints;
     const RecordRemap* street;
     const SortedTable<RemapPair>& street_pairs;
     size_t street_hint = 0;
