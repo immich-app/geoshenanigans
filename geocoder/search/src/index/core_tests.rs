@@ -1456,6 +1456,37 @@ fn compact_candidate_ranking_uses_the_same_linked_importance_as_the_result() {
 
 
 #[test]
+fn a_place_node_on_a_shared_boundary_vertex_keeps_its_scalar_membership() {
+    use query_server::{AdminPoint, AdminScan, PlaceFeature, RankedCells};
+
+    let tmp = TempDir::new("shared-vertex");
+    let mut f = Geo::default();
+    let west = f.shaped_boundary("West", 8, &[(1., 0.), (1., 1.), (1.5, 1.), (2., 1.), (2., 0.), (1., 0.)], &[]);
+    let east = f.shaped_boundary("East", 8, &[(1., 1.), (1., 2.), (2., 2.), (2., 1.), (1.5, 1.), (1., 1.)], &[]);
+    let node = f.place("Marker", 1, 1.5, 1.);
+    let geo = f.load(&tmp.0);
+    let marker = geo.place_node_record(node).unwrap();
+    let point = AdminPoint::new(marker.lat.into(), marker.lng.into()).e7();
+    let (lat, lon) = point.degrees();
+    let expected: Vec<_> = geo.ranked_at(lat, lon).into_iter().map(|p| p.slot).collect();
+    assert_eq!(expected.len(), 1);
+    assert!([east, west].contains(&expected[0]));
+    let cell = query_server::cell_id_at_level(lat, lon, geo.admin_cell_level);
+    let mut visited = false;
+    RankedCells::new(&geo).for_each(cell, &[point], |rows, ranked| {
+        assert_eq!(rows, [0]);
+        let slots: Vec<_> = ranked.iter().map(|p| p.slot).collect();
+        assert_eq!(slots, expected);
+        let mut scan = AdminScan::new(&geo, lat, lon);
+        scan.confirm_members(&slots);
+        let confirmed = geo.find_admin_in(&mut scan, PlaceFeature::Point(lat, lon));
+        assert_eq!(confirmed.ranked.iter().map(|p| p.slot).collect::<Vec<_>>(), expected);
+        visited = true;
+    });
+    assert!(visited);
+}
+
+#[test]
 fn exported_chains_keep_nested_peers_and_skip_ineligible_rows() {
     let tmp = TempDir::new("export-chains");
     let set = tmp.0.join("set");
