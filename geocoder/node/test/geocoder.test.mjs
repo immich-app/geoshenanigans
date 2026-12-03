@@ -963,9 +963,19 @@ test('a resolved fresh install verifies, smoke tests and publishes before servin
     );
     assert.equal(statSync(retired).ino, inode);
     assert.equal(readFileSync(join(retiredRoot, 'current'), 'utf8'), 'other-day\n');
+    await assert.rejects(
+      api.publish(retiredRoot, candidate, 'unique-name', nextStamp, manifest, false, probe, ['unique-name']), /retained/,
+    );
     await api.publish(retiredRoot, candidate, 'unique-name', nextStamp, manifest, false, probe, ['day']);
     assert.equal(statSync(retired).ino, inode);
     assert.equal(readFileSync(join(retiredRoot, 'current'), 'utf8'), 'unique-name\n');
+    // A retry of the same publication only reuses the verified directory, even after workers open it.
+    const published = join(retiredRoot, 'generations', 'unique-name');
+    const activeInode = statSync(published).ino;
+    cpSync(published, candidate, { recursive: true });
+    await api.publish(retiredRoot, candidate, 'unique-name', nextStamp, manifest, false, probe, ['unique-name']);
+    assert.equal(statSync(published).ino, activeInode);
+    assert.ok(!existsSync(candidate));
   });
 });
 

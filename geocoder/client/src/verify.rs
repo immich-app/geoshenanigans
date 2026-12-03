@@ -161,9 +161,6 @@ pub fn publish(
     if !relative(name) || name.contains('/') {
         return Err(invalid("invalid generation name"));
     }
-    if retained_names.iter().any(|retained| retained == name) {
-        return Err(invalid("generation name is retained for a worker"));
-    }
     let staging = root.join("staging");
     let relative_stage = stage
         .strip_prefix(&staging)
@@ -238,6 +235,9 @@ pub fn publish(
         }
     }
     if !reuse {
+        if retained_names.iter().any(|retained| retained == name) {
+            return Err(invalid("generation name is retained for a worker"));
+        }
         let files = verified_files(stage, &spec)?;
         test_open(stage, &files)?;
         write_stamp(stage, |out| {
