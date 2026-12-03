@@ -219,6 +219,7 @@ jobs:
       - name: Build + test
         run: |
           cd geocoder/node
+          cargo test --lib --release --locked
           cargo build --release --locked --no-default-features
           node --test test/*.test.mjs
       - name: Check declarations generated in the embedding addon

@@ -6,6 +6,7 @@
 //! fed as they download.
 
 mod types;
+mod worker;
 
 use geocoder_client::{location, patch, plan, resolve, stage, verify};
 use napi::bindgen_prelude::*;
@@ -57,7 +58,7 @@ fn reason(e: impl ToString) -> Error {
 
 fn background<'a, T: ToNapiValue + Send + 'static>(env: &'a Env, work: impl FnOnce() -> Result<T> + Send + 'static) -> Result<Object<'a>> {
     let (deferred, promise) = env.create_deferred()?;
-    std::thread::spawn(move || match work() {
+    worker::dispatch(work, move |result| match result {
         Ok(value) => deferred.resolve(move |_| Ok(value)),
         Err(error) => deferred.reject(error),
     });
@@ -343,18 +344,20 @@ impl Geocoder {
         let data = self.data()?;
         let index_dir = index_dir.map(PathBuf::from);
         let (deferred, promise) = env.create_deferred()?;
-        std::thread::spawn(move || {
-            let opened = ProfileSearch::open(&data.index, index_dir.as_deref(), profile, &on_device).map(|(search, origin)| {
+        let admitted = data.clone();
+        worker::dispatch(
+            move || {
+                let (search, origin) = ProfileSearch::open(&data.index, index_dir.as_deref(), profile, &on_device).map_err(reason)?;
                 *data.search.write().unwrap() = Some(Arc::new(search));
-                origin
-            });
-            deferred.resolve(move |_| {
-                drop(data);
-                opened
-                    .map(|origin| if origin == Origin::Current { "current" } else { "built" })
-                    .map_err(reason)
-            });
-        });
+                Ok(if origin == Origin::Current { "current" } else { "built" })
+            },
+            move |opened| {
+                deferred.resolve(move |_| {
+                    drop(admitted);
+                    opened
+                })
+            },
+        );
         Ok(promise)
     }
 
@@ -447,21 +450,24 @@ pub fn create_transport_decoder(dir: String, files: Vec<TransportFile>) -> Resul
     let failure = failed.clone();
     let cancelled = Arc::new(AtomicBool::new(false));
     let stopping = cancelled.clone();
-    let decode = std::thread::spawn(move || {
+    let decode = worker::start(move || {
         let mut unit = CancelReader {
             reader: ChunkReader::new(rx),
             cancelled: stopping,
         };
-        let decoded = transport::decode_into_dir(&mut unit, &dir, Some(&expect))
-            .map(|(_, members)| members.into_iter().map(|m| m.name).collect())
-            .map_err(|e| e.to_string());
+        let decoded = worker::guarded(|| {
+            transport::decode_into_dir(&mut unit, &dir, Some(&expect))
+                .map(|(_, members)| members.into_iter().map(|m| m.name).collect())
+                .map_err(reason)
+        })
+        .map_err(|e| e.reason);
         if let Err(e) = &decoded {
             let _ = failure.set(e.clone());
         }
         // The channel closes only now, so a write it fails tells why.
         drop(unit);
         decoded
-    });
+    })?;
     Ok(TransportDecoder {
         sender: Arc::new(Mutex::new(Some(tx))),
         finished: Arc::default(),
@@ -504,12 +510,12 @@ impl TransportDecoder {
         let slot = self.sender.clone();
         let failed = self.failed.clone();
         let finished = self.finished.clone();
-        let complete = move |tx, sent: bool| {
+        let complete = move |tx, sent: Result<bool>| {
             deferred.resolve(move |_| {
                 if !finished.load(Ordering::Acquire) {
                     *slot.lock().unwrap() = Some(tx);
                 }
-                if sent {
+                if sent? {
                     Ok(())
                 } else {
                     Err(reason(failed.get().map_or("decode stopped", String::as_str)))
@@ -517,13 +523,11 @@ impl TransportDecoder {
             })
         };
         match tx.try_send(chunk.to_vec()) {
-            Ok(()) => complete(tx, true),
-            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => complete(tx, false),
+            Ok(()) => complete(tx, Ok(true)),
+            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => complete(tx, Ok(false)),
             Err(std::sync::mpsc::TrySendError::Full(chunk)) => {
-                std::thread::spawn(move || {
-                    let sent = tx.send(chunk).is_ok();
-                    complete(tx, sent)
-                });
+                let writer = tx.clone();
+                worker::dispatch(move || Ok(writer.send(chunk).is_ok()), move |sent| complete(tx, sent));
             }
         }
         Ok(promise)
