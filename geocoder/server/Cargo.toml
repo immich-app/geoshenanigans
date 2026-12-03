@@ -3,6 +3,7 @@ name = "query-server"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.89"
+license = "Apache-2.0"
 
 # Library: pure geocoding logic, used by both the HTTP binary and the
 # napi binding (geocoder/node). Lives in src/lib.rs.

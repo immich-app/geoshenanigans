@@ -3,6 +3,7 @@ name = "place-search"
 version = "0.2.0"
 edition = "2021"
 rust-version = "1.89"
+license = "Apache-2.0"
 
 # Geocoder-native forward place search over the geocoder's own files: the index holds only
 # normalized keys and postings that point at existing records (place_nodes, admin_polygons,
