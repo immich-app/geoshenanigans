@@ -154,10 +154,24 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: stable
-      - name: Test
+      - name: Check library dependencies
+        working-directory: geocoder/server
+        run: |
+          tree=$(cargo tree --locked -e normal --no-default-features --prefix none)
+          if grep -E '^(axum(-core|-server)?|bcrypt|bytes|futures-util|getrandom|http(-body(-util)?)?|hyper(-.*)?|reqwest|rustls(-.*)?|tokio(-.*)?|tower(-.*)?) v' <<< "$tree"; then
+            echo 'The query library pulls in HTTP server dependencies'
+            exit 1
+          fi
+      - name: Build and test query library
         run: |
           cd geocoder/server
-          cargo test --release --locked
+          cargo build --release --locked --no-default-features --lib
+          cargo test --release --locked --no-default-features
+      - name: Build and test HTTP server
+        run: |
+          cd geocoder/server
+          cargo build --release --locked --features server --bin query-server
+          cargo test --release --locked --features server --bin query-server
 
   search-tests:
     name: Place search unit tests
@@ -202,7 +216,7 @@ jobs:
       - name: Build + test
         run: |
           cd geocoder/node
-          cargo build --release --locked
+          cargo build --release --locked --no-default-features
           node --test test/*.test.mjs
 
   test-portal-tests:
