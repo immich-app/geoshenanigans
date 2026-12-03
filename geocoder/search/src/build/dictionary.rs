@@ -79,15 +79,11 @@ impl TermBlocks {
         }
         Ok(())
     }
-    pub(super) fn finish(mut self, path: &Path, out: &mut impl Write, pos: &mut u64) -> io::Result<()> {
+    pub(super) fn finish(mut self, out: &mut impl Write, pos: &mut u64) -> io::Result<()> {
         while !self.pending.is_empty() {
             self.flush_block(&[], out, pos)?;
         }
-        if self.min_route > 0 {
-            self.fst.finish_clustered(path)?;
-        } else {
-            self.fst.finish()?;
-        }
+        self.fst.finish()?;
         Ok(())
     }
 }

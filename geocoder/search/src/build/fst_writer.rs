@@ -148,12 +148,12 @@ impl<W: Write> NodeWriter<W> {
         self.buf.clear();
         Ok(())
     }
-    fn node(&mut self, node: &Node, force: bool) -> io::Result<u64> {
+    fn node(&mut self, node: &Node, root: bool) -> io::Result<u64> {
         if node.value == Some(0) && node.edges.is_empty() {
             return Ok(0);
         }
-        // The root has to end at the footer, and clustered states have to be local.
-        let slot = if force {
+        // The root is written last, and no state below it can equal it.
+        let slot = if root {
             None
         } else {
             match self.cache.find(node) {
@@ -287,57 +287,16 @@ impl<W: Write> FstWriter<W> {
         }
         Ok(())
     }
-    fn finish_nodes(mut self) -> io::Result<NodeWriter<W>> {
+    pub fn finish(mut self) -> io::Result<W> {
         self.close(0)?;
         let root = self.wire.node(&self.path[0], true)?;
-        self.wire.footer(root, self.keys)?;
-        Ok(self.wire)
-    }
-    pub fn finish(self) -> io::Result<W> {
-        Ok(self.finish_nodes()?.out)
-    }
-}
-
-impl<W: Write> NodeWriter<W> {
-    fn footer(&mut self, root: u64, keys: u64) -> io::Result<()> {
-        self.buf.extend_from_slice(&keys.to_le_bytes());
-        self.buf.extend_from_slice(&root.to_le_bytes());
-        self.write_buf()?;
-        let sum = (!self.crc).rotate_right(SNAPPY_CRC_ROTATION).wrapping_add(SNAPPY_CRC_MASK);
-        self.buf.extend_from_slice(&sum.to_le_bytes());
-        self.write_buf()?;
-        self.out.flush()
-    }
-
-    fn cluster<D: AsRef<[u8]>>(&mut self, fst: &fst::raw::Fst<D>, addr: usize, levels: usize) -> io::Result<u64> {
-        if levels == 0 || addr == 0 {
-            return Ok(addr as u64);
-        }
-        let original = fst.node(addr);
-        let mut node = Node {
-            value: original.is_final().then(|| original.final_output().value()),
-            edges: Vec::with_capacity(original.len()),
-        };
-        for arc in original.transitions() {
-            let child = self.cluster(fst, arc.addr, levels - 1)?;
-            node.edges.push(Edge { byte: arc.inp, output: arc.out.value(), addr: child });
-        }
-        // Even a shared state must land beside the other shallow branches.
-        self.node(&node, true)
-    }
-}
-
-impl FstWriter<std::io::BufWriter<std::fs::File>> {
-    pub fn finish_clustered(self, path: &std::path::Path) -> io::Result<std::io::BufWriter<std::fs::File>> {
-        let mut wire = self.finish_nodes()?;
-        // The mapped extent is immutable. Append the shallow branches and a new
-        // root beyond it, preserving every lower transition and its output.
-        let fst = fst::raw::Fst::new(crate::index::map(path)?).map_err(io::Error::other)?;
-        if fst.root().addr() != 0 {
-            let root = wire.cluster(&fst, fst.root().addr(), DEVICE_FST_CLUSTER_LEVELS)?;
-            wire.footer(root, fst.len() as u64)?;
-        }
-        Ok(wire.out)
+        self.wire.buf.extend_from_slice(&self.keys.to_le_bytes());
+        self.wire.buf.extend_from_slice(&root.to_le_bytes());
+        self.wire.write_buf()?;
+        let sum = (!self.wire.crc).rotate_right(SNAPPY_CRC_ROTATION).wrapping_add(SNAPPY_CRC_MASK);
+        self.wire.out.write_all(&sum.to_le_bytes())?;
+        self.wire.out.flush()?;
+        Ok(self.wire.out)
     }
 }
 
@@ -346,30 +305,6 @@ mod tests {
     use super::FstWriter;
     use fst::Streamer;
     use std::collections::BTreeMap;
-
-    #[test]
-    fn shallow_dictionary_branches_share_a_contiguous_region() {
-        use std::{fs, io::Write};
-        let tmp = crate::fixture::TempDir::new("clustered-fst");
-        let path = tmp.0.join("terms.fst");
-        let mut output = FstWriter::new(super::super::write::writer(&path).unwrap()).unwrap();
-        let entries = worded(60_000, 11);
-        for (i, key) in entries.keys().enumerate() {
-            output.insert(key, i as u64).unwrap();
-        }
-        output.finish_clustered(&path).unwrap().flush().unwrap();
-        let map = fst::Map::new(fs::read(path).unwrap()).unwrap();
-        map.as_fst().verify().unwrap();
-        let mut stream = map.stream();
-        for (i, key) in entries.keys().enumerate() {
-            assert_eq!(stream.next(), Some((key.as_slice(), i as u64)));
-        }
-        assert!(stream.next().is_none());
-        let fst = map.as_fst();
-        // All first-byte branches are adjacent to the root despite their large subtrees.
-        let root = fst.root();
-        assert!(root.transitions().all(|arc| root.addr() - arc.addr < 64 * 1024));
-    }
 
     #[test]
     fn a_key_cannot_reopen_an_already_written_path() {
