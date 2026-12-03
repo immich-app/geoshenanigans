@@ -677,12 +677,13 @@ static int run(int argc, char* argv[]) {
     // tiers it ships from its own old ones and derives their runs; the diff
     // sends the runs of the tiers it doesn't ship but references. The runs
     // spill to the scratch dir.
-    StringRemap str_remap(tmpdir);
+    TableCache tables;
+    StringRemap str_remap(tmpdir, &tables);
     std::array<StringTierPlace, STRING_TIER_COUNT> side_tiers{};
     {
         // The section is read front to back, by its parse and then by the
         // tiers' walks, each of which reads its old pool once.
-        const StringsSection strings = parse_strings_section(P, patch_size, pos);
+        const StringsSection strings = parse_strings_section(P, patch_size, pos, &tables);
         require_shipped_tiers_listed(strings.shipped, listed);
         for (int t = 0; t < STRING_TIER_COUNT; ++t) side_tiers[t] = strings.place(t);
         uint32_t total_added = 0, total_deleted = 0;
@@ -702,11 +703,21 @@ static int run(int argc, char* argv[]) {
             if (!body.is_open() || !table.is_open() || !ahead.is_open())
                 throw std::runtime_error(std::string("Old ") + name + " is not the one the patch was made from (missing)");
             using Part = string_files::Decoder::Part;
+            auto* current = &body;
+            auto* following = &ahead;
             string_files::Decoder old_pool([&](Part part, uint64_t off, size_t n) {
-                // Most lookahead buckets already fit in the body window.
-                // Refilling it here would invalidate the current bucket.
-                auto& input = part == Part::TABLE ? table : part == Part::LOOKAHEAD && body.buffered_from(off) < n ? ahead : body;
-                return reinterpret_cast<const uint8_t*>(input.at(off, n));
+                auto* input = current;
+                if (part == Part::TABLE) input = &table;
+                else if (current->buffered_from(off) < n) {
+                    // A peek must preserve the current bucket. Reuse the
+                    // prefetched window once the walk reaches that bucket.
+                    if (part == Part::LOOKAHEAD) input = following;
+                    else if (following->buffered_from(off) >= n) {
+                        std::swap(current, following);
+                        input = current;
+                    }
+                }
+                return reinterpret_cast<const uint8_t*>(input->at(off, n));
             }, body.size(), std::string("old ") + name);
             if (old_pool.raw_size() != strings.old_size(t))
                 throw std::runtime_error(std::string("Old ") + name + " is not the one the patch was made from (a pool of " +
@@ -898,7 +909,7 @@ static int run(int argc, char* argv[]) {
             uint32_t nf = patch.u32();
             for (uint32_t f = 0; f < nf; f++) {
                 uint32_t fid = patch.u32(), np = patch.u32();
-                SortedTable<RemapPair> pairs(patch.take_items(np, sizeof(RemapPair), "secondary remap"), np, "secondary remap");
+                SortedTable<RemapPair> pairs(patch.take_items(np, sizeof(RemapPair), "secondary remap"), np, "secondary remap", &tables);
                 if (np > 0) {
                     if (!is_remapped_record_file(fid))
                         throw std::runtime_error("Malformed secondary remap: pairs for " +
@@ -918,7 +929,7 @@ static int run(int argc, char* argv[]) {
         if (file_id == POI_PARENT_REMAP_MARKER) {
             if (saw_parent_remap) throw std::runtime_error("Malformed POI parent-id remap: a second one");
             saw_parent_remap = true;
-            poi_street_remap = parse_parent_id_remap(P, patch_size, pos);
+            poi_street_remap = parse_parent_id_remap(P, patch_size, pos, &tables);
             if (!poi_street_remap.empty()) take_street_pairs("POI parent-id remap");
             std::cerr << "  POI parent-id remap: street_pairs=" << poi_street_remap.size() << std::endl;
             continue;
@@ -974,7 +985,7 @@ static int run(int argc, char* argv[]) {
                     posix_fadvise(fd, 0, CHAIN_READ_AHEAD_BYTES, POSIX_FADV_WILLNEED);
                     close(fd);
                 }
-                chain_replay::dictionary(patch, old, new_size, out, tmpdir, chain_remap, file_records_max);
+                chain_replay::dictionary(patch, old, new_size, out, tmpdir, chain_remap, file_records_max, &tables);
             } else {
                 SequentialFileReader old(cur_dir + "/" + fname);
                 chain_replay::column(patch, old, new_size, out, chain_remap, file_records_max);
@@ -1307,7 +1318,7 @@ static int run(int argc, char* argv[]) {
             merge_seqs[file_id] = {seq_at, (size_t)seq_size, actual_stride};
             const uint64_t n_old_records = old_size / actual_stride;
             const bool track = is_remapped_record_file(file_id);
-            RecordRemap remap(track ? static_cast<uint32_t>(n_old_records) : 0, tmpdir);
+            RecordRemap remap(track ? static_cast<uint32_t>(n_old_records) : 0, tmpdir, &tables);
             const way_replay::Result r =
                 replay_way_section(*kind, P + seq_at, (size_t)seq_size, P, patch_size, seq_at + (size_t)seq_size, cur_dir,
                                    listed.count(fname) ? out_dir : tmpdir, old_size, new_size, file_records_max, old_file_hashes,
@@ -1336,7 +1347,7 @@ static int run(int argc, char* argv[]) {
             patch.require(seq_size, "merge sequence");
             merge_seqs[file_id] = {pos, (size_t)seq_size, actual_stride};
             const uint64_t n_old_records = old_size / actual_stride;
-            RecordRemap remap(static_cast<uint32_t>(n_old_records), tmpdir);
+            RecordRemap remap(static_cast<uint32_t>(n_old_records), tmpdir, &tables);
             // v8: parent_way_id moves by the street replay's remap (MATCH / REPLACE runs plus the
             // parent-id remap's moved pairs).
             const auto street = record_remaps.find((uint32_t)PatchFileId::STREET_WAYS);
@@ -1367,7 +1378,7 @@ static int run(int argc, char* argv[]) {
             merge_seqs[file_id] = {seq_at, (size_t)seq_size, actual_stride};
             const uint64_t n_old_records = old_size / actual_stride;
             const bool track = is_remapped_record_file(file_id);
-            RecordRemap remap(track ? static_cast<uint32_t>(n_old_records) : 0, tmpdir);
+            RecordRemap remap(track ? static_cast<uint32_t>(n_old_records) : 0, tmpdir, &tables);
             const poi_replay::Result r = replay_poi_section(
                 P, patch_size, seq_at, seq_end, cur_dir, listed.count(fname) ? out_dir : tmpdir, old_size, new_size,
                 file_records_max, hashes, has_fixups, fixup_off, fixups, string_fixups, str_remap, remap_offs,
@@ -1428,7 +1439,7 @@ static int run(int argc, char* argv[]) {
         // Record the old → new record ids of the files whose remap the entry
         // pipeline reads back (geo and POI indexes).
         const bool track = is_remapped_record_file(file_id);
-        RecordRemap remap(track ? static_cast<uint32_t>(n_old_records) : 0, tmpdir);
+        RecordRemap remap(track ? static_cast<uint32_t>(n_old_records) : 0, tmpdir, &tables);
         // v8: addresses' parent_way_id moves by the street replay's remap
         // (MATCH / REPLACE runs plus the parent-id remap's moved pairs).
         const RecordRemap* street_rm = nullptr;

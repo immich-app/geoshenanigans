@@ -276,12 +276,16 @@ finish the last frame and close the raw file before opening dataset outputs.
   lookups. Long literals go through a 64 KiB positional reader. Ascending
   lists are validated as they are read. Key lookups use a directory of at
   most 4,096 sampled keys, at most 4,096 buckets and a 4 KiB key filter.
+  A single 512 KiB cache retains complete lookup tables that fit. Once
+  that budget is used, further tables use the positional windows.
 - **Old files and strings.** Old records and their geometry advance in
   bounded windows. Long unchanged spans use `copy_file_range` where
   supported. FCC2 has independent table, body and lookahead positions so
   peeking at the following bucket preserves the current bucket. Only
   bounded strings and buckets are decoded. The new FCC2 table is written
-  to scratch and appended after the body.
+  to scratch and appended after the body. On Linux, the writer starts
+  asynchronous writeback of completed 512 KiB regions as it emits later
+  buckets. This limits stalls on dirty output pages at 32 MiB.
 - **Remaps and search chains.** String and record remap runs spill in 64 KiB
   batches and are searched with cached positional reads. Chain replay also
   spills one old byte offset per 128 tuples and one patch offset per recipe.
@@ -305,10 +309,10 @@ serial replay peaks. Both modes passed the same growth bound.
 
 | Structure scaled | Small input | Large input | Small peak (bytes) | Large peak (bytes) |
 |---|---:|---:|---:|---:|
-| Old tuples indexed every 128 rows | 500,000 | 5,000,000 | 208,696 | 208,712 |
-| Recipes and retired slots | 5,000 | 50,000 | 213,576 | 254,592 |
-| Slots in one old tuple and additions in its recipe | 20,000 each | 200,000 each | 250,072 | 250,072 |
-| One replaced arc | 256 KiB | 2.5 MiB | 245,232 | 245,232 |
+| Old tuples indexed every 128 rows | 500,000 | 5,000,000 | 737,064 | 737,080 |
+| Recipes and retired slots | 5,000 | 50,000 | 741,944 | 782,960 |
+| Slots in one old tuple and additions in its recipe | 20,000 each | 200,000 each | 778,440 | 778,440 |
+| One replaced arc | 256 KiB | 2.5 MiB | 773,664 | 773,664 |
 
 The largest decoder peak across these cases was 9,030,144 bytes, including
 the zstd workspace and input window.

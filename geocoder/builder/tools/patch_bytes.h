@@ -26,6 +26,7 @@ public:
     }
     template <class Sink>
     void stream(size_t off, size_t n, Sink sink) { input_.stream(off, n, sink); }
+    void read(size_t off, char* dst, size_t n) { input_.read(off, dst, n); }
     void append(FILE* out, size_t off, size_t n) {
         append_old_range(input_, out, off, n, input_.path().c_str());
     }
@@ -99,6 +100,15 @@ public:
             sink(at.view(k), k);
             at += k;
             n -= k;
+        }
+    }
+    const char* resident() const { return memory_ ? memory_ + offset_ : nullptr; }
+    void read_into(char* dst, size_t n) const {
+        if (!file_) { if (n) memcpy(dst, resident(), n); return; }
+        for (size_t i = 0; i < n;) {
+            const size_t k = std::min(n - i, SEQUENTIAL_READ_BUFFER_BYTES);
+            file_->read(offset_ + i, dst + i, k);
+            i += k;
         }
     }
     void read(void* dst, size_t n) const {

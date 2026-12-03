@@ -91,7 +91,7 @@ private:
 };
 
 inline void dictionary(SectionReader& patch, PatchFile& old, uint64_t new_size, FILE* out, const std::string& scratch,
-                       std::optional<RecordRemap>& remap, uint32_t max_rows) {
+                       std::optional<RecordRemap>& remap, uint32_t max_rows, TableCache* cache = nullptr) {
     const uint32_t nold = patch.varint(), nnew = patch.varint();
     if (nold > old.size() || nnew > new_size || nold > max_rows || nnew > max_rows || remap) patch.malformed();
     const TupleOffsets offsets(old, nold, scratch);
@@ -187,7 +187,7 @@ inline void dictionary(SectionReader& patch, PatchFile& old, uint64_t new_size, 
         }
     }
     if (bytes != new_size) patch.malformed();
-    remap.emplace(nold, scratch);
+    remap.emplace(nold, scratch, cache);
     previous_end = 0;
     for (uint32_t i = 0; i < nold;) {
         const uint32_t skipped = patch.varint();

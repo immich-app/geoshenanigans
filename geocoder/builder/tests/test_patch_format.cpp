@@ -4006,3 +4006,27 @@ TEST(chain_retirements_accept_duplicate_slots_and_revisits_to_sparse_pages) {
     for (uint32_t value : {0u, 2 * page, 2 * page + 1, UINT32_MAX}) CHECK(slots.contains(value));
     for (uint32_t value : {1u, page, 2 * page + 2, UINT32_MAX - 1}) CHECK(!slots.contains(value));
 }
+
+TEST(sorted_file_tables_share_a_bounded_cache_and_search_after_it_fills) {
+    ScratchDir dir("table-cache");
+    const uint32_t count = TABLE_CACHE_BYTES / sizeof(RemapPair);
+    std::vector<RemapPair> pairs;
+    for (uint32_t i = 0; i < count; ++i) pairs.push_back({2 * i, i + 1});
+    const std::string path = dir.path() + "/pairs";
+    REQUIRE(write_file(path, reinterpret_cast<const char*>(pairs.data()), pairs.size() * sizeof(RemapPair)));
+    PatchFile input(path);
+    PatchBytes data(input);
+    TableCache cache;
+    CHECK(cache.keep(data, SIZE_MAX, sizeof(RemapPair)) == nullptr);
+    const SortedTable<RemapPair> cached(data, count, "pairs", &cache);
+    CHECK(cache.keep(data, 1, 1) == nullptr);
+    const uint32_t skip = 19;
+    const SortedTable<RemapPair> uncached(data + skip * sizeof(RemapPair), count - skip, "pairs", &cache);
+    for (uint32_t i : {count - 1, skip, count / 2}) {
+        REQUIRE(cached.find(2 * i).has_value());
+        REQUIRE(uncached.find(2 * i).has_value());
+        CHECK_EQ(cached.find(2 * i)->to, i + 1);
+        CHECK_EQ(uncached.find(2 * i)->to, i + 1);
+        CHECK(!uncached.find(2 * i + 1).has_value());
+    }
+}

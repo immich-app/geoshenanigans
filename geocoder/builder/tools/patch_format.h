@@ -1257,6 +1257,25 @@ static constexpr size_t STRING_WALK_PIECE = 64 << 10;
 // which the replays read in record order.
 static constexpr uint32_t STRING_PAIRS_MAX = 65536;
 
+// The cell walk and record replay can look up the same few run tables millions
+// of times in arbitrary order. Keep whole tables that fit in one shared budget.
+// A larger table uses its directory and positional windows as usual.
+constexpr size_t TABLE_CACHE_BYTES = 512 << 10;
+class TableCache {
+public:
+    const char* keep(PatchBytes data, size_t count, size_t stride) {
+        if (!count || count > (TABLE_CACHE_BYTES - used_) / stride) return nullptr;
+        char* dst = bytes_.get() + used_;
+        const size_t n = count * stride;
+        data.read_into(dst, n);
+        used_ += n;
+        return dst;
+    }
+private:
+    std::unique_ptr<char[]> bytes_{new char[TABLE_CACHE_BYTES]};
+    size_t used_ = 0;
+};
+
 // n fixed-width records read where they sit, sorted strictly ascending by
 // the u32 each starts with. The constructor checks the order in one sweep,
 // refusing a step back or a repeated key as a malformed `what`, sets each
@@ -1273,13 +1292,17 @@ class SortedTable {
 
 public:
     SortedTable() = default;  // none
-    SortedTable(PatchBytes data, size_t count, const char* what) : data_(data), count_(count) {
+    SortedTable(PatchBytes data, size_t count, const char* what, TableCache* cache = nullptr)
+        : data_(data), count_(count), local_(data.resident()) {
+        if (!local_ && cache) local_ = cache->keep(data, count, sizeof(Rec));
         step_ = std::max<size_t>(1, (count + TABLE_DIRECTORY_KEYS - 1) / TABLE_DIRECTORY_KEYS);
         directory_.reserve((count + step_ - 1) / step_);
         if (count > 0) filter_.assign((size_t{1} << TABLE_FILTER_BITS_LOG2) / 64, 0);
+        uint32_t previous = 0;
         for (size_t i = 0; i < count; i++) {
             const uint32_t key = key_at(i);
-            if (i > 0 && key <= key_at(i - 1)) throw std::runtime_error(std::string("Malformed ") + what);
+            if (i > 0 && key <= previous) throw std::runtime_error(std::string("Malformed ") + what);
+            previous = key;
             if (i % step_ == 0) directory_.push_back(key);
             const uint32_t bit = filter_bit(key);
             filter_[bit / 64] |= uint64_t{1} << (bit % 64);
@@ -1300,7 +1323,8 @@ public:
     bool empty() const { return count_ == 0; }
     Rec operator[](size_t i) const {
         Rec r;
-        (data_ + i * sizeof(Rec)).read(&r, sizeof(Rec));
+        if (local_) memcpy(&r, local_ + i * sizeof(Rec), sizeof r);
+        else (data_ + i * sizeof(Rec)).read(&r, sizeof r);
         return r;
     }
     template <typename OnRecord>
@@ -1373,13 +1397,15 @@ private:
     }
     uint32_t key_at(size_t i) const {
         uint32_t key;
-        (data_ + i * sizeof(Rec)).read(&key, sizeof key);
+        if (local_) memcpy(&key, local_ + i * sizeof(Rec), sizeof key);
+        else (data_ + i * sizeof(Rec)).read(&key, sizeof key);
         return key;
     }
     size_t bucket_of(uint32_t key) const { return static_cast<size_t>(uint64_t{key} >> bucket_shift_); }
 
     PatchBytes data_;
     size_t count_ = 0, step_ = 1;
+    const char* local_ = nullptr;
     std::vector<uint32_t> directory_;  // the key of every step_-th record
     std::vector<uint64_t> filter_;     // a bit per filter_bit, none when empty
     // buckets_[b]: how many directory keys lie in buckets below b, for b up
@@ -1482,7 +1508,8 @@ template <typename Rec>
 class ScratchTable {
 public:
     ScratchTable() = default;
-    ScratchTable(const std::string& dir, const char* what) : rows_(dir, what), what_(what) {}
+    ScratchTable(const std::string& dir, const char* what, TableCache* cache = nullptr)
+        : rows_(dir, what), what_(what), cache_(cache) {}
     void append(const Rec& rec) {
         uint32_t key;
         memcpy(&key, &rec, sizeof key);
@@ -1492,7 +1519,7 @@ public:
     }
     size_t size() const { return rows_.size(); }
     const SortedTable<Rec>& finish() {
-        table_ = SortedTable<Rec>(rows_.finish(), rows_.size(), what_);
+        table_ = SortedTable<Rec>(rows_.finish(), rows_.size(), what_, cache_);
         return table_;
     }
     const SortedTable<Rec>& table() const { return table_; }
@@ -1500,6 +1527,7 @@ public:
 private:
     SpillArray<Rec> rows_;
     const char* what_ = "scratch table";
+    TableCache* cache_ = nullptr;
     uint32_t last_key_ = 0;
     SortedTable<Rec> table_;
 };
@@ -1513,10 +1541,10 @@ struct RemapPair {
 // The parent-id remap after its marker (POI_PARENT_REMAP_MARKER), where it
 // sits: the street leg. Reads the section at data[pos, size) and advances pos
 // past it.
-inline SortedTable<RemapPair> parse_parent_id_remap(PatchBytes data, size_t size, size_t& pos) {
+inline SortedTable<RemapPair> parse_parent_id_remap(PatchBytes data, size_t size, size_t& pos, TableCache* cache = nullptr) {
     SectionReader in(data, size, pos, "POI parent-id remap");
     const uint32_t n = in.u32();
-    return SortedTable<RemapPair>(in.take_items(n, sizeof(RemapPair)), n, "POI parent-id remap");
+    return SortedTable<RemapPair>(in.take_items(n, sizeof(RemapPair)), n, "POI parent-id remap", cache);
 }
 
 // --- Varint encoding for delta-compressed fixup tables, string runs and cell list deltas ---
@@ -2181,7 +2209,8 @@ public:
     static constexpr uint32_t NONE = 0xFFFFFFFFu;
 
     RecordRemap() = default;  // maps nothing
-    RecordRemap(uint32_t n_old, const std::string& scratch_dir) : n_old_(n_old), runs_(scratch_dir, "record runs") {}
+    RecordRemap(uint32_t n_old, const std::string& scratch_dir, TableCache* cache = nullptr)
+        : n_old_(n_old), runs_(scratch_dir, "record runs", cache) {}
 
     // `count` old records from old_start were kept as new_start onwards.
     // The run stays open while the next match extends it.
@@ -2546,7 +2575,7 @@ inline int compare_strings(const char* a, size_t alen, const char* b, size_t ble
 class StringRemap {
 public:
     StringRemap() = default;  // maps every offset to itself
-    explicit StringRemap(const std::string& scratch_dir) : runs_(scratch_dir, "string runs") {}
+    explicit StringRemap(const std::string& scratch_dir, TableCache* cache = nullptr) : runs_(scratch_dir, "string runs", cache) {}
 
     // Adds a run of a shipped tier's kept strings that moved, as its rebuild
     // (rebuild_string_tier) derives them. Lookups don't read the old pool.
@@ -2827,7 +2856,7 @@ struct StringsSection {
 };
 
 // Parses the section at data[pos, size) and advances pos past it.
-inline StringsSection parse_strings_section(PatchBytes data, size_t size, size_t& pos) {
+inline StringsSection parse_strings_section(PatchBytes data, size_t size, size_t& pos, TableCache* cache = nullptr) {
     SectionReader in(data, size, pos, "strings section");
     if (in.u32() != STRINGS_TIERED_MARKER) throw std::runtime_error("Patch has no strings section");
     StringsSection s;
@@ -2856,7 +2885,7 @@ inline StringsSection parse_strings_section(PatchBytes data, size_t size, size_t
     }
     const uint32_t n_pairs = in.u32();
     if (n_pairs > STRING_PAIRS_MAX) in.malformed();
-    s.pairs = SortedTable<RemapPair>(in.take_items(n_pairs, sizeof(RemapPair)), n_pairs, "strings section");
+    s.pairs = SortedTable<RemapPair>(in.take_items(n_pairs, sizeof(RemapPair)), n_pairs, "strings section", cache);
     return s;
 }
 
@@ -2922,12 +2951,15 @@ StringTierRebuild rebuild_string_tier(string_files::Decoder& old, const StringTi
     constexpr uint64_t NONE = UINT64_MAX;
     auto next_deleted = [&]() -> uint64_t { return d < edit.n_deleted ? string_index_at(edit.deleted, d) : NONE; };
     auto next_added_at = [&]() -> uint64_t { return a < edit.n_added ? string_index_at(edit.added_at, a) : NONE; };
+    uint64_t deleted_index = next_deleted();
+    uint64_t added_index = edit.sorted ? NONE : next_added_at();
     auto put_added = [&] {
         out.put(added.data(), added.size());
         r.new_size += added.size() + 1;
         new_start += static_cast<uint32_t>(added.size() + 1);
         ni++;
         if (++a < edit.n_added) read_added();
+        if (!edit.sorted) added_index = next_added_at();
     };
     // The added strings that go before the kept old string s (len bytes): an
     // indexed edit's at the walk's new index, a sorted one's that sort before s.
@@ -2935,7 +2967,7 @@ StringTierRebuild rebuild_string_tier(string_files::Decoder& old, const StringTi
         if (edit.sorted)
             while (a < edit.n_added && compare_strings(added.data(), added.size(), s, len) < 0) put_added();
         else
-            while (next_added_at() == ni) put_added();
+            while (added_index == ni) put_added();
     };
     uint64_t passed = 0;
     auto passed_bucket = [&] {
@@ -2948,9 +2980,9 @@ StringTierRebuild rebuild_string_tier(string_files::Decoder& old, const StringTi
     while (old.peek(e)) {
         old_hash.bucket(e.coded, e.size, e.span);
         // Its strings count only while an edit's index lies ahead.
-        const bool counting = next_deleted() != NONE || (!edit.sorted && a < edit.n_added);
+        const bool counting = deleted_index != NONE || (!edit.sorted && a < edit.n_added);
         const uint64_t n = counting ? old.count_of(e) : 0;
-        if (next_deleted() != oi) {
+        if (deleted_index != oi) {
             const char* first;
             size_t first_len;
             old.first_of(e, first, first_len);
@@ -2958,10 +2990,10 @@ StringTierRebuild rebuild_string_tier(string_files::Decoder& old, const StringTi
             // Whole: no deleted string in it or right after it, and no added
             // one among or right after its strings (a sorted edit's next one
             // sorts at or past the next bucket's first string).
-            bool whole = next_deleted() == NONE || next_deleted() > oi + n;
+            bool whole = deleted_index == NONE || deleted_index > oi + n;
             if (whole && a < edit.n_added) {
                 if (!edit.sorted) {
-                    whole = next_added_at() > ni + n;
+                    whole = added_index > ni + n;
                 } else if (old.peek_after(e, after)) {
                     const char* next_first;
                     size_t next_len;
@@ -2990,8 +3022,9 @@ StringTierRebuild rebuild_string_tier(string_files::Decoder& old, const StringTi
         const char* p = old.data();
         for (size_t o = 0; o < old.size();) {
             const size_t len = strlen(p + o);
-            if (next_deleted() == oi) {
+            if (deleted_index == oi) {
                 d++;
+                deleted_index = next_deleted();
             } else {
                 put_added_before(p + o, len);
                 out.put(p + o, len);
@@ -3010,7 +3043,7 @@ StringTierRebuild rebuild_string_tier(string_files::Decoder& old, const StringTi
     if (edit.sorted)
         while (a < edit.n_added) put_added();
     else
-        while (next_added_at() == ni) put_added();
+        while (added_index == ni) put_added();
     joiner.finish();
     r.placed = a == edit.n_added && d == edit.n_deleted;
     r.old_hash = old_hash.finish(old.buckets(), old.raw_size());
