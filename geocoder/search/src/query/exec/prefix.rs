@@ -148,14 +148,14 @@ impl CoreSearch<'_> {
 
 fn packed_keys(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
     let mut pos = 0;
-    std::iter::from_fn(move || {
+    std::iter::from_fn(move || loop {
         let len = usize::try_from(crate::varint::try_get(bytes, &mut pos)?).ok()?;
         if len == 0 {
-            return None;
+            continue;
         }
         let key = bytes.get(pos..pos.checked_add(len)?)?;
         pos += len;
-        Some(key)
+        return Some(key);
     })
 }
 
@@ -247,6 +247,11 @@ impl TermSource for CoreSearch<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_packed_key_does_not_hide_the_next_spelling() {
+        assert_eq!(packed_keys(b"\x03Wab\x00\x03Wcd").collect::<Vec<_>>(), [b"Wab", b"Wcd"]);
+    }
 
     #[test]
     fn table_eviction_keeps_the_more_recent_hit() {
