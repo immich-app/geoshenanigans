@@ -353,6 +353,10 @@ pub const PREFIX_FILTER_DRIVER_MIN: u32 = 128;
 pub const PREFIX_FILTER_DRIVER_PER_KEY: usize = 2;
 /// Retain the spellings of popular prefix candidates across keystrokes.
 pub const PREFIX_KEY_CACHE_BYTES: usize = 4 * 1024 * 1024;
+/// Reuse the spellings of an entity selected by this many saturated prefixes.
+pub const PREFIX_SPELLING_MIN_USES: usize = 16;
+/// The occurrence sort shares the device build budget with the prefix FST.
+pub const PREFIX_SPELLING_SORT_BYTES: usize = 1 << 20;
 pub const FUZZY_TERMS_MAX: usize = 64;
 /// Photon's AUTO fuzziness (SearchQueryBuilder.java:47-49, 113): no edit in a query shorter than
 /// TYPO_MIN_QUERY_CHARS; per word, one edit from TYPO_ONE_EDIT_MIN_CHARS characters and two from
@@ -453,7 +457,7 @@ pub const SEARCHES_MAX: usize = 50;
 
 pub const INDEX_FORMAT: u64 = 3;
 /// Revision of the device core payloads within format 3.
-pub const DEVICE_CORE_LAYOUT: u64 = 1;
+pub const DEVICE_CORE_LAYOUT: u64 = 2;
 pub const SUB_INDEXES: &[&str] = &["core", "addr"];
 pub const CORE_FILES: &[&str] =
     &["core.ent", "core.chn", "core.area", "core.fst", "core.post", "core.pfx.fst", "core.pfx"];

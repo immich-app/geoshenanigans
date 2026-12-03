@@ -1324,3 +1324,32 @@ fn a_full_answer_shows_its_postcode_in_its_countrys_form_else_the_next_source_el
         assert_eq!((answer.full.display_name.as_str(), answer.full.address.get("postcode")), (shown, Some(postcode)));
     }
 }
+
+#[test]
+fn frequent_prefix_candidates_supply_their_indexed_spellings_on_the_first_lookup() {
+    use super::exec::KEY_BUILDS;
+    use crate::constants::PREFIX_TABLE_TOP;
+    use crate::index::terms::TermSource;
+
+    let tmp = TempDir::new("frequent-prefix-spellings");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    for _ in 0..PREFIX_TABLE_TOP {
+        f.poi("Cedar Green Willow Birch Maple Grove", 1., 1., 0);
+    }
+    let geo = f.load(&set);
+    let opts = BuildOpts::new(tmp.0.join("runs"));
+    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, Profile::Immich, &opts).unwrap();
+    let core = CoreIndex::open(&tmp.0).unwrap();
+    let engine = CoreSearch::new(&core, &geo, &set).unwrap();
+    KEY_BUILDS.with(|n| n.set(0));
+    let terms = engine.short_prefix("ce", &["ce"]).unwrap();
+    let term = terms.iter().find(|t| t.token == "cedar green willow birch maple grove").unwrap();
+    assert_eq!(term.postings.len(), PREFIX_TABLE_TOP);
+    assert_eq!(KEY_BUILDS.with(|n| n.get()), 0);
+    let first = core.prefix.spellings((term.postings[0].offset >> 1) as u32).unwrap();
+    for posting in &term.postings {
+        let keys = core.prefix.spellings((posting.offset >> 1) as u32).unwrap();
+        assert!(std::ptr::eq(first, keys), "each identical spelling list occupied its own index pages");
+    }
+}

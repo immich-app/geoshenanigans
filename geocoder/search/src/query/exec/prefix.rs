@@ -80,9 +80,30 @@ impl PrefixKeys {
     }
 }
 
+pub(super) enum SpellingKeys<'a> {
+    Indexed(&'a [u8]),
+    Cached(Arc<[u8]>),
+}
+
+impl std::ops::Deref for SpellingKeys<'_> {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Indexed(bytes) => bytes,
+            Self::Cached(bytes) => bytes,
+        }
+    }
+}
+
 impl CoreSearch<'_> {
-    pub(super) fn prefix_keys(&self, id: u32, table: bool) -> Option<Arc<[u8]>> {
-        self.cached_keys(NameRow::Core(id), table)
+    pub(super) fn prefix_keys(&self, id: u32, table: bool) -> Option<SpellingKeys<'_>> {
+        if self.core.areas.profile == crate::profile::Profile::Immich {
+            if let Some(bytes) = self.core.prefix.spellings(id) {
+                return Some(SpellingKeys::Indexed(bytes));
+            }
+        }
+        self.cached_keys(NameRow::Core(id), table).map(SpellingKeys::Cached)
     }
 
     pub(super) fn filed_way_matches(&self, way: u32, kind: TermKind, word: &str) -> bool {
@@ -103,12 +124,7 @@ impl CoreSearch<'_> {
             }
             NameRow::Way(way) => self.full.as_ref()?.1.way_name_keys(way)?,
         };
-        let mut bytes = Vec::new();
-        for key in names {
-            crate::varint::put(&mut bytes, key.len() as u64);
-            bytes.extend_from_slice(&key);
-        }
-        let keys: Arc<[u8]> = bytes.into();
+        let keys: Arc<[u8]> = crate::index::prefix::pack_spellings(names).into();
         self.prefix_keys.lock().unwrap().insert(row, keys.clone(), table);
         Some(keys)
     }
@@ -133,7 +149,10 @@ impl CoreSearch<'_> {
 fn packed_keys(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
     let mut pos = 0;
     std::iter::from_fn(move || {
-        let len = crate::varint::try_get(bytes, &mut pos)? as usize;
+        let len = usize::try_from(crate::varint::try_get(bytes, &mut pos)?).ok()?;
+        if len == 0 {
+            return None;
+        }
         let key = bytes.get(pos..pos.checked_add(len)?)?;
         pos += len;
         Some(key)

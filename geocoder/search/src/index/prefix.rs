@@ -7,7 +7,28 @@ pub struct PrefixTable {
     bytes: Mmap,
     entities: u32,
 }
+pub(crate) fn pack_spellings(names: Vec<Vec<u8>>) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for key in names {
+        crate::varint::put(&mut bytes, key.len() as u64);
+        bytes.extend_from_slice(&key);
+    }
+    bytes
+}
+
+/// Invalid as the first byte of a UTF-8 prefix and ordered after every such prefix.
+pub(crate) fn spelling_key(id: u32) -> [u8; 1 + size_of::<u32>()] {
+    let [a, b, c, d] = id.to_be_bytes();
+    [u8::MAX, a, b, c, d]
+}
+
 impl PrefixTable {
+    pub(crate) fn spellings(&self, id: u32) -> Option<&[u8]> {
+        let mut at = usize::try_from(self.fst.get(spelling_key(id))?).ok()?;
+        let len = usize::try_from(crate::varint::try_get(&self.bytes, &mut at)?).ok()?;
+        self.bytes.get(at..at.checked_add(len)?)
+    }
+
     pub(crate) fn open(dir: &Path, entities: u32, paging: Paging) -> io::Result<Self> {
         Self::for_sub(dir, entities, super::Sub::Core, paging)
     }

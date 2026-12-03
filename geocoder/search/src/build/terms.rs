@@ -555,7 +555,16 @@ impl Prefix {
 
 /// For each name kind and character length, prefixes left the term merge in byte order.
 /// At most one row of each of these streams is needed beside the prefix FST builder.
-fn prefix_files(prefixes: Vec<Prefix>, out: &Path, stem: &str) -> io::Result<()> {
+fn prefix_files(
+    prefixes: Vec<Prefix>,
+    out: &Path,
+    tmp: &Path,
+    stem: &str,
+    source: Option<(&query_server::Index, &Path)>,
+) -> io::Result<()> {
+    let mut occurrences = source
+        .map(|_| ExternalSort::fixed(PREFIX_SPELLING_SORT_BYTES, tmp, "prefix-uses".into()))
+        .transpose()?;
     let mut readers = prefixes.into_iter().map(Prefix::reader).collect::<io::Result<Vec<_>>>()?;
     let mut heads = readers.iter_mut().map(super::read_prefix).collect::<io::Result<Vec<_>>>()?;
     let mut fst = FstWriter::new(writer(&out.join(format!("{stem}.pfx.fst")))?)?;
@@ -573,6 +582,11 @@ fn prefix_files(prefixes: Vec<Prefix>, out: &Path, stem: &str) -> io::Result<()>
         best.sort_unstable();
         best.dedup();
         best.truncate(PREFIX_TABLE_TOP);
+        if let Some(sort) = occurrences.as_mut().filter(|_| best.len() == PREFIX_TABLE_TOP) {
+            for &(_, id) in &best {
+                sort.push(&[], [id])?;
+            }
+        }
         buf.clear();
         varint::put(&mut buf, best.len() as u64);
         for &(_, id) in &best {
@@ -581,6 +595,40 @@ fn prefix_files(prefixes: Vec<Prefix>, out: &Path, stem: &str) -> io::Result<()>
         fst.insert(key, pos)?;
         data.write_all(&buf)?;
         pos += buf.len() as u64;
+    }
+    if let (Some(occurrences), Some((geo, set))) = (occurrences, source) {
+        let mut rows = occurrences.finish()?.merge(tmp, "prefix-uses")?;
+        let entities = crate::index::entities::EntityTable::open(out)?;
+        let chains = crate::index::chains::ChainTable::open(out, entities.len())?;
+        let records = CoreRecords::open(geo, set)?;
+        let mut previous: Option<(Vec<u8>, u64)> = None;
+        let mut last = None;
+        let mut uses = 0;
+        while let Some([id]) = rows.next(&mut buf)? {
+            if last != Some(id) {
+                last = Some(id);
+                uses = 0;
+            }
+            uses += 1;
+            if uses == PREFIX_SPELLING_MIN_USES {
+                let entity = entities.get(id).ok_or_else(|| invalid("invalid prefix entity"))?;
+                let packed = crate::index::prefix::pack_spellings(records.entity_keys(entity, chains.outer_slot(id)));
+                let offset = match &previous {
+                    Some((bytes, offset)) if *bytes == packed => *offset,
+                    _ => {
+                        let offset = pos;
+                        buf.clear();
+                        varint::put(&mut buf, packed.len() as u64);
+                        data.write_all(&buf)?;
+                        data.write_all(&packed)?;
+                        pos += (buf.len() + packed.len()) as u64;
+                        previous = Some((packed, offset));
+                        offset
+                    }
+                };
+                fst.insert(crate::index::prefix::spelling_key(id), offset)?;
+            }
+        }
     }
     fst.finish()?;
     data.flush()
@@ -602,6 +650,7 @@ pub(super) struct TermStats {
 
 pub(super) fn build(
     records: CoreRecords,
+    set: &Path,
     out: &Path,
     tmp: &Path,
     opts: &BuildOpts,
@@ -633,9 +682,11 @@ pub(super) fn build(
     })?;
     drop(rows);
     drop(areas);
+    let geo = records.geo;
     drop(records);
     let emit_s = start.elapsed().as_secs_f64();
-    let mut stats = merge(names, out, tmp, crate::index::Sub::Core, profile)?;
+    let source = (profile == crate::profile::Profile::Immich).then_some((geo, set));
+    let mut stats = merge(names, out, tmp, crate::index::Sub::Core, profile, source)?;
     stats.emit_s = emit_s;
     Ok(stats)
 }
@@ -646,6 +697,7 @@ pub(super) fn merge(
     tmp: &Path,
     sub: crate::index::Sub,
     profile: crate::profile::Profile,
+    source: Option<(&query_server::Index, &Path)>,
 ) -> io::Result<TermStats> {
     let start = Instant::now();
     let mut stats = TermStats {
@@ -722,7 +774,7 @@ pub(super) fn merge(
     stats.merge_s += final_read.as_secs_f64();
     let start = Instant::now();
     if sub != crate::index::Sub::AddrX {
-        prefix_files(prefixes, out, sub.as_str())?;
+        prefix_files(prefixes, out, tmp, sub.as_str(), source)?;
     }
     stats.prefix_s = start.elapsed().as_secs_f64();
     stats.terms = terms;
@@ -765,7 +817,7 @@ mod tests {
         sort.push(&empty, occurrence(2, AREA_MEMBERS, 19)).unwrap();
         let runs = sort.finish().unwrap();
         assert!(runs.spilled_bytes() < u64::from(N) * 11, "repeated keys occupied {} bytes", runs.spilled_bytes());
-        let stats = merge(runs, &dir.0, &dir.0, crate::index::Sub::Core, crate::profile::Profile::Immich).unwrap();
+        let stats = merge(runs, &dir.0, &dir.0, crate::index::Sub::Core, crate::profile::Profile::Immich, None).unwrap();
         assert_eq!((stats.terms, stats.postings), (2, N.into()));
         let terms = Dictionary::open(&dir.0, N, crate::profile::Profile::Immich).unwrap();
         let term = &terms.exact(TermKind::Partial, "de")[0];

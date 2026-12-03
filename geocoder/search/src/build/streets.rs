@@ -651,8 +651,8 @@ pub(super) fn build(
         };
         sort.push(emit.keys.get(k), terms::occurrence(id, NAME_OCCURRENCE, imp))?;
     }
-    let stats = terms::merge(addr.finish()?, out, tmp, Sub::Addr, crate::profile::Profile::Full)?;
-    let x = terms::merge(cross.finish()?, out, tmp, Sub::AddrX, crate::profile::Profile::Full)?;
+    let stats = terms::merge(addr.finish()?, out, tmp, Sub::Addr, crate::profile::Profile::Full, None)?;
+    let x = terms::merge(cross.finish()?, out, tmp, Sub::AddrX, crate::profile::Profile::Full, None)?;
     Ok(
         serde_json::json!({"entities":n,"groups":roads.groups.len(),"number_rows":number_rows,"interpolations":links,"name_analyses":name_analyses,"terms":stats.terms,"postings":stats.postings,
         "cross_terms":x.terms,"cross_postings":x.postings,"category_postings":category_postings,"ways_with_exceptions":roads.exceptions.len(),"street_exceptions":ex_count,"street_exception_bytes":ex_bytes,"road_s":road_s,"filing_s":file_s,"wall_s":start.elapsed().as_secs_f64(),"vm_hwm_kb":super::vm_hwm_kb()}),
