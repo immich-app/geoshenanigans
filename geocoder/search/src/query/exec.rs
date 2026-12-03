@@ -344,6 +344,8 @@ struct Vectors<'a, 'g, 'p> {
     lists: Vec<PostingList<'a>>,
     by_term: Vec<Vec<usize>>,
     prefix_members: std::cell::OnceCell<Option<Vec<u32>>>,
+    #[cfg(test)]
+    ordinary_name_ranges: bool,
     cursors: RefCell<Vec<PostingCursor<'a>>>,
 }
 #[cfg(test)]
@@ -400,6 +402,8 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             by_term,
             cursors,
             prefix_members: Default::default(),
+            #[cfg(test)]
+            ordinary_name_ranges: false,
         }
     }
 
@@ -765,6 +769,10 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
     /// A narrow intersection lets the posting walk seek directly to possible rows,
     /// retaining its usual head order, scoring and candidate limits.
     fn required_name_ranges(&self, data: &SearchData, drivers: &[TermId]) -> Option<Vec<Range<u32>>> {
+        #[cfg(test)]
+        if self.ordinary_name_ranges {
+            return None;
+        }
         let &[driver] = drivers else { return None };
         if data.lookups.iter().any(|l| l.field != Field::Name || l.kind == LookupKind::Any) {
             return None;
@@ -1440,6 +1448,71 @@ mod tests {
             assert_eq!(rows.len(), 1);
             assert_eq!(rows[0].name, "Grove Cedar");
             assert_eq!(MATCH_COSTS.with(|n| n.get()), 1);
+        });
+    }
+
+    #[test]
+    fn prefix_ranges_keep_every_spelling_answer() {
+        use super::super::lookup::Token;
+        let n = PREFIX_FILTER_DRIVER_MIN as usize;
+        let mut names = vec!["Grove Cedar", "Groves"];
+        names.extend(std::iter::repeat_n("Grove", n));
+        names.extend(std::iter::repeat_n("Cellar", n));
+        crate::query::exec_tests::query_fixture(&names, |engine| {
+            for (prefix, prefix_drives, multi_list, narrow) in [
+                ("ceda", false, false, true),
+                ("ceder", false, false, false),
+                ("ceda", true, false, false),
+                ("ceda", false, true, false),
+                ("ce", false, false, false),
+            ] {
+                let partial = |word| engine.exact(TermKind::Partial, word).remove(0);
+                let mut grove = partial("grove");
+                let mut last = grove.clone();
+                last.info = TermInfo::CandidatePrefix;
+                last.token = prefix.into();
+                last.lookup_word = prefix.into();
+                if multi_list {
+                    let other = partial("groves");
+                    grove.count += other.count;
+                    grove.postings.extend(other.postings);
+                }
+                let plan = SearchPlan {
+                    terms: vec![grove, last, partial("cedar")],
+                    partial_matches: [(TermId(1), vec![Token { term: TermId(2), penalty: 0.1 }])].into(),
+                    ..Default::default()
+                };
+                let first = if prefix_drives { TermId(1) } else { TermId(0) };
+                let data = SearchData {
+                    lookups: vec![plan::FieldLookup {
+                        field: Field::Name,
+                        kind: LookupKind::All,
+                        terms: vec![first, TermId(1)],
+                    }],
+                    ..Default::default()
+                };
+                let v = Vectors::new(engine, &plan);
+                let drivers = v.drivers(&data).unwrap();
+                assert_eq!(drivers, [first]);
+                let rows: usize = v.postings(first).map(|p| p.df as usize).sum();
+                let members = v.possible_prefix_members(prefix, rows).unwrap();
+                if prefix == "ce" {
+                    assert!(members.len() > rows / PREFIX_FILTER_DRIVER_PER_KEY);
+                } else {
+                    assert!(members.len() <= rows / PREFIX_FILTER_DRIVER_PER_KEY);
+                }
+                assert_eq!(v.required_name_ranges(&data, &drivers).is_some(), narrow, "{prefix} {prefix_drives} {multi_list}");
+                let query = format!("Grove {prefix}");
+                let req = SearchRequest::new(&query, Profile::Immich);
+                let results = v.places(&req, 0., &data, false, |_, _| {});
+                assert!(results.iter().any(|r| r.name == "Grove Cedar"));
+                let mut ordinary = Vectors::new(engine, &plan);
+                ordinary.ordinary_name_ranges = true;
+                assert!(ordinary.required_name_ranges(&data, &drivers).is_none());
+                assert_eq!(results, ordinary.places(&req, 0., &data, false, |_, _| {}), "{prefix} {prefix_drives} {multi_list}");
+            }
+            let req = SearchRequest::new("Grove Ceder", Profile::Immich);
+            assert!(engine.search(&req).unwrap().results.iter().any(|r| r.immich.name == "Grove Cedar"));
         });
     }
 
