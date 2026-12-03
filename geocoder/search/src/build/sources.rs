@@ -216,6 +216,8 @@ fn label_part(geo: &Index, node: &query_server::PlaceNode) -> u32 {
             return owner;
         }
         let Some(poly) = geo.admin_polygon(owner) else { return owner };
+        // Match linked_centre's boundary key. Distinct namesake relations can share
+        // it, so the containing polygon decides in that case too.
         let key = boundary_key(&poly);
         for &entry in entries {
             let slot = entry & ID_MASK;
@@ -689,6 +691,19 @@ impl Entities for CoreRecords<'_> {
 mod tests {
     use super::*;
     use crate::fixture::{Geo, TempDir};
+
+    #[test]
+    fn a_label_outside_every_boundary_part_keeps_its_owner() {
+        let tmp = TempDir::new("outside-boundary-label");
+        let mut f = Geo::default();
+        let owner = f.boundary("Westport", 8, [0., 0., 1., 1.]);
+        f.boundary_part(owner, [3., 3., 4., 4.]);
+        let label = f.place("Westport", 0, 2., 2.);
+        f.claim(owner, label);
+        let geo = f.load(&tmp.0);
+        let slots: Vec<_> = device_labels(&geo).into_iter().map(|(slot, _)| slot).collect();
+        assert_eq!(slots, [owner]);
+    }
 
     #[test]
     fn display_opens_the_label_directory_on_first_use() {
