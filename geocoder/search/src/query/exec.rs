@@ -335,6 +335,8 @@ struct Vectors<'a, 'g, 'p> {
 }
 #[cfg(test)]
 thread_local! { static VECTOR_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+#[cfg(test)]
+thread_local! { pub(super) static MATCH_COSTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
 impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
     fn new(engine: &'a CoreSearch<'g>, plan: &'p SearchPlan) -> Self {
@@ -650,6 +652,8 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         data: &SearchData,
         prefix_cost: &impl Fn(&str, &str, bool, bool) -> Option<f64>,
     ) -> Option<f64> {
+        #[cfg(test)]
+        MATCH_COSTS.with(|n| n.set(n.get() + 1));
         self.cost_by(data, &data.rankings, false, &|field, t| self.has(id, row, field, t), prefix_cost)
     }
 
@@ -743,6 +747,58 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                     terms.iter().map(|t| u64::from(self.plan.terms[t.0 as usize].count)).sum::<u64>(),
                 )
             })
+    }
+
+    /// A narrow intersection lets the posting walk seek directly to possible rows,
+    /// retaining its usual head order, scoring and candidate limits.
+    fn required_name_ranges(&self, data: &SearchData, drivers: &[TermId]) -> Option<Vec<Range<u32>>> {
+        let &[driver] = drivers else { return None };
+        if data.lookups.iter().any(|l| l.field != Field::Name || l.kind == LookupKind::Any) {
+            return None;
+        }
+        let terms = || data.lookups.iter().flat_map(|l| l.terms.iter().copied());
+        if terms().count() < 2 {
+            return None;
+        }
+        let rows: usize = self.postings(driver).map(|p| p.df as usize).sum();
+        if rows < PREFIX_FILTER_DRIVER_MIN as usize {
+            return None;
+        }
+        let limit = (rows / PREFIX_FILTER_DRIVER_PER_KEY).min(PREFIX_FILTER_ROWS);
+        let ranges = |ids: &[u32]| {
+            ids.chunk_by(|a, b| a.checked_add(1) == Some(*b))
+                .map(|run| run[0]..run.last().unwrap() + 1)
+                .collect()
+        };
+        if let Some(t) = terms().find(|t| self.plan.terms[t.0 as usize].info == TermInfo::CandidatePrefix) {
+            let term = &self.plan.terms[t.0 as usize];
+            // Typo alternatives can match outside the final word's literal prefix.
+            if t == driver
+                || self.by_term[driver.0 as usize].len() != 1
+                || self.plan.partial_matches.get(&t)?.iter().any(|m| {
+                    !self.plan.terms[m.term.0 as usize].token.starts_with(&term.token)
+                })
+            {
+                return None;
+            }
+            let ids = self.possible_prefix_members(&term.token, rows)?;
+            return (ids.len() <= limit).then(|| ranges(ids));
+        }
+        let limit = limit.min(PLACE_CANDIDATES);
+        let ids: Vec<_> = self.candidate_ids(data).take(limit + 1).collect();
+        (ids.len() <= limit).then(|| ranges(&ids))
+    }
+
+    fn possible_prefix_members(&self, token: &str, rows: usize) -> Option<&[u32]> {
+        self.prefix_members
+            .get_or_init(|| {
+                self.engine.core.terms.prefix_members(
+                    token,
+                    PREFIX_FILTER_KEYS.min(rows / PREFIX_FILTER_DRIVER_PER_KEY),
+                    PREFIX_FILTER_ROWS,
+                )
+            })
+            .as_deref()
     }
 
     fn places(
@@ -952,7 +1008,12 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             }
             return scored;
         }
-        let ranges = self.ranges(data);
+        let ranges = if req.profile == Profile::Immich && bias.is_none() {
+            self.required_name_ranges(data, &drivers)
+        } else {
+            None
+        }
+        .unwrap_or_else(|| self.ranges(data));
         let walk = bias.map(|b| {
             let mut ranked = self.engine.records.geo.find_admin(b.lat, b.lon).ranked;
             ranked.sort_by_key(|p| std::cmp::Reverse(p.rank_address));
@@ -968,17 +1029,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                         list.df >= PREFIX_FILTER_DRIVER_MIN
                             && self.plan.terms[t.0 as usize].info != TermInfo::CandidatePrefix
                     })
-                    .and_then(|term| {
-                        self.prefix_members
-                            .get_or_init(|| {
-                                self.engine.core.terms.prefix_members(
-                                    &term.token,
-                                    PREFIX_FILTER_KEYS.min(list.df as usize / PREFIX_FILTER_DRIVER_PER_KEY),
-                                    PREFIX_FILTER_ROWS,
-                                )
-                            })
-                            .as_deref()
-                    });
+                    .and_then(|term| self.possible_prefix_members(&term.token, list.df as usize));
                 let tail_ceiling = bias.and_then(|b| {
                     // An entity outside a rank's membership can still be at the bias
                     // point. Its locality is at most one and its raw importance is
@@ -1328,6 +1379,33 @@ fn layer(address_rank: u8, class: &str) -> Layer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn broad_required_names_score_only_their_common_rows() {
+        let count = TOPK_MIN_DF as usize * 2;
+        let mut names = vec!["Cedar"; count];
+        names.extend(std::iter::repeat_n("Grove", count));
+        names.push("Grove Cedar");
+        crate::query::exec_tests::query_fixture(&names, |engine| {
+            let terms = ["cedar", "grove"].map(|s| engine.exact(TermKind::Partial, s).remove(0));
+            let plan = SearchPlan { terms: terms.into(), ..Default::default() };
+            let data = SearchData {
+                lookups: vec![plan::FieldLookup {
+                    field: Field::Name,
+                    kind: LookupKind::All,
+                    terms: vec![TermId(0), TermId(1)],
+                }],
+                ..Default::default()
+            };
+            MATCH_COSTS.with(|n| n.set(0));
+            let req = SearchRequest::new("Cedar Grove", Profile::Immich);
+            let rows = Vectors::new(engine, &plan).places(&req, 0., &data, false);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].name, "Grove Cedar");
+            assert_eq!(MATCH_COSTS.with(|n| n.get()), 1);
+        });
+    }
+
     #[test]
     fn a_context_posting_decodes_only_geographic_entity_rows() {
         use crate::{

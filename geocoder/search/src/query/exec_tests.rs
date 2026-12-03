@@ -844,7 +844,7 @@ fn a_long_lenient_query_reads_a_bounded_number_of_subsets_even_without_matches()
 
 #[test]
 fn a_rare_final_prefix_checks_a_frequent_driver_without_rebuilding_unrelated_spellings() {
-    use super::exec::KEY_BUILDS;
+    use super::exec::{KEY_BUILDS, MATCH_COSTS};
     use crate::constants::{PREFIX_SCAN_KEYS, PREFIX_TABLE_TOP};
     let tmp = TempDir::new("rare-final-prefix");
     let set = tmp.0.join("set");
@@ -861,14 +861,16 @@ fn a_rare_final_prefix_checks_a_frequent_driver_without_rebuilding_unrelated_spe
     let core = CoreIndex::open(&tmp.0).unwrap();
     let search = CoreSearch::new(&core, &geo, &set).unwrap();
     KEY_BUILDS.with(|n| n.set(0));
+    MATCH_COSTS.with(|n| n.set(0));
     let res = search.search(&SearchRequest::new("De Dia", profile)).unwrap();
     assert_eq!(res.results[0].immich.name, "De Dial");
     assert!(KEY_BUILDS.with(|n| n.get()) <= PREFIX_TABLE_TOP + 1, "{} rebuilt keys", KEY_BUILDS.with(|n| n.get()));
+    assert!(MATCH_COSTS.with(|n| n.get()) < PREFIX_TABLE_TOP, "{} scored rows", MATCH_COSTS.with(|n| n.get()));
     let res = search.search(&SearchRequest::new("De Muse", profile)).unwrap();
     assert!(res.results.iter().any(|r| r.immich.name == "De Museumz"));
 }
 
-fn query_fixture(places: &[&str], check: impl FnOnce(&CoreSearch<'_>)) {
+pub(super) fn query_fixture(places: &[&str], check: impl FnOnce(&CoreSearch<'_>)) {
     let tmp = TempDir::new("spelling");
     let set = tmp.0.join("set");
     let mut f = Geo::default();
