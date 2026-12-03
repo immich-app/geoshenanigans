@@ -42,7 +42,7 @@ pub fn place_node_kind(pt: u8) -> Kind {
     }
 }
 
-pub(crate) fn settlement_type(typ: &str) -> bool {
+pub(crate) fn is_populated_place_type(typ: &str) -> bool {
     matches!(typ, "city" | "town" | "municipality" | "village" | "hamlet")
 }
 

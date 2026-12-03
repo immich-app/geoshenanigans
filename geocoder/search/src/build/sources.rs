@@ -97,7 +97,7 @@ impl SourceRow {
 
     pub(super) fn settlement(self, e: EntityRef, areas: &crate::index::areas::AreaRanges) -> bool {
         match self {
-            Self::Place(p) => crate::model::settlement_type(PLACE_NODE_TYPES[p.place_type as usize]),
+            Self::Place(p) => crate::model::is_populated_place_type(PLACE_NODE_TYPES[p.place_type as usize]),
             Self::Area(_) => areas.device_label(e.record()) & AREA_LABEL_SETTLEMENT != 0,
             Self::Poi(_) => false,
         }
@@ -247,7 +247,7 @@ pub(super) fn device_labels(geo: &Index) -> Vec<(u32, u32)> {
             let slot = label_part(geo, &node);
             if let Some(poly) = geo.admin_polygon(slot) {
                 let (kind, typ) = crate::entities::boundary_kind_and_type(&poly, Some(&node));
-                let settlement = kind == crate::model::Kind::Linked && crate::model::settlement_type(&typ);
+                let settlement = kind == crate::model::Kind::Linked && crate::model::is_populated_place_type(&typ);
                 let label = ((id - first + 1) << 1) | u32::from(settlement);
                 labels.push((slot, label));
             }
