@@ -885,8 +885,11 @@ test('a resolved fresh install verifies, smoke tests and publishes before servin
   await serving.close();
 
   await t.test('the daily check requests a full reinstall after a same-length overwrite', async () => {
-    const copy = join(source, 'audit-copy');
+    const repairRoot = join(source, 'daily');
+    const copy = join(repairRoot, 'generations', 'day');
+    const repairStage = join(repairRoot, 'staging', 'repair');
     cpSync(installed, copy, { recursive: true });
+    writeFileSync(join(repairRoot, 'current'), 'day\n');
     const daily = { ...request, local: null };
     assert.equal((await api.planDailyUpdate(copy, daily)).kind, 'current');
     await assert.rejects(api.planDailyUpdate(join(copy, '.generation.json'), daily), /cannot audit/);
@@ -898,6 +901,15 @@ test('a resolved fresh install verifies, smoke tests and publishes before servin
     const fresh = api.planUpdate(daily);
     assert.deepEqual(reinstall, { ...fresh, reason: 'integrity' });
     assert.equal(reinstall.kind, 'fresh');
+    mkdirSync(dirname(repairStage));
+    await api.assemble(parts, repairStage, resolved);
+    const index = await api.open(repairStage);
+    await index.openPlaceSearch();
+    await index.close();
+    await api.publish(repairRoot, repairStage, 'replacement', stamp, manifest, false, probe, ['day']);
+    assert.equal(readFileSync(join(repairRoot, 'current'), 'utf8'), 'replacement\n');
+    assert.equal((await api.planDailyUpdate(join(repairRoot, 'generations', 'replacement'), daily)).kind, 'current');
+    assert.deepEqual(readFileSync(name), damaged);
     rmSync(join(copy, '.generation.json'));
     assert.deepEqual(await api.planDailyUpdate(copy, daily), reinstall);
     writeFileSync(join(copy, '.generation.json'), '{');
