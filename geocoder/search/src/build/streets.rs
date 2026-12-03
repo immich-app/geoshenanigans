@@ -623,7 +623,7 @@ pub(super) fn build(
     }
     ents.finish(n, tmp)?;
     chains.finish(&[n], &tmp.join("addr.chn.blob"))?;
-    super::counts::write(ranges, out, tmp, "addr.area", geo.admin_polygon_count(), None)?;
+    super::counts::write(ranges, out, tmp, "addr.area", geo.admin_polygon_count(), super::counts::AreaDetails::None)?;
     let mut addr = ExternalSort::<Occurrence>::new(budget, tmp, "address-postings".into())?;
     for ((sub, id), [c, a]) in emit.counts {
         let sort = if sub == Sub::Addr { &mut addr } else { &mut cross };

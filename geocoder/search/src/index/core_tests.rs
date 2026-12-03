@@ -186,6 +186,25 @@ fn a_frequent_term_seeks_and_walks_past_its_importance_head() {
 }
 
 #[test]
+fn a_device_core_without_indexed_settlement_labels_is_rebuilt_on_open() {
+    use crate::dataset::{open_core, BuildOnDevice, Origin};
+    let tmp = TempDir::new("older-device-labels");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    f.place("Westport", 0, 1., 1.);
+    let geo = f.load(&set);
+    let stamps = crate::dataset::core_stamps(&set).unwrap();
+    let open = || open_core(&geo, &stamps, &set, &tmp.0, Profile::Immich, &BuildOnDevice::default()).unwrap().1;
+    assert_eq!(open(), Origin::Built);
+    let file = tmp.0.join(crate::constants::META_FILE);
+    let mut meta: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    meta["core"].as_object_mut().unwrap().remove("label_nodes");
+    fs::write(file, serde_json::to_vec(&meta).unwrap()).unwrap();
+    assert_eq!(open(), Origin::Built);
+    assert_eq!(open(), Origin::Current);
+}
+
+#[test]
 fn interrupted_core_publish_is_refused_until_rebuilt() {
     use crate::constants::{BUILD_ASIDE_DIR, BUILD_STAGE_DIR};
     let dir = TempDir::new("publish-core");

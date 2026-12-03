@@ -469,6 +469,8 @@ pub const BBOX_BYTES: usize = BBOX_COORDS * size_of::<i32>();
 /// The exact label point and its resolved country follow the four outline bounds.
 pub const AREA_POINT_BYTES: usize = 2 * size_of::<f64>() + size_of::<u32>();
 pub const AREA_DETAIL_BYTES: usize = BBOX_BYTES + AREA_POINT_BYTES;
+/// Low bit of the device area's one-based hidden label row.
+pub const AREA_LABEL_SETTLEMENT: u32 = 1;
 pub const ENTITY_MAGIC: &[u8; 4] = b"PSE3";
 pub const ENTITY_BLOCK_ROWS: u32 = 128;
 pub const CORE_KIND_BITS: u32 = 2;

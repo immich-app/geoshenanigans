@@ -465,6 +465,30 @@ fn a_linked_settlement_displays_its_stored_label_on_the_device() {
 }
 
 #[test]
+fn a_boundary_displays_its_settlement_on_the_part_containing_its_label() {
+    let tmp = TempDir::new("multipart-city");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    let island = f.boundary("Westport", 8, [10., 10., 12., 12.]);
+    let mainland = f.boundary_part(island, [0., 0., 1., 1.]);
+    let label = f.place("Westport City", 0, 0.25, 0.25);
+    f.claim(island, label);
+    let geo = f.load(&set);
+    let profile = Profile::Immich;
+    let opts = BuildOpts::new(tmp.0.join("runs"));
+    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &opts).unwrap();
+    let core = CoreIndex::open(&tmp.0).unwrap();
+    let engine = CoreSearch::new(&core, &geo, &set).unwrap();
+    let found = engine.search(&SearchRequest::new("Westport", profile)).unwrap();
+    let hit = |slot| found.results.iter().find(|m| m.result.target.entity().unwrap().record() == slot).unwrap();
+    assert_eq!(
+        (hit(mainland).kind, hit(mainland).immich.name.as_str(), hit(mainland).result.point),
+        (crate::model::Kind::Linked, "Westport City", (0.25, 0.25))
+    );
+    assert_eq!((hit(island).kind, hit(island).immich.name.as_str()), (crate::model::Kind::Area, "Westport"));
+}
+
+#[test]
 fn deduplicating_nearby_names_leaves_room_for_another_name() {
     let tmp = TempDir::new("dedupe-overfetch");
     let set = tmp.0.join("set");

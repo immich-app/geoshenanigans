@@ -355,7 +355,8 @@ pub(super) fn build(
     ents.finish(n, tmp)?;
     chains.finish(&[n], &tmp.join("core.chn.blob"))?;
     let runs = by_record.finish()?;
-    counts::write(ranges, out, tmp, "core.area", records.geo.admin_polygon_count(), bounds)?;
+    let details = bounds.map_or(counts::AreaDetails::Device(records.geo), counts::AreaDetails::Bounds);
+    counts::write(ranges, out, tmp, "core.area", records.geo.admin_polygon_count(), details)?;
     let mut rows = runs.merge(tmp, "record-merge")?;
     let mut sorted = writer(&tmp.join("records"))?;
     while let Some(row) = rows.next(&mut key)? {

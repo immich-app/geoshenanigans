@@ -117,6 +117,9 @@ impl CoreIndex {
         }
         let profile =
             meta["profile"].as_str().and_then(|s| s.parse().ok()).ok_or_else(|| invalid("unknown core profile"))?;
+        if profile == crate::profile::Profile::Immich && meta["core"]["label_nodes"] != true {
+            return Err(invalid("missing device area labels"));
+        }
         let entities = entities::EntityTable::open(dir)?;
         Ok(Self {
             geographic_postings: Default::default(),

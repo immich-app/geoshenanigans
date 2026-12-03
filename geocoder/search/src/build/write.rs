@@ -274,6 +274,9 @@ pub(crate) fn build_profile_held(
                     "dataset": dataset
                 }
             });
+            if profile == Profile::Immich {
+                meta["core"]["label_nodes"] = true.into();
+            }
             if let Some(addr) = addr {
                 meta["addr"] = addr;
             }

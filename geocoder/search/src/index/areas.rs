@@ -57,10 +57,24 @@ impl AreaRanges {
         query_server::coords_in_range(lat, lon)
             .then_some(AreaLabel { point: (lat, lon), country: query_server::country_code_bytes(code) })
     }
+    /// Each nonempty device row begins with its hidden label reference and settlement bit.
+    pub(crate) fn device_label(&self, slot: u32) -> u32 {
+        self.table.slice(slot as usize).and_then(|bytes| small(bytes, &mut 0)).unwrap_or(0)
+    }
+
+    fn range_bytes(&self, slot: u32) -> Option<&[u8]> {
+        let bytes = self.table.slice(slot as usize)?;
+        let mut at = 0;
+        if self.profile == Profile::Immich {
+            small(bytes, &mut at)?;
+        }
+        Some(&bytes[at..])
+    }
+
     /// Two zero varints terminate the ranges. Their lengths are otherwise positive,
     /// so this suffix cannot occur in the minimal encoding of a regular interval.
     pub(crate) fn fallback_country(&self, slot: u32) -> Option<[u8; 2]> {
-        let [0, 0, hi, lo] = *self.table.slice(slot as usize)?.last_chunk()? else { return None };
+        let [0, 0, hi, lo] = *self.range_bytes(slot)?.last_chunk()? else { return None };
         Some([hi, lo])
     }
     /// The merged ranges of the polygons `slots`.
@@ -71,7 +85,7 @@ impl AreaRanges {
     }
     /// Disjoint half-open ranges, including any sampled intersections.
     pub fn ranges(&self, slot: u32) -> impl Iterator<Item = Range<u32>> + '_ {
-        let bytes = self.table.slice(slot as usize).unwrap_or_default();
+        let bytes = self.range_bytes(slot).unwrap_or_default();
         let (mut at, mut end) = (0, 0u32);
         std::iter::from_fn(move || {
             let start = end.checked_add(small(bytes, &mut at)?)?;

@@ -157,6 +157,18 @@ impl Geo {
         id
     }
 
+    /// Another outer ring of the same boundary shares its record fields and string offset.
+    pub fn boundary_part(&mut self, boundary: u32, rect: [f32; 4]) -> u32 {
+        let original = self.polygons[boundary as usize].0;
+        let part = self.boundary("", original.admin_level, rect);
+        let poly = &mut self.polygons[part as usize].0;
+        poly.name_id = original.name_id;
+        poly.place_type_override = original.place_type_override;
+        poly.rank_address = original.rank_address;
+        poly.country_code = original.country_code;
+        part
+    }
+
     /// A place node of PlaceNode type `place_type` (0 city .. 6 quarter); returns its index.
     pub fn place(&mut self, name: &str, place_type: u8, lat: f32, lng: f32) -> u32 {
         let name_id = self.string(name);

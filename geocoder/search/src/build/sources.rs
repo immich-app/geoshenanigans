@@ -191,6 +191,59 @@ impl Candidate {
     }
 }
 
+/// A hidden node claims the largest part of its boundary. Its search result belongs to
+/// the part at the node, which can be a different island of the same multipolygon.
+fn label_part(geo: &Index, node: &query_server::PlaceNode) -> u32 {
+    use query_server::{boundary_key, AdminPoint, ID_MASK, INTERIOR_FLAG};
+    let owner = node.parent_poly_id;
+    let point = AdminPoint::new(node.lat.into(), node.lng.into());
+    let (lat, lon) = point.degrees();
+    let cell = query_server::cell_id_at_level(lat, lon, geo.admin_cell_level);
+    geo.admin_index.with_ids(cell, |entries| {
+        if entries.contains(&(owner | INTERIOR_FLAG)) {
+            return owner;
+        }
+        let Some(poly) = geo.admin_polygon(owner) else { return owner };
+        let key = boundary_key(&poly);
+        for &entry in entries {
+            let slot = entry & ID_MASK;
+            if slot == owner {
+                continue;
+            }
+            let Some(part) = geo.admin_polygon(slot) else { continue };
+            if boundary_key(&part) == key
+                && (entry & INTERIOR_FLAG != 0 || geo.admin_geometry.contains_once(&part, point))
+                && !geo.admin_geometry.contains_once(&poly, point)
+            {
+                return slot;
+            }
+        }
+        owner
+    })
+}
+
+pub(super) fn device_labels(geo: &Index) -> Vec<(u32, u32)> {
+    let mut labels = Vec::new();
+    if let Some(places) = &geo.places {
+        let first = places.visible();
+        places.for_nodes(first, places.count(), |id, node| {
+            if node._pad1 & query_server::PLACE_FLAG_LABEL_OF == 0 {
+                return;
+            }
+            let slot = label_part(geo, &node);
+            if let Some(poly) = geo.admin_polygon(slot) {
+                let (kind, typ) = crate::entities::boundary_kind_and_type(&poly, Some(&node));
+                let settlement = kind == crate::model::Kind::Linked && crate::model::settlement_type(&typ);
+                let label = ((id - first + 1) << 1) | u32::from(settlement);
+                labels.push((slot, label));
+            }
+        });
+    }
+    labels.sort_unstable();
+    labels.dedup_by_key(|entry| entry.0);
+    labels
+}
+
 type CachedArea = Option<(u32, AreaLabel)>;
 
 #[derive(Default)]
@@ -239,6 +292,11 @@ impl<'a> CoreRecords<'a> {
 
     /// Display keeps the hidden node's stored name and type for a linked boundary.
     pub(crate) fn label(&self, slot: u32) -> Option<query_server::PlaceNode> {
+        if let Some(areas) = self.areas.filter(|a| a.profile == crate::profile::Profile::Immich) {
+            let hidden = (areas.device_label(slot) >> 1).checked_sub(1)?;
+            let places = self.geo.places.as_ref()?;
+            return places.node(places.visible().checked_add(hidden)?);
+        }
         let labels = self.display_labels.get_or_init(|| {
             let mut labels = Vec::new();
             if let Some(places) = &self.geo.places {

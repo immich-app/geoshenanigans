@@ -42,6 +42,10 @@ pub fn place_node_kind(pt: u8) -> Kind {
     }
 }
 
+pub(crate) fn settlement_type(typ: &str) -> bool {
+    matches!(typ, "city" | "town" | "municipality" | "village" | "hamlet")
+}
+
 pub(crate) fn default_importance_units(rank: u8) -> u32 {
     DEFAULT_IMPORTANCE_BASE_UNITS.saturating_sub(u32::from(rank) * IMPORTANCE_RANK_STEP)
 }

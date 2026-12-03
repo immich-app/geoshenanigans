@@ -55,19 +55,34 @@ impl NamedRows {
         id - before - in_word
     }
 }
+
+pub(super) enum AreaDetails<'a> {
+    Device(&'a query_server::Index),
+    Bounds(File),
+    None,
+}
+
 pub(super) fn write(
     sort: ExternalSort<[u32; 3]>,
     out: &Path,
     tmp: &Path,
     name: &str,
     slots: u32,
-    mut bounds: Option<File>,
+    details: AreaDetails<'_>,
 ) -> io::Result<()> {
     let mut rows = sort.finish()?.merge(tmp, "area-merge")?;
     let mut key = Vec::new();
     let mut next = rows.next(&mut key)?;
     let mut table = TableWriter::new(out, name, tmp)?;
     let mut bytes = Vec::new();
+    let mut labels = match details {
+        AreaDetails::Device(geo) => Some(super::sources::device_labels(geo).into_iter().peekable()),
+        _ => None,
+    };
+    let mut bounds = match details {
+        AreaDetails::Bounds(file) => Some(file),
+        _ => None,
+    };
     if let Some(file) = &mut bounds {
         file.rewind()?;
     }
@@ -82,6 +97,14 @@ pub(super) fn write(
             }
         }
         table.begin(&fields)?;
+        if let Some(labels) = &mut labels {
+            let label = labels.next_if(|&(s, _)| s == slot).map_or(0, |(_, label)| label);
+            if label != 0 || next.is_some_and(|row| row[0] == slot) {
+                bytes.clear();
+                varint::put(&mut bytes, u64::from(label));
+                table.append(&bytes)?;
+            }
+        }
         let mut active: Option<Range<u32>> = None;
         let mut last = 0;
         let mut country = None;
