@@ -7,10 +7,14 @@ use crate::{constants::*, index::{areas::AreaRanges, entities::{EntityKind, Enti
 use query_server::{AdminPoint, PointE7, ID_MASK, INTERIOR_FLAG};
 use std::{collections::HashMap, fs::File, io::{self, Write}, path::Path};
 
+fn site_run_bytes(budget: usize) -> usize {
+    (budget / MEMBERS_SORT_DIVISOR).max(MIN_RUN_BUDGET_BYTES)
+}
+
 pub(super) fn build(records: &CoreRecords, n: u32, out: &Path, tmp: &Path, opts: &BuildOpts) -> io::Result<()> {
     let geo = records.geo;
     let areas = AreaRanges::open(out, n, crate::profile::Profile::Immich)?;
-    let budget = crate::sort::run_budget(opts.mem_mb, 1).map_err(invalid)?;
+    let budget = site_run_bytes(crate::sort::run_budget(opts.mem_mb, 1).map_err(invalid)?);
     let mut order = ExternalSort::fixed(budget, tmp, "member-sites".into())?;
     let rows = map(&tmp.join("records"))?;
     for bytes in rows.chunks_exact(CORE_RECORD_BYTES) {
@@ -93,4 +97,17 @@ pub(super) fn build(records: &CoreRecords, n: u32, out: &Path, tmp: &Path, opts:
         Ok(id)
     }, &mut dest, &mut offsets)?;
     dest.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn membership_runs_leave_memory_for_resident_build_tables_and_geometry() {
+        let mib = 1 << 20;
+        assert_eq!(site_run_bytes(16 * mib), 4 * mib);
+        assert_eq!(site_run_bytes(512 * mib), 128 * mib);
+        assert_eq!(site_run_bytes(MIN_RUN_BUDGET_BYTES), MIN_RUN_BUDGET_BYTES);
+    }
 }

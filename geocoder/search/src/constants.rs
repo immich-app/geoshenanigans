@@ -468,6 +468,9 @@ pub const DEVICE_DESCRIPTION_CACHE_SLOTS: usize = 2048;
 pub const DEVICE_DESCRIPTION_ENTRY_BYTES: usize = 2048;
 pub const MEMBERS_FILE: &str = "core.members";
 pub const MEMBER_IDS_FILE: &str = "core.member_ids";
+/// The name and chain tables remain resident while the membership sorts read
+/// source records and polygon rings. Leave them room in a small device build.
+pub const MEMBERS_SORT_DIVISOR: usize = 4;
 pub const MEMBERS_BATCH: usize = 256;
 pub const MEMBERS_CACHE_ROWS: usize = 4096;
 pub const MEMBERS_CACHE_SLOTS: usize = 64;
