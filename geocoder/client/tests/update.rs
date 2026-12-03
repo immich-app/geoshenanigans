@@ -425,6 +425,7 @@ fn interrupted_pointer_publication_resumes_only_the_matching_installed_generatio
         &stamp,
         m,
         false,
+        &[],
         |_, _| Ok(())
     )
     .is_err());
