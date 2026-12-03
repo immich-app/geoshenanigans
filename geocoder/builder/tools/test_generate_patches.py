@@ -200,7 +200,7 @@ class GeneratePatchesTest(unittest.TestCase):
         seen = night.events["diff:r/no-addresses"]
         self.assertEqual(seen["args"], [old, new, "-o", new + "/patch.gcpatch", "--identity-slots"])
         self.assertEqual(seen["scratch"], [])
-        self.assertEqual(read(os.path.join(night.logs, "r_no-addresses.log")), "diffed\n")
+        self.assertEqual(read(os.path.join(night.logs, "r_no-addresses.log")), "diffed\nPeak scratch: 633 bytes\n")
         self.assertEqual(night.result("r/no-addresses")[:2], ["PASS", "2"])
         self.assertEqual(os.listdir(night.scratch), [])
 
