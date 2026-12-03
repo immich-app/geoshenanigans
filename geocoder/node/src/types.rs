@@ -92,6 +92,10 @@ interface! { LocationLine {
 } }
 
 interface! { Manifest {
+    #[napi(ts_type = "Array<{ id: string; label?: string; description?: string; audience?: string | string[]; default?: boolean; selections: Selection }>")]
+    pub presets: Value,
+    #[napi(ts_type = "Record<keyof Selection, { values: Record<string, unknown> }>")]
+    pub axes: Value,
     #[napi(js_name = "patch_raw_sizes", ts_type = "Record<string, number>")]
     pub patch_raw_sizes: Option<Value>,
     /// Peak additional bytes during a verified apply, including its raw patch.

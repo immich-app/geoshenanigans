@@ -148,12 +148,7 @@ impl Constraint {
     /// Whether `sel` has every value `when` names but not every value
     /// `requires` names.
     pub fn rules_out(&self, sel: &RegionSelection) -> bool {
-        let has = |values: &BTreeMap<String, String>| {
-            values
-                .iter()
-                .all(|(axis, value)| sel.axis(axis) == Some(value.as_str()))
-        };
-        has(&self.when) && !has(&self.requires)
+        sel.matches(&self.when) && !sel.matches(&self.requires)
     }
 }
 
@@ -270,7 +265,7 @@ impl RegionSelection {
         }
     }
 
-    fn matches(&self, when: &BTreeMap<String, String>) -> bool {
+    pub(crate) fn matches(&self, when: &BTreeMap<String, String>) -> bool {
         when.iter()
             .all(|(axis, value)| self.axis(axis) == Some(value.as_str()))
     }

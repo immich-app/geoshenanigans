@@ -1,4 +1,7 @@
 //! Presets as published in configurations.json.
+use crate::plan::Stamp;
+use crate::resolve::{Constraint, RegionSelection};
+use serde::de::value::{Error, MapDeserializer};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -16,4 +19,112 @@ pub struct Preset {
     pub description: Option<String>,
     pub audience: Option<Audiences>,
     pub selections: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Audience {
+    Immich,
+    Host,
+}
+
+impl Audience {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Immich => "immich",
+            Self::Host => "host",
+        }
+    }
+}
+
+impl Audiences {
+    fn includes(&self, audience: Audience) -> bool {
+        match self {
+            Self::One(name) => name == audience.name(),
+            Self::Many(names) => names.iter().any(|name| name == audience.name()),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct Axis {
+    values: BTreeMap<String, serde::de::IgnoredAny>,
+}
+
+/// The part of configurations.json needed to choose a dataset.
+#[derive(Deserialize)]
+pub struct Catalog {
+    presets: Vec<Preset>,
+    axes: BTreeMap<String, Axis>,
+    #[serde(default)]
+    constraints: Vec<Constraint>,
+}
+
+impl Catalog {
+    pub fn resolve(
+        &self,
+        id: &str,
+        overrides: &BTreeMap<String, String>,
+        audience: Audience,
+    ) -> Result<RegionSelection, String> {
+        let preset = self
+            .presets
+            .iter()
+            .find(|p| p.id == id && p.audience.as_ref().is_some_and(|a| a.includes(audience)))
+            .ok_or_else(|| format!("Unavailable geocoder preset: {id} for {}", audience.name()))?;
+        self.selection(preset, overrides)
+    }
+
+    fn selection(
+        &self,
+        preset: &Preset,
+        overrides: &BTreeMap<String, String>,
+    ) -> Result<RegionSelection, String> {
+        let mut values = preset.selections.clone();
+        values.extend(overrides.clone());
+        let fields = values
+            .iter()
+            .map(|(axis, value)| (axis.as_str(), value.as_str()));
+        let selection = RegionSelection::deserialize(MapDeserializer::<_, Error>::new(fields))
+            .map_err(|err| format!("Invalid geocoder preset {}: {err}", preset.id))?;
+        for (axis, value) in &values {
+            if selection.axis(axis).is_none()
+                || !self
+                    .axes
+                    .get(axis)
+                    .is_some_and(|a| a.values.contains_key(value))
+            {
+                return Err(format!("Invalid geocoder {axis}: {value}"));
+            }
+        }
+        if let Some(c) = self.constraints.iter().find(|c| c.rules_out(&selection)) {
+            return Err(format!("{}: {}", c.id, c.message));
+        }
+        Ok(selection)
+    }
+}
+
+/// The preset id is part of a stamp's identity. With a catalog, compare all
+/// effective axes. Offline, only explicit overrides can differ from the stamp.
+pub fn stamp_matches(
+    stamp: &Stamp,
+    catalog: Option<&Catalog>,
+    id: &str,
+    overrides: &BTreeMap<String, String>,
+) -> bool {
+    if stamp.preset != id {
+        return false;
+    }
+    match catalog {
+        Some(catalog) => catalog
+            .presets
+            .iter()
+            .find(|p| p.id == id)
+            .is_some_and(|p| {
+                catalog
+                    .selection(p, overrides)
+                    .is_ok_and(|s| s == stamp.selection)
+            }),
+        None => stamp.selection.matches(overrides),
+    }
 }

@@ -11,7 +11,7 @@ mod types;
 mod worker;
 
 use crate::json::{parse, value, Input};
-use geocoder_client::{location, patch, plan, resolve, stage, verify};
+use geocoder_client::{location, patch, plan, resolve, selection, stage, verify};
 use napi::bindgen_prelude::*;
 use napi::Env;
 use napi_derive::napi;
@@ -591,6 +591,21 @@ pub fn resolve_files(manifest: Input, selection: Input, shipped_search: bool) ->
             .resolve(&parse(selection)?, shipped_search)
             .map_err(reason)?,
     )
+}
+
+#[cfg_attr(feature = "native-core", napi(namespace = "geocoder", ts_args_type = "manifest: Manifest, preset: string, overrides: Partial<Selection>, audience: 'immich' | 'host'", ts_return_type = "Selection"))]
+#[cfg_attr(not(feature = "native-core"), napi(ts_args_type = "manifest: Manifest, preset: string, overrides: Partial<Selection>, audience: 'immich' | 'host'", ts_return_type = "Selection"))]
+pub fn resolve_selection(manifest: Input, preset: String, overrides: Input, audience: Input) -> Result<Value> {
+    let catalog: selection::Catalog = parse(manifest)?;
+    value(catalog.resolve(&preset, &parse(overrides)?, parse(audience)?).map_err(reason)?)
+}
+
+/// Compare the preset and all effective axes. Offline, compare the preset and the explicit overrides.
+#[cfg_attr(feature = "native-core", napi(namespace = "geocoder", ts_args_type = "stamp: Stamp, manifest: Manifest | null, preset: string, overrides: Partial<Selection>"))]
+#[cfg_attr(not(feature = "native-core"), napi(ts_args_type = "stamp: Stamp, manifest: Manifest | null, preset: string, overrides: Partial<Selection>"))]
+pub fn stamp_matches(stamp: Input, manifest: Input, preset: String, overrides: Input) -> Result<bool> {
+    let catalog: Option<selection::Catalog> = parse(manifest)?;
+    Ok(selection::stamp_matches(&parse(stamp)?, catalog.as_ref(), &preset, &parse(overrides)?))
 }
 
 /// Dataset byte counts (including computed totals) are JavaScript numbers in the inclusive

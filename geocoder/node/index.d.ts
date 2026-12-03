@@ -115,6 +115,8 @@ export declare function open(directory: string): Promise<Geocoder>;
 export declare function immichLine(answer: ReverseAnswer): LocationLine;
 
 export interface Manifest {
+  presets: Array<{ id: string; label?: string; description?: string; audience?: string | string[]; default?: boolean; selections: Selection }>;
+  axes: Record<keyof Selection, { values: Record<string, unknown> }>;
   patch_raw_sizes?: Record<string, number>;
   /** Peak additional bytes during a verified apply, including its raw patch. */
   patch_scratch_sizes?: Record<string, number>;
@@ -156,6 +158,9 @@ export type UpdatePlan = {kind: 'ahead'; disk: DiskBudget} | {kind: 'current'; d
   {kind: 'fresh'; reason: string; bytes: number; disk: DiskBudget} |
   {kind: 'patch'; dates: string[]; dirs: string[]; bytes: number; disk: DiskBudget;
     patches: Array<{date: string; path: string; bytes: number; sha256: string}>};
+export declare function resolveSelection(manifest: Manifest, preset: string, overrides: Partial<Selection>, audience: 'immich' | 'host'): Selection;
+/** Compare the preset and all effective axes. Offline, compare the preset and the explicit overrides. */
+export declare function stampMatches(stamp: Stamp, manifest: Manifest | null, preset: string, overrides: Partial<Selection>): boolean;
 export declare function resolveFiles(manifest: Manifest, selection: Selection, shippedSearch: boolean): SelectionFiles;
 /** Dataset byte counts, including computed totals, are integer JavaScript numbers from zero through 2^53 inclusive. */
 export declare function planUpdate(request: PlanRequest): UpdatePlan;

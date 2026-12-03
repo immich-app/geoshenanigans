@@ -26,6 +26,24 @@ async function useGeocoder(dir: string, req: geocoder.PlanRequest, probe: geocod
   // @ts-expect-error The planner requires a typed request.
   geocoder.planUpdate('invalid');
   const manifest = req.builds[req.latest.latest].manifest;
+  typed<typeof manifest.presets[number]['selections']['poi_tier']>(true);
+  typed<typeof manifest.presets[number]['audience']>(true);
+  const audience: string | string[] | undefined = manifest.presets[0].audience;
+  typed<typeof manifest.axes.region.values[string]>(true);
+  // @ts-expect-error The manifest keys its axes by Selection field names.
+  manifest.axes.poiTier;
+  const axes: Record<keyof geocoder.Selection, { values: Record<string, unknown> }> = manifest.axes;
+  const selection = geocoder.resolveSelection(manifest, 'cities', { region: 'oceania' }, 'immich');
+  typed<typeof selection.names>(true);
+  // @ts-expect-error Only published selection axes can be overridden.
+  geocoder.resolveSelection(manifest, 'cities', { unknown: 'value' }, 'host');
+  // @ts-expect-error Only host and immich can request a preset.
+  geocoder.resolveSelection(manifest, 'cities', {}, 'other');
+  if (req.local) {
+    const matches = geocoder.stampMatches(req.local, null, 'cities', {});
+    typed<typeof matches>(true);
+    const online: boolean = geocoder.stampMatches(req.local, manifest, 'cities', { names: 'en' });
+  }
   const files = geocoder.resolveFiles(manifest, req.wanted, false);
   typed<typeof files.files[string]['source']>(true);
   // @ts-expect-error A path alone cannot describe the selection.

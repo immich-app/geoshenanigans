@@ -1136,7 +1136,11 @@ test(
     const local = current.info();
     assert.equal(local.buildDate, latest.previous);
     assert.equal(await current.openPlaceSearch({ build: 'never' }), 'current');
-    const wanted = local.selection;
+    const bundled = manifest.presets.find((p) => p.default);
+    assert.equal(bundled.id, 'cities');
+    const wanted = api.resolveSelection(manifest, bundled.id, {}, 'immich');
+    assert.deepEqual(wanted, local.selection);
+    assert.equal(api.stampMatches(local, manifest, bundled.id, {}), true);
     const output = api.resolveFiles(manifest, wanted, false);
     const dirs = [...new Set(Object.values(output.files).map((f) => dirname(f.source)))];
     const patchSizes = Object.fromEntries(
@@ -1177,3 +1181,35 @@ test(
     await current.close();
   },
 );
+
+function catalogManifest() {
+  return JSON.parse(readFileSync(join(here, '../../builder/configurations.template.json'), 'utf8'));
+}
+
+test('resolveSelection uses the published audiences, axes and constraints', () => {
+  const manifest = catalogManifest();
+  const { selections } = manifest.presets.find((p) => p.id === 'cities');
+  for (const audience of ['host', 'immich']) {
+    assert.deepEqual(api.resolveSelection(manifest, 'cities', { region: 'oceania' }, audience),
+      { ...selections, region: 'oceania' });
+  }
+  assert.equal(api.resolveSelection(manifest, 'standard', {}, 'immich').poi_tier, 'major');
+  assert.throws(() => api.resolveSelection(manifest, 'everything', {}, 'immich'), /unavailable.*everything/i);
+  assert.throws(() => api.resolveSelection(manifest, 'cities', { region: 'atlantis' }, 'host'), /region.*atlantis/i);
+  assert.throws(() => api.resolveSelection(manifest, 'cities', { quality: 'exact' }, 'immich'), /admin-minimal-needs-simplified/);
+  assert.throws(() => api.resolveSelection(manifest, 'cities', {}, 'other'), /audience|immich.*host|host.*immich/i);
+});
+
+test('stampMatches detects preset redefinitions and can match a bundled generation offline', () => {
+  const manifest = catalogManifest();
+  const preset = manifest.presets.find((p) => p.id === 'cities');
+  const stamp = { preset: preset.id, selection: { ...preset.selections }, buildDate: '2026-12-03', buildVersion: 1, patchVersion: 1 };
+  assert.equal(api.stampMatches(stamp, manifest, 'cities', {}), true);
+  preset.selections.names = 'all';
+  assert.equal(api.stampMatches(stamp, manifest, 'cities', {}), false);
+  assert.equal(api.stampMatches(stamp, manifest, 'cities', { names: 'en' }), true);
+  assert.equal(api.stampMatches(stamp, manifest, 'cities', { region: 'atlantis' }), false);
+  assert.equal(api.stampMatches(stamp, null, 'cities', { names: 'en' }), true);
+  assert.equal(api.stampMatches(stamp, null, 'cities', { names: 'all' }), false);
+  assert.equal(api.stampMatches(stamp, null, 'standard', {}), false);
+});

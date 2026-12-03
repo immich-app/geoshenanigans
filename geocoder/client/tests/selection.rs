@@ -1,0 +1,126 @@
+use geocoder_client::{
+    plan::Stamp,
+    selection::{stamp_matches, Audience, Catalog},
+};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+
+fn template() -> Value {
+    serde_json::from_str(include_str!("../../builder/configurations.template.json")).unwrap()
+}
+
+fn overrides(axis: &str, value: &str) -> BTreeMap<String, String> {
+    BTreeMap::from([(axis.to_owned(), value.to_owned())])
+}
+
+#[test]
+fn resolves_only_published_audiences_and_axis_values() {
+    let mut manifest = template();
+    manifest["presets"][2]
+        .as_object_mut()
+        .unwrap()
+        .remove("audience");
+    manifest["axes"]["future"] = json!({"values": {"unknown": null}});
+    let catalog: Catalog = serde_json::from_value(manifest).unwrap();
+    for audience in [Audience::Host, Audience::Immich] {
+        let sel = catalog
+            .resolve("cities", &overrides("region", "oceania"), audience)
+            .unwrap();
+        assert_eq!(sel.region, "oceania");
+        assert_eq!(sel.names, "en");
+    }
+    let none = BTreeMap::new();
+    assert!(catalog.resolve("standard", &none, Audience::Immich).is_ok());
+    assert!(catalog.resolve("everything", &none, Audience::Host).is_ok());
+    for (id, audience) in [
+        ("standard", Audience::Host),
+        ("streets", Audience::Immich),
+        ("everything", Audience::Immich),
+        ("absent", Audience::Host),
+    ] {
+        assert!(catalog
+            .resolve(id, &none, audience)
+            .unwrap_err()
+            .contains(id));
+    }
+    for (axis, value) in [
+        ("region", "atlantis"),
+        ("future", "unknown"),
+        ("unknown", "x"),
+    ] {
+        let err = catalog
+            .resolve("cities", &overrides(axis, value), Audience::Host)
+            .unwrap_err();
+        assert!(err.contains(axis) && err.contains(value), "{err}");
+    }
+    let err = catalog
+        .resolve("cities", &overrides("quality", "exact"), Audience::Immich)
+        .unwrap_err();
+    assert!(err.contains("admin-minimal-needs-simplified"), "{err}");
+}
+
+#[test]
+fn checks_the_publishers_base_selection_and_missing_axes() {
+    let mut manifest = template();
+    manifest["presets"][0]["selections"]["region"] = json!("atlantis");
+    let catalog: Catalog = serde_json::from_value(manifest.clone()).unwrap();
+    assert!(catalog
+        .resolve("cities", &BTreeMap::new(), Audience::Host)
+        .unwrap_err()
+        .contains("atlantis"));
+    manifest["presets"][0]["selections"]
+        .as_object_mut()
+        .unwrap()
+        .remove("region");
+    let catalog: Catalog = serde_json::from_value(manifest).unwrap();
+    assert!(catalog
+        .resolve("cities", &BTreeMap::new(), Audience::Host)
+        .unwrap_err()
+        .contains("region"));
+}
+
+#[test]
+fn compares_every_resolved_axis_with_a_manifest_and_only_recorded_settings_offline() {
+    let mut manifest = template();
+    let stamp: Stamp = serde_json::from_value(json!({
+        "buildDate":"2026-12-03","buildVersion":1,"patchVersion":1,"preset":"cities",
+        "selection":manifest["presets"][0]["selections"]
+    }))
+    .unwrap();
+    let none = BTreeMap::new();
+    let catalog = serde_json::from_value(manifest.clone()).unwrap();
+    assert!(stamp_matches(&stamp, Some(&catalog), "cities", &none));
+    assert!(!stamp_matches(
+        &stamp,
+        Some(&catalog),
+        "cities",
+        &overrides("region", "atlantis")
+    ));
+    manifest["presets"][0]["selections"]["names"] = json!("all");
+    let changed = serde_json::from_value(manifest).unwrap();
+    for publisher in [Some(&changed), None] {
+        assert!(!stamp_matches(&stamp, publisher, "standard", &none));
+        assert!(!stamp_matches(
+            &stamp,
+            publisher,
+            "cities",
+            &overrides("region", "oceania")
+        ));
+        assert!(stamp_matches(
+            &stamp,
+            publisher,
+            "cities",
+            &overrides("names", "en")
+        ));
+    }
+    assert!(!stamp_matches(&stamp, Some(&changed), "cities", &none));
+    let withdrawn = serde_json::from_value(json!({"presets": [], "axes": {}})).unwrap();
+    assert!(!stamp_matches(&stamp, Some(&withdrawn), "cities", &none));
+    assert!(stamp_matches(&stamp, None, "cities", &none));
+    assert!(!stamp_matches(
+        &stamp,
+        None,
+        "cities",
+        &overrides("unknown", "en")
+    ));
+}
