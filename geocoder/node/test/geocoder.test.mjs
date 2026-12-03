@@ -12,7 +12,7 @@
 // GEOCODER_NODE overrides the addon path (default: this crate's release build). The transport
 // cases compress their units with the zstd command.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -805,7 +805,7 @@ test('a rejected decoder write lets the child exit normally', () => {
   execFileSync(process.execPath, ['-e', child, library, dir], { timeout: 5000 });
 });
 
-test('a resolved fresh install verifies, smoke tests and publishes before serving', async () => {
+test('a resolved fresh install verifies, smoke tests and publishes before serving', async (t) => {
   const source = mkdtempSync(join(root, 'install-'));
   const parts = join(source, 'parts'),
     region = 'oceania',
@@ -883,6 +883,39 @@ test('a resolved fresh install verifies, smoke tests and publishes before servin
   await api.verifyFiles(installed, resolved);
   assert.equal(serving.info().buildDate, stamp.buildDate);
   await serving.close();
+
+  await t.test('a killed publisher resumes a restaged update while the old pointer still serves', { skip: process.platform !== 'linux' }, async () => {
+    const restage = async () => {
+      await api.assemble(parts, staging, resolved);
+      const handle = await api.open(staging);
+      await handle.openPlaceSearch();
+      await handle.close();
+    };
+    await restage();
+    const shim = join(source, 'kill-publisher.so');
+    execFileSync('cc', ['-shared', '-fPIC', join(here, 'kill-publisher.c'), '-ldl', '-o', shim]);
+    const args = [source, staging, 'next', stamp, manifest, false, probe];
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
+      const [library, args] = process.argv.slice(1);
+      const addon = {exports: {}};
+      process.dlopen(addon, library);
+      await (addon.exports.geocoder ?? addon.exports).publish(...JSON.parse(args));
+    `, library, JSON.stringify(args)], {
+      env: { ...process.env, LD_PRELOAD: shim, GEOCODER_KILL_AFTER_RENAME: join(source, 'generations') },
+      timeout: 15000,
+    });
+    assert.equal(child.signal, 'SIGKILL', child.stderr?.toString());
+    assert.equal(readFileSync(join(source, 'current'), 'utf8'), 'day\n');
+    assert.ok(!existsSync(staging));
+    const next = join(source, 'generations/next');
+    const inode = statSync(next).ino;
+    await restage();
+    await api.publish(...args);
+    assert.equal(readFileSync(join(source, 'current'), 'utf8'), 'next\n');
+    assert.equal(statSync(next).ino, inode);
+    assert.ok(!existsSync(staging));
+    await api.verifyFiles(next, resolved);
+  });
 });
 
 function applyInChild(old, patch, out, scratch, threads) {
