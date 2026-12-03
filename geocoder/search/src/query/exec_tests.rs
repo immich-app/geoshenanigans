@@ -92,6 +92,12 @@ fn device_results_reuse_their_indexed_point_memberships() {
     let mut f = Geo::default();
     let country = f.boundary("United States", 2, [0., 0., 2., 2.]);
     f.country(country, *b"US");
+    f.boundary("Texas", 4, [0., 0., 2., 2.]);
+    f.boundary("Travis County", 6, [0., 0., 2., 2.]);
+    f.place_area("Austin", 1, [0.25, 0.25, 1.75, 1.75]);
+    f.place_area("West End", 4, [0.5, 0.5, 1.5, 1.5]);
+    let postal = f.boundary("78701", 13, [0.75, 0.75, 1.25, 1.25]);
+    f.country(postal, *b"US");
     f.poi("Depot", 1., 1., 0);
     let geo = f.load(&set);
     let profile = Profile::Immich;
@@ -103,6 +109,20 @@ fn device_results_reuse_their_indexed_point_memberships() {
     let found = engine.search(&req).unwrap();
     assert_eq!(found.results[0].immich.country, "United States");
     assert_eq!(CONFIRMED_CHAINS.with(|n| n.get()), 1);
+    let hit = &found.results[0];
+    let id = (0..index.entities.len()).find(|&id| index.entities.get(id) == hit.result.target.entity()).unwrap();
+    let records = crate::build::sources::CoreRecords::open(&geo, &set).unwrap();
+    let scan = super::output::describe(
+        &records, None, &Default::default(), &req, hit.result.clone(), Some((&index.chains, id)),
+    );
+    assert_eq!(hit.full.address, scan.full.address);
+    assert_eq!(hit.full.display_name, scan.full.display_name);
+    for (key, value) in [
+        ("suburb", "West End"), ("city", "Austin"), ("county", "Travis County"),
+        ("state", "Texas"), ("postcode", "78701"), ("country", "United States"),
+    ] {
+        assert_eq!(hit.full.address.get(key), Some(value), "{key}");
+    }
 }
 
 #[test]
