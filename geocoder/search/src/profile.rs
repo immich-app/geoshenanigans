@@ -187,6 +187,16 @@ pub const PROFILES: [Policy; 2] = [
     },
 ];
 
+// The posting header omits the head length. Every stored head must fit
+// even in the smallest posting that has one.
+const _: () = {
+    let mut i = 0;
+    while i < PROFILES.len() {
+        assert!(PROFILES[i].posting_head <= TOPK_MIN_DF as usize);
+        i += 1;
+    }
+};
+
 /// Nominatim's layers (types.py:379-406), a filter by what a result is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Layer {
