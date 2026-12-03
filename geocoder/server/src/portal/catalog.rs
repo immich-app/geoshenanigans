@@ -73,18 +73,7 @@ pub struct Manifest {
     pub attribution: Option<serde_json::Value>,
 }
 
-/// The manifest's search_index: the dir of a selection's index (its axes'
-/// values in braces), its files, and the selections whose index it
-/// publishes there.
-#[derive(Deserialize, Debug, Clone)]
-pub struct SearchIndex {
-    pub dir: String,
-    pub files: Vec<String>,
-    #[serde(default)]
-    pub optional_files: Vec<String>,
-    #[serde(default)]
-    pub shipped: Vec<BTreeMap<String, String>>,
-}
+use query_server::client::resolve::SearchIndex;
 
 #[derive(Deserialize, Debug, Clone)]
 pub struct Build {
@@ -675,13 +664,8 @@ fn groups(cfg: &Configurations, manifest: &Manifest, datasets: &mut [Dataset]) -
     let Some(spec) = manifest.search_index.clone().and_then(|v| serde_json::from_value::<SearchIndex>(v).ok()) else {
         return groups;
     };
-    for selection in &spec.shipped {
-        let of = |d: &&Dataset| selection.iter().all(|(axis, value)| d.selection.axis(axis) == Some(value.as_str()));
-        for dataset in datasets.iter().filter(of) {
-            let mut dir = spec.dir.clone();
-            for axis in std::iter::once("region").chain(AXES) {
-                dir = dir.replace(&format!("{{{axis}}}"), dataset.selection.axis(axis).unwrap_or_default());
-            }
+    for dataset in datasets.iter() {
+        if let Some(dir) = spec.shipped_dir(&dataset.selection) {
             let files = spec.files.iter().chain(&spec.optional_files)
                 .filter(|name| name.as_str() != place_search::constants::META_FILE)
                 .map(|name| (name.clone(), cfg.files.get(&format!("{dir}/{name}")).map(|f| f.sha256.clone())))

@@ -11,11 +11,14 @@
 // (copied_files).
 #pragma once
 #include <functional>
-#include <malloc.h>
+
 #include <map>
 #include <set>
 #include <stdio.h>
+#ifdef __GLIBC__
+#include <malloc.h>
 #include <stdio_ext.h>
+#endif
 #include "gcs_async.h"
 #include "gcs_codec.h"
 #include "sequential_file_reader.h"
@@ -97,8 +100,26 @@ static const std::vector<FamilyDesc>& families() {
 
 // Heap bytes in use (glibc), for the phase lines.
 inline size_t heap_in_use() {
+#ifdef __GLIBC__
     struct mallinfo2 mi = mallinfo2();
     return mi.uordblks + mi.hblkhd;
+#else
+    return 0;
+#endif
+}
+
+inline void trim_heap() {
+#ifdef __GLIBC__
+    malloc_trim(0);
+#endif
+}
+
+inline void single_writer(FILE* f) {
+#ifdef __GLIBC__
+    __fsetlocking(f, FSETLOCKING_BYCALLER);
+#else
+    (void)f;
+#endif
 }
 
 struct Store {
@@ -314,15 +335,23 @@ struct Store {
         if (!opened_new.insert(name).second) die("new %s opened twice", name.c_str());
         if (!aenc[size_t(fi)]) e->state[size_t(port)] = 1;
         Cookie* c = new Cookie{this, fi, port, std::vector<char>(SINK_BUF)};
+#ifdef __APPLE__
+        auto write = [](void* cookie, const char* data, int size) -> int {
+            const auto count = cookie_write(cookie, data, size_t(size));
+            return count || !size ? int(count) : -1;
+        };
+        FILE* f = funopen(c, nullptr, write, nullptr, cookie_close);
+#else
         cookie_io_functions_t io = {nullptr, cookie_write, nullptr, cookie_close};
         FILE* f = fopencookie(c, "w", io);
+#endif
         if (!f) {
             delete c;
             die("fopencookie %s", name.c_str());
         }
         sinks[c] = f;
         setvbuf(f, c->buf.data(), _IOFBF, c->buf.size());
-        __fsetlocking(f, FSETLOCKING_BYCALLER);
+        single_writer(f);
         return f;
     }
     void close_sink(int fi, int port) {

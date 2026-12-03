@@ -12,8 +12,8 @@
 // counts against the job's memory limit.
 class ScratchDir {
 public:
-    explicit ScratchDir(const std::string& prefix) {
-        std::string tmpl = (std::filesystem::temp_directory_path() / (prefix + "-XXXXXX")).string();
+    explicit ScratchDir(const std::string& prefix, const std::filesystem::path& root = {}) {
+        std::string tmpl = ((root.empty() ? std::filesystem::temp_directory_path() : root) / (prefix + "-XXXXXX")).string();
         if (!mkdtemp(tmpl.data())) throw std::runtime_error("Scratch dir not created: " + tmpl);
         path_ = tmpl;
     }

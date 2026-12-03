@@ -42,10 +42,12 @@
 #include <iomanip>
 #include <iostream>
 #include <iterator>
+#ifdef __GLIBC__
 #include <malloc.h>
+#endif
 #include <map>
 #include <memory>
-#include <stdio_ext.h>
+
 #include <stdexcept>
 #include <string>
 #include <sys/mman.h>
@@ -614,15 +616,22 @@ static int run(int argc, char* argv[]) {
     // Fixed thresholds: a buffer of 128 KiB or more is its own mapping and goes back to the kernel
     // when freed (glibc's dynamic threshold otherwise moves such buffers onto the heap after the
     // first one is freed, and the heap keeps their pages), and the heap top is trimmed early.
+    std::filesystem::path scratch_root;
+#ifdef __GLIBC__
     mallopt(M_MMAP_THRESHOLD, 128 << 10);
     mallopt(M_TRIM_THRESHOLD, 256 << 10);
+#endif
     // The most records a merged file may hold. Lower for tests.
     uint32_t file_records_max = FILE_RECORDS_MAX;
     for (int i = 5; i < argc; i++) {
         const std::string a = argv[i];
         if (a == "--threads") {
             gcs::store().threads = true;
+#ifdef __GLIBC__
             mallopt(M_ARENA_MAX, 1);  // one heap for the codec threads too
+#endif
+        } else if (a == "--scratch" && i + 1 < argc) {
+            scratch_root = argv[++i];
         } else if (a == "--file-records-max" && i + 1 < argc) {
             if (!u32_option(a, argv[++i], FILE_RECORDS_MAX, file_records_max)) return 1;
         } else {
@@ -653,7 +662,7 @@ static int run(int argc, char* argv[]) {
         s.check_old_size(name, expected);
         return true;
     };
-    ScratchDir scratch("geocoder-patch");
+    ScratchDir scratch("geocoder-patch", scratch_root);
     const std::string& tmpdir = scratch.path();
     double t_start = now_ms();
 
@@ -699,7 +708,7 @@ static int run(int argc, char* argv[]) {
         std::string p = out_path(name);
         FILE* f = fopen(p.c_str(), "wb");
         if (!f) throw std::runtime_error("Cannot write " + p);
-        __fsetlocking(f, FSETLOCKING_BYCALLER);  // one thread writes each output: no lock per fwrite
+        gcs::single_writer(f);  // one thread writes each output: no lock per fwrite
         return f;
     };
 
@@ -768,7 +777,7 @@ static int run(int argc, char* argv[]) {
             unmap_file(old_file);
             patch_behind.passed(static_cast<size_t>(edit.end() - P));
         });
-        malloc_trim(0);
+        gcs::trim_heap();
         std::cerr << "  Strings: +" << total_added << " -" << total_deleted << ", old buckets " << buckets_copied
                   << " copied, " << buckets_decoded << " decoded, " << str_remap.run_count() << " remap runs, "
                   << strings.pairs.size() << " moved-string pairs" << std::endl;
@@ -882,7 +891,7 @@ static int run(int argc, char* argv[]) {
             const std::string path = to + "/" + name;
             FILE* out = fopen(path.c_str(), "wb");
             if (!out) throw std::runtime_error("Cannot write " + path);
-            __fsetlocking(out, FSETLOCKING_BYCALLER);
+            gcs::single_writer(out);
             append_old_range(in, out, 0, in.size(), name.c_str());
             close_patch_outputs({{out, name}});
             std::cerr << "  " << name << ": unchanged (copied " << in.size() << " bytes from old) ["
@@ -909,7 +918,7 @@ static int run(int argc, char* argv[]) {
             merge_seqs[(uint32_t)PatchFileId::ADDR_VERTICES] = {r.child.seq, r.child.seq_end - r.child.seq, r.child.stride};
         pos = r.child.section_end;
         madvise(const_cast<char*>(patch_map.data), pos, MADV_DONTNEED);
-        malloc_trim(0);
+        gcs::trim_heap();
         return r;
     };
     // A cell changes section's lists, where they sit (the label names them in the log).
@@ -1022,7 +1031,9 @@ static int run(int argc, char* argv[]) {
                     if (!listed.count(name)) continue;
                     int fd = open((cur_dir + "/" + name).c_str(), O_RDONLY);
                     if (fd < 0) continue;
+#ifdef POSIX_FADV_WILLNEED
                     posix_fadvise(fd, 0, CHAIN_READ_AHEAD_BYTES, POSIX_FADV_WILLNEED);
+#endif
                     close(fd);
                 }
                 chain_replay::dictionary(patch, old, new_size, out, tmpdir, chain_remap, file_records_max);
@@ -1090,7 +1101,7 @@ static int run(int argc, char* argv[]) {
                 pos = r.child.section_end;
                 std::cerr << "  " << fname << ": unchanged (copied " << r.ways_bytes << " bytes from old)" << section_io() << std::endl;
                 madvise(const_cast<char*>(patch_map.data), pos, MADV_DONTNEED);
-                malloc_trim(0);
+                gcs::trim_heap();
                 continue;
             }
             // Address points sent unchanged over footprints that change: the address replay, every
@@ -1381,7 +1392,7 @@ static int run(int argc, char* argv[]) {
                       << remap.run_count() << " runs" << fixed_strings << ")" << section_io() << std::endl;
             if (track) record_remaps[file_id] = std::move(remap);
             madvise(const_cast<char*>(patch_map.data), pos, MADV_DONTNEED);
-            malloc_trim(0);
+            gcs::trim_heap();
             continue;
         }
 
@@ -1440,7 +1451,7 @@ static int run(int argc, char* argv[]) {
                       << remap.run_count() << " runs" << fixed_strings << ")" << section_io() << std::endl;
             if (track) record_remaps[file_id] = std::move(remap);
             madvise(const_cast<char*>(patch_map.data), pos, MADV_DONTNEED);
-            malloc_trim(0);
+            gcs::trim_heap();
             continue;
         }
 
@@ -1654,7 +1665,7 @@ static int run(int argc, char* argv[]) {
         }
         // Release patch pages used by this section
         madvise(const_cast<char*>(patch_map.data), pos, MADV_DONTNEED);
-        malloc_trim(0);
+        gcs::trim_heap();
     }
     if (!saw_end) throw std::runtime_error("Truncated patch: no end marker");
     log_phase("Merge replays", t_start);
@@ -1662,7 +1673,7 @@ static int run(int argc, char* argv[]) {
     // Free string remap + release all processed patch pages
     str_remap = StringRemap();
     madvise(const_cast<char*>(patch_map.data), pos, MADV_DONTNEED);
-    malloc_trim(0);
+    gcs::trim_heap();
 
     // --- Phase 4: Streaming entry pipeline ---
     // Walk the old geo index, remap IDs, apply corrections, write the new one directly to its files.
@@ -1716,7 +1727,7 @@ static int run(int argc, char* argv[]) {
         close_patch_outputs({{f_top, "geo_cells.bin"}, {f_blocks, "geo_entries.bin"}});
         for (const SequentialFileReader* r : {&old_top, &old_blocks, &old_footers}) log_rewinds(*r);
         std::cerr << "  Geo: " << cells_written << " cells written" << std::endl;
-        malloc_trim(0);
+        gcs::trim_heap();
         log_phase("  Geo entries complete", t_entry);
         }  // geo walk
 

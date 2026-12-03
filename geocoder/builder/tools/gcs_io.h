@@ -120,7 +120,9 @@ struct Reader {
         struct stat st;
         fstat(fd, &st);
         end = std::min<uint64_t>(uint64_t(st.st_size), stop);
+#ifdef POSIX_FADV_SEQUENTIAL
         posix_fadvise(fd, off_t(start), stop == ~0ull ? 0 : off_t(stop - start), POSIX_FADV_SEQUENTIAL);
+#endif
         fpos = start;
     }
     Reader(const Reader&) = delete;

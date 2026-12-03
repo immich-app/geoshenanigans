@@ -39,6 +39,19 @@ inline int (*&decompressed_patch_close())(int) {
 // refused: narrowed, the mapping would end before the capacities handed to the decoder. A file
 // that fails to close is refused too: a filesystem that flushes late may report a failed write
 // only then.
+inline int reserve_patch_space(int fd, off_t start, off_t length) {
+#ifdef __APPLE__
+    fstore_t store{};
+    store.fst_flags = F_ALLOCATEALL;
+    store.fst_posmode = F_PEOFPOSMODE;
+    store.fst_length = length;
+    if (fcntl(fd, F_PREALLOCATE, &store) == -1 || ftruncate(fd, start + length) == -1) return errno;
+    return 0;
+#else
+    return posix_fallocate(fd, start, length);
+#endif
+}
+
 inline bool decompress_to_file(const std::string& src, const std::string& dst) {
     MappedFile in = mmap_file(src);
     if (!in.data) return false;
@@ -58,7 +71,7 @@ inline bool decompress_to_file(const std::string& src, const std::string& dst) {
             if (want > in.size - at) { ok = false; break; }
             if (reserved - n < ZSTD_BLOCKSIZE_MAX && reserved < bound) {
                 const size_t to = (size_t)std::min<unsigned long long>(bound, n + PATCH_RESERVE_STEP);
-                if (const int err = posix_fallocate(fd, (off_t)reserved, (off_t)(to - reserved))) {
+                if (const int err = reserve_patch_space(fd, (off_t)reserved, (off_t)(to - reserved))) {
                     std::cerr << "Cannot reserve " << to << " bytes for " << dst << ": " << strerror(err) << std::endl;
                     ok = false;
                     break;

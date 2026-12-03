@@ -10,6 +10,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 pub mod addr_files;
+pub use geocoder_client as client;
 mod admin_geometry;
 pub use admin_geometry::{AdminGeometry, AdminPoint, PipMemo, ADMIN_GEOMETRY_FILES};
 mod arc_blocks;
@@ -7781,17 +7782,19 @@ impl Address<'_> {
     /// landmark, with its POI.
     fn location_line(&self) -> LocationLine<'_> {
         let a = &self.address;
-        fn first<'s>(fields: &[&'s Option<Cow<'_, str>>]) -> Option<&'s str> {
-            fields.iter().find_map(|f| f.as_deref())
-        }
-        let shown = match a.country.as_deref() {
-            Some(country) => [
-                first(&[&a.city, &a.town, &a.village, &a.hamlet, &a.municipality]),
-                first(&[&a.state, &a.province, &a.region, &a.county, &a.municipality, &a.city]),
-                Some(country),
-            ],
-            None => [None; 3],
-        };
+        let shown = client::location::Address {
+            city: a.city.as_deref(),
+            town: a.town.as_deref(),
+            village: a.village.as_deref(),
+            hamlet: a.hamlet.as_deref(),
+            municipality: a.municipality.as_deref(),
+            state: a.state.as_deref(),
+            province: a.province.as_deref(),
+            region: a.region.as_deref(),
+            county: a.county.as_deref(),
+            country: a.country.as_deref(),
+            ..Default::default()
+        }.shown();
         LocationLine { shown, landmark: a.landmark.as_deref().map(|name| (name, self.landmark_poi)) }
     }
 }
