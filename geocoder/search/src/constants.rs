@@ -456,7 +456,7 @@ pub const BOTH_PARTIALS_TERMS: usize = 3;
 /// that many are wrapped (geocoder.py:276).
 pub const SEARCHES_MAX: usize = 50;
 
-pub const INDEX_FORMAT: u64 = 7;
+pub const INDEX_FORMAT: u64 = 8;
 pub const SUB_INDEXES: &[&str] = &["core", "addr"];
 pub const CORE_FILES: &[&str] =
     &["core.ent", "core.chn", "core.area", "core.fst", "core.post", "core.pfx.fst", "core.pfx"];
@@ -466,6 +466,10 @@ pub const DEVICE_TERM_CACHE_SLOTS: usize = 512;
 pub const DEVICE_TERM_ENTRY_BYTES: usize = 8192;
 pub const DEVICE_DESCRIPTION_CACHE_SLOTS: usize = 2048;
 pub const DEVICE_DESCRIPTION_ENTRY_BYTES: usize = 2048;
+pub const POLYGON_GRID_FILE: &str = "core.cover";
+/// An entire polygon's edge mask and its inside mask each fit in a word.
+pub const POLYGON_GRID_SIDE: u32 = 8;
+pub const DEVICE_SPATIAL_FILES: [&str; 2] = [POINT_BOUNDS_FILE, POLYGON_GRID_FILE];
 pub const POINT_BOUNDS_FILE: &str = "core.bounds";
 pub const POINT_BLOCK_ROWS: u32 = 16;
 pub const POINT_GRID_SCALE: f64 = 128.;

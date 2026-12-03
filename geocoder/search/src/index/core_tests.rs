@@ -57,7 +57,7 @@ fn core_membership_counts_and_names_follow_the_dataset() {
         let opts = BuildOpts { threads, ..BuildOpts::new(out.join("tmp")) };
         build_core(&geo, &stamps, &set, &out, Profile::Immich, &opts).unwrap();
         let bytes: Vec<_> = crate::constants::CORE_FILES.iter().copied()
-            .chain([crate::constants::POINT_BOUNDS_FILE])
+            .chain(crate::constants::DEVICE_SPATIAL_FILES)
             .map(|name| fs::read(out.join(name)).unwrap()).collect();
         if files.is_empty() {
             files = bytes
@@ -316,7 +316,7 @@ fn earlier_core_formats_are_rebuilt_on_open_for_each_profile() {
         assert_eq!(open(), Origin::Built);
         let file = out.join(crate::constants::META_FILE);
         let mut meta: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-        for format in [3, 4, 5, 6] {
+        for format in [3, 4, 5, 6, 7] {
             meta["format"] = format.into();
             fs::write(&file, serde_json::to_vec(&meta).unwrap()).unwrap();
             assert_eq!(open(), Origin::Built, "format {format}");
@@ -1801,4 +1801,35 @@ fn a_geographic_walk_finds_each_chain_end_moving_forward() {
     assert_eq!(core.geographic_entities(list).collect::<Vec<_>>(), places);
     let probes = super::chains::CHAIN_PROBES.with(|n| n.get());
     assert!(probes <= 3 * chains, "read {probes} chain boundaries for {chains} chains");
+}
+
+#[test]
+fn the_device_polygon_grid_only_answers_cells_clear_of_the_edges() {
+    let tmp = TempDir::new("polygon-grid");
+    let mut f = Geo::default();
+    let outer = [(0., 0.), (0., 8.), (8., 8.), (8., 0.), (0., 0.)];
+    let hole = [(2., 2.), (2., 6.), (6., 6.), (6., 2.), (2., 2.)];
+    let slot = f.shaped_boundary("District", 6, &outer, &[&hole]);
+    let geo = f.load(&tmp.0);
+    let out = tmp.0.join("index");
+    let stamps = crate::dataset::core_stamps(&tmp.0).unwrap();
+    build_core(&geo, &stamps, &tmp.0, &out, Profile::Immich, &BuildOpts::new(out.join("tmp"))).unwrap();
+    let core = CoreIndex::open(&out).unwrap();
+    let grid = core.polygon_grid.as_ref().unwrap();
+    let at = |lat, lng| grid.holds(slot, query_server::AdminPoint::new(lat, lng).e7());
+    assert_eq!(at(-1., 2.), Some(false));
+    assert_eq!(at(1.5, 1.5), Some(true));
+    assert_eq!(at(4.5, 4.5), Some(false));
+    assert_eq!(at(2., 2.), None);
+    assert_eq!(at(8., 8.), None);
+    assert_eq!(grid.holds(u32::MAX, query_server::AdminPoint::new(0., 0.).e7()), None);
+    let poly = geo.admin_polygon(slot).unwrap();
+    for i in -2..=34 {
+        for j in -2..=34 {
+            let pt = query_server::AdminPoint::new(f64::from(i) / 4., f64::from(j) / 4.);
+            if let Some(inside) = grid.holds(slot, pt.e7()) {
+                assert_eq!(inside, geo.admin_geometry.contains_once(&poly, pt), "{i} {j}");
+            }
+        }
+    }
 }

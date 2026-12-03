@@ -273,6 +273,7 @@ pub struct CoreRecords<'a> {
     files: crate::dataset::SearchFiles,
     pub(super) sizes: [u32; 3],
     areas: Option<&'a crate::index::areas::AreaRanges>,
+    pub(crate) polygon_grid: Option<&'a crate::index::polygon_grid::PolygonGrid>,
     osm: [Option<OsmRows>; 3],
     boundary_parts: std::sync::OnceLock<std::collections::HashMap<OsmRef, Box<[u32]>>>,
     raster: [Option<SideBlocks>; 3],
@@ -331,6 +332,7 @@ impl<'a> CoreRecords<'a> {
     pub fn for_index(geo: &'a Index, set: &Path, core: &'a crate::index::CoreIndex) -> io::Result<Self> {
         let mut records = Self::with_areas(geo, set, Some(&core.areas), core.areas.profile, false)?;
         records.indexed_centres = true;
+        records.polygon_grid = core.polygon_grid.as_ref();
         Ok(records)
     }
 
@@ -381,6 +383,7 @@ impl<'a> CoreRecords<'a> {
             files: crate::dataset::SearchFiles::with_access(set, geo, sequential).map_err(invalid)?,
             sizes,
             areas,
+            polygon_grid: None,
             osm,
             boundary_parts: Default::default(),
             raster,

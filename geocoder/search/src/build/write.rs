@@ -227,6 +227,11 @@ pub(crate) fn build_profile_held(
             let start = Instant::now();
             let records = CoreRecords::for_build(geo, set, profile)?;
             let (n, named) = chains::build(&records, set, &stage, &tmp, opts, profile)?;
+            if profile == Profile::Immich {
+                let mut cover = writer(&stage.join(POLYGON_GRID_FILE))?;
+                crate::index::polygon_grid::write(geo, &mut cover)?;
+                cover.flush()?;
+            }
             let chain_s = start.elapsed().as_secs_f64();
             let stats = terms::build(records, set, &stage, &tmp, opts, (n, named), profile)?;
             let core_wall = start.elapsed().as_secs_f64();
@@ -247,7 +252,7 @@ pub(crate) fn build_profile_held(
                 dataset::core_fingerprint(set, loaded, hashes, profile).map_err(invalid)?
             };
             let mut bytes = std::collections::BTreeMap::new();
-            for name in CORE_FILES.iter().copied().chain((profile == Profile::Immich).then_some(POINT_BOUNDS_FILE)) {
+            for name in CORE_FILES.iter().copied().chain(DEVICE_SPATIAL_FILES.into_iter().filter(|_| profile == Profile::Immich)) {
                 bytes.insert(name, fs::metadata(stage.join(name))?.len());
             }
             let mut meta = serde_json::json!({

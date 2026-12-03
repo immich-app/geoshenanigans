@@ -285,7 +285,10 @@ pub(super) fn describe<'a>(
         r.bbox = area.and_then(|e| boxes.get(geo, e.record()));
     }
     let (lat, lon) = r.point;
-    let mut scan = AdminScan::new(geo, lat, lon);
+    let mut scan = match records.polygon_grid {
+        Some(grid) => AdminScan::with_membership(geo, lat, lon, |slot, point| grid.holds(slot, point)),
+        None => AdminScan::new(geo, lat, lon),
+    };
     if let Some(slots) = chain.and_then(|(table, id)| table.of_entity(id)) {
         #[cfg(test)]
         CONFIRMED_CHAINS.with(|n| n.set(n.get() + usize::from(!slots.is_empty())));

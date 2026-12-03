@@ -1238,6 +1238,7 @@
       "core.pfx.fst",
       "core.pfx",
       "core.bounds",
+      "core.cover",
       "search_meta.json"
     ],
     "shipped": [

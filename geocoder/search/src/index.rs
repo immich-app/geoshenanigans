@@ -37,6 +37,7 @@ pub mod chains;
 mod dictionary;
 mod expansions;
 pub(crate) mod point_bounds;
+pub(crate) mod polygon_grid;
 mod posting;
 pub mod prefix;
 pub use crate::build::sources::CoreRecords;
@@ -95,6 +96,7 @@ pub struct CoreIndex {
     pub entities: entities::EntityTable,
     pub chains: chains::ChainTable,
     pub areas: areas::AreaRanges,
+    pub(crate) polygon_grid: Option<polygon_grid::PolygonGrid>,
     pub(crate) point_bounds: Option<point_bounds::PointBounds>,
     pub terms: Dictionary,
     pub prefix: prefix::PrefixTable,
@@ -120,6 +122,9 @@ impl CoreIndex {
         let entities = entities::EntityTable::open(dir)?;
         Ok(Self {
             geographic_postings: Default::default(),
+            polygon_grid: (profile == crate::profile::Profile::Immich)
+                .then(|| polygon_grid::PolygonGrid::open(dir))
+                .transpose()?,
             point_bounds: (profile == crate::profile::Profile::Immich)
                 .then(|| point_bounds::PointBounds::open(dir, entities.len()))
                 .transpose()?,
