@@ -94,7 +94,7 @@ metrics and log lines instead of sending them.
 Serve the published indexes:
 
 ```bash
-cargo build --release --manifest-path server/Cargo.toml
+cargo build --release --manifest-path server/Cargo.toml --features server
 ./server/target/release/query-server data
 ```
 
@@ -708,7 +708,7 @@ mkdir build && cd build && cmake ../builder && make
 cmake ../builder -DGEOCODER_PATCH_LIBZSTD=OFF && make
 
 # Build the server
-cargo build --release --manifest-path server/Cargo.toml
+cargo build --release --manifest-path server/Cargo.toml --features server
 ```
 
 ### Run
