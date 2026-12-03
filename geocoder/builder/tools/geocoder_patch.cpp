@@ -244,10 +244,19 @@ struct JointChild {
         }
         return (uint8_t)P[data];
     }
+    static bool may_flush(FILE* file, uint64_t n) {
+#ifdef __GLIBC__
+        return __fpending(file) + n > gcs::Store::SINK_BUF;
+#else
+        // Without a buffered byte count, flush the companion before every write.
+        (void)file;
+        return n != 0;
+#endif
+    }
     void produce(uint64_t n) {
         // A child unit that would flush the child's buffer sends the parent's first (its records,
         // this one included), so the encoder never holds child bytes for records it doesn't have.
-        if (parent && __fpending(out) + n > gcs::Store::SINK_BUF) fflush(parent);
+        if (parent && may_flush(out, n)) fflush(parent);
         while (n) {
             while (left == 0)
                 if (!fetch()) throw std::runtime_error(name + " ends before its records do");
@@ -308,7 +317,7 @@ struct JointChild {
     // child bytes of every record it is handed (else a run of records without children, which
     // never fills the child's buffer, piles up behind the last record that has one).
     void before_parent_write(FILE* parent, size_t n) {
-        if (__fpending(parent) + n > gcs::Store::SINK_BUF) fflush(out);
+        if (may_flush(parent, n)) fflush(out);
     }
 };
 
