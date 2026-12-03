@@ -86,14 +86,14 @@ impl<'a> PostingList<'a> {
             .map(|(id, ())| id)
             .collect()
     }
-    pub(crate) fn select<T: Ord>(
+    pub(crate) fn select<K: Ord + Copy, T: Ord>(
         &self,
         limit: usize,
         ranges: &[std::ops::Range<u32>],
         walk: Option<&[std::ops::Range<u32>]>,
-        tail_ceiling: Option<u64>,
+        tail_ceiling: Option<K>,
         mut head_complete: impl FnMut(u32, &T) -> bool,
-        mut eligible: impl FnMut(u32) -> Option<(u64, T)>,
+        mut eligible: impl FnMut(u32) -> Option<(K, T)>,
     ) -> Vec<(u32, T)> {
         if limit == 0 {
             return Vec::new();

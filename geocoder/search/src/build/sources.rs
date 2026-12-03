@@ -95,6 +95,14 @@ impl SourceRow {
         rank.min(MAX_ADDRESS_RANK)
     }
 
+    pub(super) fn settlement(self, e: EntityRef, areas: &crate::index::areas::AreaRanges) -> bool {
+        match self {
+            Self::Place(p) => crate::model::settlement_type(PLACE_NODE_TYPES[p.place_type as usize]),
+            Self::Area(_) => areas.device_label(e.record()) & AREA_LABEL_SETTLEMENT != 0,
+            Self::Poi(_) => false,
+        }
+    }
+
     fn ranks(self, cc: &str) -> (u8, u8) {
         match self {
             Self::Place(p) => (query_server::PLACE_NODE_SEARCH_RANK[p.place_type as usize], p.rank_address),
@@ -167,6 +175,10 @@ pub(crate) struct Candidate {
 impl Candidate {
     fn centre(&self, records: &CoreRecords<'_>) -> Option<AreaLabel> {
         *self.centre.get_or_init(|| records.centre(self.entity, self.row, self.outer))
+    }
+
+    pub(crate) fn settlement(&self, areas: &crate::index::areas::AreaRanges) -> bool {
+        self.row.settlement(self.entity, areas)
     }
 
     pub(crate) fn point(&self, records: &CoreRecords<'_>) -> Option<(f64, f64)> {

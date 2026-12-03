@@ -309,6 +309,7 @@ impl Members<'_> {
 struct PlaceScore {
     id: u32,
     walk_importance: f64,
+    settlement: bool,
     deferred_base: Option<f64>,
     accuracy: f64,
     importance: f64,
@@ -763,6 +764,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             };
             cmp.then(a.accuracy.total_cmp(&b.accuracy))
                 .then(b.walk_importance.total_cmp(&a.walk_importance))
+                .then(b.settlement.cmp(&a.settlement))
                 .then(a.id.cmp(&b.id))
         };
         selected.sort_by(order);
@@ -895,10 +897,13 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                 }
                 None => importance,
             };
+            let settlement = req.profile == Profile::Immich
+                && projection.get().and_then(Option::as_ref).is_some_and(|row| row.settlement(&self.engine.core.areas));
+            let priority = (importance.to_bits(), settlement);
             Some((
-                importance.to_bits(),
+                priority,
                 (
-                    importance.to_bits(),
+                    priority,
                     accuracy.to_bits(),
                     result_imp.to_bits(),
                     deferred.get().then(|| base.to_bits()),
@@ -911,10 +916,11 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             let ids: Vec<_> = self.candidate_ids(data).collect();
             let mut scored = Vec::new();
             let mut admit = |id| {
-                if let Some((_, (walk, accuracy, importance, _))) = score(id, None, false) {
+                if let Some((_, ((walk, settlement), accuracy, importance, _))) = score(id, None, false) {
                     scored.push(PlaceScore {
                         id,
                         walk_importance: f64::from_bits(walk),
+                        settlement,
                         accuracy: f64::from_bits(accuracy),
                         importance: f64::from_bits(importance),
                         deferred_base: None,
@@ -979,12 +985,12 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                     // bounded by the last stored head entry.
                     let last = list.head().last()?;
                     let raw = f64::from(self.engine.core.candidate_importance(last, &self.engine.records)?) * IMP_UNIT;
-                    Some(rank::biased_importance(raw, (b.lat, b.lon), Some(b)).to_bits())
+                    Some((rank::biased_importance(raw, (b.lat, b.lon), Some(b)).to_bits(), true))
                 });
                 // No tail row can have lower accuracy than the reading penalty.
-                // At that floor, the stored importance and ID order breaks every tie.
+                // At that floor, the stored posting order breaks every tie.
                 let mut proven = std::collections::HashSet::new();
-                let complete = |id: u32, &(_, accuracy, _, deferred): &(u64, u64, u64, Option<u64>)| {
+                let complete = |id: u32, &(_, accuracy, _, deferred): &((u64, bool), u64, u64, Option<u64>)| {
                     ordered_head
                         && accuracy == penalty.to_bits()
                         && deferred.is_none()
@@ -994,10 +1000,11 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                 };
                 let ids = list
                     .select(cap, &ranges, walk.as_deref(), tail_ceiling, complete, |id| score(id, members, !joined));
-                for (id, (importance, accuracy, result_imp, deferred_base)) in ids {
+                for (id, ((importance, settlement), accuracy, result_imp, deferred_base)) in ids {
                     selected.entry(id).or_insert(PlaceScore {
                         id,
                         walk_importance: f64::from_bits(importance),
+                        settlement,
                         deferred_base: deferred_base.map(f64::from_bits),
                         accuracy: f64::from_bits(accuracy),
                         importance: f64::from_bits(result_imp),
@@ -1006,7 +1013,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             }
         }
         let mut selected: Vec<_> = selected.into_values().collect();
-        selected.sort_by(|a, b| b.walk_importance.total_cmp(&a.walk_importance));
+        selected.sort_by(|a, b| b.walk_importance.total_cmp(&a.walk_importance).then(b.settlement.cmp(&a.settlement)));
         selected.truncate(cap);
         selected
     }

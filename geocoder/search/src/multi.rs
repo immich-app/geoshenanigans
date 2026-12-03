@@ -203,7 +203,7 @@ impl<T: RankedSearch> MultiSearch<T> {
             answer.rounds += next.rounds;
             answer.searches += next.searches;
         }
-        answer.results.sort_by(compare_matches);
+        answer.results.sort_by(|a, b| compare_matches(req.profile, a, b));
         dedupe_and_limit(req, &mut answer.results);
         Ok(answer)
     }

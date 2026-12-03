@@ -313,6 +313,13 @@ fn emit(
         let upper = cc.unwrap_or(*b"  ").map(|v| v.to_ascii_uppercase());
         let country = std::str::from_utf8(&upper).unwrap_or("").trim();
         let imp = records.importance(e, row, country);
+        // The device walks the head before the tail. A settlement tied with many
+        // outer rings must already precede them when that head is written.
+        let imp = if areas.profile == crate::profile::Profile::Immich {
+            (imp << 1) | u32::from(row.settlement(e, areas))
+        } else {
+            imp
+        };
         let input = NameInput::new(records, e, row, upper.map(|b| b.to_ascii_lowercase()));
         order.push(&[], input.sort_row(e, id, imp))?;
     }

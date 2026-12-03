@@ -678,8 +678,13 @@ pub(super) fn area(b: Option<BBox>) -> f64 {
     b.map_or(0., |b| (b.max_lat - b.min_lat) * (b.max_lon - b.min_lon))
 }
 
-pub(crate) fn compare_matches(a: &PlaceMatch<'_>, b: &PlaceMatch<'_>) -> std::cmp::Ordering {
-    a.result.ranking.total_cmp(&b.result.ranking).then_with(|| area(b.result.bbox).total_cmp(&area(a.result.bbox)))
+pub(crate) fn compare_matches(profile: Profile, a: &PlaceMatch<'_>, b: &PlaceMatch<'_>) -> std::cmp::Ordering {
+    let settlement = |m: &PlaceMatch| {
+        profile == Profile::Immich && matches!(m.kind, Kind::Place | Kind::Linked) && crate::model::settlement_type(&m.immich.typ)
+    };
+    a.result.ranking.total_cmp(&b.result.ranking)
+        .then_with(|| settlement(b).cmp(&settlement(a)))
+        .then_with(|| area(b.result.bbox).total_cmp(&area(a.result.bbox)))
 }
 
 pub(super) fn finish(req: &SearchRequest, results: &mut Vec<PlaceMatch>) {
@@ -705,7 +710,7 @@ pub(super) fn finish(req: &SearchRequest, results: &mut Vec<PlaceMatch>) {
         );
         r.ranking = r.accuracy - r.importance;
     }
-    results.sort_by(compare_matches);
+    results.sort_by(|a, b| compare_matches(req.profile, a, b));
     let mut min_rank = results[0].result.rank_search;
     let ceiling = results[0].result.ranking + RESULT_WINDOW;
     results.retain(|item| {

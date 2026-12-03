@@ -489,6 +489,48 @@ fn a_boundary_displays_its_settlement_on_the_part_containing_its_label() {
 }
 
 #[test]
+fn equally_important_settlements_survive_the_candidate_limit_and_nearby_name_dedupe() {
+    use crate::index::terms::{TermKind, TermSource};
+    let tmp = TempDir::new("settlement-order");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    let country = f.boundary("Country", 2, [0., 0., 0.9, 0.9]);
+    f.country(country, *b"US");
+    let region = f.boundary("Westport", 4, [0., 0., 1., 1.]);
+    f.boundary("Eastport", 4, [4., 4., 5., 5.]);
+    for i in 0..crate::constants::TOPK_MIN_DF {
+        let lon = 1. + 0.02 * i as f32;
+        f.boundary_part(region, [1., lon, 1.01, lon + 0.01]);
+    }
+    let city = f.boundary("Westport", 8, [0.4, 0.4, 0.6, 0.6]);
+    let label = f.place("Westport", 0, 0.5, 0.5);
+    f.claim(city, label);
+    f.place("Eastport", 0, 4.5, 4.5);
+    let geo = f.load(&set);
+    let wiki = 400_000_000;
+    for (file, count) in [("admin_imp.bin", geo.admin_polygon_count()), ("place_imp.bin", geo.place_node_count())] {
+        std::fs::write(set.join(file), query_server::side_blocks::encode(&vec![wiki; count as usize])).unwrap();
+    }
+    let profile = Profile::Immich;
+    let opts = BuildOpts::new(tmp.0.join("runs"));
+    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &opts).unwrap();
+    let core = CoreIndex::open(&tmp.0).unwrap();
+    let term = &core.terms.exact(TermKind::Word, "westport")[0];
+    let list = core.terms.posting(term.postings[0]).unwrap();
+    let mut head = list.head();
+    let first = head.next().unwrap();
+    assert_eq!(core.entities.get(first).unwrap().record(), city);
+    assert!(first > head.next().unwrap(), "the label must outrank an earlier area row");
+    let engine = CoreSearch::new(&core, &geo, &set).unwrap();
+    for (q, kind) in [("Eastport", crate::model::Kind::Place), ("Westport", crate::model::Kind::Linked)] {
+        for limit in [1, profile.policy().default_limit] {
+            let found = engine.search(&SearchRequest { limit, ..SearchRequest::new(q, profile) }).unwrap();
+            assert_eq!((found.results[0].kind, found.results[0].immich.typ.as_str()), (kind, "city"), "{q} {limit}");
+        }
+    }
+}
+
+#[test]
 fn deduplicating_nearby_names_leaves_room_for_another_name() {
     let tmp = TempDir::new("dedupe-overfetch");
     let set = tmp.0.join("set");
