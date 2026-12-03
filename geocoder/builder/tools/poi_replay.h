@@ -263,6 +263,7 @@ Result replay(PatchBytes P, size_t patch_size, size_t pos, size_t seq_end, const
         return g;
     };
     gcs::poi::Enc enc(out_dir);
+    enc.RW->start_writeback = enc.O->start_writeback = true;
     enc.patch_unit = child.stride;
     enc.state[0] = enc.state[1] = 1;
     std::vector<char> buf(64 << 10);
