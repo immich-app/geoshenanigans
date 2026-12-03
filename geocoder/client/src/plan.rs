@@ -11,7 +11,7 @@ pub struct Latest {
     pub patch_version: u32,
 }
 
-#[derive(Deserialize, Serialize, Clone)]
+#[derive(Deserialize, Serialize, Clone, Eq, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Stamp {
     pub build_date: String,
@@ -39,15 +39,21 @@ pub struct Request {
     /// Size estimates for the index and its external sort on this device.
     pub search_bytes: u64,
     pub search_scratch: u64,
+    /// Old files that must be copied to this filesystem to supply the first patch.
+    #[serde(default)]
+    pub base_copy_bytes: u64,
+    pub available_bytes: Option<u64>,
 }
 
 #[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Disk {
-    staging: u64,
-    intermediate: u64,
-    transport: u64,
-    search_scratch: u64,
-    total: u64,
+    pub staging: u64,
+    pub intermediate: u64,
+    pub transport: u64,
+    pub search_scratch: u64,
+    pub shortfall: Option<u64>,
+    pub total: u64,
 }
 fn sum(values: impl IntoIterator<Item = u64>) -> Result<u64, String> {
     values.into_iter().try_fold(0u64, |n, v| {
@@ -61,13 +67,16 @@ impl Disk {
         intermediate: u64,
         transport: u64,
         search_scratch: u64,
+        available: Option<u64>,
     ) -> Result<Self, String> {
+        let total = sum([staging, intermediate, transport, search_scratch])?;
         Ok(Self {
             staging,
             intermediate,
             transport,
             search_scratch,
-            total: sum([staging, intermediate, transport, search_scratch])?,
+            total,
+            shortfall: available.map(|free| total.saturating_sub(free)),
         })
     }
 }
@@ -133,6 +142,7 @@ pub fn plan(input: &Request) -> Result<Plan, String> {
             0,
             files.objects.iter().map(|o| o.bytes).max().unwrap_or(0),
             input.search_scratch,
+            input.available_bytes,
         )?;
         Ok(Plan::Fresh {
             reason,
@@ -151,7 +161,10 @@ pub fn plan(input: &Request) -> Result<Plan, String> {
     }
     if local.build_date == latest.latest {
         return Ok(Plan::Current {
-            disk: Disk::default(),
+            disk: Disk {
+                shortfall: input.available_bytes.map(|_| 0),
+                ..Default::default()
+            },
         });
     }
     if local.build_date < latest.oldest_patches {
@@ -216,6 +229,7 @@ pub fn plan(input: &Request) -> Result<Plan, String> {
     dates.reverse();
     let patches: Vec<_> = hops.into_iter().rev().flatten().collect();
     // Two intermediate generations coexist until the consumer has verified its output.
+    sizes.push(input.base_copy_bytes);
     let extra = sizes
         .windows(2)
         .map(|pair| sum(pair.iter().copied()))
@@ -229,6 +243,7 @@ pub fn plan(input: &Request) -> Result<Plan, String> {
         extra,
         patches.iter().map(|p| p.bytes).max().unwrap_or(0),
         input.search_scratch,
+        input.available_bytes,
     )?;
     Ok(Plan::Patch {
         dates,

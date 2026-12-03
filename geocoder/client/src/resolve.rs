@@ -712,6 +712,13 @@ impl Manifest {
                 .search_index
                 .as_ref()
                 .and_then(|s| Some((s, s.shipped_dir(sel)?)))
+                // A nightly whose search build failed still advertises the selection.
+                .filter(|(s, dir)| {
+                    s.files
+                        .iter()
+                        .chain(&s.optional_files)
+                        .any(|name| cfg.files.contains_key(&format!("{dir}/{name}")))
+                })
             {
                 for name in spec.files.iter().chain(&spec.optional_files) {
                     let path = format!("{dir}/{name}");

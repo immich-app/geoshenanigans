@@ -43,6 +43,9 @@ fn inspect(
             .to_str()
             .ok_or_else(|| invalid("invalid UTF-8 filename"))?;
         let ty = entry.file_type()?;
+        if name == STAMP && ty.is_file() {
+            continue;
+        }
         if ty.is_dir() {
             inspect(root, &path, spec, hashes)?;
             continue;
@@ -84,7 +87,21 @@ pub fn verify(stage: &Path, spec: &SelectionFiles) -> io::Result<BTreeMap<String
             return Err(invalid(format!("missing file {name}")));
         }
     }
+    if let Some(generation) = optional_stamp(stage)? {
+        if generation.files != hashes {
+            return Err(invalid("file hashes differ from the generation stamp"));
+        }
+    }
     Ok(hashes)
+}
+
+fn directory_exists(path: &Path) -> io::Result<bool> {
+    match path.symlink_metadata() {
+        Ok(entry) if entry.is_dir() => Ok(true),
+        Ok(_) => Err(invalid(format!("expected directory at {}", path.display()))),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 /// The caller holds the dataset writer lock. Its opener validates both engines and smoke points.
@@ -101,13 +118,24 @@ pub fn publish(
         return Err(invalid("invalid generation name"));
     }
     let staging = root.join("staging");
-    if !stage.canonicalize()?.starts_with(staging.canonicalize()?) {
-        return Err(invalid("outside staging"));
+    let relative_stage = stage
+        .strip_prefix(&staging)
+        .map_err(|_| invalid("outside staging"))?;
+    let mut parent = staging.clone();
+    let mut stage_exists = directory_exists(&parent)?;
+    for component in relative_stage.components() {
+        let std::path::Component::Normal(name) = component else {
+            return Err(invalid("outside staging"));
+        };
+        parent.push(name);
+        stage_exists = directory_exists(&parent)?;
     }
     let generations = root.join("generations");
     fs::create_dir_all(&generations)?;
+    directory_exists(&generations)?;
     let dest = generations.join(name);
-    if dest.try_exists()? {
+    let installed = directory_exists(&dest)?;
+    if installed && stage_exists {
         return Err(invalid("generation already exists"));
     }
     let build = &manifest.config.build;
@@ -120,34 +148,54 @@ pub fn publish(
     let spec = manifest
         .resolve(&stamp.selection, shipped)
         .map_err(invalid)?;
-    let files = verify(stage, &spec)?;
+
     let sources = spec
         .files
         .iter()
         .map(|(dest, f)| (f.source.clone(), dest.clone()))
         .collect();
-    test_open(stage)?;
-    let mut written = fs::File::create_new(stage.join(STAMP))?;
-    serde_json::to_writer(
-        &mut written,
-        &Generation {
-            stamp: stamp.clone(),
-            files,
-            sources,
-        },
-    )?;
-    written.sync_all()?;
-    sync(stage)?;
+    if installed {
+        // The directory rename can survive a crash before the pointer rename.
+        let saved = read_stamp(&dest)?;
+        if &saved.stamp != stamp || saved.sources != sources {
+            return Err(invalid("installed generation differs from request"));
+        }
+        verify(&dest, &spec)?;
+        test_open(&dest)?;
+    } else {
+        let files = verify(stage, &spec)?;
+        test_open(stage)?;
+        let mut written = tempfile::NamedTempFile::new_in(stage)?;
+        serde_json::to_writer(
+            &mut written,
+            &Generation {
+                stamp: stamp.clone(),
+                files,
+                sources,
+            },
+        )?;
+        written.as_file().sync_all()?;
+        written.persist(stage.join(STAMP))?;
+        sync(stage)?;
+        fs::rename(stage, &dest)?;
+        sync(stage.parent().unwrap())?;
+    }
+    sync(&generations)?;
     let mut pointer = tempfile::NamedTempFile::new_in(root)?;
     writeln!(pointer, "{name}")?;
     pointer.as_file().sync_all()?;
-    fs::rename(stage, &dest)?;
-    sync(&generations)?;
-    sync(stage.parent().unwrap())?;
     pointer.persist(root.join("current"))?;
     sync(root)
 }
 
 pub fn read_stamp(dir: &Path) -> io::Result<Generation> {
     Ok(serde_json::from_reader(fs::File::open(dir.join(STAMP))?)?)
+}
+
+pub fn optional_stamp(dir: &Path) -> io::Result<Option<Generation>> {
+    match read_stamp(dir) {
+        Ok(stamp) => Ok(Some(stamp)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }

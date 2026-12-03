@@ -174,3 +174,206 @@ fn publish_flushes_a_generation_and_can_reconstruct_its_patch_base() {
     assert!(!base.join("search").exists());
     assert!(patch_base(&installed, &base).is_err());
 }
+
+#[test]
+fn disk_budget_reports_the_shortfall_before_an_install_or_a_cross_volume_patch() {
+    let mut i = input();
+    i["availableBytes"] = 200.into();
+    i["baseCopyBytes"] = 125.into();
+    let p = result(i.clone());
+    // 125 bytes of seed coexist with the 180-byte first intermediate.
+    assert_eq!(p["disk"]["total"], 335);
+    assert_eq!(p["disk"]["shortfall"], 135);
+    i["local"] = Value::Null;
+    assert_eq!(result(i.clone())["disk"]["shortfall"], 0);
+    i["availableBytes"] = 1.into();
+    assert_eq!(result(i)["disk"]["shortfall"], 136);
+}
+
+#[test]
+fn missing_and_changed_directories_and_conflicting_checksums_require_a_fresh_target() {
+    for (path, value, reason) in [
+        (
+            "/builds/2026-12-01/manifest/build/date",
+            json!("2026-12-02"),
+            "chain",
+        ),
+        (
+            "/builds/2026-12-01/manifest/build/previous",
+            Value::Null,
+            "chain",
+        ),
+        (
+            "/builds/2026-12-01/manifest/components/mode.admin/files",
+            json!(["oceania/other/missing"]),
+            "chain",
+        ),
+        (
+            "/builds/2026-12-01/manifest/components/mode.admin/files",
+            json!([]),
+            "chain",
+        ),
+        (
+            "/builds/2026-12-01/checksums",
+            json!("a  ./p\nb  ./p"),
+            "checksum",
+        ),
+    ] {
+        let mut i = input();
+        *i.pointer_mut(path).unwrap() = value;
+        assert_eq!(result(i)["reason"], reason);
+    }
+    let mut i = input();
+    i["latest"]["build_version"] = 9.into();
+    assert!(plan(&serde_json::from_value(i).unwrap()).is_err());
+}
+
+#[test]
+fn the_resolver_places_only_a_matching_shipped_core_and_present_optional_files() {
+    use geocoder_client::resolve::Manifest;
+    let i = input();
+    let mut m = i["builds"]["2026-12-03"]["manifest"].clone();
+    let sel = serde_json::from_value(i["wanted"].clone()).unwrap();
+    m["search_index"] = json!({"dir":"{region}/search/{mode}","files":["core.ent","search_meta.json"],
+        "optional_files":["optional"],"shipped":[{"names":"en","region":"oceania"}]});
+    for n in ["core.ent", "search_meta.json"] {
+        m["files"][format!("oceania/search/admin/{n}")] = m["files"]["oceania/admin/a"].clone();
+    }
+    let resolve = |v: &Value, shipped| {
+        serde_json::from_value::<Manifest>(v.clone())
+            .unwrap()
+            .resolve(&sel, shipped)
+    };
+    assert_eq!(resolve(&m, true).unwrap().files.len(), 3);
+    assert_eq!(resolve(&m, false).unwrap().files.len(), 1);
+    let mut no_index = m.clone();
+    no_index["files"]
+        .as_object_mut()
+        .unwrap()
+        .remove("oceania/search/admin/core.ent");
+    assert!(resolve(&no_index, true).is_err());
+    no_index["files"]
+        .as_object_mut()
+        .unwrap()
+        .remove("oceania/search/admin/search_meta.json");
+    assert_eq!(resolve(&no_index, true).unwrap().files.len(), 1);
+    m["search_index"]["shipped"][0]["names"] = "all".into();
+    assert_eq!(resolve(&m, true).unwrap().files.len(), 1);
+    m["components"]["mode.admin"]["files"] = json!(["oceania/admin/a", "oceania/other/a"]);
+    m["files"]["oceania/other/a"] = m["files"]["oceania/admin/a"].clone();
+    assert!(resolve(&m, false).is_err());
+    m["components"]["mode.admin"]["files"] = json!(["../else/a"]);
+    assert!(resolve(&m, false).is_err());
+    m["constraints"] = json!([{"id":"needs","message":"bad combination","when":{"mode":"admin"},"requires":{"names":"all"}}]);
+    assert!(resolve(&m, false).unwrap_err().contains("bad combination"));
+}
+
+#[test]
+fn verification_detects_a_changed_locally_built_index_after_install() {
+    use geocoder_client::verify::verify;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    fs::create_dir(dir.join("search")).unwrap();
+    fs::write(dir.join("search/places.idx"), b"new").unwrap();
+    let hashes = verify(dir, &Default::default()).unwrap();
+    let mut stamp = input()["local"].clone();
+    stamp["files"] = json!(hashes);
+    stamp["sources"] = json!({});
+    fs::write(
+        dir.join(".generation.json"),
+        serde_json::to_vec(&stamp).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(verify(dir, &Default::default()).unwrap(), hashes);
+    fs::write(dir.join("search/places.idx"), b"bad").unwrap();
+    assert!(verify(dir, &Default::default())
+        .unwrap_err()
+        .to_string()
+        .contains("stamp"));
+}
+
+#[test]
+fn interrupted_pointer_publication_resumes_only_the_matching_installed_generation() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let stage = root.join("staging/next");
+    fs::create_dir_all(&stage).unwrap();
+    fs::write(stage.join("a"), "x").unwrap();
+    let mut i = input();
+    let digest = hex::encode(sha2::Sha256::digest(b"x"));
+    use sha2::Digest;
+    i["builds"]["2026-12-03"]["manifest"]["files"]["oceania/admin/a"] =
+        json!({"size_raw":1,"size_zst":1,"sha256":digest});
+    let r: Request = serde_json::from_value(i).unwrap();
+    let mut stamp = r.local.unwrap();
+    stamp.build_date = r.latest.latest;
+    let m = &r.builds[&stamp.build_date].manifest;
+    // Force the final rename to fail after the whole generation has moved.
+    fs::create_dir(root.join("current")).unwrap();
+    let activate = |stamp| publish(root, &stage, "next", stamp, m, false, |_| Ok(()));
+    assert!(activate(&stamp).is_err());
+    assert!(!stage.exists());
+    fs::remove_dir(root.join("current")).unwrap();
+    let mut other = stamp.clone();
+    other.preset = "other".into();
+    assert!(activate(&other).is_err());
+    fs::create_dir(&stage).unwrap();
+    assert!(activate(&stamp).is_err());
+    fs::remove_dir(&stage).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(root.join("generations/next"), &stage).unwrap();
+        assert!(activate(&stamp).is_err());
+        fs::remove_file(&stage).unwrap();
+    }
+    assert!(publish(
+        root,
+        &root.join("staging/../other"),
+        "next",
+        &stamp,
+        m,
+        false,
+        |_| Ok(())
+    )
+    .is_err());
+    activate(&stamp).unwrap();
+    assert_eq!(fs::read_to_string(root.join("current")).unwrap(), "next\n");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires a second filesystem for the image seed"]
+fn a_seed_on_another_filesystem_can_supply_assembly_and_the_first_patch() {
+    use geocoder_client::{resolve::Manifest, stage::patch_base};
+    use std::os::unix::fs::MetadataExt;
+    let disk = tempfile::tempdir().unwrap();
+    let seed = tempfile::tempdir_in(std::env::var_os("SEED_FILESYSTEM").unwrap()).unwrap();
+    assert_ne!(
+        disk.path().metadata().unwrap().dev(),
+        seed.path().metadata().unwrap().dev()
+    );
+    let i = input();
+    let manifest: Manifest =
+        serde_json::from_value(i["builds"]["2026-12-03"]["manifest"].clone()).unwrap();
+    let spec = manifest
+        .resolve(&serde_json::from_value(i["wanted"].clone()).unwrap(), false)
+        .unwrap();
+    let source = seed.path().join("oceania/admin");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("a"), b"seed").unwrap();
+    let stage = disk.path().join("stage");
+    assemble(seed.path(), &stage, &spec).unwrap();
+    let mut stamp = i["local"].clone();
+    stamp["files"] = json!({});
+    stamp["sources"] = json!({"oceania/admin/a":"a"});
+    fs::write(
+        stage.join(".generation.json"),
+        serde_json::to_vec(&stamp).unwrap(),
+    )
+    .unwrap();
+    let base = seed.path().join("base");
+    patch_base(&stage, &base).unwrap();
+    fs::write(stage.join("a"), b"next").unwrap();
+    assert_eq!(fs::read(source.join("a")).unwrap(), b"seed");
+    assert_eq!(fs::read(base.join("oceania/admin/a")).unwrap(), b"seed");
+}
