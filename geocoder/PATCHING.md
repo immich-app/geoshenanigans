@@ -322,7 +322,7 @@ The entry point for all clients:
 | `latest` | Most recent build date. |
 | `previous` | The date `latest` patches from, or `null` when `latest` has no patches (a fresh build). |
 | `oldest_indexes` | Oldest date that still has full `.bin` index files of this `build_version` available for download. `latest` when no older one does. |
-| `oldest_patches` | Oldest local date that can patch to `latest`: every build after it on the `build.previous` chain to `latest` still has its `patch.gcpatch` files. `latest` when `latest` has no patches. |
+| `oldest_patches` | Oldest local date that can patch to `latest`. Each later build on the `build.previous` chain has its manifest, patches and wire checksums. The local date's manifest may already have expired. |
 
 ## configurations.json (per-build)
 
@@ -522,6 +522,7 @@ also carries Nominatim's `licence` string (README.md).
    c. Continue until previous == local_date
 6. Apply patches in order (oldest first):
    For each date in the chain:
+   - Download builds/{date}/checksums.sha256 and verify each patch before applying it.
    - Download builds/{date}/europe/full/patch.gcpatch → apply to mode files
    - Download builds/{date}/europe/quality/simplified/patch.gcpatch → apply to quality files
    - Download builds/{date}/europe/poi/notable/patch.gcpatch → apply to POI files (if using POIs)
@@ -605,7 +606,7 @@ and the selected POI, names and water directories. Its water dir goes into `<dat
 | Data | Retention | Notes |
 |------|-----------|-------|
 | Index files (`.bin.zst`, `.tt.zst`) | 3 days | Full index available for fresh downloads |
-| Patch files (`.gcpatch`) and `configurations.json` | 14 days | Small files, allow long catch-up windows; `configurations.json` stays so the chain walk works |
+| Patch files (`.gcpatch`), `configurations.json` and `checksums.sha256` | 14 days | Retain the manifest for the chain walk and the wire checksums for patch verification |
 | Cached PBFs | 2 days | Build server cache only, not client-facing: today's and yesterday's, the only ones a run reads |
 | Incomplete multipart uploads | 1 day | Both buckets; left by a killed upload, invisible to listings |
 

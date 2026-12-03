@@ -57,7 +57,7 @@ env:
   S3_ENDPOINT: https://t3.storage.dev
   S3_PUBLIC_URL: https://geoshenanigans-reverse-geocoding.t3.tigrisfiles.io
   # Tigris retention, in days counting the build's own date: full indexes,
-  # then patches plus configurations.json. Finalize publishes the matching
+  # then patches, configurations.json and checksums.sha256. Finalize publishes the matching
   # oldest_indexes / oldest_patches in latest.json; cleanup enforces them.
   KEEP_FULL_DAYS: 3
   KEEP_PATCH_DAYS: 14
