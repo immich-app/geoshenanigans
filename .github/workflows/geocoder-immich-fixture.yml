@@ -1,0 +1,102 @@
+name: Immich Geocoder Fixture
+
+on:
+  pull_request:
+    paths:
+      - "geocoder/builder/**"
+      - "geocoder/client/**"
+      - "geocoder/search/**"
+      - "geocoder/server/**"
+      - "geocoder/testdata/immich-e2e/**"
+      - ".github/workflows/geocoder-immich-fixture.yml"
+  push:
+    tags:
+      - "immich-e2e-v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: 1.96.0
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake zlib1g-dev libprotozero-dev libdeflate-dev \
+            libexpat1-dev libgeos-dev libssl-dev libzstd-dev patch xz-utils
+          mkdir -p "$RUNNER_TEMP/geocoder-fixture"
+          echo "TMPDIR=$RUNNER_TEMP/geocoder-fixture" >> "$GITHUB_ENV"
+      - name: Restore S2 and zstd
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .s2-prefix
+            .zstd-prefix
+          key: fixture-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('geocoder/builder/tools/build_s2.sh', 'geocoder/builder/tools/build_zstd.sh') }}
+      - name: Build tools
+        run: |
+          for tool in s2 zstd; do
+            prefix="$GITHUB_WORKSPACE/.${tool}-prefix"
+            if ! (cd "$prefix" 2> /dev/null && sha256sum -c --quiet SHA256SUMS); then
+              geocoder/builder/tools/build_"$tool".sh "$prefix"
+            fi
+          done
+          cmake -S geocoder/builder -B "$TMPDIR/builder" -DCMAKE_BUILD_TYPE=Release \
+            -DGEOCODER_S2_PREFIX="$GITHUB_WORKSPACE/.s2-prefix"
+          cmake --build "$TMPDIR/builder" -j "$(nproc)" --target build-index pbf-apply geocoder-diff geocoder-patch
+          cargo build --manifest-path geocoder/search/Cargo.toml --release --locked \
+            --target-dir "$TMPDIR/search" --bin place-search --bin geocoder-transport
+          cargo build --manifest-path geocoder/server/Cargo.toml --release --locked \
+            --target-dir "$TMPDIR/server" --example grid_query
+          printf '%s\n' "$GITHUB_WORKSPACE/.zstd-prefix/bin" "$TMPDIR/builder" "$TMPDIR/search/release" \
+            "$TMPDIR/server/release/examples" >> "$GITHUB_PATH"
+      - name: Build and verify fixture twice
+        run: |
+          fixture="$GITHUB_WORKSPACE/geocoder/testdata/immich-e2e"
+          export LC_ALL=C TZ=UTC
+          umask 022
+          for run in first second; do
+            python3 -I "$fixture/build.py" "$TMPDIR/$run" "$TMPDIR"
+            python3 -I "$fixture/check.py" "$TMPDIR/$run" "$TMPDIR"
+            tar -C "$TMPDIR/$run" --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
+              --format=gnu -cf - mirror seed | gzip -n > "$TMPDIR/$run.tar.gz"
+          done
+          diff -r "$TMPDIR/first" "$TMPDIR/second"
+          cmp "$TMPDIR/first.tar.gz" "$TMPDIR/second.tar.gz"
+          mkdir "$TMPDIR/artifact"
+          mv "$TMPDIR/first.tar.gz" "$TMPDIR/artifact/immich-geocoder-fixture.tar.gz"
+          cd "$TMPDIR/artifact"
+          sha256sum immich-geocoder-fixture.tar.gz > immich-geocoder-fixture.tar.gz.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: immich-geocoder-fixture
+          path: ${{ runner.temp }}/geocoder-fixture/artifact
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/immich-e2e-v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: immich-geocoder-fixture
+      - name: Publish pinned fixture
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          sha256sum --check immich-geocoder-fixture.tar.gz.sha256
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
+            --title "Immich geocoder fixture $TAG" --notes "Two-day test mirror and offline Cities seed." \
+            immich-geocoder-fixture.tar.gz immich-geocoder-fixture.tar.gz.sha256
