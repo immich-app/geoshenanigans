@@ -131,7 +131,7 @@ fn core_membership_counts_and_names_follow_the_dataset() {
         assert_eq!(core.terms.fuzzy(TermKind::Word, "ftuo", Fuzz { edits: 1, anchor: 1 }, 1)[0].token, "futo");
         assert_eq!(core.terms.exact(TermKind::Country, "us")[0].info, TermInfo::Country(*b"us"));
         let meta: serde_json::Value = serde_json::from_slice(&fs::read(out.join("search_meta.json")).unwrap()).unwrap();
-        assert_eq!(meta["format"], 6);
+        assert_eq!(meta["format"], crate::constants::INDEX_FORMAT);
         assert!(meta["core"]["dataset"]["poi_tags.bin"].is_string());
     }
 }
@@ -1804,7 +1804,7 @@ fn a_geographic_walk_finds_each_chain_end_moving_forward() {
 }
 
 #[test]
-fn the_device_polygon_grid_only_answers_cells_clear_of_the_edges() {
+fn a_device_polygon_envelope_only_rejects_points_outside_its_rings() {
     let tmp = TempDir::new("polygon-grid");
     let mut f = Geo::default();
     let outer = [(0., 0.), (0., 8.), (8., 8.), (8., 0.), (0., 0.)];
@@ -1818,11 +1818,18 @@ fn the_device_polygon_grid_only_answers_cells_clear_of_the_edges() {
     let grid = core.polygon_grid.as_ref().unwrap();
     let at = |lat, lng| grid.holds(slot, query_server::AdminPoint::new(lat, lng).e7());
     assert_eq!(at(-1., 2.), Some(false));
-    assert_eq!(at(1.5, 1.5), Some(true));
-    assert_eq!(at(4.5, 4.5), Some(false));
+    assert_eq!(at(1.5, 1.5), None);
+    assert_eq!(at(4.5, 4.5), None);
     assert_eq!(at(2., 2.), None);
     assert_eq!(at(8., 8.), None);
     assert_eq!(grid.holds(u32::MAX, query_server::AdminPoint::new(0., 0.).e7()), None);
+    let level = grid.level(slot).unwrap();
+    let point = query_server::AdminPoint::new(1., 1.).e7();
+    assert_eq!(grid.membership(slot, point, Some(&[slot]), 1 << level, true), Some(true));
+    assert_eq!(grid.membership(slot, point, Some(&[]), 0, true), Some(false));
+    assert_eq!(grid.membership(slot, point, Some(&[]), 1 << level, true), None);
+    assert_eq!(grid.membership(slot, point, Some(&[]), 1 << level, false), Some(false));
+    assert_eq!(grid.membership(slot, point, None, 0, false), None);
     let poly = geo.admin_polygon(slot).unwrap();
     for i in -2..=34 {
         for j in -2..=34 {

@@ -346,29 +346,15 @@ impl AdminGeometry {
     /// Visits the vertices of all rings, in storage order. A shared arc endpoint may
     /// be visited twice. A malformed block returns None.
     pub fn for_each_vertex(&self, poly: &AdminPolygon, visit: impl FnMut(PointE7)) -> Option<()> {
-        let mut visit = visit;
-        self.for_each_arc(poly, |block| arc_vertices(block, &mut visit).map(|_| ()))
-    }
-
-    /// Visits stored arc edges without introducing an edge between different arcs or rings.
-    pub fn for_each_edge(&self, poly: &AdminPolygon, mut visit: impl FnMut(PointE7, PointE7)) -> Option<()> {
-        self.for_each_arc(poly, |block| {
-            let mut previous = None;
-            arc_vertices(block, |p| {
-                if let Some(a) = previous.replace(p) { visit(a, p); }
-            }).map(|_| ())
-        })
-    }
-
-    fn for_each_arc(&self, poly: &AdminPolygon, visit: impl FnMut(&[u8]) -> Option<()>) -> Option<()> {
-        struct Arcs<'a, F> { arcs: ArcFiles<'a>, visit: F }
-        impl<F: FnMut(&[u8]) -> Option<()>> RingVisitor for Arcs<'_, F> {
+        struct Vertices<'a, F> { arcs: ArcFiles<'a>, visit: F }
+        impl<F: FnMut(PointE7)> RingVisitor for Vertices<'_, F> {
             fn wants_chunk(&mut self, _: &ChunkBox) -> bool { true }
             fn arc(&mut self, r: ArcRef) -> Option<()> {
-                (self.visit)(self.arcs.block(r.slot)?)
+                arc_vertices(self.arcs.block(r.slot)?, &mut self.visit)?;
+                Some(())
             }
         }
-        walk_rings(self.ring_block(poly)?, &mut Arcs { arcs: self.arcs(), visit })
+        walk_rings(self.ring_block(poly)?, &mut Vertices { arcs: self.arcs(), visit })
     }
 
     /// `poly`'s centroid as (lat, lng) degrees: ST_Centroid of its rings on lon/lat, the outer
