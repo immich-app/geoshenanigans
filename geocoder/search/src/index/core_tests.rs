@@ -57,7 +57,7 @@ fn core_membership_counts_and_names_follow_the_dataset() {
         let opts = BuildOpts { threads, ..BuildOpts::new(out.join("tmp")) };
         build_core(&geo, &stamps, &set, &out, Profile::Immich, &opts).unwrap();
         let bytes: Vec<_> = crate::constants::CORE_FILES.iter().copied()
-            .chain(crate::constants::DEVICE_SPATIAL_FILES)
+            .chain(crate::constants::DEVICE_CORE_FILES)
             .map(|name| fs::read(out.join(name)).unwrap()).collect();
         if files.is_empty() {
             files = bytes
@@ -1158,7 +1158,11 @@ fn ranking_reads_only_eligible_records_and_returns_the_resolved_importance() {
         for id in 0..=core.entities.len() {
             let expected =
                 core.record(id, &records).map(|r| (r.importance / crate::constants::IMP_UNIT).round() as u32);
+            super::SOURCE_ROWS.with(|n| n.set(0));
             assert_eq!(core.candidate_importance(id, &records), expected);
+            if profile == Profile::Immich && expected.is_some() {
+                assert_eq!(super::SOURCE_ROWS.with(|n| n.get()), 0, "stored importance for {id}");
+            }
         }
     }
 }

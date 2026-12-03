@@ -392,7 +392,7 @@ mod tests {
 
     #[test]
     fn a_dataset_switched_to_the_other_engine_keeps_only_that_engines_index() {
-        use crate::constants::{CHAIN_DICTIONARY, CORE_CHAIN_FILES, CORE_FILES, DEVICE_SPATIAL_FILES, META_FILE};
+        use crate::constants::{CHAIN_DICTIONARY, CORE_CHAIN_FILES, CORE_FILES, DEVICE_CORE_FILES, META_FILE};
         use std::path::PathBuf;
         let dir = TempDir::new("engine-switch");
         let (switched, v2, v3, pack) = (dir.0.join("switched"), dir.0.join("v2"), dir.0.join("v3"), dir.0.join("pack"));
@@ -410,7 +410,7 @@ mod tests {
         };
         let chains: Vec<PathBuf> = CORE_CHAIN_FILES.into_iter().chain([CHAIN_DICTIONARY]).map(PathBuf::from).collect();
         let core: Vec<PathBuf> =
-            CORE_FILES.iter().copied().chain(DEVICE_SPATIAL_FILES).chain([META_FILE]).map(|f| Path::new(DATASET_SEARCH_DIR).join(f)).collect();
+            CORE_FILES.iter().copied().chain(DEVICE_CORE_FILES).chain([META_FILE]).map(|f| Path::new(DATASET_SEARCH_DIR).join(f)).collect();
         let copy = |files: &[PathBuf], from: &Path, to: &Path| {
             for file in files {
                 std::fs::create_dir_all(to.join(file).parent().unwrap()).unwrap();

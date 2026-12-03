@@ -96,6 +96,7 @@ pub struct CoreIndex {
     pub entities: entities::EntityTable,
     pub chains: chains::ChainTable,
     pub areas: areas::AreaRanges,
+    pub(crate) ranks: Option<query_server::SideBlocks>,
     pub(crate) polygon_grid: Option<polygon_grid::PolygonGrid>,
     pub(crate) point_bounds: Option<point_bounds::PointBounds>,
     pub terms: Dictionary,
@@ -122,6 +123,10 @@ impl CoreIndex {
         let entities = entities::EntityTable::open(dir)?;
         Ok(Self {
             geographic_postings: Default::default(),
+            ranks: (profile == crate::profile::Profile::Immich).then(|| {
+                let file = crate::constants::RANK_FILE;
+                query_server::SideBlocks::open(query_server::FileBytes::Mmap(map_paged(&dir.join(file), Paging::Sparse)?), file).map_err(invalid)
+            }).transpose()?,
             polygon_grid: (profile == crate::profile::Profile::Immich)
                 .then(|| polygon_grid::PolygonGrid::open(dir))
                 .transpose()?,
@@ -143,7 +148,9 @@ impl CoreIndex {
     /// The score for an ID that passed posting and range filters. Validate the row,
     /// point and name as a full read would, without fetching display tags or OSM IDs.
     pub fn candidate_importance(&self, id: u32, records: &CoreRecords<'_>) -> Option<u32> {
-        records.candidate_importance(self.entities.get(id)?, self.chains.outer_slot(id))
+        let e = self.entities.get(id)?;
+        if let Some((score, _)) = records.posting_rank(e) { return Some(score); }
+        records.candidate_importance(e, self.chains.outer_slot(id))
     }
 
     pub(crate) fn candidate(&self, id: u32, records: &CoreRecords<'_>) -> Option<crate::build::sources::Candidate> {

@@ -972,7 +972,12 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             let base = if request_filters { penalty + self.filter(req, candidate()?)? } else { penalty };
             let accuracy = base + cost;
             let poi_only = projection.get().is_none() && self.engine.core.entities.kind(id) == Some(EntityKind::Poi);
-            let (units, settlement) = if poi_only {
+            let stored = projection.get().is_none().then(|| {
+                self.engine.records.posting_rank(self.engine.core.entities.get(id)?)
+            }).flatten();
+            let (units, settlement) = if let Some(rank) = stored {
+                rank
+            } else if poi_only {
                 (self.engine.records.poi_posting_importance(self.engine.core.entities.get(id)?)?, false)
             } else {
                 let row = candidate()?;

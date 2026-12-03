@@ -1239,6 +1239,7 @@
       "core.pfx",
       "core.bounds",
       "core.cover",
+      "core.rank",
       "search_meta.json"
     ],
     "shipped": [

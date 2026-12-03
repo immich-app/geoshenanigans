@@ -273,6 +273,7 @@ pub struct CoreRecords<'a> {
     files: crate::dataset::SearchFiles,
     pub(super) sizes: [u32; 3],
     areas: Option<&'a crate::index::areas::AreaRanges>,
+    ranks: Option<&'a SideBlocks>,
     pub(crate) polygon_grid: Option<&'a crate::index::polygon_grid::PolygonGrid>,
     osm: [Option<OsmRows>; 3],
     boundary_parts: std::sync::OnceLock<std::collections::HashMap<OsmRef, Box<[u32]>>>,
@@ -331,6 +332,10 @@ impl<'a> CoreRecords<'a> {
     /// A resolver for the same generation as the index's entities and outline bounds.
     pub fn for_index(geo: &'a Index, set: &Path, core: &'a crate::index::CoreIndex) -> io::Result<Self> {
         let mut records = Self::with_areas(geo, set, Some(&core.areas), core.areas.profile, false)?;
+        if core.ranks.as_ref().is_some_and(|r| u64::from(r.count()) != records.sizes.iter().map(|&n| u64::from(n)).sum::<u64>()) {
+            return Err(invalid("wrong posting rank count"));
+        }
+        records.ranks = core.ranks.as_ref();
         records.indexed_centres = true;
         records.polygon_grid = core.polygon_grid.as_ref();
         Ok(records)
@@ -384,6 +389,7 @@ impl<'a> CoreRecords<'a> {
             sizes,
             areas,
             polygon_grid: None,
+            ranks: None,
             osm,
             boundary_parts: Default::default(),
             raster,
@@ -465,6 +471,18 @@ impl<'a> CoreRecords<'a> {
         }
         TagBundle::parse(self.poi_addresses.as_ref()?.get(e.record())?)
     }
+    pub(super) fn ordinal(&self, e: EntityRef) -> Option<u32> {
+        let k = e.kind() as usize;
+        (e.record() < *self.sizes.get(k)?).then(|| {
+            self.sizes[..k].iter().try_fold(e.record(), |n, &len| n.checked_add(len))
+        })?
+    }
+
+    pub(crate) fn posting_rank(&self, e: EntityRef) -> Option<(u32, bool)> {
+        let packed = self.ranks?.get(self.ordinal(e)?)?;
+        (packed != NO_DATA).then_some((packed >> 1, packed & 1 != 0))
+    }
+
     pub(crate) fn poi_posting_importance(&self, entity: EntityRef) -> Option<u32> {
         (entity.kind() == EntityKind::Poi && entity.record() < self.sizes[EntityKind::Poi as usize])
             .then(|| self.resolve_importance(entity, || POI_SEARCH_RANK))

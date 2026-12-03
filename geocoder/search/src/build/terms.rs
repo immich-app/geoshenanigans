@@ -305,13 +305,15 @@ fn emit(
     let mut cache = SpellingCache::new(spelling_slots);
     let mut keys = KeyCache::new(slots - spelling_slots);
     let mut order = ExternalSort::fixed(budget, tmp, format!("string-offsets-{worker}"))?;
+    let mut ranks = (areas.profile == crate::profile::Profile::Immich)
+        .then(|| writer(&tmp.join(format!("ranks-{worker}")))).transpose()?;
     for b in rows.chunks_exact(CORE_RECORD_BYTES) {
         let e = EntityRef::unpack(number(b, 0).unwrap()).unwrap();
         let id = number(b, 4).unwrap();
-        let Some(row) = records.row(e) else { continue };
-        if row.is_unnamed_poi() {
+        let Some(row) = records.row(e).filter(|r| !r.is_unnamed_poi()) else {
+            if let Some(out) = &mut ranks { out.write_all(&query_server::NO_DATA.to_le_bytes())?; }
             continue;
-        }
+        };
         let outer = number(b, 8).filter(|&slot| slot != query_server::NO_DATA);
         let cc = records.spelling_country(e, row, outer, areas);
         let upper = cc.map(|b| b.to_ascii_uppercase());
@@ -324,9 +326,16 @@ fn emit(
         } else {
             imp
         };
+        if let Some(out) = &mut ranks {
+            // A term from an alternate name may have no readable display name. Such
+            // a row cannot certify the end of an ordered posting walk.
+            let value = if records.geo.get_string(row.name_id()).is_empty() { query_server::NO_DATA } else { imp };
+            out.write_all(&value.to_le_bytes())?;
+        }
         let input = NameInput::new(records, e, row, cc);
         order.push(&[], input.sort_row(e, id, imp))?;
     }
+    if let Some(mut out) = ranks { out.flush()?; }
     let mut ordered = order.finish()?.merge(tmp, &format!("string-merge-{worker}"))?;
     let mut key = Vec::new();
     let mut sort = ExternalSort::new(
@@ -682,12 +691,12 @@ pub(super) fn build(
         + table_bytes(&records.geo.linked_names);
     let buffers = worker_buffers(budget, opts.threads, resident);
     let mut names = SortedRuns::default();
+    let chunk = (n as usize).div_ceil(opts.threads).max(1) * CORE_RECORD_BYTES;
     std::thread::scope(|scope| -> io::Result<()> {
         let areas = &areas;
         let records = &records;
         let named = &named;
         let mut workers = Vec::new();
-        let chunk = (n as usize).div_ceil(opts.threads).max(1) * CORE_RECORD_BYTES;
         for (worker, rows) in rows.chunks(chunk).enumerate() {
             workers.push(scope.spawn(move || emit(records, areas, named, rows, buffers, tmp, worker)));
         }
@@ -696,6 +705,9 @@ pub(super) fn build(
         }
         Ok(())
     })?;
+    if profile == crate::profile::Profile::Immich {
+        write_ranks(&records, &rows, rows.chunks(chunk).len(), tmp, out)?;
+    }
     drop(rows);
     drop(areas);
     let geo = records.geo;
@@ -705,6 +717,29 @@ pub(super) fn build(
     let mut stats = merge(names, out, tmp, crate::index::Sub::Core, profile, source)?;
     stats.emit_s = emit_s;
     Ok(stats)
+}
+
+/// Row workers already visit records in source-slot order. Fill holes between
+/// their rows while concatenating the fragments into one compressed column.
+fn write_ranks(records: &CoreRecords, rows: &[u8], workers: usize, tmp: &Path, out: &Path) -> io::Result<()> {
+    use std::io::Read;
+    let mut scores: Box<dyn Read> = Box::new(io::empty());
+    for worker in 0..workers {
+        scores = Box::new(scores.chain(BufReader::new(File::open(tmp.join(format!("ranks-{worker}")))?)));
+    }
+    let mut ids = rows.chunks_exact(CORE_RECORD_BYTES).filter_map(|b| {
+        records.ordinal(EntityRef::unpack(number(b, 0)?)?)
+    }).peekable();
+    let count = records.sizes.iter().try_fold(0u32, |n, &len| n.checked_add(len)).ok_or_else(|| invalid("too many source rows"))?;
+    let mut output = writer(&out.join(RANK_FILE))?;
+    let mut offsets = File::options().read(true).write(true).create_new(true).open(tmp.join("rank-offsets"))?;
+    query_server::side_blocks::write_dense(count, |row| {
+        if ids.next_if_eq(&row).is_none() { return Ok(query_server::NO_DATA); }
+        let mut value = [0; size_of::<u32>()];
+        scores.read_exact(&mut value)?;
+        Ok(u32::from_le_bytes(value))
+    }, &mut output, &mut offsets)?;
+    output.flush()
 }
 
 pub(super) fn merge(
