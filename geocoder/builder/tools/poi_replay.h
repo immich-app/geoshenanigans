@@ -293,13 +293,13 @@ Result replay(PatchBytes P, size_t patch_size, size_t pos, size_t seq_end, const
         r.records_bytes += LOGICAL_STRIDE;
         const uint32_t vc = rd32(rec + OFF_VERTEX_COUNT);
         if (!vc) {
-            enc.write(0, rec, LOGICAL_STRIDE);
+            enc.put_replay_row(rec, false);
             return;
         }
         child.at_bytes();
         if (copy_from_old && old.whole() && child.op == OP_MATCH_RUN && child.old == old.block_logical() &&
             child.left >= old.block_logical_bytes()) {
-            enc.put_coded_row(rec);
+            enc.put_replay_row(rec, true);
             old.copy_block([&](const uint8_t* p, size_t n) { enc.put_coded_bytes(p, n); });
             enc.end_coded(old.block_logical_bytes());
             child.took(old.block_logical_bytes());

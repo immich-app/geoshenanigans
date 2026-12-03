@@ -935,13 +935,12 @@ struct Enc : Encoder {
         logical += big_size;
         big = false;
     }
-    // A record whose block is an old one as it is (the POI replay copies the blocks a patch leaves
-    // whole): put_coded_row(rec) with nothing queued, the block's bytes through put_coded_bytes,
-    // then end_coded(its logical bytes).
-    void put_coded_row(const uint8_t* rec) {
+    // A point is complete. A polygon whose old block is copied takes its
+    // coded bytes next. Neither row needs to wait in the vertex queue.
+    void put_replay_row(const uint8_t* rec, bool polygon) {
         if (big || in[0].size() || in[1].size()) die("poi: a copied block among queued records");
         const uint32_t vo = rd32(rec + poi_files::OFF_VERTEX_OFFSET);
-        if (vo != record_offset()) die("poi_records %llu: polygons not back to back in record order", (unsigned long long)rows.rows());
+        if (polygon && vo != record_offset()) die("poi_records %llu: polygons not back to back in record order", (unsigned long long)rows.rows());
         uint8_t row[poi_files::ROW_BYTES];
         rows.encode(rec, O->tell(), row);
         RW->put(row, poi_files::ROW_BYTES);
