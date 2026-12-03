@@ -384,6 +384,14 @@ fn interrupted_pointer_publication_resumes_only_the_matching_installed_generatio
             .preset,
         stamp.preset
     );
+    let staging = root.join("staging");
+    let sibling = staging.join("another-job");
+    fs::create_dir(&sibling).unwrap();
+    assert!(publish(root, &staging, "next", &stamp, m, false, |_, _| Ok(())).is_err());
+    assert!(sibling.exists());
+    fs::write(root.join("current"), "../invalid\n").unwrap();
+    assert!(activate(&other).is_err());
+    assert!(stage.exists());
     fs::write(root.join("current"), "previous\n").unwrap();
     activate(&other).unwrap();
     assert!(!stage.exists());

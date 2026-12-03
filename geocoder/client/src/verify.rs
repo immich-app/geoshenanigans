@@ -138,6 +138,9 @@ pub fn publish(
     let relative_stage = stage
         .strip_prefix(&staging)
         .map_err(|_| invalid("outside staging"))?;
+    if relative_stage.components().next().is_none() {
+        return Err(invalid("expected a generation inside staging"));
+    }
     let mut parent = staging.clone();
     let mut stage_exists = directory_exists(&parent)?;
     for component in relative_stage.components() {
