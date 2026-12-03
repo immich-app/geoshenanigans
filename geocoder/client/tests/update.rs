@@ -65,6 +65,21 @@ fn a_mirror_rollback_keeps_the_newer_generation() {
     assert_eq!(outcome["disk"]["total"], 0);
 }
 #[test]
+fn a_newer_local_date_still_honours_selection_and_version_changes() {
+    for (field, value, reason) in [
+        ("/local/selection/names", json!("all"), "selection"),
+        ("/local/buildVersion", json!(2), "version"),
+        ("/local/patchVersion", json!(3), "version"),
+    ] {
+        let mut req = input();
+        req["local"]["buildDate"] = json!("2026-12-04");
+        *req.pointer_mut(field).unwrap() = value;
+        let outcome = result(req);
+        assert_eq!(outcome["kind"], "fresh", "{field}");
+        assert_eq!(outcome["reason"], reason);
+    }
+}
+#[test]
 fn fresh_target_costs_and_fallback_reasons() {
     for (path, value, reason) in [
         ("/local", Value::Null, "uninstalled"),

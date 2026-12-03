@@ -158,6 +158,12 @@ pub fn plan(input: &Request) -> Result<Plan, String> {
     let Some(local) = &input.local else {
         return fresh("uninstalled");
     };
+    if local.selection != input.wanted {
+        return fresh("selection");
+    }
+    if local.build_version != latest.build_version || local.patch_version != latest.patch_version {
+        return fresh("version");
+    }
     if local.build_date > latest.latest {
         return Ok(Plan::Ahead {
             disk: Disk {
@@ -165,12 +171,6 @@ pub fn plan(input: &Request) -> Result<Plan, String> {
                 ..Default::default()
             },
         });
-    }
-    if local.selection != input.wanted {
-        return fresh("selection");
-    }
-    if local.build_version != latest.build_version || local.patch_version != latest.patch_version {
-        return fresh("version");
     }
     if local.build_date == latest.latest {
         return Ok(Plan::Current {
