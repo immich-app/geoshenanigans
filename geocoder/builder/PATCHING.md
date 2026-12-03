@@ -105,6 +105,29 @@ a DELETE and an INSERT: europe/admin's merge deletes 1,372 rows and inserts
 sparse delta did. A dir without centroids carries the empty merge section,
 44 B raw.
 
+### The presets on planet (2026-10-18 → 10-19)
+
+The nightly's way on planet-b and planet-c (2026-12-03): what each preset
+downloads, holds on disk and patches in a day. A download counts the
+published core of addresses and max (667.8 MiB). On disk counts that core
+(1,420.7 MiB) or the format 2 index the device builds: 57.9 MiB for cities,
+169.0 for standard and 170.0 for streets. A day's patch sums the patches of
+every dir the preset takes a file of, its island and Antarctic dirs among
+them. Every variant dir's patch verified (324 of 324).
+
+| Preset | Audience | Download MiB | On disk MiB | b→c patch bytes |
+|--------|----------|--------------|-------------|-----------------|
+| cities | host | 94.25 | 201.38 | 99,579 |
+| standard | immich | 314.14 | 770.54 | 486,972 |
+| streets | immich | 2,316.58 | 3,751.90 | 1,693,744 |
+| addresses | immich | 7,046.44 | 11,425.89 | 3,872,375 |
+| max | immich | 7,640.46 | 12,028.14 | 4,310,854 |
+
+The nightly publishes no everything preset: it builds no everything tier,
+no host files and no full index. Against the build before admin-minimal
+took no POI tier, every file is byte-identical (2,606 of 2,606), and the 27
+admin-minimal-poi dirs (181 files, three a region) are gone.
+
 ### Europe (7 GiB dataset)
 
 | Gap | Patch Size | Per Day | All Match? |
