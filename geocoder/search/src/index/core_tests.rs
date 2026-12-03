@@ -1868,8 +1868,9 @@ fn stored_description_memberships_include_unranked_and_postal_polygons_in_cell_o
             let poly = geo.admin_polygon(slot)?;
             (entry & query_server::INTERIOR_FLAG != 0 || geo.admin_geometry.contains_once(&poly, p)).then_some(slot)
         }).collect();
-        assert_eq!(records.description_members(id, e, (lat, lng)), Some(expected.clone()));
-        assert_eq!(records.description_members(id, e, (lat + 1., lng)), None);
+        let node_point = (e.kind() != EntityKind::Area).then_some((lat, lng));
+        assert_eq!(records.description_members(id, e, node_point, (lat, lng)), Some(expected.clone()));
+        assert_eq!(records.description_members(id, e, node_point, (lat + 1., lng)), None);
         if e.kind() == EntityKind::Poi && e.record() == shop {
             for slot in [a, b, postal, unranked] { assert!(expected.contains(&slot)); }
         }

@@ -465,11 +465,17 @@ impl<'a> CoreRecords<'a> {
         }
         TagBundle::parse(self.poi_addresses.as_ref()?.get(e.record())?)
     }
-    pub(crate) fn description_members(&self, id: u32, e: EntityRef, point: (f64, f64)) -> Option<Vec<u32>> {
+    pub(crate) fn description_members(
+        &self,
+        id: u32,
+        e: EntityRef,
+        node_point: Option<(f64, f64)>,
+        point: (f64, f64),
+    ) -> Option<Vec<u32>> {
         let (lists, ids) = self.members?;
         let sample = match e.kind() {
             EntityKind::Area => self.areas?.device_point(e.record())?,
-            _ => self.row(e)?.point(self.geo)?,
+            _ => node_point?,
         };
         if sample != point { return None; }
         let bytes = lists.slice(ids.get(id)? as usize)?;

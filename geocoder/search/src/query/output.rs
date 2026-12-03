@@ -293,7 +293,28 @@ pub(super) fn describe<'a>(
     } else {
         r.rank_address
     };
-    let raw = chain.and_then(|(_, id)| records.description_members(id, entity?, (lat, lon)));
+    let label = area.and_then(|e| records.label(e.record()));
+    let (kind, typ, node_point) = match entity.map(|e| (e.kind(), e.record())) {
+        Some((EntityKind::Area, slot)) => geo.admin_polygon(slot).map_or_else(
+            || (if label.is_some() { Kind::Linked } else { Kind::Area }, String::new(), None),
+            |p| {
+                let (kind, typ) = boundary_kind_and_type(&p, label.as_ref());
+                (kind, typ.into_owned(), None)
+            },
+        ),
+        Some((EntityKind::Place, slot)) => {
+            let node = geo.place_node_record(slot);
+            let kind = node.map_or(Kind::Place, |p| place_node_kind(p.place_type));
+            (kind, r.category.typ.to_string(), node.map(|p| (p.lat.into(), p.lng.into())))
+        }
+        Some((EntityKind::Poi, slot)) => {
+            let poi = geo.poi_record(slot);
+            let typ = poi.map(|p| geo.poi_meta.category_name(p.category).to_owned()).unwrap_or_default();
+            (Kind::Poi, typ, poi.map(|p| (p.lat.into(), p.lng.into())))
+        }
+        _ => (Kind::Poi, r.category.typ.to_string(), None),
+    };
+    let raw = chain.and_then(|(_, id)| records.description_members(id, entity?, node_point, (lat, lon)));
     let mut scan = if let Some(slots) = raw {
         #[cfg(test)]
         CONFIRMED_CHAINS.with(|n| n.set(n.get() + usize::from(!slots.is_empty())));
@@ -311,7 +332,6 @@ pub(super) fn describe<'a>(
     };
     let point = PlaceFeature::Point(lat, lon);
     let mut admin = geo.find_admin_in(&mut scan, point);
-    let label = area.and_then(|e| records.label(e.record()));
     if req.langs.is_empty() && req.policy().default_name == DefaultName::Stored {
         if let Some(node) = label.as_ref().filter(|p| p.name_id != query_server::NO_DATA) {
             let name = geo.get_string(node.name_id);
@@ -320,24 +340,6 @@ pub(super) fn describe<'a>(
             }
         }
     }
-    let (kind, typ) = match entity.map(|e| (e.kind(), e.record())) {
-        Some((EntityKind::Area, slot)) => geo.admin_polygon(slot).map_or_else(
-            || (if label.is_some() { Kind::Linked } else { Kind::Area }, String::new()),
-            |p| {
-                let (kind, typ) = boundary_kind_and_type(&p, label.as_ref());
-                (kind, typ.into_owned())
-            },
-        ),
-        Some((EntityKind::Place, slot)) => (
-            geo.place_node_record(slot).map_or(Kind::Place, |p| place_node_kind(p.place_type)),
-            r.category.typ.to_string(),
-        ),
-        Some((EntityKind::Poi, slot)) => (
-            Kind::Poi,
-            geo.poi_record(slot).map(|p| geo.poi_meta.category_name(p.category).to_owned()).unwrap_or_default(),
-        ),
-        _ => (Kind::Poi, r.category.typ.to_string()),
-    };
     let polygon_name = |p: &query_server::RankedPoly| {
         let stored = geo.get_string(p.poly.name_id);
         if req.langs.is_empty() && req.policy().default_name == DefaultName::Stored {
