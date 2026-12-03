@@ -51,21 +51,35 @@ fn patch_budget_uses_the_peak_measured_on_any_selected_hop() {
 #[test]
 fn a_daily_cities_patch_needs_less_free_space_than_a_fresh_install() {
     let mut req = input();
-    let mib = 1 << 20;
+    // The two-day planet Cities verify: staging, largest transfer and peak scratch.
+    // One representative object per side suffices for the planner's maximum.
+    req["wanted"] = json!({"region":"planet","mode":"admin-minimal","quality":"simplified","poi_tier":"none","names":"en","water":"none"});
+    req["local"]["selection"] = req["wanted"].clone();
     req["local"]["buildDate"] = json!("2026-12-01");
     req["local"]["preset"] = json!("cities");
     let build = &mut req["builds"]["2026-12-03"];
-    let file = &mut build["manifest"]["files"]["oceania/admin/a"];
-    file["size_raw"] = json!(143 * mib);
-    file["size_zst"] = json!(94 * mib);
-    build["patchSizes"]["oceania/admin/patch.gcpatch"] = json!(100 * 1024);
-    build["manifest"]["patch_scratch_sizes"]["oceania/admin/patch.gcpatch"] = json!(mib);
-    req["availableBytes"] = json!(800 * mib);
+    let hash = "a".repeat(64);
+    let key = "planet/admin-minimal/patch.gcpatch";
+    let manifest = &mut build["manifest"];
+    manifest["components"]["mode.admin-minimal"] = json!({"files": ["{region}/admin-minimal/part"]});
+    manifest["components"]["quality.simplified"] = json!({});
+    manifest["files"] = json!({"planet/admin-minimal/part": {
+        "sha256": hash, "size_raw": 150_420_641, "size_zst": 42_874_758
+    }});
+    manifest["patch_raw_sizes"] = json!({key: 124_755});
+    manifest["patch_scratch_sizes"] = json!({key: 1_048_576});
+    build["patchSizes"] = json!({key: 68_430});
+    build["checksums"] = json!(format!("{hash}  ./{key}"));
+    req["searchBytes"] = json!(60_728_406);
+    req["searchScratch"] = json!(0);
+    req["availableBytes"] = json!(800_u64 << 20);
     let patch = result(req.clone());
     req["local"] = Value::Null;
     let fresh = result(req);
     assert_eq!(patch["kind"], "patch");
     assert_eq!(patch["disk"]["shortfall"], 0);
+    assert_eq!(patch["disk"]["total"], 212_266_053);
+    assert_eq!(fresh["disk"]["total"], 254_023_805);
     assert!(patch["disk"]["total"].as_u64().unwrap() < fresh["disk"]["total"].as_u64().unwrap());
 }
 #[test]
