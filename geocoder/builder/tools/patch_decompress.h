@@ -87,6 +87,7 @@ inline bool decompress_to_file(const std::string& src, const std::string& dst) {
     ZSTD_freeDCtx(dctx);
     munmap(out, (size_t)bound);
     unmap_file(in);
+    sample_patch_scratch();
     ok = ok && ftruncate(fd, (off_t)n) == 0;
     if (decompressed_patch_close()(fd) != 0) {
         std::cerr << "Cannot close " << dst << ": " << strerror(errno) << std::endl;

@@ -60,7 +60,9 @@ class Fixture(unittest.TestCase):
                     self.assertTrue(manifest["units"])
                     raw_sizes = manifest["patch_raw_sizes"]
                     self.assertEqual(set(raw_sizes), {str(p.relative_to(root)) for p in root.rglob("*.gcpatch")})
+                    self.assertEqual(set(raw_sizes), set(manifest["patch_scratch_sizes"]))
                     for name, size in raw_sizes.items():
+                        self.assertGreaterEqual(manifest["patch_scratch_sizes"][name], size)
                         self.assertEqual(size, len(command("zstd", "-dc", root / name)))
                     subprocess.run(["sha256sum", "--quiet", "--strict", "-c", "checksums.sha256"],
                                    cwd=root, check=True)

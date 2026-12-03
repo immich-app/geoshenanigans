@@ -16,7 +16,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 WORKFLOWS = os.path.join(HERE, "..", "..", "..", ".github", "workflows")
 sys.path.insert(0, HERE)
 import compress_index  # noqa: E402
-from patch_sizes import raw_sizes  # noqa: E402
+from patch_sizes import sizes  # noqa: E402
 from test_cpu_budget import fake_cpus  # noqa: E402
 
 MIB = 1 << 10  # in KiB
@@ -96,6 +96,8 @@ open(args[3], "wb").close()
 # Copies the new day's files beside the patch, so the verify passes.
 FAKE_PATCH = FAKE_JOB + """\
 src, out = os.path.dirname(args[1]), args[3]
+if "--measure-scratch" in args and not scenario.get("omit_peak"):
+    print("Peak scratch: 633 bytes", file=sys.stderr)
 run_job("verify:" + os.path.relpath(src, scenario["new_root"]), {})
 for name in os.listdir(src):
     if not name.endswith(".gcpatch"):
@@ -396,8 +398,18 @@ class GeneratePatchesTest(unittest.TestCase):
         night.run()
         self.assertEqual(sorted(os.listdir(night.new("r/a"))),
                          ["patch.gcpatch", "street_nodes.bin", "street_ways.bin"])
-        self.assertEqual(raw_sizes(Path(night.logs)), {"r/a/patch.gcpatch": 317})
-        self.assertEqual(raw_sizes(Path(night.root, "no-patches")), {})
+        self.assertEqual(sizes(Path(night.logs), "raw"), {"r/a/patch.gcpatch": 317})
+        self.assertEqual(sizes(Path(night.root, "no-patches"), "raw"), {})
+        self.assertEqual(sorted(Path(night.logs, "patch-scratch-sizes.tsv").read_text().splitlines()),
+                         ["r/a/patch.gcpatch\t633", "r/b/patch.gcpatch\t633"])
+
+    def test_a_verify_without_its_peak_is_not_published(self):
+        night = Night(self, ["r/a"])
+        night.scenario["omit_peak"] = True
+        night.run()
+        self.assertEqual(night.result("r/a")[0], "FAIL")
+        self.assertIn("missing peak scratch", night.mismatches("r/a"))
+        self.assertEqual(sizes(Path(night.logs), "scratch"), {})
 
     # A variant whose client files pass 2 GiB (a sparse file of 3 GiB here) is
     # counted whole: its verify does not start in 3.5 GiB.

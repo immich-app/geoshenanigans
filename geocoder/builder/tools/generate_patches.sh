@@ -87,6 +87,7 @@ reserve_kib=${GEOCODER_PATCH_SCRATCH_RESERVE_KIB:-0}
 patcher_scratch_kib=$((1024 * 1024))
 mkdir -p "$results_dir" "$log_dir"
 : > "$log_dir/patch-raw-sizes.tsv"
+: > "$log_dir/patch-scratch-sizes.tsv"
 
 bin_count() { find "$1" -maxdepth 1 -name '*.bin' 2>/dev/null | wc -l; }
 size_kib() { [ -f "$1" ] && echo $(( $(stat -c%s "$1") / 1024 )) || echo 0; }
@@ -216,7 +217,7 @@ verify_variant() {
   mkdir -p "$work/old" "$verify_dir"
   "$link" "$old_dir" "$iso_dir"
   local kib=$(( $(stat -c%s "$patch_file") / 1024 ))
-  if ! "$patch_bin" "$iso_dir" "$patch_file" -o "$verify_dir/" 2>> "$log"; then
+  if ! "$patch_bin" "$iso_dir" "$patch_file" -o "$verify_dir/" --measure-scratch "$new_dir" 2>> "$log"; then
     fail_variant "$variant" "$kib" "geocoder-patch failed: $(tail -1 "$log")"
     rm -rf "$work"
     return
@@ -226,7 +227,15 @@ verify_variant() {
   local verdict
   verdict=$(echo "$report" | tail -1)
   case "$verdict" in
-    PASS*) echo "PASS $(echo "$verdict" | awk '{print $2}') $kib" > "$result" ;;
+    PASS*)
+      local peak
+      peak=$(sed -n 's/^Peak scratch: \([0-9][0-9]*\) bytes$/\1/p' "$log")
+      if [[ "$peak" =~ ^[0-9]+$ ]]; then
+        printf '%s/patch.gcpatch\t%s\n' "$variant" "$peak" >> "$log_dir/patch-scratch-sizes.tsv"
+        echo "PASS $(echo "$verdict" | awk '{print $2}') $kib" > "$result"
+      else
+        fail_variant "$variant" "$kib" "missing peak scratch measurement"
+      fi ;;
     *)
       echo "FAIL $(echo "$verdict" | awk '{print $2}') $(echo "$verdict" | awk '{print $4}') $kib" > "$result"
       echo "$report" | sed '$d' | tr '\n' ';' > "$result.mismatches"

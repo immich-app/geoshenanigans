@@ -3,6 +3,7 @@
 // the codecs. Small buffers: the kernel's sequential readahead decides the request size, not the
 // buffer (the md4 small-device profile caps a request at 128 KiB anyway).
 #pragma once
+#include "patch_scratch_observer.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -241,6 +242,7 @@ struct Writer {
 
     // A fresh inode (unlink first). rw: also readable (a writer that rereads what it wrote).
     explicit Writer(const std::string& p, size_t cap_ = WRITE_BUF, bool rw = false) : path(p), cap(cap_) {
+        sample_patch_scratch();
         if (unlink(p.c_str()) && errno != ENOENT) die("unlink %s: %s", p.c_str(), strerror(errno));
         fd = open(p.c_str(), (rw ? O_RDWR : O_WRONLY) | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
         if (fd < 0) die("create %s: %s", p.c_str(), strerror(errno));

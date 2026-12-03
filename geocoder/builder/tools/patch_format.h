@@ -1,4 +1,5 @@
 #pragma once
+#include "patch_scratch_observer.h"
 // Shared definitions for the geocoder patch system.
 // Used by geocoder-diff and geocoder-patch.
 
@@ -1447,6 +1448,10 @@ public:
         return *this;
     }
     ~ScratchTable() {
+        if (!measured_path_.empty()) {
+            sample_patch_scratch();
+            unlink(measured_path_.c_str());
+        }
         if (fd_ >= 0) close(fd_);
         if (map_) munmap(map_, map_size_);
     }
@@ -1489,6 +1494,7 @@ public:
 
 private:
     void swap(ScratchTable& o) noexcept {
+        std::swap(measured_path_, o.measured_path_);
         std::swap(dir_, o.dir_);
         std::swap(what_, o.what_);
         std::swap(buf_, o.buf_);
@@ -1519,13 +1525,16 @@ private:
         std::string path = dir_ + "/table-XXXXXX";
         fd_ = mkstemp(path.data());
         if (fd_ < 0) cannot_write(errno);
-        unlink(path.c_str());
+        // The verifier needs to see these bytes after the mapped descriptor closes.
+        if (patch_scratch_observer) measured_path_ = std::move(path);
+        else unlink(path.c_str());
     }
     [[noreturn]] void cannot_write(int err) const {
         throw std::runtime_error(std::string("Cannot write ") + what_ + " to " + dir_ + ": " + std::strerror(err));
     }
 
     std::string dir_;
+    std::string measured_path_;
     const char* what_ = "scratch table";
     std::vector<Rec> buf_;  // the records not yet written
     int fd_ = -1;

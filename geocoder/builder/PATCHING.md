@@ -245,7 +245,12 @@ geocoder-patch old/ patch.gcpatch → new/  (must be byte-identical to fresh bui
 - **geocoder-patch** (`tools/geocoder_patch.cpp`): Applies patch, produces new build. It links
   the static libzstd (`libzstd.a`) and decompresses the patch in process;
   `cmake -DGEOCODER_PATCH_LIBZSTD=OFF` builds it on the `zstd` command on PATH instead, for a host
-  without libzstd
+  without libzstd. Nightly verification runs `--measure-scratch NEW_DIR` against the fresh
+  variant. For every passing directory, `configurations.json` records `patch_scratch_sizes`
+  in bytes by patch path. This includes the decompressed patch and its initial reservation,
+  live remap and block tables, unshipped outputs and any output bytes beyond the final file
+  sizes. The planner takes the largest selected value across the hops. `patch_raw_sizes`
+  records just the uncompressed delta.
 - **patch_format.h** (`tools/patch_format.h`): Shared format definitions + rebuild functions
 - **gcs_\*.h** (`tools/gcs_patch.h`, `gcs_codec.h`, `gcs_io.h`, `gcs_async.h`): geocoder-patch's
   in-process codecs. The POI files are decoded and their new ones encoded in every dir (one record

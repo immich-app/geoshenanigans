@@ -69,6 +69,7 @@
 #include "sequential_file_reader.h"
 #include "gcs_patch.h"
 #include "patch_decompress.h"
+#include "patch_scratch_meter.h"
 #include "poi_replay.h"
 #include "way_replay.h"
 
@@ -625,7 +626,7 @@ static int run(int argc, char* argv[]) {
     // Fixed thresholds: a buffer of 128 KiB or more is its own mapping and goes back to the kernel
     // when freed (glibc's dynamic threshold otherwise moves such buffers onto the heap after the
     // first one is freed, and the heap keeps their pages), and the heap top is trimmed early.
-    std::filesystem::path scratch_root;
+    std::filesystem::path scratch_root, measure_against;
 #ifdef __GLIBC__
     mallopt(M_MMAP_THRESHOLD, 128 << 10);
     mallopt(M_TRIM_THRESHOLD, 256 << 10);
@@ -639,6 +640,8 @@ static int run(int argc, char* argv[]) {
 #ifdef __GLIBC__
             mallopt(M_ARENA_MAX, 1);  // one heap for the codec threads too
 #endif
+        } else if (a == "--measure-scratch" && i + 1 < argc) {
+            measure_against = argv[++i];
         } else if (a == "--scratch" && i + 1 < argc) {
             scratch_root = argv[++i];
         } else if (a == "--file-records-max" && i + 1 < argc) {
@@ -673,6 +676,8 @@ static int run(int argc, char* argv[]) {
     };
     ScratchDir scratch("geocoder-patch", scratch_root);
     const std::string& tmpdir = scratch.path();
+    std::optional<PatchScratchMeter> meter;
+    if (!measure_against.empty()) meter.emplace(tmpdir, out_dir, measure_against);
     double t_start = now_ms();
 
     // --- Phase 1: Decompress + mmap patch ---
@@ -1792,6 +1797,7 @@ static int run(int argc, char* argv[]) {
     }
     gcs::store().finish_outputs();
     for (const auto& r : gcs::store().report) std::cerr << "  " << r << std::endl;
+    if (meter) std::cerr << "Peak scratch: " << meter->peak() << " bytes\n";
     log_phase("Total", t_start);
     std::cerr << "Patch applied. Output in " << out_dir << std::endl;
     return 0;

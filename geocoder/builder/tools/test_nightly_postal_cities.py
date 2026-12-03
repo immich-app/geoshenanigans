@@ -387,6 +387,9 @@ class NightlyPostalCitiesTest(unittest.TestCase):
         with open(os.path.join(logs, "patch-raw-sizes.tsv"), "w") as f:
             f.write("planet/admin/patch.gcpatch\t931\n")
 
+        with open(os.path.join(logs, "patch-scratch-sizes.tsv"), "w") as f:
+            f.write("planet/admin/patch.gcpatch\t1871\n")
+
         def spliced(postal, sha):
             with open(os.path.join(out, "configurations.json"), "w") as f:
                 json.dump({"build": {"version": 24, "patch_version": 23}, "files": {}}, f)
@@ -399,6 +402,7 @@ class NightlyPostalCitiesTest(unittest.TestCase):
             with open(os.path.join(out, "configurations.json")) as f:
                 manifest = json.load(f)
             self.assertEqual(manifest["patch_raw_sizes"], {"planet/admin/patch.gcpatch": 931})
+            self.assertEqual(manifest["patch_scratch_sizes"], {"planet/admin/patch.gcpatch": 1871})
             return manifest["build"]
 
         build = spliced("2026-11-20", "ab" * 32)

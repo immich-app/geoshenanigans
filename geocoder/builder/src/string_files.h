@@ -30,6 +30,7 @@
 // body ends: the builder in memory, the patcher in a scratch file
 // (SpillWriter). A reader sums the table once at open.
 #pragma once
+#include "patch_scratch_observer.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -377,6 +378,7 @@ private:
         if (!spill_) return;
         fclose(spill_);
         spill_ = nullptr;
+        sample_patch_scratch();
         remove(spill_path_.c_str());
     }
     FILE* out_;

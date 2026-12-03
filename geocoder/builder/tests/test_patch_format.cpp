@@ -7,6 +7,7 @@
 #include "chain_diff.h"
 #include "chain_replay.h"
 #include "patch_format.h"
+#include "patch_scratch_meter.h"
 #include "place_files.h"
 #include "scratch_dir.h"
 
@@ -1968,6 +1969,32 @@ TEST(patch_format_scratch_table_holds_its_records_in_an_unnamed_file) {
     REQUIRE(moved.table().size() == size_t(n));
     CHECK_EQ(moved.table()[n - 1].to, n - 1);
     CHECK_EQ(moved.table().floor(2 * n), size_t(n - 1));
+}
+
+TEST(patch_verify_measures_coexisting_scratch_and_output_excess_before_spill_release) {
+    ScratchDir scratch("peak"), output("output"), target("target");
+    std::ofstream(target.path() + "/rows.bin") << "12345";
+    std::ofstream(output.path() + "/rows.bin") << "1234567";
+    std::ofstream(output.path() + "/.rows.table") << "abcd";
+    std::ofstream(scratch.path() + "/patch.raw") << "raw";
+    PatchScratchMeter meter(scratch.path(), output.path(), target.path());
+    {
+        ScratchTable<RemapPair> runs(scratch.path(), "pairs");
+        runs.append({1, 1});
+        runs.finish();
+        auto moved = std::move(runs);
+    }
+    std::filesystem::remove(output.path() + "/.rows.table");
+    CHECK_EQ(meter.peak(), 3u + 4u + 2u + sizeof(RemapPair));
+}
+
+TEST(patch_verify_fails_if_a_peak_cannot_be_measured) {
+    ScratchDir scratch("peak"), output("output"), target("target");
+    PatchScratchMeter meter(scratch.path(), output.path(), target.path());
+    std::filesystem::remove(output.path());
+    sample_patch_scratch();
+    std::filesystem::create_directory(output.path());
+    CHECK(!refusal_of([&] { meter.peak(); }).empty());
 }
 
 TEST(patch_format_scratch_table_maps_nothing_until_a_record_comes) {

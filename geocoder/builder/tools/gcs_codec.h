@@ -476,6 +476,7 @@ struct Enc : Encoder {
         const auto footer = side_blocks::footer(file, blocks.values());
         BW->put(footer.data(), footer.size());
         TW->finish();
+        sample_patch_scratch();
         if (unlink(tpath.c_str())) die("unlink %s: %s", tpath.c_str(), strerror(errno));
         BW->finish();
         TW.reset();
@@ -1022,6 +1023,7 @@ struct Enc : Encoder {
         O->put(pad, poi_files::VERTEX_PAD);
         O->flush();
         // A block packed in place leaves raw bytes past the end when it was the last.
+        sample_patch_scratch();
         if (ftruncate(O->fd, off_t(O->tell()))) die("truncate %s: %s", opath.c_str(), strerror(errno));
         O->finish();
         RW->finish();
@@ -1201,6 +1203,7 @@ struct Enc : Encoder {
         const auto footer = enc.footer();
         NW->put(footer.data(), footer.size());
         TW->finish();
+        sample_patch_scratch();
         if (unlink(tpath.c_str())) die("unlink %s: %s", tpath.c_str(), strerror(errno));
         CW->finish();
         NW->finish();
@@ -1375,6 +1378,7 @@ struct Enc : Encoder {
         const auto footer = enc.footer();
         NW->put(footer.data(), footer.size());
         TW->finish();
+        sample_patch_scratch();
         if (unlink(tpath.c_str())) die("unlink %s: %s", tpath.c_str(), strerror(errno));
         NW->finish();
         CW->finish();
@@ -1535,6 +1539,7 @@ struct Enc : Encoder {
         const auto footer = enc.footer();
         NW->put(footer.data(), footer.size());
         TW->finish();
+        sample_patch_scratch();
         if (unlink(tpath.c_str())) die("unlink %s: %s", tpath.c_str(), strerror(errno));
         NW->finish();
         TW.reset();
@@ -1696,6 +1701,7 @@ struct Enc : Encoder {
         const auto footer = enc.footer();
         NW->put(footer.data(), footer.size());
         TW->finish();
+        sample_patch_scratch();
         if (unlink(tpath.c_str())) die("unlink %s: %s", tpath.c_str(), strerror(errno));
         NW->finish();
         TW.reset();
