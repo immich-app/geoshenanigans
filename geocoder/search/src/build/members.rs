@@ -31,7 +31,7 @@ pub(super) fn build(geo: &query_server::Index, n: u32, out: &Path, tmp: &Path, o
         let (lat, lng) = point.degrees();
         let cell = query_server::cell_id_at_level(lat, lng, geo.admin_cell_level);
         let p = point.e7();
-        order.push(&[], [(cell >> 32) as u32, cell as u32, (p.lng as i32 as u32) ^ (1 << 31),
+        order.push(&[], [(cell >> u32::BITS) as u32, cell as u32, (p.lng as i32 as u32) ^ COORDINATE_SIGN_BIT,
             p.lat as i32 as u32, number(bytes, size_of::<u32>()).unwrap()])?;
     }
     drop(rows);
@@ -76,13 +76,13 @@ pub(super) fn build(geo: &query_server::Index, n: u32, out: &Path, tmp: &Path, o
     let mut pts = Vec::new();
     let mut ordinals = Vec::new();
     while let Some([hi, lo, x, y, id]) = points.next(&mut key)? {
-        let cell = u64::from(hi) << 32 | u64::from(lo);
+        let cell = u64::from(hi) << u32::BITS | u64::from(lo);
         if !pts.is_empty() && (cell != last || pts.len() == MEMBERS_BATCH) {
             write_batch(last, &pts, &ordinals)?;
             pts.clear();
             ordinals.clear();
         }
-        pts.push(PointE7 { lat: i64::from(y as i32), lng: i64::from((x ^ (1 << 31)) as i32) });
+        pts.push(PointE7 { lat: i64::from(y as i32), lng: i64::from((x ^ COORDINATE_SIGN_BIT) as i32) });
         ordinals.push(id);
         last = cell;
     }

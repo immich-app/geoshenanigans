@@ -3,7 +3,7 @@ use super::{
     small, BlobTable, PostingList,
 };
 use crate::{
-    constants::{AREA_DETAIL_BYTES, BBOX_BYTES},
+    constants::{AREA_DETAIL_BYTES, BBOX_BYTES, DEVICE_LABEL_SHIFT, DEVICE_POINT_FLAG},
     profile::Profile,
 };
 use std::{collections::HashMap, io, ops::Range, path::Path, sync::Arc};
@@ -68,12 +68,12 @@ impl AreaRanges {
     }
 
     pub(crate) fn device_label(&self, slot: u32) -> u32 {
-        self.device_header(slot).map_or(0, |(header, _)| header >> 1)
+        self.device_header(slot).map_or(0, |(header, _)| header >> DEVICE_LABEL_SHIFT)
     }
 
     pub(crate) fn device_point(&self, slot: u32) -> Option<(f64, f64)> {
         let (header, bytes) = self.device_header(slot)?;
-        if header & 1 == 0 { return None; }
+        if header & DEVICE_POINT_FLAG == 0 { return None; }
         let mut coords = bytes.chunks_exact(size_of::<f64>());
         let lat = f64::from_le_bytes(coords.next()?.try_into().ok()?);
         let lon = f64::from_le_bytes(coords.next()?.try_into().ok()?);
@@ -83,7 +83,7 @@ impl AreaRanges {
     fn range_bytes(&self, slot: u32) -> Option<&[u8]> {
         if self.profile != Profile::Immich { return self.table.slice(slot as usize); }
         let (header, bytes) = self.device_header(slot)?;
-        bytes.get(if header & 1 != 0 { size_of::<[f64; 2]>() } else { 0 }..)
+        bytes.get(if header & DEVICE_POINT_FLAG != 0 { size_of::<[f64; 2]>() } else { 0 }..)
     }
 
     /// Two zero varints terminate the ranges. Their lengths are otherwise positive,

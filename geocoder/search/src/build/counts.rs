@@ -1,5 +1,5 @@
 use super::write::TableWriter;
-use crate::constants::AREA_DETAIL_BYTES;
+use crate::constants::{AREA_DETAIL_BYTES, DEVICE_LABEL_SHIFT, DEVICE_POINT_FLAG};
 use crate::{index::invalid, sort::ExternalSort, varint};
 use std::{
     fs::File,
@@ -111,7 +111,8 @@ pub(super) fn write(
             let has_point = *next_centre == slot;
             if label != 0 || has_point || next.is_some_and(|row| row[0] == slot) {
                 bytes.clear();
-                varint::put(&mut bytes, u64::from(label) * 2 + u64::from(has_point));
+                let point_flag = if has_point { DEVICE_POINT_FLAG } else { 0 };
+                varint::put(&mut bytes, (u64::from(label) << DEVICE_LABEL_SHIFT) | u64::from(point_flag));
                 if has_point {
                     let mut point = [0; size_of::<[f64; 2]>()];
                     centres.read_exact(&mut point)?;
