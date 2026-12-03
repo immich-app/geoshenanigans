@@ -334,6 +334,10 @@ pub enum Origin {
 
 /// How `open` builds an index.
 pub struct BuildOnDevice {
+    /// Only open an existing, matching index in an immutable generation.
+    pub never_build: bool,
+    /// Build an immutable generation without recording timings or a cache keyed by local inodes.
+    pub portable: bool,
     pub threads: usize,
     /// Sort-run memory (MiB): the build's peak is about this plus 8 MiB.
     pub mem_mb: usize,
@@ -341,7 +345,7 @@ pub struct BuildOnDevice {
 
 impl Default for BuildOnDevice {
     fn default() -> Self {
-        BuildOnDevice { threads: 1, mem_mb: DEFAULT_RUN_BUDGET_MB }
+        BuildOnDevice { never_build: false, portable: false, threads: 1, mem_mb: DEFAULT_RUN_BUDGET_MB }
     }
 }
 
@@ -362,8 +366,13 @@ fn is_complete(geo: &Index, index: &Path) -> bool {
 /// waiting while another open or a build has it: a second open finds the first's index current,
 /// and no build moves files in while one is read, or has its stage cleared.
 pub fn open<'g>(geo: &'g Index, loaded: &Stamps, dir: &Path, index: &Path, on_device: &BuildOnDevice) -> Result<(SearchIndex<'g>, Origin), String> {
-    let held = HeldIndexDir::take(index, Contended::Wait)?;
-    remove_index_of(Engine::V3, index, &held);
+    let held = if on_device.never_build {
+        HeldIndexDir::open_existing(index)?
+    } else {
+        let held = HeldIndexDir::take(index, Contended::Wait)?;
+        remove_index_of(Engine::V3, index, &held);
+        held
+    };
     let cache = index.join(HASH_CACHE_FILE);
     let mut hashes = HashCache::load(&cache);
     let search_files = Arc::new(SearchFiles::open(dir, geo)?);
@@ -377,6 +386,8 @@ pub fn open<'g>(geo: &'g Index, loaded: &Stamps, dir: &Path, index: &Path, on_de
         && built_from(index).as_ref() == Some(&have);
     let origin = if reusable {
         Origin::Current
+    } else if on_device.never_build {
+        return Err(format!("stale search index at {}", index.display()));
     } else {
         // Held, so a stage here is a dead build's, with any files a publish it did not finish
         // replaced still aside (which a build refuses to start over). The META_FILE goes first:
@@ -389,15 +400,14 @@ pub fn open<'g>(geo: &'g Index, loaded: &Stamps, dir: &Path, index: &Path, on_de
         }
         let _ = std::fs::remove_dir_all(index.join(BUILD_STAGE_DIR));
         let opts = BuildOpts {
-            threads: on_device.threads, mem_mb: on_device.mem_mb, name_bundles: Some(search_files.clone()),
+            portable: on_device.portable, threads: on_device.threads, mem_mb: on_device.mem_mb, name_bundles: Some(search_files.clone()),
             ..BuildOpts::new(index.join("tmp"))
         };
         let meta = index_meta(geo, &opts, &have);
         build_held(geo, &held_subs(geo, PLACES_SUB_INDEXES), &held, &opts, || Ok(meta.into()))?;
         Origin::Built
     };
-    // Only saves a later open the hashing; a read-only index dir is fine.
-    let _ = hashes.save(&cache);
+    if !on_device.never_build && !on_device.portable { let _ = hashes.save(&cache); }
     // Mapped while held: files a later build moves in are new ones, these stay as mapped.
     let mut opened = SearchIndex::open(geo, index, None, None)?;
     opened.search_files = search_files;
@@ -409,7 +419,7 @@ pub fn open<'g>(geo: &'g Index, loaded: &Stamps, dir: &Path, index: &Path, on_de
 /// and dataset whose entity ids the postings address.
 pub fn read_core(dir: &Path, index: &Path, profile: Profile) -> Result<crate::index::CoreIndex, String> {
     let held = HeldIndexDir::take(index, Contended::Wait)?;
-    read_core_held(dir, index, profile, &held)
+    read_core_held(dir, index, profile, &held, true)
 }
 
 fn read_core_held(
@@ -417,6 +427,7 @@ fn read_core_held(
     index: &Path,
     profile: Profile,
     held: &HeldIndexDir,
+    save_cache: bool,
 ) -> Result<crate::index::CoreIndex, String> {
     let loaded = core_stamps(dir).map_err(|e| e.to_string())?;
     let cache = index.join(HASH_CACHE_FILE);
@@ -426,7 +437,7 @@ fn read_core_held(
         return Err(format!("{} does not match the requested dataset and profile", index.display()));
     }
     let core = crate::index::CoreIndex::open_held(index, held).map_err(|e| e.to_string())?;
-    let _ = hashes.save(&cache);
+    if save_cache { let _ = hashes.save(&cache); }
     Ok(core)
 }
 
@@ -439,10 +450,14 @@ pub enum QueryIndex {
 impl QueryIndex {
     pub fn open(dir: &Path, index: &Path, profile: Profile) -> Result<Self, String> {
         let held = HeldIndexDir::take(index, Contended::Wait)?;
+        Self::open_held(dir, index, profile, &held, true)
+    }
+
+    fn open_held(dir: &Path, index: &Path, profile: Profile, held: &HeldIndexDir, save_cache: bool) -> Result<Self, String> {
         if profile == Profile::Full && meta_of(index).is_some_and(|m| m["addr"].is_object()) {
-            return read_full_held(dir, index, &held).map(|full| Self::Full(Box::new(full)));
+            return read_full_held(dir, index, held, save_cache).map(|full| Self::Full(Box::new(full)));
         }
-        read_core_held(dir, index, profile, &held).map(|core| Self::Core(Box::new(core)))
+        read_core_held(dir, index, profile, held, save_cache).map(|core| Self::Core(Box::new(core)))
     }
 
     pub fn searcher<'a>(&'a self, geo: &'a Index, dir: &Path) -> std::io::Result<crate::query::exec::CoreSearch<'a>> {
@@ -465,8 +480,13 @@ pub fn open_core(
     on_device: &BuildOnDevice,
 ) -> Result<(crate::index::CoreIndex, Origin), String> {
     use crate::index::CoreIndex;
-    let held = HeldIndexDir::take(index, Contended::Wait)?;
-    remove_index_of(Engine::V2, index, &held);
+    let held = if on_device.never_build {
+        HeldIndexDir::open_existing(index)?
+    } else {
+        let held = HeldIndexDir::take(index, Contended::Wait)?;
+        remove_index_of(Engine::V2, index, &held);
+        held
+    };
     let cache = index.join(HASH_CACHE_FILE);
     let mut hashes = HashCache::load(&cache);
     let have = core_fingerprint(dir, loaded, &mut hashes, profile)?;
@@ -475,16 +495,19 @@ pub fn open_core(
             && m["poi_max_tier"] == MAX_CORE_POI_TIER
             && m["core"][META_DATASET_KEY] == json!(have)
     });
-    if current {
+    if current && !has_unfinished_publish(index) {
         if let Ok(core) = CoreIndex::open_held(index, &held) {
-            let _ = hashes.save(&cache);
+            if !on_device.never_build && !on_device.portable { let _ = hashes.save(&cache); }
             return Ok((core, Origin::Current));
         }
     }
-    let opts = BuildOpts { threads: on_device.threads, mem_mb: on_device.mem_mb, ..BuildOpts::new(index.join("tmp")) };
+    if on_device.never_build {
+        return Err(format!("stale search index at {}", index.display()));
+    }
+    let opts = BuildOpts { portable: on_device.portable, threads: on_device.threads, mem_mb: on_device.mem_mb, ..BuildOpts::new(index.join("tmp")) };
     build::build_core_held(geo, loaded, dir, &held, profile, &opts, &mut hashes)?;
     let core = CoreIndex::open_held(index, &held).map_err(|e| e.to_string())?;
-    let _ = hashes.save(&cache);
+    if !on_device.portable { let _ = hashes.save(&cache); }
     Ok((core, Origin::Built))
 }
 
@@ -497,10 +520,10 @@ fn matches_full(m: &Value, fp: Fingerprint) -> bool {
 /// Check a published full index against both sets of inputs without rebuilding it.
 pub fn read_full(dir: &Path, index: &Path) -> Result<crate::index::FullIndex, String> {
     let held = HeldIndexDir::take(index, Contended::Wait)?;
-    read_full_held(dir, index, &held)
+    read_full_held(dir, index, &held, true)
 }
 
-fn read_full_held(dir: &Path, index: &Path, held: &HeldIndexDir) -> Result<crate::index::FullIndex, String> {
+fn read_full_held(dir: &Path, index: &Path, held: &HeldIndexDir, save_cache: bool) -> Result<crate::index::FullIndex, String> {
     let loaded = full_stamps(dir).map_err(|e| e.to_string())?;
     let path = index.join(FULL_HASH_CACHE_FILE);
     let mut hashes = HashCache::load(&path);
@@ -509,7 +532,7 @@ fn read_full_held(dir: &Path, index: &Path, held: &HeldIndexDir) -> Result<crate
         return Err(format!("{} does not match the requested full dataset", index.display()));
     }
     let full = crate::index::FullIndex::open_held(index, held).map_err(|e| e.to_string())?;
-    let _ = hashes.save(&path);
+    if save_cache { let _ = hashes.save(&path); }
     Ok(full)
 }
 /// Map both sides of the address-to-POI join under the same generation lock.
@@ -561,7 +584,9 @@ impl FullPlaceSearch {
             return Err(changed());
         }
 
-        let index = Arc::new(QueryIndex::open(dir, index, Profile::Full)?);
+        let held = HeldIndexDir::open_existing(index)?;
+        let index = Arc::new(QueryIndex::open_held(dir, index, Profile::Full, &held, false)?);
+        drop(held);
         // SAFETY: the shared allocations are held by this struct until its searcher drops.
         let geo_ref = unsafe { &*Arc::as_ptr(&geo) };
         let index_ref = unsafe { &*Arc::as_ptr(&index) };
@@ -1039,7 +1064,7 @@ mod tests {
         drop(open(&geo, &stamps, &ds.0, &index, &BuildOnDevice::default()).unwrap());
         cut_off_publish(&geo, &ds.0, &index);
         // A sort budget no build can run with: the build over the cut-off publish fails.
-        let failing = BuildOnDevice { threads: 1, mem_mb: 0 };
+        let failing = BuildOnDevice { never_build: false, portable: false, threads: 1, mem_mb: 0 };
         assert!(open(&geo, &stamps, &ds.0, &index, &failing).is_err());
 
         let (idx, origin) = open(&geo, &stamps, &ds.0, &index, &BuildOnDevice::default()).unwrap();

@@ -39,6 +39,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub struct BuildOpts {
+    /// Write relocatable generation metadata without measurements of this build.
+    pub portable: bool,
     pub threads: usize,
     pub mem_mb: usize,
     pub tmp: PathBuf,
@@ -57,6 +59,7 @@ impl BuildOpts {
     /// the geocoder files.
     pub fn new(tmp: PathBuf) -> Self {
         BuildOpts {
+            portable: false,
             threads: 1,
             mem_mb: DEFAULT_RUN_BUDGET_MB,
             tmp,
@@ -997,6 +1000,12 @@ pub struct HeldIndexDir {
 }
 
 impl HeldIndexDir {
+    pub(crate) fn open_existing(path: &Path) -> Result<Self, String> {
+        let dir = File::open(path).map_err(|e| format!("missing search index at {}: {e}", path.display()))?;
+        dir.lock().map_err(|e| format!("lock {}: {e}", path.display()))?;
+        Ok(Self { path: path.into(), _lock: dir })
+    }
+
     pub fn take(path: &Path, contended: Contended) -> Result<HeldIndexDir, String> {
         std::fs::create_dir_all(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let dir = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -1034,8 +1043,10 @@ fn clear_stage(stage: &Path) {
 fn build_staged(geo: &Index, subs: &[&str], stage: &Path, opts: &BuildOpts, mut meta: serde_json::Value) -> Result<Vec<(String, Stats)>, String> {
     std::fs::create_dir_all(stage).map_err(|e| format!("{}: {e}", stage.display()))?;
     let stats = build(geo, subs, stage, opts)?;
-    for (s, st) in &stats {
-        meta[s.as_str()] = st.lines.iter().map(|(k, v)| (k.clone(), serde_json::json!(v))).collect::<serde_json::Map<_, _>>().into();
+    if !opts.portable {
+        for (s, st) in &stats {
+            meta[s.as_str()] = st.lines.iter().map(|(k, v)| (k.clone(), serde_json::json!(v))).collect::<serde_json::Map<_, _>>().into();
+        }
     }
     let text = serde_json::to_string_pretty(&meta).map_err(|e| e.to_string())?;
     std::fs::write(stage.join(META_FILE), text).map_err(|e| e.to_string())?;
@@ -1292,6 +1303,7 @@ mod tests {
             t_keys: Duration::ZERO,
         };
         let opts = BuildOpts {
+            portable: false,
             threads: 1,
             mem_mb: DEFAULT_RUN_BUDGET_MB,
             tmp: dir.clone(),
@@ -1389,6 +1401,7 @@ mod tests {
         crate::extras::pack(tsv.to_str().unwrap(), bin.to_str().unwrap()).unwrap();
         let geo = g.load(&dir.0.join("geo"));
         let opts = BuildOpts {
+            portable: false,
             threads: 1, mem_mb: DEFAULT_RUN_BUDGET_MB, tmp: dir.0.join("tmp"),
             extras: Some(bin.to_str().unwrap().into()), imp_dir: None, area_proxy: false, poi_max_tier: 3, name_bundles: None,
         };
@@ -1775,6 +1788,7 @@ mod tests {
             std::fs::write(imp.join(file), vec![200u8; n]).unwrap();
         }
         let opts = BuildOpts {
+            portable: false,
             threads: 1, mem_mb: DEFAULT_RUN_BUDGET_MB, tmp: dir.0.join("tmp"), extras: None, name_bundles: None,
             imp_dir: Some(imp.to_str().unwrap().into()), area_proxy: false, poi_max_tier: 3,
         };
@@ -1808,6 +1822,7 @@ mod tests {
             std::fs::write(imp.join(file), vec![200u8; n]).unwrap();
         }
         let opts = BuildOpts {
+            portable: false,
             threads: 1, mem_mb: DEFAULT_RUN_BUDGET_MB, tmp: out.join("tmp"), extras: None, name_bundles: None,
             imp_dir: Some(imp.to_str().unwrap().into()), area_proxy: false, poi_max_tier: 3,
         };
@@ -1911,6 +1926,7 @@ mod tests {
         std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
         std::fs::write(&kept, "old places.fst").unwrap();
         let opts = BuildOpts {
+            portable: false,
             threads: 1, mem_mb: DEFAULT_RUN_BUDGET_MB, tmp: dir.0.join("tmp"), extras: None, name_bundles: None,
             imp_dir: None, area_proxy: false, poi_max_tier: 3,
         };
@@ -1944,6 +1960,7 @@ mod tests {
         };
         let before = entries(&out);
         let opts = BuildOpts {
+            portable: false,
             threads: 1, mem_mb: DEFAULT_RUN_BUDGET_MB, tmp: dir.0.join("tmp"), extras: None, name_bundles: None,
             imp_dir: None, area_proxy: false, poi_max_tier: 3,
         };
@@ -2016,6 +2033,7 @@ mod tests {
         let (imp, out) = (dir.0.join("imp"), dir.0.join("idx"));
         std::fs::create_dir_all(&imp).unwrap();
         let opts = BuildOpts {
+            portable: false,
             threads: 1, mem_mb: DEFAULT_RUN_BUDGET_MB, tmp: dir.0.join("tmp"), extras: None, name_bundles: None,
             imp_dir: Some(imp.to_str().unwrap().into()), area_proxy: false, poi_max_tier: 3,
         };

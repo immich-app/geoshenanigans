@@ -150,8 +150,11 @@ pub(crate) mod category_tests {
         let (_, stamps) = dataset::load_full(&set, || Ok(())).unwrap();
         let index = tmp.0.join("index");
         let (full, _) = dataset::open_full(&geo, &stamps, &set, &index, &dataset::BuildOnDevice::default()).unwrap();
+        let cache = index.join(crate::constants::FULL_HASH_CACHE_FILE);
+        fs::remove_file(&cache).unwrap();
         let (search, _) =
             dataset::FullPlaceSearch::open(geo, &dataset::Stamps::of(&set).unwrap(), &set, &index).unwrap();
+        assert!(!cache.exists());
         check(&set, &full, &search);
     }
 

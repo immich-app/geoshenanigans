@@ -274,6 +274,9 @@ pub(crate) fn build_profile_held(
                     "dataset": dataset
                 }
             });
+            if opts.portable {
+                meta["core"].as_object_mut().unwrap().retain(|key, _| matches!(key.as_str(), "entities" | "terms" | "postings" | "bytes" | "dataset"));
+            }
             if let Some(addr) = addr {
                 meta["addr"] = addr;
             }
