@@ -1238,7 +1238,6 @@
       "core.pfx.fst",
       "core.pfx",
       "core.bounds",
-      "core.rank",
       "core.members",
       "core.member_ids",
       "search_meta.json"

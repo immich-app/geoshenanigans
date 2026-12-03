@@ -96,7 +96,6 @@ pub struct CoreIndex {
     pub chains: chains::ChainTable,
     pub areas: areas::AreaRanges,
     pub(crate) members: Option<(BlobTable, query_server::SideBlocks)>,
-    pub(crate) ranks: Option<query_server::SideBlocks>,
     pub(crate) point_bounds: Option<point_bounds::PointBounds>,
     pub terms: Dictionary,
     pub prefix: prefix::PrefixTable,
@@ -127,10 +126,6 @@ impl CoreIndex {
                 let ids = query_server::SideBlocks::open(query_server::FileBytes::Mmap(map_paged(&dir.join(file), Paging::Sparse)?), file).map_err(invalid)?;
                 Ok::<_, io::Error>((BlobTable::open(&dir.join(crate::constants::MEMBERS_FILE), size_of::<u32>())?, ids))
             }).transpose()?,
-            ranks: (profile == crate::profile::Profile::Immich).then(|| {
-                let file = crate::constants::RANK_FILE;
-                query_server::SideBlocks::open(query_server::FileBytes::Mmap(map_paged(&dir.join(file), Paging::Sparse)?), file).map_err(invalid)
-            }).transpose()?,
             point_bounds: (profile == crate::profile::Profile::Immich)
                 .then(|| point_bounds::PointBounds::open(dir, entities.len()))
                 .transpose()?,
@@ -149,9 +144,7 @@ impl CoreIndex {
     /// The score for an ID that passed posting and range filters. Validate the row,
     /// point and name as a full read would, without fetching display tags or OSM IDs.
     pub fn candidate_importance(&self, id: u32, records: &CoreRecords<'_>) -> Option<u32> {
-        let e = self.entities.get(id)?;
-        if let Some((score, _)) = records.posting_rank(e) { return Some(score); }
-        records.candidate_importance(e, self.chains.outer_slot(id))
+        records.candidate_importance(self.entities.get(id)?, self.chains.outer_slot(id))
     }
 
     pub(crate) fn candidate(&self, id: u32, records: &CoreRecords<'_>) -> Option<crate::build::sources::Candidate> {

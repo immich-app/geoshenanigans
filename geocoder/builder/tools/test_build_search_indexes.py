@@ -496,7 +496,7 @@ class TemplateTest(unittest.TestCase):
 
     def test_the_published_index_is_the_immich_profile_core_the_crate_writes(self):
         files = (crate_constant("CORE_FILES") + crate_constant("POINT_BOUNDS_FILE")
-                 + crate_constant("RANK_FILE") + crate_constant("MEMBERS_FILE")
+                 + crate_constant("MEMBERS_FILE")
                  + crate_constant("MEMBER_IDS_FILE") + crate_constant("META_FILE"))
         self.assertEqual(load_template()["search_index"]["files"], files)
         self.assertNotIn("optional_files", load_template()["search_index"])

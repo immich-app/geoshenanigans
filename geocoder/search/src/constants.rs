@@ -456,7 +456,7 @@ pub const BOTH_PARTIALS_TERMS: usize = 3;
 /// that many are wrapped (geocoder.py:276).
 pub const SEARCHES_MAX: usize = 50;
 
-pub const INDEX_FORMAT: u64 = 13;
+pub const INDEX_FORMAT: u64 = 14;
 pub const SUB_INDEXES: &[&str] = &["core", "addr"];
 pub const CORE_FILES: &[&str] =
     &["core.ent", "core.chn", "core.area", "core.fst", "core.post", "core.pfx.fst", "core.pfx"];
@@ -466,13 +466,12 @@ pub const DEVICE_TERM_CACHE_SLOTS: usize = 512;
 pub const DEVICE_TERM_ENTRY_BYTES: usize = 8192;
 pub const DEVICE_DESCRIPTION_CACHE_SLOTS: usize = 2048;
 pub const DEVICE_DESCRIPTION_ENTRY_BYTES: usize = 2048;
-pub const RANK_FILE: &str = "core.rank";
 pub const MEMBERS_FILE: &str = "core.members";
 pub const MEMBER_IDS_FILE: &str = "core.member_ids";
 pub const MEMBERS_BATCH: usize = 256;
 pub const MEMBERS_CACHE_ROWS: usize = 4096;
 pub const MEMBERS_CACHE_SLOTS: usize = 64;
-pub const DEVICE_CORE_FILES: [&str; 4] = [POINT_BOUNDS_FILE, RANK_FILE, MEMBERS_FILE, MEMBER_IDS_FILE];
+pub const DEVICE_CORE_FILES: [&str; 3] = [POINT_BOUNDS_FILE, MEMBERS_FILE, MEMBER_IDS_FILE];
 pub const POINT_BOUNDS_FILE: &str = "core.bounds";
 pub const POINT_BLOCK_ROWS: u32 = 16;
 pub const POINT_GRID_SCALE: f64 = 128.;
