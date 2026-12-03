@@ -477,7 +477,8 @@ fn read_prefix(r: &mut impl Read, key: &mut Vec<u8>) -> std::io::Result<()> {
 /// Sort-run memory of each of `threads` workers sharing `mem_mb`; an error below
 /// MIN_RUN_BUDGET_BYTES, where the longest key would not fit a run.
 pub fn run_budget(mem_mb: usize, threads: usize) -> Result<usize, String> {
-    let budget = (mem_mb << 20) / threads;
+    let bytes = mem_mb.checked_mul(1 << 20).ok_or("Sort budget exceeds addressable bytes")?;
+    let budget = bytes / threads;
     if budget < MIN_RUN_BUDGET_BYTES {
         return Err(format!("Sort budget too small: {budget} bytes per thread, at least {MIN_RUN_BUDGET_BYTES}"));
     }

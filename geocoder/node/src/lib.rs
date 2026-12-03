@@ -5,9 +5,12 @@
 //! transport units decode into its files through `createTransportDecoder`,
 //! fed as they download.
 
+mod constants;
+mod json;
 mod types;
 mod worker;
 
+use crate::json::{parse, value, Input};
 use geocoder_client::{location, patch, plan, resolve, stage, verify};
 use napi::bindgen_prelude::*;
 use napi::Env;
@@ -17,7 +20,6 @@ use place_search::multi::ProfileSearch;
 use place_search::profile::{Profile, SearchRequest};
 use place_search::request_params::{self, LanguageInput};
 use query_server::transport::{self, ChunkReader, Expected};
-use serde::{de::DeserializeOwned, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -129,8 +131,8 @@ impl Task for SearchTask {
 }
 
 #[derive(Default)]
-#[cfg_attr(feature = "native-core", napi(object, namespace = "geocoder"))]
-#[cfg_attr(not(feature = "native-core"), napi(object))]
+#[cfg_attr(feature = "native-core", napi(object, namespace = "geocoder", object_to_js = false))]
+#[cfg_attr(not(feature = "native-core"), napi(object, object_to_js = false))]
 pub struct PlaceSearchOptions {
     #[napi(ts_type = "'never' | 'ifStale'")]
     pub build: Option<String>,
@@ -139,7 +141,8 @@ pub struct PlaceSearchOptions {
     pub index_dir: Option<String>,
     /// Sort memory of a build on this device in MiB (default 16: the build's own memory then fits
     /// a 32 MiB limit; the dataset's mapped files count apart, as `load` says).
-    pub build_memory_mb: Option<u32>,
+    #[napi(ts_type = "number")]
+    pub build_memory_mb: Option<Input>,
     /// Build threads, one by default.
     pub threads: Option<f64>,
     /// The search profile: 'immich' (the default), or 'full' over the full index the everything
@@ -339,7 +342,7 @@ impl Geocoder {
             on_device.threads = threads as usize;
         }
         if let Some(mem_mb) = build_memory_mb {
-            on_device.mem_mb = mem_mb as usize;
+            on_device.mem_mb = usize::try_from(parse::<u64>(mem_mb)?).map_err(reason)?;
         }
         let data = self.data()?;
         let index_dir = index_dir.map(PathBuf::from);
@@ -567,13 +570,6 @@ impl TransportDecoder {
     }
 }
 
-fn parse<T: DeserializeOwned>(value: Value) -> Result<T> {
-    serde_json::from_value(value).map_err(reason)
-}
-fn value(result: impl Serialize) -> Result<Value> {
-    serde_json::to_value(result).map_err(reason)
-}
-
 #[cfg_attr(
     feature = "native-core",
     napi(
@@ -589,7 +585,7 @@ fn value(result: impl Serialize) -> Result<Value> {
         ts_return_type = "SelectionFiles"
     )
 )]
-pub fn resolve_files(manifest: Value, selection: Value, shipped_search: bool) -> Result<Value> {
+pub fn resolve_files(manifest: Input, selection: Input, shipped_search: bool) -> Result<Value> {
     value(
         parse::<resolve::Manifest>(manifest)?
             .resolve(&parse(selection)?, shipped_search)
@@ -597,6 +593,8 @@ pub fn resolve_files(manifest: Value, selection: Value, shipped_search: bool) ->
     )
 }
 
+/// Dataset byte counts (including computed totals) are JavaScript numbers in the inclusive
+/// integer range from zero through 2^53.
 #[cfg_attr(
     feature = "native-core",
     napi(namespace = "geocoder", ts_args_type = "request: PlanRequest", ts_return_type = "UpdatePlan")
@@ -605,7 +603,7 @@ pub fn resolve_files(manifest: Value, selection: Value, shipped_search: bool) ->
     not(feature = "native-core"),
     napi(ts_args_type = "request: PlanRequest", ts_return_type = "UpdatePlan")
 )]
-pub fn plan_update(input: Value) -> Result<Value> {
+pub fn plan_update(input: Input) -> Result<Value> {
     value(plan::plan(&parse(input)?).map_err(reason)?)
 }
 
@@ -614,7 +612,7 @@ pub fn plan_update(input: Value) -> Result<Value> {
 /// name when the result is fresh with reason "integrity". A rejected audit is retryable.
 #[cfg_attr(feature = "native-core", napi(namespace = "geocoder", ts_args_type = "serving: string, request: PlanRequest", ts_return_type = "Promise<UpdatePlan>"))]
 #[cfg_attr(not(feature = "native-core"), napi(ts_args_type = "serving: string, request: PlanRequest", ts_return_type = "Promise<UpdatePlan>"))]
-pub fn plan_daily_update(env: &Env, serving: String, request: Value) -> Result<Object<'_>> {
+pub fn plan_daily_update(env: &Env, serving: String, request: Input) -> Result<Object<'_>> {
     background(env, move || {
         worker::background_priority()?;
         value(plan::daily(&parse(request)?, Path::new(&serving)).map_err(reason)?)
@@ -629,8 +627,8 @@ pub fn plan_daily_update(env: &Env, serving: String, request: Value) -> Result<O
     not(feature = "native-core"),
     napi(ts_args_type = "answer: ReverseAnswer", ts_return_type = "LocationLine")
 )]
-pub fn immich_line(answer: Value) -> Result<Value> {
-    value(location::immich_line(&answer).map_err(reason)?)
+pub fn immich_line(answer: Input) -> Result<Value> {
+    value(location::immich_line(&answer.normalized()?).map_err(reason)?)
 }
 
 #[cfg_attr(feature = "native-core", napi(object, namespace = "geocoder"))]
@@ -671,7 +669,7 @@ pub fn apply_patch(old_dir: String, patch_file: String, out_dir: String, options
         ts_return_type = "Promise<void>"
     )
 )]
-pub fn assemble(env: &Env, source: String, target: String, files: Value) -> Result<Object<'_>> {
+pub fn assemble(env: &Env, source: String, target: String, files: Input) -> Result<Object<'_>> {
     background(env, move || {
         stage::assemble(Path::new(&source), Path::new(&target), &parse(files)?).map_err(reason)
     })
@@ -698,7 +696,7 @@ pub fn prepare_patch_base(env: &Env, generation: String, target: String) -> Resu
         ts_return_type = "Promise<Record<string, string>>"
     )
 )]
-pub fn verify_files(env: &Env, dir: String, files: Value) -> Result<Object<'_>> {
+pub fn verify_files(env: &Env, dir: String, files: Input) -> Result<Object<'_>> {
     background(env, move || value(verify::verify(Path::new(&dir), &parse(files)?).map_err(reason)?))
 }
 
@@ -769,8 +767,8 @@ pub fn publish(
     root: String,
     staging: String,
     name: String,
-    stamp: Value,
-    manifest: Value,
+    stamp: Input,
+    manifest: Input,
     shipped_search: bool,
     points: SmokePoints,
     retained_names: Vec<String>,

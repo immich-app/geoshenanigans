@@ -503,6 +503,15 @@ test('place search options validate and reach the engine', async () => {
   }
 });
 
+test('a search build reports a memory budget that exceeds addressable bytes', async () => {
+  const index = Geocoder.load(dataset(['Testville']));
+  try {
+    await assert.rejects(index.openPlaceSearch({ buildMemoryMb: 2 ** 53 }), /sort budget.*addressable/i);
+  } finally {
+    await index.close();
+  }
+});
+
 test('a dataset holding the chain files searches with the immich-profile core', async () => {
   const dir = writeChains(dataset(['Testville', 'Otherton']));
   const geocoder = Geocoder.load(dir);
@@ -883,6 +892,97 @@ test('a resolved fresh install verifies, smoke tests and publishes before servin
   await api.verifyFiles(installed, resolved);
   assert.equal(serving.info().buildDate, stamp.buildDate);
   await serving.close();
+
+  await t.test('dataset calls accept large byte counts as plain numbers', async () => {
+    const index = await api.open(installed);
+    try {
+      for (const bytes of [5 * 2 ** 30, 2 ** 53]) {
+        const large = structuredClone(manifest);
+        for (const entry of Object.values(large.files)) entry.size_raw = entry.size_zst = 0;
+        const file = large.files[paths[0]];
+        file.size_raw = file.size_zst = bytes;
+        const unit = region + '/admin/large.tt.zst';
+        file.unit = unit;
+        large.units = { [unit]: { transport_version: 3, size: bytes, files: [paths[0]] } };
+        const picked = api.resolveFiles(large, selection, false);
+        assert.equal(Object.values(picked.files).find((f) => f.source === paths[0]).size, bytes);
+        assert.equal(picked.objects.find((o) => o.files.includes(paths[0])).bytes, bytes);
+
+        // Exercise the transfer and disk totals at the inclusive boundary.
+        file.size_raw = 0;
+        const sized = { ...request, builds: { [latest.latest]: { manifest: large } }, searchBytes: 0,
+          searchScratch: 0, baseCopyBytes: bytes, availableBytes: bytes };
+        const patchPath = region + '/admin/patch.gcpatch';
+        const previous = '2026-12-02';
+        large.build.previous = previous;
+        large.patch_raw_sizes = { [patchPath]: bytes };
+        large.patch_scratch_sizes = { [patchPath]: bytes };
+        const fresh = api.planUpdate(sized);
+        assert.equal(fresh.bytes, bytes);
+        assert.equal(fresh.disk.total, bytes);
+        assert.equal(fresh.disk.shortfall, 0);
+        assert.equal((await api.planDailyUpdate(join(source, 'absent'), sized)).disk.transport, bytes);
+        assert.equal(api.planUpdate({ ...sized, availableBytes: 8e9 }).disk.shortfall, Math.max(0, bytes - 8e9));
+
+        const patchRequest = { ...sized, latest: { ...latest, oldest_patches: previous },
+          local: { ...stamp, buildDate: previous }, baseCopyBytes: 0 };
+        const hop = patchRequest.builds[latest.latest];
+        hop.checksums = 'a'.repeat(64) + '  ./' + patchPath;
+        hop.patchSizes = { [patchPath]: 0 };
+        assert.equal(api.planUpdate(patchRequest).disk.intermediate, bytes);
+        large.patch_raw_sizes[patchPath] = large.patch_scratch_sizes[patchPath] = 0;
+        hop.patchSizes[patchPath] = bytes;
+        assert.equal(api.planUpdate(patchRequest).patches[0].bytes, bytes);
+        hop.patchSizes[patchPath] = 0;
+        assert.equal(api.planUpdate({ ...patchRequest, searchBytes: bytes }).disk.staging, bytes);
+        assert.equal(api.planUpdate({ ...patchRequest, searchScratch: bytes }).disk.searchScratch, bytes);
+
+        const expected = structuredClone(resolved);
+        expected.objects[0].bytes = bytes;
+        const flat = join(source, 'verify-' + bytes);
+        await api.assemble(parts, flat, expected);
+        assert.equal((await api.verifyFiles(flat, expected))['admin_cells.bin'], files[region + '/admin/admin_cells.bin'].sha256);
+        const publication = structuredClone(manifest);
+        publication.files[paths[0]].size_zst = bytes;
+        await api.publish(source, staging, 'day', stamp, publication, false, probe, []);
+        assert.equal(await index.openPlaceSearch({ build: 'never', buildMemoryMb: bytes }), 'current');
+      }
+    } finally {
+      await index.close();
+    }
+  });
+
+  await t.test('dataset calls reject invalid counts before using them', async () => {
+    const index = await api.open(installed);
+    try {
+      for (const [n, error] of [
+        [0.5, /integer|expected u64/i], [-1, /unsigned|nonnegative|non-negative|expected u64/i],
+        [-(5 * 2 ** 30), /unsigned|nonnegative|non-negative|expected u64/i],
+        [NaN, /finite/i], [Infinity, /finite/i], [-Infinity, /finite/i],
+        [2 ** 53 + 2, /2\^53|9007199254740992/], [-(2 ** 53 + 2), /2\^53|9007199254740992/],
+      ]) {
+        const invalid = structuredClone(manifest);
+        invalid.files[paths[0]].size_raw = n;
+        const badRequest = { ...request, availableBytes: n };
+        const expected = structuredClone(resolved);
+        expected.objects[0].bytes = n;
+        assert.throws(() => api.resolveFiles(invalid, selection, false), error);
+        assert.throws(() => api.planUpdate(badRequest), error);
+        await assert.rejects(async () => api.planDailyUpdate(installed, badRequest), error);
+        await assert.rejects(async () => api.assemble(parts, join(source, 'invalid-size'), expected), error);
+        await assert.rejects(async () => api.verifyFiles(installed, expected), error);
+        await assert.rejects(async () => api.publish(source, staging, 'day', stamp, invalid, false, probe, []), error);
+        await assert.rejects(async () => index.openPlaceSearch({ build: 'never', buildMemoryMb: n }), error);
+      }
+      // This sum would round back to 2^53 if converted to a double before checking.
+      const zero = structuredClone(manifest);
+      for (const entry of Object.values(zero.files)) entry.size_raw = entry.size_zst = 0;
+      const overflow = { ...request, builds: { [latest.latest]: { manifest: zero } }, searchBytes: 2 ** 53, searchScratch: 1 };
+      assert.throws(() => api.planUpdate(overflow), /2\^53|9007199254740992/);
+    } finally {
+      await index.close();
+    }
+  });
 
   await t.test('the daily check requests a full reinstall after a same-length overwrite', async () => {
     const repairRoot = join(source, 'daily');

@@ -157,6 +157,7 @@ export type UpdatePlan = {kind: 'ahead'; disk: DiskBudget} | {kind: 'current'; d
   {kind: 'patch'; dates: string[]; dirs: string[]; bytes: number; disk: DiskBudget;
     patches: Array<{date: string; path: string; bytes: number; sha256: string}>};
 export declare function resolveFiles(manifest: Manifest, selection: Selection, shippedSearch: boolean): SelectionFiles;
+/** Dataset byte counts, including computed totals, are integer JavaScript numbers from zero through 2^53 inclusive. */
 export declare function planUpdate(request: PlanRequest): UpdatePlan;
 /** Run under the dataset locks in the nightly job. Re-hashes the serving generation at background
  * priority. On fresh reason 'integrity', mark the serving name bad and reinstall under a new name.
