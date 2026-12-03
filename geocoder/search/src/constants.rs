@@ -25,6 +25,8 @@ pub const PREFIX_ONE_TYPO_MAX_CHARS: usize = 8;
 /// Leading characters a typo-tolerant lookup requires verbatim (Elasticsearch prefix_length).
 pub const ANCHOR_CHARS_ONE_EDIT: usize = 1;
 pub const ANCHOR_CHARS_TWO_EDITS: usize = 2;
+/// Text score of a whole-name match without an edit.
+pub const EXACT_TEXT: f32 = 1.0;
 /// Text score of a whole-name match with one / two edits.
 pub const TYPO1_TEXT: f32 = 0.55;
 pub const TYPO2_TEXT: f32 = 0.35;
@@ -143,9 +145,12 @@ pub const CONTEXT_TYPO_MIN_CHARS: usize = 5;
 pub const CONTEXT_WORD_MIN_CHARS: usize = 4;
 /// Results with the same folded name closer than this are one place.
 pub const DEDUPE_KM: f64 = 25.0;
-/// Area entities yield to a same-named settlement in their state among the first AREA_CHECK_TOP.
+/// Area entities yield to a same-named settlement in their state, and POIs to a settlement or
+/// area of their name, among the first AREA_CHECK_TOP.
 pub const AREA_TYPES: [&str; 5] = ["country", "state", "province", "region", "county"];
 pub const AREA_CHECK_TOP: usize = 40;
+/// A hit that yields to another takes this share of the other's score: it ranks just below it.
+pub const YIELD_SCORE: f32 = 0.999;
 /// Context checks run while a candidate can still beat the (limit x this)-th best score.
 pub const CONTEXT_CUTOFF_FACTOR: usize = 2;
 /// At most this many context checks per query (candidates past it count as misses).
