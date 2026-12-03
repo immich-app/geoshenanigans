@@ -263,9 +263,19 @@ pub fn name_normalized(s: &str) -> String {
     out
 }
 
+/// Both rule sets preserve ASCII words and isolated spaces, apart from letter case.
+fn plain_ascii(s: &str) -> Option<String> {
+    (s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b' ') && !s.contains("  ")).then(|| s.to_ascii_lowercase())
+}
+
 /// The normalised form as Nominatim's rules leave it before Python strips it, with any space at
 /// either end. House numbers keep it (Nominatim's house-number analysis does not strip).
 pub(super) fn rules_normalized(s: &str) -> String {
+    if let Some(words) = plain_ascii(s) {
+        return words;
+    }
+    #[cfg(test)]
+    UNICODE_PASSES.with(|n| n.set(n.get() + 1));
     let lower: Vec<char> = s.nfkc().collect::<String>().to_lowercase().chars().collect();
     let mut first: Vec<char> = Vec::with_capacity(lower.len());
     let mut i = 0;
@@ -330,6 +340,11 @@ pub fn transliterated(norm: &str) -> String {
 /// where the text had space or dropped characters there. House numbers keep it (Nominatim's
 /// house-number analysis does not strip).
 pub(crate) fn spaced_token(norm: &str) -> String {
+    if let Some(words) = plain_ascii(norm) {
+        return words;
+    }
+    #[cfg(test)]
+    UNICODE_PASSES.with(|n| n.set(n.get() + 1));
     let mut out = String::with_capacity(norm.len());
     let mut space = false;
     let mut buf = [0u8; 4];
@@ -408,12 +423,29 @@ fn without_tonos(c: char) -> char {
 }
 
 #[cfg(test)]
+thread_local! { static UNICODE_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     /// Nominatim's own normaliser and transliteration (ICU 74, the oracle's rules) over a sample
     /// of the oracle's names and edge cases: input, normalised form, token, script class.
     const ORACLE_FORMS: &str = include_str!("../../testdata/normalizer.tsv");
+
+    #[test]
+    fn plain_ascii_names_skip_unicode_normalization_and_transliteration() {
+        UNICODE_PASSES.with(|n| n.set(0));
+        for (input, expected) in [(" La C ", " la c "), ("Route 66", "route 66"), ("", ""), (" ", " ")] {
+            assert_eq!(rules_normalized(input), expected);
+            assert_eq!(spaced_token(input), expected);
+        }
+        assert_eq!(UNICODE_PASSES.with(|n| n.get()), 0);
+        assert_eq!(rules_normalized("a - B"), "a  b");
+        assert_eq!(spaced_token("a - B"), "a b");
+        assert_eq!(rules_normalized("A   B"), "a b");
+        assert_eq!(spaced_token(" Café "), " cafe ");
+    }
 
     fn oracle_forms() -> impl Iterator<Item = [&'static str; 4]> {
         ORACLE_FORMS.lines().map(|l| {
