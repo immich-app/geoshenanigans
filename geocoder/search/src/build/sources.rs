@@ -534,8 +534,11 @@ impl<'a> CoreRecords<'a> {
         }
         let indexed_country = if let Some(areas) = self.areas.filter(|_| self.indexed_centres) {
             let (label, country) = self.indexed_area(e, row, outer, areas);
-            if label.is_some() {
-                return label;
+            if let Some(label) = label {
+                return Some(label);
+            }
+            if areas.profile == crate::profile::Profile::Immich {
+                return Some(AreaLabel { point: areas.device_point(e.record())?, country });
             }
             country
         } else {

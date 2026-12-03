@@ -316,7 +316,7 @@ fn earlier_core_formats_are_rebuilt_on_open_for_each_profile() {
         assert_eq!(open(), Origin::Built);
         let file = out.join(crate::constants::META_FILE);
         let mut meta: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-        for format in [3, 4, 5, 6, 7] {
+        for format in 3..crate::constants::INDEX_FORMAT {
             meta["format"] = format.into();
             fs::write(&file, serde_json::to_vec(&meta).unwrap()).unwrap();
             assert_eq!(open(), Origin::Built, "format {format}");
@@ -1832,4 +1832,27 @@ fn the_device_polygon_grid_only_answers_cells_clear_of_the_edges() {
             }
         }
     }
+}
+
+#[test]
+fn a_device_area_displays_the_exact_point_sampled_for_its_chain() {
+    use crate::index::{entities::EntityRef, AREA_CENTRES};
+    let tmp = TempDir::new("indexed-area-centres");
+    let mut f = Geo::default();
+    let a = f.boundary("First", 6, [0., 0., 0.6, 0.7]);
+    f.boundary("Postal", 13, [1., 1., 2., 2.]);
+    let b = f.boundary("Second", 8, [-1., -1., 1., 1.]);
+    let geo = f.load(&tmp.0);
+    let out = tmp.0.join("index");
+    let stamps = crate::dataset::core_stamps(&tmp.0).unwrap();
+    build_core(&geo, &stamps, &tmp.0, &out, Profile::Immich, &BuildOpts::new(out.join("tmp"))).unwrap();
+    let core = CoreIndex::open(&out).unwrap();
+    let records = CoreRecords::for_index(&geo, &tmp.0, &core).unwrap();
+    AREA_CENTRES.with(|n| n.set(0));
+    for slot in [a, b] {
+        let id = (0..core.entities.len()).find(|&id| core.entities.get(id) == EntityRef::new(EntityKind::Area, slot)).unwrap();
+        let p = core.record(id, &records).unwrap().point;
+        assert_eq!(Some(p), geo.area_centre(&geo.admin_polygon(slot).unwrap()));
+    }
+    assert_eq!(AREA_CENTRES.with(|n| n.get()), 0);
 }
