@@ -1,0 +1,216 @@
+#!/usr/bin/env python3
+"""Check the published fixture and its relocated, offline Cities seed."""
+import argparse
+import csv
+from datetime import date, timedelta
+import json
+import math
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+HERE = Path(__file__).resolve().parent
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(HERE))
+from build import PRESETS, SORT_MEMORY_MIB, copy_selection, read_json, sha256, verify_patches
+
+PLACE_TOLERANCE_DEGREES = 0.04
+BUNDLE_LIMIT = 10_000_000
+
+
+def rows(name):
+    with (HERE / name).open(encoding="utf-8") as stream:
+        return list(csv.DictReader(stream, delimiter="\t"))
+
+
+def command(*args, stdin=None):
+    return subprocess.check_output(args, input=stdin)
+
+
+def presets(manifest):
+    return {preset["id"]: preset["selections"] for preset in manifest["presets"]}
+
+
+class Fixture(unittest.TestCase):
+    def test_mirror(self):
+        builds = self.bundle / "mirror/builds"
+        latest = read_json(builds / "latest.json")
+        first = latest["previous"]
+        second = latest["latest"]
+        self.assertEqual(latest["oldest_indexes"], first)
+        self.assertEqual(latest["oldest_patches"], first)
+        self.assertEqual(date.fromisoformat(second) - date.fromisoformat(first), timedelta(days=1))
+
+        with TemporaryDirectory(dir=self.scratch) as work:
+            work = Path(work)
+            for day, previous in [(first, None), (second, first)]:
+                with self.subTest(day=day):
+                    root = builds / day
+                    manifest = read_json(root / "configurations.json")
+                    self.assertEqual(manifest["build"]["date"], day)
+                    self.assertEqual(manifest["build"]["previous"], previous)
+                    self.assertEqual(manifest["build"]["version"], latest["build_version"])
+                    self.assertEqual(manifest["build"]["patch_version"], latest["patch_version"])
+                    self.assertEqual(set(manifest["axes"]["region"]["values"]), {"test"})
+                    self.assertEqual(set(presets(manifest)), PRESETS)
+                    self.assertEqual({p["region"] for p in presets(manifest).values()}, {"test"})
+                    self.assertTrue(manifest["units"])
+                    subprocess.run(["sha256sum", "--quiet", "--strict", "-c", "checksums.sha256"],
+                                   cwd=root, check=True)
+                    raw = work / day
+                    self.decode(root, raw, manifest)
+                    self.assertEqual(bool(list(root.rglob("patch.gcpatch"))), previous is not None)
+                    self.check_day(work, raw, manifest, previous is None)
+            old = read_json(builds / first / "configurations.json")
+            new = read_json(builds / second / "configurations.json")
+            rel = "test/admin-minimal/strings_core.bin"
+            self.assertNotEqual(old["files"][rel]["sha256"], new["files"][rel]["sha256"])
+            self.assertTrue((builds / second / "test/admin-minimal/patch.gcpatch").is_file())
+
+    def decode(self, root, raw, manifest):
+        for rel, info in manifest["units"].items():
+            wire = root / rel
+            self.assertEqual(wire.stat().st_size, info["size"])
+            dest = raw / Path(rel).parent
+            dest.mkdir(parents=True, exist_ok=True)
+            command("geocoder-transport", "decode", wire, dest)
+        for rel, info in manifest["files"].items():
+            file = raw / rel
+            if "unit" not in info:
+                wire = root / f"{rel}.zst"
+                self.assertEqual(wire.stat().st_size, info["size_zst"])
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_bytes(command("zstd", "-dc", wire))
+            self.assertEqual(file.stat().st_size, info["size_raw"], rel)
+            self.assertEqual(sha256(file), info["sha256"], rel)
+        print(f"{root.name}: decoded {len(manifest['files'])} files from {len(manifest['units'])} units "
+              "and individually compressed files")
+
+    def check_day(self, work, raw, manifest, first_day):
+        for name, selection in presets(manifest).items():
+            with self.subTest(preset=name):
+                dataset = work / f"{raw.name}-{name}"
+                copy_selection(raw, dataset, manifest, selection)
+                if name in {"standard", "streets"}:
+                    index = dataset / "search"
+                    command("place-search", "build", dataset, index,
+                            "--threads", "1", "--mem-mb", str(SORT_MEMORY_MIB), "--tmp", work / "sort")
+                    self.check_search(dataset, index, rows("cities.tsv") + rows("names.tsv"))
+                if name == "addresses":
+                    index = raw / manifest["search_index"]["dir"].format(**selection)
+                    query = rows("cities.tsv")[0]
+                    self.check_search(dataset, index, [query], "--profile", "immich")
+                self.check_reverse(dataset, name, first_day)
+
+        water = work / f"{raw.name}-water"
+        copy_selection(raw, water, manifest, dict(presets(manifest)["addresses"], water="all"))
+        answer, = self.reverse(water, [{"latitude": "51.5052", "longitude": "-0.1658"}])
+        self.assertEqual(answer["water"]["name"], "The Serpentine")
+
+    def test_seed(self):
+        seed = self.bundle / "seed/cities"
+        stamp = read_json(seed / "seed-manifest.json")
+        builds = self.bundle / "mirror/builds"
+        latest = read_json(builds / "latest.json")
+        config = builds / latest["previous"] / "configurations.json"
+        manifest = read_json(config)
+        self.assertEqual(stamp["build"], manifest["build"])
+        self.assertEqual(stamp["selection"], presets(manifest)["cities"])
+        self.assertEqual(stamp["manifest_sha256"], sha256(config))
+        self.assertEqual(stamp["search_format"], 2)
+        files = {str(p.relative_to(seed)): p for p in seed.rglob("*") if p.is_file()}
+        self.assertEqual(set(files) - {"seed-manifest.json"}, set(stamp["files"]))
+        for path in [seed, *seed.rglob("*")]:
+            self.assertFalse(path.stat().st_mode & 0o222, path)
+        for name, info in stamp["files"].items():
+            file = files[name]
+            self.assertEqual(info, {"size": file.stat().st_size, "sha256": sha256(file)}, name)
+        search_meta = read_json(seed / "search/search_meta.json")
+        self.assertEqual(search_meta["format"], stamp["search_format"])
+        self.assertNotIn("places", search_meta)
+        for name, digest in search_meta["dataset"].items():
+            self.assertEqual(sha256(seed / name), digest, name)
+
+        with TemporaryDirectory(dir=self.scratch) as work:
+            relocated = Path(work) / "relocated"
+            shutil.copytree(seed, relocated)
+            self.check_search(relocated, relocated / "search", rows("cities.tsv"))
+            self.check_reverse(relocated, "cities", True)
+
+    def check_search(self, dataset, index, cases, *options):
+        queries = "".join(f"{case['query']}\n" for case in cases).encode()
+        ranks = [int(case["rank"]) for case in cases]
+        results = command("place-search", "query", dataset, index, "--limit", str(max(ranks)),
+                          *options, stdin=queries)
+        hits = [json.loads(line)["results"] for line in results.splitlines()]
+        self.assertEqual(len(hits), len(cases))
+        for case, rank, found in zip(cases, ranks, hits, strict=True):
+            with self.subTest(query=case["query"]):
+                self.assertGreaterEqual(len(found), rank)
+                hit = found[rank - 1]
+                self.assertEqual(hit["country_code"], case["country_code"])
+                dist = math.hypot(hit["latitude"] - float(case["latitude"]), hit["longitude"] - float(case["longitude"]))
+                self.assertLess(dist, PLACE_TOLERANCE_DEGREES, hit)
+
+    def reverse(self, dataset, cases):
+        points = "".join(f"{case['latitude']} {case['longitude']}\n" for case in cases).encode()
+        replies = command("grid_query", dataset, stdin=points).splitlines()
+        self.assertEqual(len(replies), len(cases))
+        return [json.loads(line.split(maxsplit=2)[2]) for line in replies]
+
+    def check_reverse(self, dataset, preset, first_day):
+        cases = rows("reverse.tsv")
+        answers = self.reverse(dataset, cases)
+        for case, answer in zip(cases, answers, strict=True):
+            with self.subTest(case=case["case"]):
+                self.assertEqual(answer["address"].get("country_code", ""), case["country_code"])
+                if preset == "cities":
+                    expected = json.loads(case["cities_address"])
+                    if not first_day and "Fixture Crossing" in expected.values():
+                        expected["village"] = "Fixture Junction"
+                    self.assertEqual(answer["address"], expected)
+        photo = answers[1]
+        if preset == "streets":
+            self.assertEqual(photo["address"]["road"], "Fixture Lane")
+            self.assertNotIn("house_number", photo["address"])
+        if preset == "addresses":
+            self.assertEqual(photo["address"]["road"], "Fixture Lane")
+            self.assertEqual(photo["address"]["house_number"], "17")
+        # Alcatraz lies near a city. Lundy is sparse enough for the island to
+        # be a landmark in both the Cities outline and the full island layer.
+        self.assertEqual(answers[-1]["island"]["name"], "Lundy")
+        self.assertTrue(answers[-1]["island"]["landmark"])
+
+    def test_unverified_patches_are_rejected(self):
+        with TemporaryDirectory(dir=self.scratch) as work:
+            root = Path(work)
+            variant = Path("planet/admin-minimal")
+            fresh, second, reports = (root / name for name in ("fresh", "second", "reports"))
+            (fresh / variant).mkdir(parents=True)
+            (fresh / variant / "place_nodes.bin").touch()
+            (second / variant).mkdir(parents=True)
+            reports.mkdir()
+            report = reports / "planet_admin-minimal"
+            report.write_text("PASS 1 0\n")
+            with self.assertRaisesRegex(RuntimeError, "admin-minimal"):
+                verify_patches(fresh, second, reports)
+            (second / variant / "patch.gcpatch").touch()
+            report.write_text("FAIL 1 0 0\n")
+            with self.assertRaisesRegex(RuntimeError, "admin-minimal"):
+                verify_patches(fresh, second, reports)
+
+    def test_size(self):
+        self.assertLessEqual(sum(p.stat().st_size for p in self.bundle.rglob("*") if p.is_file()), BUNDLE_LIMIT)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("bundle", type=Path)
+    parser.add_argument("scratch", type=Path)
+    args = parser.parse_args()
+    Fixture.bundle = args.bundle.resolve()
+    Fixture.scratch = args.scratch.resolve()
+    unittest.main(argv=[__file__], verbosity=2)

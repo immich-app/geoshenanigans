@@ -1,0 +1,10 @@
+<?xml version='1.0' encoding='utf-8'?>
+<osmChange version="0.6" generator="geoshenanigans fixture">
+  <modify>
+    <node id="14900000381" version="2" timestamp="2026-12-03T00:00:00Z" lat="39.0000000" lon="-108.0000000">
+      <tag k="place" v="village" />
+      <tag k="name" v="Fixture Junction" />
+      <tag k="population" v="1200" />
+    </node>
+  </modify>
+</osmChange>
