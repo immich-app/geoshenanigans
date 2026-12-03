@@ -142,8 +142,9 @@ def build_seed(raw, day, manifest, seed, scratch):
         "files": files,
     })
     # The publisher may prune this date before the first patch from the image.
-    hashes = {name: info["sha256"] for name, info in files.items()}
-    hashes["seed-manifest.json"] = sha256(seed / "seed-manifest.json")
+    hashes = dict(files)
+    seed_manifest = seed / "seed-manifest.json"
+    hashes["seed-manifest.json"] = {"size": seed_manifest.stat().st_size, "sha256": sha256(seed_manifest)}
     write_json(seed / ".generation.json", {
         "buildDate": manifest["build"]["date"],
         "buildVersion": manifest["build"]["version"],

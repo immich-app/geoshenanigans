@@ -634,7 +634,7 @@ pub struct SmokePoints {
     pub ocean_lon: f64,
     pub query: String,
 }
-fn smoke(dir: &Path, points: &SmokePoints) -> Result<()> {
+fn smoke(dir: &Path, files: &verify::VerifiedFiles, points: &SmokePoints) -> Result<()> {
     let valid = |lat, lon| (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon);
     if !valid(points.land_lat, points.land_lon) || !valid(points.ocean_lat, points.ocean_lon) || points.query.trim().is_empty() {
         return Err(reason("invalid smoke points or search query"));
@@ -652,6 +652,7 @@ fn smoke(dir: &Path, points: &SmokePoints) -> Result<()> {
         None,
         Profile::Immich,
         &BuildOnDevice {
+            verified: Some(files),
             never_build: true,
             ..Default::default()
         },
@@ -687,7 +688,7 @@ pub fn publish(
             &parse(stamp)?,
             &parse(manifest)?,
             shipped_search,
-            |dir| smoke(dir, &points).map_err(std::io::Error::other),
+            |dir, files| smoke(dir, files, &points).map_err(std::io::Error::other),
         )
         .map_err(reason)
     })

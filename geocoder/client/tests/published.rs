@@ -5,7 +5,7 @@ use geocoder_client::{
     plan::Stamp,
     resolve::{Manifest, RegionSelection},
     stage::{assemble, patch_base},
-    verify::{publish, read_stamp, verify},
+    verify::{publish, verify},
 };
 use query_server::transport::{self, Expected};
 use std::{
@@ -108,7 +108,7 @@ fn published_pair() {
         &stamp(&base_manifest),
         &base_manifest,
         false,
-        |p| indexed(p, true),
+        |p, _| indexed(p, true),
     )
     .unwrap();
     let base = work.join("base");
@@ -194,13 +194,13 @@ fn published_pair() {
             &stamp(&manifest),
             &manifest,
             false,
-            |p| indexed(p, true),
+            |p, _| indexed(p, true),
         )
         .unwrap();
         let generation = work.join("generations").join(name);
         let golden = work.join("generations/built");
         let hashes = verify(&generation, &files).unwrap();
-        assert_eq!(hashes, read_stamp(&golden).unwrap().files);
+        assert_eq!(hashes, verify(&golden, &files).unwrap());
         assert_eq!(
             fs::read(generation.join(".generation.json")).unwrap(),
             fs::read(golden.join(".generation.json")).unwrap()

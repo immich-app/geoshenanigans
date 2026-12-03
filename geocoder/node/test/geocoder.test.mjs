@@ -659,7 +659,14 @@ test('the asynchronous handle drains queries and exposes dataset provenance', as
     names: 'en',
   };
   const stamp = { buildDate: '2026-12-01', buildVersion: 3, patchVersion: 4, preset: 'cities', selection };
-  writeFileSync(join(dir, '.generation.json'), JSON.stringify({ ...stamp, files: {}, sources: {} }));
+  const builder = await api.open(dir);
+  await builder.openPlaceSearch();
+  await builder.close();
+  const files = Object.fromEntries(readdirSync(dir, {withFileTypes:true}).filter(f => f.isFile()).map(f => {
+    const bytes = readFileSync(join(dir, f.name));
+    return [f.name, {size:bytes.length,sha256:sha256(bytes)}];
+  }));
+  writeFileSync(join(dir, '.generation.json'), JSON.stringify({ ...stamp, files, sources: {} }));
   const handle = await api.open(dir);
   assert.deepEqual(handle.info(), { ...stamp, regions: ['oceania'], searchEngine: 'v2', hasWater: false });
   assert.equal(handle.credits()[0].id, 'osm');
@@ -738,6 +745,37 @@ test('a serving handle refuses a missing or stale search index without changing 
     assert.throws(() => next.openPlaceSearch({ build: 'sometimes' }), /build/);
     await next.close();
     await handle.close();
+  }
+});
+
+test('immutable v2 and v3 opens use the verified digest and check the file length', async () => {
+  for (const core of [false, true]) {
+    const dir = dataset(['Testville', 'Otherton']);
+    if (core) writeChains(dir);
+    const h = await api.open(dir);
+    await h.openPlaceSearch();
+    await h.close();
+    const files = Object.fromEntries(readdirSync(dir, {withFileTypes:true}).filter(f => f.isFile()).map(f => {
+      const bytes = readFileSync(join(dir, f.name));
+      return [f.name, {size:bytes.length,sha256:sha256(bytes)}];
+    }));
+    const stamp = {buildDate:'2026-12-03',buildVersion:3,patchVersion:4,preset:'cities',
+      selection:{region:'test',mode:'admin',quality:'exact',poi_tier:'none',water:'none',names:'en'},sources:{},files};
+    const name = 'strings_core.bin';
+    const digest = files[name].sha256;
+    const openStamped = async () => {
+      writeFileSync(join(dir, '.generation.json'), JSON.stringify(stamp));
+      const handle = await api.open(dir);
+      try { return await handle.openPlaceSearch({build:'never'}); } finally { await handle.close(); }
+    };
+    assert.equal(await openStamped(), 'current');
+    files[name].sha256 = '0'.repeat(64);
+    await assert.rejects(openStamped(), /stale/);
+    files[name].sha256 = digest;
+    files[name].size++;
+    await assert.rejects(openStamped(), /size/);
+    delete files[name];
+    await assert.rejects(openStamped(), /unverified/);
   }
 });
 

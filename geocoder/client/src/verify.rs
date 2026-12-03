@@ -17,11 +17,18 @@ pub fn valid_hash(hash: &str) -> bool {
     hash.len() == SHA256_HEX_LEN && hash.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct VerifiedFile {
+    pub sha256: String,
+    pub size: u64,
+}
+pub type VerifiedFiles = BTreeMap<String, VerifiedFile>;
+
 #[derive(Serialize, Deserialize)]
 pub struct Generation {
     #[serde(flatten)]
     pub stamp: Stamp,
-    pub files: BTreeMap<String, String>,
+    pub files: VerifiedFiles,
     /// Publisher path to installed name, including optional members present on this date.
     pub sources: BTreeMap<String, String>,
 }
@@ -33,7 +40,7 @@ fn inspect(
     dir: &Path,
     spec: &SelectionFiles,
     saved: Option<&Generation>,
-    hashes: &mut BTreeMap<String, String>,
+    hashes: &mut VerifiedFiles,
 ) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
@@ -76,12 +83,19 @@ fn inspect(
             }
         }
         file.sync_all()?;
-        hashes.insert(name.into(), hash);
+        hashes.insert(name.into(), VerifiedFile { sha256: hash, size });
     }
     sync(dir)
 }
 
 pub fn verify(stage: &Path, spec: &SelectionFiles) -> io::Result<BTreeMap<String, String>> {
+    Ok(verified_files(stage, spec)?
+        .into_iter()
+        .map(|(name, f)| (name, f.sha256))
+        .collect())
+}
+
+fn verified_files(stage: &Path, spec: &SelectionFiles) -> io::Result<VerifiedFiles> {
     let mut hashes = BTreeMap::new();
     let saved = optional_stamp(stage)?;
     inspect(stage, stage, spec, saved.as_ref(), &mut hashes)?;
@@ -115,7 +129,7 @@ pub fn publish(
     stamp: &Stamp,
     manifest: &Manifest,
     shipped: bool,
-    mut test_open: impl FnMut(&Path) -> io::Result<()>,
+    mut test_open: impl FnMut(&Path, &VerifiedFiles) -> io::Result<()>,
 ) -> io::Result<()> {
     if !relative(name) || name.contains('/') {
         return Err(invalid("invalid generation name"));
@@ -161,8 +175,8 @@ pub fn publish(
             if &saved.stamp != stamp || saved.sources != sources {
                 return Err(invalid("installed generation differs from request"));
             }
-            verify(&dest, &spec)?;
-            test_open(&dest)
+            let files = verified_files(&dest, &spec)?;
+            test_open(&dest, &files)
         })();
         match check {
             Ok(()) => {
@@ -173,10 +187,16 @@ pub fn publish(
                 }
             }
             Err(error) => {
-                if !stage_exists { return Err(error); }
+                if !stage_exists {
+                    return Err(error);
+                }
                 match fs::read_to_string(root.join("current")) {
                     Ok(pointer) if pointer.trim_end() == name => return Err(error),
-                    Ok(pointer) if relative(pointer.trim_end()) && !pointer.trim_end().contains('/') => (),
+                    Ok(pointer)
+                        if relative(pointer.trim_end()) && !pointer.trim_end().contains('/') =>
+                    {
+                        ()
+                    }
                     Ok(_) => return Err(invalid("invalid current generation name")),
                     Err(e) if e.kind() == io::ErrorKind::NotFound => (),
                     Err(e) => return Err(e),
@@ -185,10 +205,17 @@ pub fn publish(
         }
     }
     if !reuse {
-        let files = verify(stage, &spec)?;
-        test_open(stage)?;
+        let files = verified_files(stage, &spec)?;
+        test_open(stage, &files)?;
         write_stamp(stage, |out| {
-            Ok(serde_json::to_writer(out, &Generation {stamp: stamp.clone(), files, sources})?)
+            Ok(serde_json::to_writer(
+                out,
+                &Generation {
+                    stamp: stamp.clone(),
+                    files,
+                    sources,
+                },
+            )?)
         })?;
         sync(stage)?;
         if installed {
@@ -222,8 +249,15 @@ pub fn optional_stamp(dir: &Path) -> io::Result<Option<Generation>> {
     }
 }
 
-fn write_stamp(stage: &Path, write: impl FnOnce(&mut fs::File) -> io::Result<()>) -> io::Result<()> {
-    let mut tmp = tempfile::NamedTempFile::new_in(stage.parent().ok_or_else(|| invalid("missing staging parent"))?)?;
+fn write_stamp(
+    stage: &Path,
+    write: impl FnOnce(&mut fs::File) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut tmp = tempfile::NamedTempFile::new_in(
+        stage
+            .parent()
+            .ok_or_else(|| invalid("missing staging parent"))?,
+    )?;
     write(tmp.as_file_mut())?;
     tmp.as_file().sync_all()?;
     tmp.persist(stage.join(STAMP))?;
@@ -242,14 +276,20 @@ mod tests {
             write_stamp(Path::new(&stage), |out| {
                 out.write_all(b"{")?;
                 std::process::exit(23);
-            }).unwrap();
+            })
+            .unwrap();
         }
         let root = tempfile::tempdir().unwrap();
         let stage = root.path().join("staging");
         fs::create_dir(&stage).unwrap();
         let status = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "verify::tests::interrupted_stamp_write_leaves_a_verifiable_stage"])
-            .env(ENV, &stage).status().unwrap();
+            .args([
+                "--exact",
+                "verify::tests::interrupted_stamp_write_leaves_a_verifiable_stage",
+            ])
+            .env(ENV, &stage)
+            .status()
+            .unwrap();
         assert_eq!(status.code(), Some(23));
         verify(&stage, &SelectionFiles::default()).unwrap();
         write_stamp(&stage, |out| out.write_all(b"complete")).unwrap();

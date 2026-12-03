@@ -5,6 +5,8 @@
 //! from before a patch, is built again from the files instead of being read. The files hashed
 //! must be the ones the geocoder index was loaded from (`load`): one replaced under a loaded
 //! index would have the index built from the old files but recorded as built from the new.
+use geocoder_client::verify::{optional_stamp, valid_hash, VerifiedFiles};
+use std::borrow::Cow;
 use crate::build::{
     self, build_held, has_extra_names, has_sub_index, has_unfinished_publish, held_subs, is_current_format, sub_index_files, BuildOpts,
     Contended, HeldIndexDir,
@@ -178,6 +180,17 @@ impl HashCache {
         HashCache(files.iter().filter_map(|(name, v)| Some((name.clone(), entry(v)?))).collect())
     }
 
+    fn for_open(path: &Path, loaded: &Stamps, verified: Option<&VerifiedFiles>) -> Result<Self, String> {
+        let Some(files) = verified else { return Ok(Self::load(path)); };
+        let mut cache = Self::default();
+        for (name, stamp) in &loaded.0 {
+            let file = files.get(name).filter(|f| valid_hash(&f.sha256)).ok_or_else(|| format!("unverified search input {name}"))?;
+            if file.size != stamp.size { return Err(format!("size differs from generation stamp for {name}")); }
+            cache.0.insert(name.clone(), (*stamp, file.sha256.clone()));
+        }
+        Ok(cache)
+    }
+
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         let files: serde_json::Map<String, Value> = self
             .0
@@ -333,7 +346,9 @@ pub enum Origin {
 }
 
 /// How `open` builds an index.
-pub struct BuildOnDevice {
+pub struct BuildOnDevice<'a> {
+    /// Hashes just verified in staging, before its stamp is written.
+    pub verified: Option<&'a VerifiedFiles>,
     /// Only open an existing, matching index in an immutable generation.
     pub never_build: bool,
     /// Build an immutable generation without recording timings or a cache keyed by local inodes.
@@ -343,9 +358,16 @@ pub struct BuildOnDevice {
     pub mem_mb: usize,
 }
 
-impl Default for BuildOnDevice {
+impl BuildOnDevice<'_> {
+    fn verified_files(&self, dir: &Path) -> Result<Option<Cow<'_, VerifiedFiles>>, String> {
+        if let Some(files) = self.verified { return Ok(Some(Cow::Borrowed(files))); }
+        Ok(optional_stamp(dir).map_err(|e| e.to_string())?.map(|g| Cow::Owned(g.files)))
+    }
+}
+
+impl Default for BuildOnDevice<'_> {
     fn default() -> Self {
-        BuildOnDevice { never_build: false, portable: false, threads: 1, mem_mb: DEFAULT_RUN_BUDGET_MB }
+        BuildOnDevice { verified: None, never_build: false, portable: false, threads: 1, mem_mb: DEFAULT_RUN_BUDGET_MB }
     }
 }
 
@@ -366,7 +388,9 @@ fn is_complete(geo: &Index, index: &Path) -> bool {
 /// waiting while another open or a build has it: a second open finds the first's index current,
 /// and no build moves files in while one is read, or has its stage cleared.
 pub fn open<'g>(geo: &'g Index, loaded: &Stamps, dir: &Path, index: &Path, on_device: &BuildOnDevice) -> Result<(SearchIndex<'g>, Origin), String> {
-    let held = if on_device.never_build {
+    let verified = on_device.verified_files(dir)?;
+    let read_only = on_device.never_build || verified.is_some();
+    let held = if read_only {
         HeldIndexDir::open_existing(index)?
     } else {
         let held = HeldIndexDir::take(index, Contended::Wait)?;
@@ -374,7 +398,7 @@ pub fn open<'g>(geo: &'g Index, loaded: &Stamps, dir: &Path, index: &Path, on_de
         held
     };
     let cache = index.join(HASH_CACHE_FILE);
-    let mut hashes = HashCache::load(&cache);
+    let mut hashes = HashCache::for_open(&cache, loaded, verified.as_deref())?;
     let search_files = Arc::new(SearchFiles::open(dir, geo)?);
     let have = fingerprint_loaded(dir, loaded, &mut hashes)?;
 
@@ -386,7 +410,7 @@ pub fn open<'g>(geo: &'g Index, loaded: &Stamps, dir: &Path, index: &Path, on_de
         && built_from(index).as_ref() == Some(&have);
     let origin = if reusable {
         Origin::Current
-    } else if on_device.never_build {
+    } else if read_only {
         return Err(format!("stale search index at {}", index.display()));
     } else {
         // Held, so a stage here is a dead build's, with any files a publish it did not finish
@@ -407,7 +431,7 @@ pub fn open<'g>(geo: &'g Index, loaded: &Stamps, dir: &Path, index: &Path, on_de
         build_held(geo, &held_subs(geo, PLACES_SUB_INDEXES), &held, &opts, || Ok(meta.into()))?;
         Origin::Built
     };
-    if !on_device.never_build && !on_device.portable { let _ = hashes.save(&cache); }
+    if !read_only && !on_device.portable { let _ = hashes.save(&cache); }
     // Mapped while held: files a later build moves in are new ones, these stay as mapped.
     let mut opened = SearchIndex::open(geo, index, None, None)?;
     opened.search_files = search_files;
@@ -431,7 +455,8 @@ fn read_core_held(
 ) -> Result<crate::index::CoreIndex, String> {
     let loaded = core_stamps(dir).map_err(|e| e.to_string())?;
     let cache = index.join(HASH_CACHE_FILE);
-    let mut hashes = HashCache::load(&cache);
+    let generation = if save_cache { None } else { optional_stamp(dir).map_err(|e| e.to_string())? };
+    let mut hashes = HashCache::for_open(&cache, &loaded, generation.as_ref().map(|g| &g.files))?;
     let have = core_fingerprint(dir, &loaded, &mut hashes, profile)?;
     if !meta_of(index).is_some_and(|m| m["profile"] == profile.as_str() && m["core"][META_DATASET_KEY] == json!(have)) {
         return Err(format!("{} does not match the requested dataset and profile", index.display()));
@@ -480,7 +505,9 @@ pub fn open_core(
     on_device: &BuildOnDevice,
 ) -> Result<(crate::index::CoreIndex, Origin), String> {
     use crate::index::CoreIndex;
-    let held = if on_device.never_build {
+    let verified = on_device.verified_files(dir)?;
+    let read_only = on_device.never_build || verified.is_some();
+    let held = if read_only {
         HeldIndexDir::open_existing(index)?
     } else {
         let held = HeldIndexDir::take(index, Contended::Wait)?;
@@ -488,7 +515,7 @@ pub fn open_core(
         held
     };
     let cache = index.join(HASH_CACHE_FILE);
-    let mut hashes = HashCache::load(&cache);
+    let mut hashes = HashCache::for_open(&cache, loaded, verified.as_deref())?;
     let have = core_fingerprint(dir, loaded, &mut hashes, profile)?;
     let current = meta_of(index).is_some_and(|m| {
         m["profile"] == profile.as_str()
@@ -497,11 +524,11 @@ pub fn open_core(
     });
     if current && !has_unfinished_publish(index) {
         if let Ok(core) = CoreIndex::open_held(index, &held) {
-            if !on_device.never_build && !on_device.portable { let _ = hashes.save(&cache); }
+            if !read_only && !on_device.portable { let _ = hashes.save(&cache); }
             return Ok((core, Origin::Current));
         }
     }
-    if on_device.never_build {
+    if read_only {
         return Err(format!("stale search index at {}", index.display()));
     }
     let opts = BuildOpts { portable: on_device.portable, threads: on_device.threads, mem_mb: on_device.mem_mb, ..BuildOpts::new(index.join("tmp")) };
@@ -526,7 +553,8 @@ pub fn read_full(dir: &Path, index: &Path) -> Result<crate::index::FullIndex, St
 fn read_full_held(dir: &Path, index: &Path, held: &HeldIndexDir, save_cache: bool) -> Result<crate::index::FullIndex, String> {
     let loaded = full_stamps(dir).map_err(|e| e.to_string())?;
     let path = index.join(FULL_HASH_CACHE_FILE);
-    let mut hashes = HashCache::load(&path);
+    let generation = if save_cache { None } else { optional_stamp(dir).map_err(|e| e.to_string())? };
+    let mut hashes = HashCache::for_open(&path, &loaded, generation.as_ref().map(|g| &g.files))?;
     let fp = full_fingerprint(dir, &loaded, &mut hashes)?;
     if !meta_of(index).is_some_and(|m| matches_full(&m, fp)) {
         return Err(format!("{} does not match the requested full dataset", index.display()));
@@ -1064,7 +1092,7 @@ mod tests {
         drop(open(&geo, &stamps, &ds.0, &index, &BuildOnDevice::default()).unwrap());
         cut_off_publish(&geo, &ds.0, &index);
         // A sort budget no build can run with: the build over the cut-off publish fails.
-        let failing = BuildOnDevice { never_build: false, portable: false, threads: 1, mem_mb: 0 };
+        let failing = BuildOnDevice { verified: None, never_build: false, portable: false, threads: 1, mem_mb: 0 };
         assert!(open(&geo, &stamps, &ds.0, &index, &failing).is_err());
 
         let (idx, origin) = open(&geo, &stamps, &ds.0, &index, &BuildOnDevice::default()).unwrap();

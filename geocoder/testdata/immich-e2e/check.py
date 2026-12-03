@@ -132,9 +132,10 @@ class Fixture(unittest.TestCase):
         self.assertEqual(generation["buildVersion"], manifest["build"]["version"])
         self.assertEqual(generation["patchVersion"], manifest["build"]["patch_version"])
         self.assertEqual((generation["preset"], generation["selection"]), ("cities", stamp["selection"]))
-        self.assertEqual(generation["files"], {name: sha256(path) for name, path in files.items() if name != ".generation.json"})
+        self.assertEqual(generation["files"], {name: {"size": path.stat().st_size, "sha256": sha256(path)}
+                                              for name, path in files.items() if name != ".generation.json"})
         for source, name in generation["sources"].items():
-            self.assertEqual(manifest["files"][source]["sha256"], generation["files"][name])
+            self.assertEqual(manifest["files"][source]["sha256"], generation["files"][name]["sha256"])
         for path in [seed, *seed.rglob("*")]:
             self.assertFalse(path.stat().st_mode & 0o222, path)
         for name, info in stamp["files"].items():

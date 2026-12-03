@@ -84,7 +84,9 @@ impl Disk {
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Plan {
-    Ahead { disk: Disk },
+    Ahead {
+        disk: Disk,
+    },
     Current {
         disk: Disk,
     },
@@ -155,7 +157,12 @@ pub fn plan(input: &Request) -> Result<Plan, String> {
         return fresh("uninstalled");
     };
     if local.build_date > latest.latest {
-        return Ok(Plan::Ahead { disk: Disk { shortfall: input.available_bytes.map(|_| 0), ..Default::default() } });
+        return Ok(Plan::Ahead {
+            disk: Disk {
+                shortfall: input.available_bytes.map(|_| 0),
+                ..Default::default()
+            },
+        });
     }
     if local.selection != input.wanted {
         return fresh("selection");

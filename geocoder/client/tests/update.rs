@@ -108,8 +108,8 @@ fn only_a_verified_open_generation_can_replace_the_pointer() {
     fs::write(root.join("current"), "serving\n").unwrap();
     let mut stamp = r.local.unwrap();
     stamp.build_date = r.latest.latest;
-    assert!(publish(root, &stage, "../bad", &stamp, build, false, |_| Ok(())).is_err());
-    assert!(publish(root, &stage, "next", &stamp, build, false, |_| Ok(())).is_err());
+    assert!(publish(root, &stage, "../bad", &stamp, build, false, |_, _| Ok(())).is_err());
+    assert!(publish(root, &stage, "next", &stamp, build, false, |_, _| Ok(())).is_err());
     assert_eq!(
         fs::read_to_string(root.join("current")).unwrap(),
         "serving\n"
@@ -157,8 +157,10 @@ fn publish_flushes_a_generation_and_can_reconstruct_its_patch_base() {
     let r: Request = serde_json::from_value(i).unwrap();
     let m = &r.builds[&r.latest.latest].manifest;
     let mut stamp = r.local.unwrap();
-    let failed = |_: &std::path::Path| Err(std::io::Error::other("unreadable index"));
-    assert!(publish(root, &stage, "next", &stamp, m, false, |_| Ok(())).is_err());
+    let failed = |_: &std::path::Path, _: &geocoder_client::verify::VerifiedFiles| {
+        Err(std::io::Error::other("unreadable index"))
+    };
+    assert!(publish(root, &stage, "next", &stamp, m, false, |_, _| Ok(())).is_err());
     stamp.build_date = r.latest.latest;
     assert!(publish(root, &stage, "next", &stamp, m, false, failed)
         .unwrap_err()
@@ -166,14 +168,14 @@ fn publish_flushes_a_generation_and_can_reconstruct_its_patch_base() {
         .contains("unreadable index"));
     assert!(!root.join("current").exists());
     fs::write(stage.join("stale"), "mixed").unwrap();
-    assert!(publish(root, &stage, "next", &stamp, m, false, |_| Ok(())).is_err());
+    assert!(publish(root, &stage, "next", &stamp, m, false, |_, _| Ok(())).is_err());
     fs::remove_file(stage.join("stale")).unwrap();
     fs::create_dir(stage.join("search")).unwrap();
     fs::write(stage.join("search/local.idx"), b"index").unwrap();
-    publish(root, &stage, "next", &stamp, m, false, |_| Ok(())).unwrap();
+    publish(root, &stage, "next", &stamp, m, false, |_, _| Ok(())).unwrap();
     let installed = root.join("generations/next");
     let generation = read_stamp(&installed).unwrap();
-    assert_eq!(generation.files["a"], hash);
+    assert_eq!(generation.files["a"].sha256, hash);
     assert!(generation.files.contains_key("search/local.idx"));
     assert_eq!(fs::read_to_string(root.join("current")).unwrap(), "next\n");
     let base = root.join("base");
@@ -285,7 +287,7 @@ fn verification_detects_a_changed_locally_built_index_after_install() {
     fs::write(dir.join("search/places.idx"), b"new").unwrap();
     let hashes = verify(dir, &Default::default()).unwrap();
     let mut stamp = input()["local"].clone();
-    stamp["files"] = json!(hashes);
+    stamp["files"] = json!({"search/places.idx": {"size":3,"sha256":hashes["search/places.idx"]}});
     stamp["sources"] = json!({});
     fs::write(
         dir.join(".generation.json"),
@@ -327,7 +329,7 @@ fn interrupted_pointer_publication_resumes_only_the_matching_installed_generatio
     let m = &r.builds[&stamp.build_date].manifest;
     // Force the final rename to fail after the whole generation has moved.
     fs::create_dir(root.join("current")).unwrap();
-    let activate = |stamp| publish(root, &stage, "next", stamp, m, false, |_| Ok(()));
+    let activate = |stamp| publish(root, &stage, "next", stamp, m, false, |_, _| Ok(()));
     assert!(activate(&stamp).is_err());
     assert!(!stage.exists());
     fs::remove_dir(root.join("current")).unwrap();
@@ -348,7 +350,7 @@ fn interrupted_pointer_publication_resumes_only_the_matching_installed_generatio
         &stamp,
         m,
         false,
-        |_| Ok(())
+        |_, _| Ok(())
     )
     .is_err());
     fs::create_dir(&stage).unwrap();
@@ -361,12 +363,23 @@ fn interrupted_pointer_publication_resumes_only_the_matching_installed_generatio
     fs::write(stage.join("a"), "x").unwrap();
     assert!(activate(&other).is_err());
     assert!(stage.exists());
-    assert_eq!(geocoder_client::verify::read_stamp(&root.join("generations/next")).unwrap().stamp.preset, stamp.preset);
+    assert_eq!(
+        geocoder_client::verify::read_stamp(&root.join("generations/next"))
+            .unwrap()
+            .stamp
+            .preset,
+        stamp.preset
+    );
     fs::write(root.join("current"), "previous\n").unwrap();
     activate(&other).unwrap();
     assert!(!stage.exists());
-    assert_eq!(geocoder_client::verify::read_stamp(&root.join("generations/next")).unwrap().stamp.preset, other.preset);
-
+    assert_eq!(
+        geocoder_client::verify::read_stamp(&root.join("generations/next"))
+            .unwrap()
+            .stamp
+            .preset,
+        other.preset
+    );
 }
 
 #[cfg(unix)]

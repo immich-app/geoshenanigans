@@ -43,6 +43,7 @@ portal = ["dep:axum", "dep:tokio", "dep:reqwest", "dep:arc-swap", "dep:bcrypt", 
           "dep:serde", "dep:futures-util", "dep:bytes", "serde_json/float_roundtrip"]
 
 [dependencies]
+geocoder-client = { path = "../client", default-features = false }
 fst = "0.4"
 levenshtein_automata = "0.2"
 unicode-normalization = "0.1"

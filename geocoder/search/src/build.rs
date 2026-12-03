@@ -1002,7 +1002,7 @@ pub struct HeldIndexDir {
 impl HeldIndexDir {
     pub(crate) fn open_existing(path: &Path) -> Result<Self, String> {
         let dir = File::open(path).map_err(|e| format!("missing search index at {}: {e}", path.display()))?;
-        dir.lock().map_err(|e| format!("lock {}: {e}", path.display()))?;
+        dir.lock_shared().map_err(|e| format!("lock {}: {e}", path.display()))?;
         Ok(Self { path: path.into(), _lock: dir })
     }
 
@@ -1125,6 +1125,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn immutable_index_readers_share_the_directory_lock() {
+        let dir = std::env::temp_dir().join(format!("reader-lock-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let held = HeldIndexDir::open_existing(&dir).unwrap();
+        let reader = std::fs::File::open(&dir).unwrap();
+        reader.try_lock_shared().unwrap();
+        assert!(std::fs::File::open(&dir).unwrap().try_lock().is_err());
+        drop((reader, held));
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]

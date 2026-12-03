@@ -941,6 +941,7 @@ dependencies = [
  "bytes",
  "fst",
  "futures-util",
+ "geocoder-client",
  "getrandom 0.4.3",
  "http-body",
  "levenshtein_automata",

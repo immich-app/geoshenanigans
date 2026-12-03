@@ -269,6 +269,7 @@ name = "place-search"
 version = "0.2.0"
 dependencies = [
  "fst",
+ "geocoder-client",
  "levenshtein_automata",
  "memmap2",
  "query-server",
