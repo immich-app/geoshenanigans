@@ -291,6 +291,15 @@ fn table_bytes<T>(table: &std::sync::OnceLock<Vec<T>>) -> usize {
     table.get().map_or(0, |rows| rows.capacity() * size_of::<T>())
 }
 
+fn posting_key<'a>(profile: crate::profile::Profile, key: &'a [u8], scratch: &'a mut Vec<u8>) -> &'a [u8] {
+    if profile == crate::profile::Profile::Immich && key[0] == TermKind::Partial as u8 {
+        scratch.clear();
+        scratch.push(TermKind::Word as u8);
+        scratch.extend_from_slice(&key[1..]);
+        scratch
+    } else { key }
+}
+
 fn emit(
     records: &CoreRecords,
     areas: &AreaRanges,
@@ -351,11 +360,7 @@ fn emit(
             || name_keys(records, input, std::str::from_utf8(&input.country).unwrap_or("").trim(), &mut cache),
             |keys| -> io::Result<()> {
                 for k in keys {
-                    let k = if areas.profile == crate::profile::Profile::Immich && k[0] == TermKind::Partial as u8 {
-                        partial.clone_from(k);
-                        partial[0] = TermKind::Word as u8;
-                        partial.as_slice()
-                    } else { k.as_slice() };
+                    let k = posting_key(areas.profile, k, &mut partial);
                     sort.push(k, occurrence(id, NAME_OCCURRENCE, imp))?;
                     if e.kind() == EntityKind::Area && k[0] != TermKind::Country as u8 {
                         for r in areas.ranges(e.record()) {
@@ -873,12 +878,15 @@ mod tests {
         let dir = TempDir::new("long-posting");
         let budget = DEFAULT_RUN_BUDGET_MB << 20;
         let mut sort = ExternalSort::new(budget, &dir.0, "input".into()).unwrap();
+        let profile = crate::profile::Profile::Immich;
+        let mut scratch = Vec::new();
         let k = key(TermKind::Partial, "de", "de", "de", None);
+        let k = posting_key(profile, &k, &mut scratch);
         for i in (0..N).rev() {
-            sort.push(&k, occurrence(i, NAME_OCCURRENCE, i)).unwrap()
+            sort.push(k, occurrence(i, NAME_OCCURRENCE, i)).unwrap()
         }
         let empty = key(TermKind::Partial, "z", "z", "z", None);
-        sort.push(&empty, occurrence(2, AREA_MEMBERS, 19)).unwrap();
+        sort.push(posting_key(profile, &empty, &mut scratch), occurrence(2, AREA_MEMBERS, 19)).unwrap();
         let runs = sort.finish().unwrap();
         assert!(runs.spilled_bytes() < u64::from(N) * 11, "repeated keys occupied {} bytes", runs.spilled_bytes());
         let stats = merge(runs, &dir.0, &dir.0, crate::index::Sub::Core, crate::profile::Profile::Immich, None).unwrap();
