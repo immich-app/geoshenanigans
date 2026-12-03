@@ -1144,7 +1144,8 @@
       "id": "cities",
       "label": "Cities",
       "description": "Admin boundaries + cities500-level place names, no POIs.",
-      "audience": "host",
+      "audience": ["host", "immich"],
+      "default": true,
       "selections": {
         "region": "planet",
         "mode": "admin-minimal",
@@ -1166,8 +1167,7 @@
         "poi_tier": "major",
         "water": "none",
         "names": "all"
-      },
-      "default": true
+      }
     },
     {
       "id": "streets",

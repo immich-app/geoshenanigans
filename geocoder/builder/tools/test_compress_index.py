@@ -926,7 +926,10 @@ class PublishedPresetsTest(OutputTest):
         nightly = {p: e for p, e in every.items() if "/everything/" not in p and not p.endswith(sut.HOST_SUFFIXES)}
         ids = [p["id"] for p in cfg["presets"]]
         self.assertIn("everything", ids)
-        self.assertEqual([p["id"] for p in sut.published_presets(cfg, nightly)], [i for i in ids if i != "everything"])
+        published = sut.published_presets(cfg, nightly)
+        self.assertEqual([p["id"] for p in published], [i for i in ids if i != "everything"])
+        default, = (p for p in published if p.get("default"))
+        self.assertEqual((default["id"], default["audience"]), ("cities", ["host", "immich"]))
         self.assertEqual([p["id"] for p in sut.published_presets(cfg, every)], ids)
 
 

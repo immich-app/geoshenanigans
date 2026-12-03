@@ -117,7 +117,7 @@ them. Every variant dir's patch verified (324 of 324).
 
 | Preset | Audience | Download MiB | On disk MiB | b→c patch bytes |
 |--------|----------|--------------|-------------|-----------------|
-| cities | host | 94.25 | 201.38 | 99,579 |
+| cities | host, immich | 94.25 | 201.38 | 99,579 |
 | standard | immich | 314.14 | 770.54 | 486,972 |
 | streets | immich | 2,316.58 | 3,751.90 | 1,693,744 |
 | addresses | immich | 7,046.44 | 11,425.89 | 3,872,375 |

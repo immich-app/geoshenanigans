@@ -371,7 +371,7 @@ def required_files(cfg, sel):
 
 
 def published_presets(cfg, files):
-    """The presets of configurations.json whose selection's every required file is in `files`."""
+    """Keep complete presets, including their audience and default, whenever all required files are present."""
     def held(preset):
         required = required_files(cfg, preset["selections"])
         return required is not None and required <= files.keys()

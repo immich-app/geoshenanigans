@@ -42,14 +42,14 @@ class AudienceTest(unittest.TestCase):
     def test_each_preset_is_for_immich_or_for_hosts(self):
         cfg = load_template()
         self.assertEqual({p["id"]: p["audience"] for p in cfg["presets"]}, {
-            "cities": "host", "standard": "immich", "streets": "immich", "addresses": "immich", "max": "immich",
+            "cities": ["host", "immich"], "standard": "immich", "streets": "immich", "addresses": "immich", "max": "immich",
             "everything": "host",
         })
 
     def test_the_default_preset_is_one_immich_offers(self):
         defaults = [p for p in load_template()["presets"] if p.get("default")]
-        self.assertEqual([p["id"] for p in defaults], ["standard"])
-        self.assertEqual(defaults[0]["audience"], "immich")
+        self.assertEqual([p["id"] for p in defaults], ["cities"])
+        self.assertIn("immich", defaults[0]["audience"])
 
 
 class WaterAxisTest(unittest.TestCase):

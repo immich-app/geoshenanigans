@@ -4,5 +4,6 @@ pub mod location;
 pub mod patch;
 pub mod plan;
 pub mod resolve;
+pub mod selection;
 pub mod stage;
 pub mod verify;

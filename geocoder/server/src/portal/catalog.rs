@@ -73,7 +73,7 @@ pub struct Manifest {
     pub attribution: Option<serde_json::Value>,
 }
 
-use query_server::client::resolve::SearchIndex;
+use query_server::client::{resolve::SearchIndex, selection::Preset};
 
 #[derive(Deserialize, Debug, Clone)]
 pub struct Build {
@@ -97,19 +97,6 @@ pub struct AxisValue {
     pub description: Option<String>,
     #[serde(default)]
     pub order: i64,
-}
-
-#[derive(Deserialize, Debug, Clone)]
-pub struct Preset {
-    pub id: String,
-    pub label: String,
-    #[serde(default)]
-    pub description: Option<String>,
-    /// Who the preset is for: `immich` (Immich's settings list it) or
-    /// `host` (other deployments).
-    #[serde(default)]
-    pub audience: Option<String>,
-    pub selections: BTreeMap<String, String>,
 }
 
 /// The axes of a selection, in the order a dataset's id names them after
@@ -471,7 +458,9 @@ pub fn plan(cfg: &Configurations, manifest: &Manifest, regions: &[String]) -> Re
         let d = &mut datasets[at];
         if d.preset.is_none() {
             d.preset = Some(preset.id.clone());
-            d.label = preset.label.clone();
+            if let Some(label) = &preset.label {
+                d.label.clone_from(label);
+            }
             d.description = preset.description.clone();
         }
         presets.push((preset.clone(), at));

@@ -844,6 +844,16 @@ async fn plan_edited(bucket: &TestBucket, edit: impl FnOnce(&mut serde_json::Val
     catalog::plan(&cfg, &manifest, &catalog::default_regions())
 }
 
+#[tokio::test]
+async fn a_preset_without_a_label_keeps_the_axis_labels_for_its_dataset() {
+    let bucket = test_bucket::serve(test_bucket::template_components()).await;
+    let plan = plan_edited(&bucket, |m| {
+        m["presets"][0].as_object_mut().unwrap().remove("label");
+    }).await.unwrap();
+    let cities = &plan.datasets[plan.find("cities").unwrap()];
+    assert!(cities.label.contains("Simplified"), "{}", cities.label);
+}
+
 // The sync writes only in a build dir, at names of the build's own: a
 // manifest whose datasets take a file, a unit or a member whose path is not
 // the region's dir and then plain names (none absolute, empty, '.', '..',
@@ -1867,7 +1877,12 @@ async fn datasets_lists_the_offered_and_the_combinations_the_constraints_exclude
     for (got, want) in json["presets"].as_array().unwrap().iter().zip(t["presets"].as_array().unwrap()) {
         assert_eq!((&got["label"], &got["description"], &got["audience"]), (&want["label"], &want["description"], &want["audience"]),
                    "preset {}", want["id"]);
-        assert!(want["label"].is_string() && want["description"].is_string() && want["audience"].is_string(), "preset {}", want["id"]);
+        assert!(want["label"].is_string() && want["description"].is_string(), "preset {}", want["id"]);
+        if got["id"] == "cities" {
+            assert_eq!(got["audience"], serde_json::json!(["host", "immich"]));
+        } else {
+            assert!(got["audience"].is_string(), "preset {}", got["id"]);
+        }
     }
     let dataset = |id: &str| datasets.iter().find(|d| d["id"] == id).unwrap().clone();
     let addresses = t["presets"].as_array().unwrap().iter().find(|p| p["id"] == "addresses").unwrap();
