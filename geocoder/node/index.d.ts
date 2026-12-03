@@ -149,7 +149,7 @@ export interface PlanRequest {
 export interface DiskBudget {
   staging: number; intermediate: number; transport: number; searchScratch: number; total: number; shortfall: number | null;
 }
-export type UpdatePlan = {kind: 'current'; disk: DiskBudget} |
+export type UpdatePlan = {kind: 'ahead'; disk: DiskBudget} | {kind: 'current'; disk: DiskBudget} |
   {kind: 'fresh'; reason: string; bytes: number; disk: DiskBudget} |
   {kind: 'patch'; dates: string[]; dirs: string[]; bytes: number; disk: DiskBudget;
     patches: Array<{date: string; path: string; bytes: number; sha256: string}>};

@@ -48,6 +48,14 @@ fn current_generation_needs_no_disk_or_chain() {
     assert_eq!(p["disk"]["total"], 0);
 }
 #[test]
+fn a_mirror_rollback_keeps_the_newer_generation() {
+    let mut request = input();
+    request["local"]["buildDate"] = json!("2026-12-04");
+    let outcome = result(request);
+    assert_eq!(outcome["kind"], "ahead");
+    assert_eq!(outcome["disk"]["total"], 0);
+}
+#[test]
 fn fresh_target_costs_and_fallback_reasons() {
     for (path, value, reason) in [
         ("/local", Value::Null, "uninstalled"),
