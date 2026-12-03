@@ -105,8 +105,9 @@ impl Descriptions {
         boxes: &AreaBoxes,
         req: &SearchRequest,
         mut r: SearchResult<'a>,
+        chain: Option<(&crate::index::chains::ChainTable, u32)>,
     ) -> PlaceMatch<'a> {
-        let Target::Entity(e) = r.target else { return describe(records, None, boxes, req, r) };
+        let Target::Entity(e) = r.target else { return describe(records, None, boxes, req, r, chain) };
         if let Some(d) = self.0.get(&e) {
             if r.name != d.immich.name {
                 r.name = Cow::Owned(d.immich.name.clone());
@@ -120,7 +121,7 @@ impl Descriptions {
                 country_names: d.country_names.clone(),
             };
         }
-        let m = describe(records, None, boxes, req, r);
+        let m = describe(records, None, boxes, req, r, chain);
         let i = &m.immich;
         let bytes = [
             &i.name,
@@ -264,12 +265,16 @@ fn near_line_key<'c>(category: &Category<'c>) -> Cow<'c, str> {
 #[cfg(test)]
 thread_local! { pub(crate) static DESCRIPTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
+#[cfg(test)]
+thread_local! { pub(crate) static CONFIRMED_CHAINS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 pub(super) fn describe<'a>(
     records: &'a CoreRecords,
     full: Option<(&crate::index::streets::AddrIndex, &crate::index::streets::AddrRecords)>,
     boxes: &AreaBoxes,
     req: &SearchRequest,
     mut r: SearchResult<'a>,
+    chain: Option<(&crate::index::chains::ChainTable, u32)>,
 ) -> PlaceMatch<'a> {
     #[cfg(test)]
     DESCRIPTIONS.with(|n| n.set(n.get() + 1));
@@ -281,6 +286,11 @@ pub(super) fn describe<'a>(
     }
     let (lat, lon) = r.point;
     let mut scan = AdminScan::new(geo, lat, lon);
+    if let Some(slots) = chain.and_then(|(table, id)| table.of_entity(id)) {
+        #[cfg(test)]
+        CONFIRMED_CHAINS.with(|n| n.set(n.get() + usize::from(!slots.is_empty())));
+        scan.confirm_members(&slots);
+    }
     let point = PlaceFeature::Point(lat, lon);
     let mut admin = geo.find_admin_in(&mut scan, point);
     let label = area.and_then(|e| records.label(e.record()));

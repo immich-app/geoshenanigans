@@ -85,6 +85,27 @@ fn core_readings_filter_before_scoring_and_render_the_requested_profile() {
 }
 
 #[test]
+fn device_results_reuse_their_indexed_point_memberships() {
+    use super::output::CONFIRMED_CHAINS;
+    let tmp = TempDir::new("point-memberships");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    let country = f.boundary("United States", 2, [0., 0., 2., 2.]);
+    f.country(country, *b"US");
+    f.poi("Depot", 1., 1., 0);
+    let geo = f.load(&set);
+    let profile = Profile::Immich;
+    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    let index = CoreIndex::open(&tmp.0).unwrap();
+    let engine = CoreSearch::new(&index, &geo, &set).unwrap();
+    CONFIRMED_CHAINS.with(|n| n.set(0));
+    let req = SearchRequest::new("Depot", profile);
+    let found = engine.search(&req).unwrap();
+    assert_eq!(found.results[0].immich.country, "United States");
+    assert_eq!(CONFIRMED_CHAINS.with(|n| n.get()), 1);
+}
+
+#[test]
 fn filtered_twenty_thousand_row_posting_matches_an_exhaustive_read_of_the_damaged_records() {
     let tmp = TempDir::new("filtered-limit");
     let set = tmp.0.join("set");

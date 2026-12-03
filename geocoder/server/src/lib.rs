@@ -1384,6 +1384,16 @@ impl AdminScan {
         AdminScan { rings, pip: ScanPip { point, memo: PipMemo::new() } }
     }
 
+    /// The supplied slots have already been tested at this exact point. Other
+    /// overlapping boundaries and postal areas still take their usual tests.
+    pub fn confirm_members(&mut self, slots: &[u32]) {
+        for (id, _) in &mut self.rings {
+            if slots.contains(&(*id & ID_MASK)) {
+                *id |= INTERIOR_FLAG;
+            }
+        }
+    }
+
     /// Calls `f(pip, entry, polygon)` for every ring, in visiting order.
     fn for_each_entry(&mut self, mut f: impl FnMut(&mut ScanPip, u32, AdminPolygon)) {
         for &(id, poly) in &self.rings {
@@ -13067,6 +13077,27 @@ mod admin_scan_tests {
         let mut scan = AdminScan::new(&idx, Q.0, Q.1);
         assert_eq!(idx.find_admin_in(&mut scan, PlaceFeature::Point(Q.0, Q.1)).name("state"), Some("New Valley"));
         assert!(scan.pip.memo.arcs_read() > 0);
+    }
+
+    #[test]
+    fn a_point_chain_confirms_members_and_keeps_other_cell_entries_eligible() {
+        let idx = admin_index(&[
+            ring("Egypt", 2, 97.0, EGYPT, &[(0, false)]),
+            ring("New Valley", 4, 38.8, (22.0, 25.0, 27.7, 32.7), &[(0, false)]),
+            ring("Outside", 8, 2.0, SUDAN, &[(0, false)]),
+        ]);
+        let point = PlaceFeature::Point(Q.0, Q.1);
+        let run = |members: &[u32]| {
+            let mut scan = AdminScan::new(&idx, Q.0, Q.1);
+            scan.confirm_members(members);
+            let found = idx.find_admin_in(&mut scan, point);
+            assert_eq!(found.name("country"), Some("Egypt"));
+            assert_eq!(found.name("state"), Some("New Valley"));
+            assert_eq!(found.name("city"), None);
+            scan.pip.memo.arcs_read()
+        };
+        assert!(run(&[0]) < run(&[]));
+        assert!(run(&[0, 1]) < run(&[0]));
     }
 
     #[test]

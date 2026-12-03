@@ -239,7 +239,7 @@ impl<'a> Vectors<'a, '_, '_> {
                 let mut streets = address::street_bases(addr, reading);
                 streets.sort_by(|a, b| a.accuracy.total_cmp(&b.accuracy).then(a.rank_search.cmp(&b.rank_search)));
                 streets.truncate(req.fetch_limit());
-                self.places(req, *penalty, data, false)
+                self.places(req, *penalty, data, false, |_, _| {})
                     .into_iter()
                     .chain(streets)
                     .filter_map(|r| self.anchor(r))

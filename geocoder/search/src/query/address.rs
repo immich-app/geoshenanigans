@@ -347,7 +347,7 @@ pub(super) fn search<'a>(
             .any(|l| l.terms.iter().any(|t| addr.plan.terms[t.0 as usize].kind == TermKind::HouseNumber))
         && addr.drivers(data).into_iter().flatten().all(|t| addr.postings(t).all(|p| p.df == 0))
     {
-        let mut hits = core.places(req, penalty, data, country_found);
+        let mut hits = core.places(req, penalty, data, country_found, |_, _| {});
         for hit in &mut hits {
             core.housenumber(hit);
         }

@@ -66,7 +66,7 @@ use super::{
 use crate::{
     build::sources::Candidate,
     index::{
-        entities::{BBox, EntityKind, EntityRecord},
+        entities::{BBox, EntityKind, EntityRecord, EntityRef},
         streets::AddrRecords,
         terms::{PostingRef, TermInfo},
         CoreIndex, CoreRecords, FullIndex, PostingCursor, PostingList, Sub,
@@ -125,11 +125,12 @@ impl<'a> CoreSearch<'a> {
         Ok(search)
     }
 
-    fn describe<'s>(&'s self, req: &SearchRequest, r: SearchResult<'s>) -> PlaceMatch<'s> {
+    fn describe<'s>(&'s self, req: &SearchRequest, r: SearchResult<'s>, id: Option<u32>) -> PlaceMatch<'s> {
         if req.profile == Profile::Immich && req.langs.is_empty() {
-            return self.descriptions.describe(&self.records, &self.boxes, req, r);
+            let chain = id.map(|id| (&self.core.chains, id));
+            return self.descriptions.describe(&self.records, &self.boxes, req, r, chain);
         }
-        output::describe(&self.records, self.full.as_ref().map(|(f, ways)| (&f.addr, ways)), &self.boxes, req, r)
+        output::describe(&self.records, self.full.as_ref().map(|(f, ways)| (&f.addr, ways)), &self.boxes, req, r, None)
     }
 
     /// The street group of street way `way`: the first holding it of the postings of the way's
@@ -219,11 +220,12 @@ impl<'a> CoreSearch<'a> {
         let mut rounds = Rounds::after(searches.first().map_or(0., |(_, s)| s.penalty()), spent);
         let count = searches.len();
         if let Some(plan) = plans.first().filter(|p| p.reverse) {
-            let results = Vectors::new(self, plan).reverse(req).map(|r| self.describe(req, r)).into_iter().collect();
+            let results = Vectors::new(self, plan).reverse(req).map(|r| self.describe(req, r, None)).into_iter().collect();
             return (results, 0, 0);
         }
         let mut merged = Vec::<SearchResult>::new();
         let mut positions = HashMap::<_, usize>::new();
+        let mut core_rows = HashMap::new();
         let mut country_found = false;
         for (i, search) in searches {
             if !rounds.start(search.penalty()) {
@@ -256,7 +258,12 @@ impl<'a> CoreSearch<'a> {
                 Search::Postcode { data, penalty } if self.full.is_some() => {
                     address(i).postcodes(vectors, req, data, *penalty)
                 }
-                Search::Place { data, .. } => vectors.places(req, search.penalty(), data, country_found),
+                Search::Place { data, .. } => vectors.places(req, search.penalty(), data, country_found, |id, e| {
+                    // A point record always displays the coordinates sampled by its chain writer.
+                    if matches!(e.kind(), EntityKind::Place | EntityKind::Poi) {
+                        core_rows.insert(e, id);
+                    }
+                }),
                 Search::Country { countries, penalty } => {
                     let found = vectors.countries(req, countries, *penalty);
                     country_found |= !found.is_empty();
@@ -284,7 +291,13 @@ impl<'a> CoreSearch<'a> {
             }
         }
         rank::pre_cut(&mut merged);
-        let mut results: Vec<_> = merged.into_iter().map(|r| self.describe(req, r)).collect();
+        let mut results: Vec<_> = merged
+            .into_iter()
+            .map(|r| {
+                let id = r.target.entity().and_then(|e| core_rows.get(&e).copied());
+                self.describe(req, r, id)
+            })
+            .collect();
         output::finish(req, &mut results);
         (results, rounds.count, count)
     }
@@ -807,6 +820,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         penalty: f64,
         data: &SearchData,
         country_found: bool,
+        mut remember: impl FnMut(u32, EntityRef),
     ) -> Vec<SearchResult<'a>> {
         let mut selected = self.place_scores(req, penalty, data, country_found, false);
         let window = matches!(req.viewbox, None | Some(Viewbox::Preferred(_)))
@@ -863,7 +877,16 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                 confirmed.retain(|(r, _)| r.ranking() < end);
             }
         }
-        confirmed.into_iter().map(|(r, record)| self.result(req, r.id, record, r.accuracy)).collect()
+        confirmed
+            .into_iter()
+            .map(|(r, record)| {
+                let result = self.result(req, r.id, record, r.accuracy);
+                if let Target::Entity(e) = result.target {
+                    remember(r.id, e);
+                }
+                result
+            })
+            .collect()
     }
 
     fn place_scores(
@@ -1399,7 +1422,7 @@ mod tests {
             };
             MATCH_COSTS.with(|n| n.set(0));
             let req = SearchRequest::new("Cedar Grove", Profile::Immich);
-            let rows = Vectors::new(engine, &plan).places(&req, 0., &data, false);
+            let rows = Vectors::new(engine, &plan).places(&req, 0., &data, false, |_, _| {});
             assert_eq!(rows.len(), 1);
             assert_eq!(rows[0].name, "Grove Cedar");
             assert_eq!(MATCH_COSTS.with(|n| n.get()), 1);
