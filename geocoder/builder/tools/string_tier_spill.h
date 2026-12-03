@@ -5,9 +5,6 @@
 
 namespace string_files {
 
-// Start writeback before a low-memory cgroup has to throttle a bucket write.
-constexpr size_t TIER_WRITEBACK_BYTES = 512 << 10;
-
 // Writes a pool given in pieces as FCC2 to out, holding one bucket: the
 // table goes to a scratch file at spill_path until finish appends it (the
 // patcher's constant memory). on_bucket, if given, sees each bucket as it
@@ -15,11 +12,11 @@ constexpr size_t TIER_WRITEBACK_BYTES = 512 << 10;
 class SpillWriter {
 public:
     SpillWriter(FILE* out, std::string spill_path, Encoder::OnBucket on_bucket = nullptr)
-        : out_(out), table_(spill_path), on_bucket_(std::move(on_bucket)),
+        : out_(out), fd_(fileno(out)), table_(spill_path), on_bucket_(std::move(on_bucket)),
           enc_([this](const uint8_t* c, size_t n, uint32_t span) {
               ok_ &= fwrite(c, 1, n, out_) == n;
               body_written_ += n;
-              if (body_written_ - submitted_ >= 2 * TIER_WRITEBACK_BYTES) submit_body();
+              writeback_.through(fd_, body_written_);
               uint8_t t[ENTRY_BYTES];
               put_entry(t, n, span);
               table_.put(t, ENTRY_BYTES);
@@ -50,21 +47,10 @@ public:
     Encoder& encoder() { return enc_; }
 
 private:
-    void submit_body() {
-#ifdef __linux__
-        const int fd = fileno(out_);
-        if (fd >= 0 && sync_file_range(fd, submitted_, TIER_WRITEBACK_BYTES, SYNC_FILE_RANGE_WRITE) < 0) {
-            const int error = errno;
-            // A device or sandbox may omit the hint. Preserve late write
-            // errors that the kernel reports here before the final close.
-            if (error == EIO || error == ENOSPC || error == EDQUOT)
-                throw std::runtime_error("Cannot write string tier: " + std::string(strerror(error)));
-        }
-#endif
-        submitted_ += TIER_WRITEBACK_BYTES;
-    }
     FILE* out_;
-    uint64_t body_written_ = 0, submitted_ = 0;
+    int fd_;
+    uint64_t body_written_ = 0;
+    gcs::Writeback writeback_;
     gcs::Writer table_;
     bool ok_ = true;
     Encoder::OnBucket on_bucket_;
