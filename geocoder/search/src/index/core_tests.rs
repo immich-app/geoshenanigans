@@ -186,6 +186,77 @@ fn a_frequent_term_seeks_and_walks_past_its_importance_head() {
 }
 
 #[test]
+fn stored_prefix_spellings_match_the_entity_keys_at_the_frequency_cutoff() {
+    use crate::build::streets::token;
+    use crate::constants::{PREFIX_SPELLING_MIN_USES, PREFIX_TABLE_TOP};
+    use crate::index::entities::EntityRef;
+    use fst::Streamer;
+
+    let tmp = TempDir::new("prefix-spelling-content");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    let frequent = "Cedar Green Willow Birch";
+    let country = f.boundary(frequent, 2, [0., 0., 1., 1.]);
+    f.country(country, *b"BE");
+    let area = f.boundary(frequent, 8, [0.2, 0.2, 0.4, 0.4]);
+    f.own_name(area, "Oldtown");
+    let place = f.place(frequent, 1, 0.3, 0.3);
+    f.place_tags(place, &[("name:fr", "Érable")]);
+    for _ in 3..PREFIX_TABLE_TOP {
+        f.poi(frequent, 0.3, 0.3, 0);
+    }
+    // Four distinct initial letters and lengths 4 + 4 + 4 + 3.
+    let below = f.poi("Quartz Velvet Xenon Zed", 0.3, 0.3, 0);
+    for _ in 1..PREFIX_TABLE_TOP {
+        f.poi("Quartz Velvet Xenon Zed", 0.3, 0.3, 0);
+    }
+    let geo = f.load(&set);
+    let stamps = crate::dataset::core_stamps(&set).unwrap();
+    for profile in Profile::ALL {
+        let out = tmp.0.join(profile.as_str());
+        build_core(&geo, &stamps, &set, &out, profile, &BuildOpts::new(out.join("runs"))).unwrap();
+        let core = CoreIndex::open(&out).unwrap();
+        let records = CoreRecords::for_index(&geo, &set, &core).unwrap();
+        let prefix = fst::Map::new(fs::read(out.join("core.pfx.fst")).unwrap()).unwrap();
+        let mut uses = vec![0; core.entities.len() as usize];
+        let mut stream = prefix.stream();
+        while let Some((key, _)) = stream.next() {
+            if let Ok(word) = std::str::from_utf8(key) {
+                let rows = core.prefix.get(word);
+                if rows.len() == PREFIX_TABLE_TOP {
+                    for id in rows {
+                        uses[id as usize] += 1;
+                    }
+                }
+            }
+        }
+        let mut checked = 0;
+        for (id, count) in (0..core.entities.len()).zip(uses) {
+            let e = core.entities.get(id).unwrap();
+            let stored = core.prefix.spellings(id);
+            if e == EntityRef::new(EntityKind::Poi, below).unwrap() {
+                assert_eq!(count, PREFIX_SPELLING_MIN_USES - 1);
+            }
+            if profile == Profile::Full || count < PREFIX_SPELLING_MIN_USES {
+                assert_eq!(stored, None);
+                continue;
+            }
+            let keys = records.entity_keys(e, core.chains.outer_slot(id), &core.areas);
+            if e == EntityRef::new(EntityKind::Area, country).unwrap() {
+                assert!(keys.iter().any(|k| k[0] == TermKind::Country as u8 && token(k) == "be"));
+            } else if e == EntityRef::new(EntityKind::Area, area).unwrap() {
+                assert!(keys.iter().any(|k| token(k) == "oldtown"));
+            } else if e == EntityRef::new(EntityKind::Place, place).unwrap() {
+                assert!(keys.iter().any(|k| token(k) == "erable"));
+            }
+            assert_eq!(stored.unwrap(), crate::index::prefix::pack_spellings(keys));
+            checked += 1;
+        }
+        assert_eq!(checked, if profile == Profile::Immich { PREFIX_TABLE_TOP } else { 0 });
+    }
+}
+
+#[test]
 fn frequent_heads_match_the_query_key_for_every_stored_row() {
     use crate::constants::TOPK_MIN_DF;
     use crate::model::default_importance_units;
@@ -222,7 +293,10 @@ fn frequent_heads_match_the_query_key_for_every_stored_row() {
             }
             (Reverse(row.importance), Reverse(profile == Profile::Immich && row.settlement(&core.areas)), id)
         });
-        expected.truncate(profile.policy().posting_head);
+        expected.truncate(match profile {
+            Profile::Full => crate::constants::TOPK_PER_TERM,
+            Profile::Immich => crate::constants::PLACE_CANDIDATES,
+        });
         assert_eq!(list.head().collect::<Vec<_>>(), expected, "{profile:?}");
     }
 }
