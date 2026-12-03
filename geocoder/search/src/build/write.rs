@@ -228,14 +228,14 @@ pub(crate) fn build_profile_held(
             let records = CoreRecords::for_build(geo, set, profile)?;
             let (n, named) = chains::build(&records, set, &stage, &tmp, opts, profile)?;
             let chain_s = start.elapsed().as_secs_f64();
+            let stats = terms::build(records, set, &stage, &tmp, opts, (n, named), profile)?;
             let members_s = if profile == Profile::Immich {
                 let members_start = Instant::now();
-                super::members::build(&records, n, &stage, &tmp, opts)?;
+                super::members::build(geo, n, &stage, &tmp, opts)?;
                 members_start.elapsed().as_secs_f64()
             } else {
                 0.
             };
-            let stats = terms::build(records, set, &stage, &tmp, opts, (n, named), profile)?;
             let core_wall = start.elapsed().as_secs_f64();
             let core_rss = super::vm_hwm_kb();
             let mut addr = None;

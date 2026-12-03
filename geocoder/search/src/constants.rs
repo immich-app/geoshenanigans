@@ -468,12 +468,18 @@ pub const DEVICE_DESCRIPTION_CACHE_SLOTS: usize = 2048;
 pub const DEVICE_DESCRIPTION_ENTRY_BYTES: usize = 2048;
 pub const MEMBERS_FILE: &str = "core.members";
 pub const MEMBER_IDS_FILE: &str = "core.member_ids";
-/// The name and chain tables remain resident while the membership sorts read
-/// source records and polygon rings. Leave them room in a small device build.
+/// Leave page cache for the mapped source records and polygon geometry.
 pub const MEMBERS_SORT_DIVISOR: usize = 4;
 pub const MEMBERS_BATCH: usize = 256;
 pub const MEMBERS_CACHE_ROWS: usize = 4096;
 pub const MEMBERS_CACHE_SLOTS: usize = 64;
+/// Allow two buckets per retained key for the hash table's load factor and
+/// power-of-two rounding, including each bucket's control byte. The boxed
+/// lists hold exactly their slots, plus room for allocator alignment.
+pub const MEMBERS_CACHE_BYTES: usize = MEMBERS_CACHE_ROWS
+    * (MEMBERS_CACHE_SLOTS * size_of::<u32>()
+        + 2 * size_of::<usize>()
+        + 2 * (size_of::<(Box<[u32]>, u32)>() + size_of::<u8>()));
 pub const DEVICE_CORE_FILES: [&str; 3] = [POINT_BOUNDS_FILE, MEMBERS_FILE, MEMBER_IDS_FILE];
 pub const POINT_BOUNDS_FILE: &str = "core.bounds";
 pub const POINT_BLOCK_ROWS: u32 = 16;
@@ -566,10 +572,6 @@ pub const LOOKUP_IS_TOKEN: u8 = 1;
 /// buckets share the device page cache with the tag tier and sort runs.
 pub const NAME_WINDOW_BYTES: u32 = 2 * 1024 * 1024;
 pub const NAME_WINDOW_BUDGET_DIVISOR: usize = 8;
-/// Page tables for the mapped planet inputs still occupy about 3.5 MiB when the
-/// membership pass has finished and name emission faults in its own inputs.
-pub const DEVICE_MAPPING_RESERVE_BYTES: usize = 4 * 1024 * 1024;
-pub const DEVICE_MAPPING_BUDGET_DIVISOR: usize = 4;
 pub const SPELLING_SLOT_BYTES: usize = 1024;
 pub const MAX_SPELLING_SLOTS: usize = 2048;
 pub const SPELLING_BUDGET_DIVISOR: usize = 16;

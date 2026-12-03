@@ -278,13 +278,8 @@ pub(super) fn statistic(event: u32, count: u32) -> Occurrence {
 
 /// The string and label directories stay resident during emission. Leave file pages
 /// available for the display-name window as well as the fixed merge-read buffers.
-fn worker_buffers(per_worker: usize, threads: usize, resident: usize, profile: crate::profile::Profile) -> (usize, usize) {
-    let mapping = if profile == crate::profile::Profile::Immich {
-        (per_worker / DEVICE_MAPPING_BUDGET_DIVISOR).min(DEVICE_MAPPING_RESERVE_BYTES.div_ceil(threads))
-    } else {
-        0
-    };
-    let budget = per_worker.saturating_sub(mapping).saturating_sub(resident.div_ceil(threads)).max(MIN_RUN_BUDGET_BYTES);
+fn worker_buffers(per_worker: usize, threads: usize, resident: usize) -> (usize, usize) {
+    let budget = per_worker.saturating_sub(resident.div_ceil(threads)).max(MIN_RUN_BUDGET_BYTES);
     let window = (budget / NAME_WINDOW_BUDGET_DIVISOR).min(NAME_WINDOW_BYTES as usize);
     let budget = budget.saturating_sub(window).max(MIN_RUN_BUDGET_BYTES);
     let cache_bytes = (budget / SPELLING_BUDGET_DIVISOR).min(budget - MIN_RUN_BUDGET_BYTES);
@@ -696,7 +691,7 @@ pub(super) fn build(
     let resident = records.string_directory_bytes()
         + table_bytes(&records.geo.linked_centres)
         + table_bytes(&records.geo.linked_names);
-    let buffers = worker_buffers(budget, opts.threads, resident, profile);
+    let buffers = worker_buffers(budget, opts.threads, resident);
     let mut names = SortedRuns::default();
     let chunk = (n as usize).div_ceil(opts.threads).max(1) * CORE_RECORD_BYTES;
     std::thread::scope(|scope| -> io::Result<()> {
@@ -829,25 +824,15 @@ mod tests {
     }
 
     #[test]
-    fn device_name_runs_leave_room_for_mapped_inputs_at_one_and_four_threads() {
-        use crate::profile::Profile;
-        let mib = 1 << 20;
-        for threads in [1, 4] {
-            let (run, slots) = worker_buffers(16 * mib / threads, threads, 7 * mib, Profile::Immich);
-            assert_eq!(threads * (run + slots * SPELLING_SLOT_BYTES), 5 * mib * 7 / 8);
-        }
-        let (run, slots) = worker_buffers(512 * mib, 1, 0, Profile::Immich);
-        assert_eq!(run + slots * SPELLING_SLOT_BYTES, 508 * mib - NAME_WINDOW_BYTES as usize);
-    }
-
-    #[test]
     fn term_workers_share_the_budget_with_resident_tables_and_string_pages() {
         let mib = 1 << 20;
-        let (run, slots) = worker_buffers(16 * mib, 1, 7 * mib, crate::profile::Profile::Full);
-        assert_eq!(run + slots * SPELLING_SLOT_BYTES, 9 * mib * 7 / 8);
-        let (run, slots) = worker_buffers(4 * mib, 4, 7 * mib, crate::profile::Profile::Full);
-        assert_eq!(4 * (run + slots * SPELLING_SLOT_BYTES), 9 * mib * 7 / 8);
-        assert_eq!(worker_buffers(mib, 1, 2 * mib, crate::profile::Profile::Full), (MIN_RUN_BUDGET_BYTES, 0));
+        for threads in [1, 4] {
+            let (run, slots) = worker_buffers(16 * mib / threads, threads, 7 * mib);
+            assert_eq!(threads * (run + slots * SPELLING_SLOT_BYTES), 9 * mib * 7 / 8);
+        }
+        let (run, slots) = worker_buffers(512 * mib, 1, 0);
+        assert_eq!(run + slots * SPELLING_SLOT_BYTES, 512 * mib - NAME_WINDOW_BYTES as usize);
+        assert_eq!(worker_buffers(mib, 1, 2 * mib), (MIN_RUN_BUDGET_BYTES, 0));
         let mut uncached = SpellingCache::new(0);
         let mut spellings = Vec::new();
         uncached.with("Airport", None, |s| spellings.push(s.token.clone()));

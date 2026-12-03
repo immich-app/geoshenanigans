@@ -1,7 +1,7 @@
 //! Read geometry by cell so nearby display points share one walk of its arcs.
 //! Keep distinct membership lists in cell order, then compress their references
 //! in entity order, where adjacent rows share their ranked polygon chain.
-use super::{sources::CoreRecords, write::{TableWriter, writer}, BuildOpts};
+use super::{sources::SourceRow, write::{TableWriter, writer}, BuildOpts};
 use crate::{constants::*, index::{areas::AreaRanges, entities::{EntityKind, EntityRef}, invalid, map, number},
             sort::ExternalSort, varint};
 use query_server::{AdminPoint, PointE7, ID_MASK, INTERIOR_FLAG};
@@ -11,8 +11,11 @@ fn site_run_bytes(budget: usize) -> usize {
     (budget / MEMBERS_SORT_DIVISOR).max(MIN_RUN_BUDGET_BYTES)
 }
 
-pub(super) fn build(records: &CoreRecords, n: u32, out: &Path, tmp: &Path, opts: &BuildOpts) -> io::Result<()> {
-    let geo = records.geo;
+fn reference_run_bytes(budget: usize) -> usize {
+    budget.saturating_sub(MERGE_FAN_IN * RUN_READ_BUFFER + MEMBERS_CACHE_BYTES).max(MIN_RUN_BUDGET_BYTES)
+}
+
+pub(super) fn build(geo: &query_server::Index, n: u32, out: &Path, tmp: &Path, opts: &BuildOpts) -> io::Result<()> {
     let areas = AreaRanges::open(out, n, crate::profile::Profile::Immich)?;
     let budget = site_run_bytes(crate::sort::run_budget(opts.mem_mb, 1).map_err(invalid)?);
     let mut order = ExternalSort::fixed(budget, tmp, "member-sites".into())?;
@@ -21,7 +24,7 @@ pub(super) fn build(records: &CoreRecords, n: u32, out: &Path, tmp: &Path, opts:
         let e = EntityRef::unpack(number(bytes, 0).unwrap()).unwrap();
         let point = match e.kind() {
             EntityKind::Area => areas.device_point(e.record()),
-            _ => records.row(e).and_then(|row| row.point(geo)),
+            _ => SourceRow::read(geo, e).and_then(|row| row.point(geo)),
         };
         let (lat, lng) = point.ok_or_else(|| invalid("missing point for description"))?;
         let point = AdminPoint::new(lat, lng);
@@ -34,10 +37,9 @@ pub(super) fn build(records: &CoreRecords, n: u32, out: &Path, tmp: &Path, opts:
     drop(rows);
     drop(areas);
     let mut points = order.finish()?.merge(tmp, "membership-points")?;
-    let mut ids = ExternalSort::fixed(budget.saturating_sub(MERGE_FAN_IN * RUN_READ_BUFFER).max(MIN_RUN_BUDGET_BYTES),
-        tmp, "member-references".into())?;
+    let mut ids = ExternalSort::fixed(reference_run_bytes(budget), tmp, "member-references".into())?;
     let mut table = TableWriter::new(out, MEMBERS_FILE, tmp)?;
-    let mut known = HashMap::<Vec<u32>, u32>::new();
+    let mut known = HashMap::<Box<[u32]>, u32>::with_capacity(MEMBERS_CACHE_ROWS);
     let mut count = 0u32;
     let mut write_batch = |cell, pts: &[PointE7], ordinals: &[u32]| -> io::Result<()> {
         let mut lists = vec![Vec::new(); pts.len()];
@@ -54,7 +56,7 @@ pub(super) fn build(records: &CoreRecords, n: u32, out: &Path, tmp: &Path, opts:
             }
         });
         for (&ordinal, list) in ordinals.iter().zip(lists) {
-            let id = if let Some(&id) = known.get(&list) { id } else {
+            let id = if let Some(&id) = known.get(list.as_slice()) { id } else {
                 table.begin(&[])?;
                 let mut bytes = Vec::new();
                 for &slot in &list { varint::put(&mut bytes, u64::from(slot)); }
@@ -62,7 +64,7 @@ pub(super) fn build(records: &CoreRecords, n: u32, out: &Path, tmp: &Path, opts:
                 let id = count;
                 count = count.checked_add(1).ok_or_else(|| invalid("too many memberships"))?;
                 if known.len() == MEMBERS_CACHE_ROWS { known.clear(); }
-                if list.len() <= MEMBERS_CACHE_SLOTS { known.insert(list, id); }
+                if list.len() <= MEMBERS_CACHE_SLOTS { known.insert(list.into_boxed_slice(), id); }
                 id
             };
             ids.push(&[], [ordinal, id])?;
@@ -85,6 +87,8 @@ pub(super) fn build(records: &CoreRecords, n: u32, out: &Path, tmp: &Path, opts:
         last = cell;
     }
     if !pts.is_empty() { write_batch(last, &pts, &ordinals)?; }
+    drop(known);
+    drop(points);
     table.finish(&[], &tmp.join(format!("{MEMBERS_FILE}.blob")))?;
     let mut references = ids.finish()?.merge(tmp, "membership-rows")?;
     let mut next = references.next(&mut key)?;
@@ -109,5 +113,9 @@ mod tests {
         assert_eq!(site_run_bytes(16 * mib), 4 * mib);
         assert_eq!(site_run_bytes(512 * mib), 128 * mib);
         assert_eq!(site_run_bytes(MIN_RUN_BUDGET_BYTES), MIN_RUN_BUDGET_BYTES);
+        let references = reference_run_bytes(site_run_bytes(16 * mib));
+        assert_eq!(references + MERGE_FAN_IN * RUN_READ_BUFFER + MEMBERS_CACHE_BYTES, 4 * mib);
+        assert!(MEMBERS_CACHE_BYTES > MEMBERS_CACHE_ROWS * MEMBERS_CACHE_SLOTS * size_of::<u32>());
+        assert_eq!(reference_run_bytes(MIN_RUN_BUDGET_BYTES), MIN_RUN_BUDGET_BYTES);
     }
 }
