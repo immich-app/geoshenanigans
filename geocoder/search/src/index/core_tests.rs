@@ -208,6 +208,22 @@ fn a_format_three_core_is_rebuilt_on_open_for_each_profile() {
 }
 
 #[test]
+fn a_full_area_range_offset_is_never_a_device_label() {
+    let tmp = TempDir::new("full-area-label");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    let area = f.boundary("County", 6, [0., 0., 1., 1.]);
+    f.place("Outside", 0, 3., 3.);
+    f.place("Inside", 0, 0.5, 0.5);
+    let geo = f.load(&set);
+    let opts = BuildOpts::new(tmp.0.join("runs"));
+    build_core(&geo, &crate::dataset::core_stamps(&set).unwrap(), &set, &tmp.0, Profile::Full, &opts).unwrap();
+    let core = CoreIndex::open(&tmp.0).unwrap();
+    assert!(core.areas.ranges(area).next().unwrap().start > 0);
+    assert_eq!(core.areas.device_label(area), 0);
+}
+
+#[test]
 fn interrupted_core_publish_is_refused_until_rebuilt() {
     use crate::constants::{BUILD_ASIDE_DIR, BUILD_STAGE_DIR};
     let dir = TempDir::new("publish-core");
