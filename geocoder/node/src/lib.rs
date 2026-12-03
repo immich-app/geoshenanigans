@@ -5,6 +5,8 @@
 //! transport units decode into its files through `createTransportDecoder`,
 //! fed as they download.
 
+mod types;
+
 use geocoder_client::{location, patch, plan, resolve, stage, verify};
 use napi::bindgen_prelude::*;
 use napi::Env;
@@ -126,8 +128,10 @@ impl Task for SearchTask {
 }
 
 #[derive(Default)]
-#[napi(object)]
+#[cfg_attr(feature = "native-core", napi(object, namespace = "geocoder"))]
+#[cfg_attr(not(feature = "native-core"), napi(object))]
 pub struct PlaceSearchOptions {
+    #[napi(ts_type = "'never' | 'ifStale'")]
     pub build: Option<String>,
     /// Override the default `search` directory beside each region's dataset files. An
     /// override for a continental layout holds subdirectories named by region.
@@ -139,17 +143,20 @@ pub struct PlaceSearchOptions {
     pub threads: Option<f64>,
     /// The search profile: 'immich' (the default), or 'full' over the full index the everything
     /// selection downloads into the dataset's `full-search` dir (or `indexDir`), never built here.
+    #[napi(ts_type = "'immich' | 'full'")]
     pub profile: Option<String>,
 }
 
 #[derive(Default)]
-#[napi(object)]
+#[cfg_attr(feature = "native-core", napi(object, namespace = "geocoder"))]
+#[cfg_attr(not(feature = "native-core"), napi(object))]
 pub struct SearchPlacesOptions {
     pub lang: Option<String>,
     pub lat: Option<f64>,
     pub lon: Option<f64>,
     pub zoom: Option<f64>,
     /// A box in minLon, minLat, maxLon, maxLat order.
+    #[napi(ts_type = "[number, number, number, number]")]
     pub bbox: Option<Vec<f64>>,
     /// Comma-separated ISO alpha-2 country codes.
     pub countrycodes: Option<String>,
@@ -258,11 +265,11 @@ impl Geocoder {
             Ok(())
         })
     }
-    #[napi]
+    #[napi(ts_return_type = "DatasetInfo")]
     pub fn info(&self) -> Result<Value> {
         Ok(self.data()?.info.clone())
     }
-    #[napi]
+    #[napi(ts_return_type = "DataCredit[]")]
     pub fn credits(&self) -> Result<Value> {
         Ok(json!(self.data()?.index.credits()))
     }
@@ -376,7 +383,8 @@ impl Geocoder {
 /// A file a transport unit is to decode to: its name in the dataset dir and its sha256, as the
 /// build's configurations.json gives them (`files[path].sha256` of each path the unit's `files`
 /// list).
-#[napi(object)]
+#[cfg_attr(feature = "native-core", napi(object, namespace = "geocoder"))]
+#[cfg_attr(not(feature = "native-core"), napi(object))]
 pub struct TransportFile {
     pub name: String,
     pub sha256: String,
@@ -562,8 +570,21 @@ fn value(result: impl Serialize) -> Result<Value> {
     serde_json::to_value(result).map_err(reason)
 }
 
-#[cfg_attr(feature = "native-core", napi(namespace = "geocoder"))]
-#[cfg_attr(not(feature = "native-core"), napi)]
+#[cfg_attr(
+    feature = "native-core",
+    napi(
+        namespace = "geocoder",
+        ts_args_type = "manifest: Manifest, selection: Selection, shippedSearch: boolean",
+        ts_return_type = "SelectionFiles"
+    )
+)]
+#[cfg_attr(
+    not(feature = "native-core"),
+    napi(
+        ts_args_type = "manifest: Manifest, selection: Selection, shippedSearch: boolean",
+        ts_return_type = "SelectionFiles"
+    )
+)]
 pub fn resolve_files(manifest: Value, selection: Value, shipped_search: bool) -> Result<Value> {
     value(
         parse::<resolve::Manifest>(manifest)?
@@ -572,24 +593,40 @@ pub fn resolve_files(manifest: Value, selection: Value, shipped_search: bool) ->
     )
 }
 
-#[cfg_attr(feature = "native-core", napi(namespace = "geocoder"))]
-#[cfg_attr(not(feature = "native-core"), napi)]
+#[cfg_attr(
+    feature = "native-core",
+    napi(namespace = "geocoder", ts_args_type = "request: PlanRequest", ts_return_type = "UpdatePlan")
+)]
+#[cfg_attr(
+    not(feature = "native-core"),
+    napi(ts_args_type = "request: PlanRequest", ts_return_type = "UpdatePlan")
+)]
 pub fn plan_update(input: Value) -> Result<Value> {
     value(plan::plan(&parse(input)?).map_err(reason)?)
 }
 
-#[cfg_attr(feature = "native-core", napi(namespace = "geocoder"))]
-#[cfg_attr(not(feature = "native-core"), napi)]
+#[cfg_attr(
+    feature = "native-core",
+    napi(namespace = "geocoder", ts_args_type = "answer: ReverseAnswer", ts_return_type = "LocationLine")
+)]
+#[cfg_attr(
+    not(feature = "native-core"),
+    napi(ts_args_type = "answer: ReverseAnswer", ts_return_type = "LocationLine")
+)]
 pub fn immich_line(answer: Value) -> Result<Value> {
     value(location::immich_line(&answer).map_err(reason)?)
 }
 
-#[napi(object)]
+#[cfg_attr(feature = "native-core", napi(object, namespace = "geocoder"))]
+#[cfg_attr(not(feature = "native-core"), napi(object))]
 pub struct PatchOptions {
     pub threads: bool,
     pub scratch: String,
 }
 
+/// Run once per child with an absent or empty output directory. Capture stderr for codec diagnostics.
+/// After reaping a killed child, sweep sibling .geocoder-patch-output-* directories and
+/// scratch/geocoder-patch-* under the dataset writer lock.
 #[cfg_attr(feature = "native-core", napi(namespace = "geocoder"))]
 #[cfg_attr(not(feature = "native-core"), napi)]
 pub fn apply_patch(old_dir: String, patch_file: String, out_dir: String, options: PatchOptions) -> Result<()> {
@@ -603,8 +640,21 @@ pub fn apply_patch(old_dir: String, patch_file: String, out_dir: String, options
     .map_err(reason)
 }
 
-#[cfg_attr(feature = "native-core", napi(namespace = "geocoder", ts_return_type = "Promise<void>"))]
-#[cfg_attr(not(feature = "native-core"), napi(ts_return_type = "Promise<void>"))]
+#[cfg_attr(
+    feature = "native-core",
+    napi(
+        namespace = "geocoder",
+        ts_args_type = "source: string, staging: string, files: SelectionFiles",
+        ts_return_type = "Promise<void>"
+    )
+)]
+#[cfg_attr(
+    not(feature = "native-core"),
+    napi(
+        ts_args_type = "source: string, staging: string, files: SelectionFiles",
+        ts_return_type = "Promise<void>"
+    )
+)]
 pub fn assemble(env: &Env, source: String, target: String, files: Value) -> Result<Object<'_>> {
     background(env, move || {
         stage::assemble(Path::new(&source), Path::new(&target), &parse(files)?).map_err(reason)
@@ -619,14 +669,25 @@ pub fn prepare_patch_base(env: &Env, generation: String, target: String) -> Resu
 }
 #[cfg_attr(
     feature = "native-core",
-    napi(namespace = "geocoder", ts_return_type = "Promise<Record<string, string>>")
+    napi(
+        namespace = "geocoder",
+        ts_args_type = "dir: string, files: SelectionFiles",
+        ts_return_type = "Promise<Record<string, string>>"
+    )
 )]
-#[cfg_attr(not(feature = "native-core"), napi(ts_return_type = "Promise<Record<string, string>>"))]
+#[cfg_attr(
+    not(feature = "native-core"),
+    napi(
+        ts_args_type = "dir: string, files: SelectionFiles",
+        ts_return_type = "Promise<Record<string, string>>"
+    )
+)]
 pub fn verify_files(env: &Env, dir: String, files: Value) -> Result<Object<'_>> {
     background(env, move || value(verify::verify(Path::new(&dir), &parse(files)?).map_err(reason)?))
 }
 
-#[napi(object)]
+#[cfg_attr(feature = "native-core", napi(object, namespace = "geocoder"))]
+#[cfg_attr(not(feature = "native-core"), napi(object))]
 pub struct SmokePoints {
     pub land_lat: f64,
     pub land_lon: f64,
@@ -668,8 +729,21 @@ fn smoke(dir: &Path, files: &verify::VerifiedFiles, points: &SmokePoints) -> Res
 }
 
 #[allow(clippy::too_many_arguments)] // Env supplies the JS promise and is absent from the public signature.
-#[cfg_attr(feature = "native-core", napi(namespace = "geocoder", ts_return_type = "Promise<void>"))]
-#[cfg_attr(not(feature = "native-core"), napi(ts_return_type = "Promise<void>"))]
+#[cfg_attr(
+    feature = "native-core",
+    napi(
+        namespace = "geocoder",
+        ts_args_type = "root: string, staging: string, name: string, stamp: Stamp, manifest: Manifest, shippedSearch: boolean, smoke: SmokePoints",
+        ts_return_type = "Promise<void>"
+    )
+)]
+#[cfg_attr(
+    not(feature = "native-core"),
+    napi(
+        ts_args_type = "root: string, staging: string, name: string, stamp: Stamp, manifest: Manifest, shippedSearch: boolean, smoke: SmokePoints",
+        ts_return_type = "Promise<void>"
+    )
+)]
 pub fn publish(
     env: &Env,
     root: String,

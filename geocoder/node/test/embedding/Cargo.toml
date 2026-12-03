@@ -1,0 +1,16 @@
+[package]
+name = "geocoder-embedding"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+geocoder-node = { path = "../..", features = ["native-core"] }
+napi = { version = "=3.8.3", default-features = false, features = ["napi4", "dyn-symbols"] }
+napi-derive = { version = "=3.5.2", default-features = false, features = ["strict", "type-def"] }
+
+[build-dependencies]
+napi-build = "=2.3.1"

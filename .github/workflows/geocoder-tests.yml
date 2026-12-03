@@ -221,6 +221,15 @@ jobs:
           cd geocoder/node
           cargo build --release --locked --no-default-features
           node --test test/*.test.mjs
+      - name: Check declarations generated in the embedding addon
+        working-directory: geocoder/node/test/embedding
+        run: |
+          npm install --no-save --prefix "$RUNNER_TEMP/geocoder-ts" @napi-rs/cli@3.10.9 typescript@5.9.3 @types/node@22
+          tools="$RUNNER_TEMP/geocoder-ts/node_modules"
+          out="$RUNNER_TEMP/geocoder-types"
+          "$tools/.bin/napi" build --platform --esm --no-const-enum --output-dir "$out" -- --locked
+          cp contract.ts "$out/"
+          "$tools/.bin/tsc" --noEmit --strict --types node --typeRoots "$tools/@types" "$out/contract.ts"
 
   test-portal-tests:
     name: Test portal tests
