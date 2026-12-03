@@ -121,7 +121,11 @@ fn directory_exists(path: &Path) -> io::Result<bool> {
     }
 }
 
-/// The caller holds the dataset writer lock. Its opener validates both engines and smoke points.
+/// Hold the database dataset lock and root directory flock through publication.
+/// Use a unique name for each publication and reuse it only to retry that publication.
+/// A mismatched non-current destination is replaced during recovery. Supply the names
+/// retained for lagging workers until cleanup has confirmed their release.
+#[allow(clippy::too_many_arguments)]
 pub fn publish(
     root: &Path,
     stage: &Path,
@@ -129,10 +133,14 @@ pub fn publish(
     stamp: &Stamp,
     manifest: &Manifest,
     shipped: bool,
+    retained_names: &[String],
     mut test_open: impl FnMut(&Path, &VerifiedFiles) -> io::Result<()>,
 ) -> io::Result<()> {
     if !relative(name) || name.contains('/') {
         return Err(invalid("invalid generation name"));
+    }
+    if retained_names.iter().any(|retained| retained == name) {
+        return Err(invalid("generation name is retained for a worker"));
     }
     let staging = root.join("staging");
     let relative_stage = stage

@@ -858,20 +858,20 @@ test('a resolved fresh install verifies, smoke tests and publishes before servin
   broken.files['admin_cells.bin'].sha256 = '0'.repeat(64);
   await assert.rejects(api.verifyFiles(staging, broken), /mismatch/);
   const probe = { landLat: 10.5, landLon: 20.5, oceanLat: 0, oceanLon: 0, query: 'Testville' };
-  await assert.rejects(api.publish(source, staging, 'day', stamp, manifest, false, probe), /missing/);
+  await assert.rejects(api.publish(source, staging, 'day', stamp, manifest, false, probe, []), /missing/);
   await assert.rejects(
-    api.publish(source, staging, 'day', stamp, manifest, false, { ...probe, oceanLat: 100 }),
+    api.publish(source, staging, 'day', stamp, manifest, false, { ...probe, oceanLat: 100 }, []),
     /invalid smoke/,
   );
   const h = await api.open(staging);
   await h.openPlaceSearch({ build: 'ifStale' });
   await h.close();
-  await assert.rejects(api.publish(source, staging, 'day', stamp, manifest, false, { ...probe, landLat: 0 }), /smoke/);
+  await assert.rejects(api.publish(source, staging, 'day', stamp, manifest, false, { ...probe, landLat: 0 }, []), /smoke/);
   await assert.rejects(
-    api.publish(source, staging, 'day', stamp, manifest, false, { ...probe, query: 'ZZZmissing' }),
+    api.publish(source, staging, 'day', stamp, manifest, false, { ...probe, query: 'ZZZmissing' }, []),
     /smoke/,
   );
-  await api.publish(source, staging, 'day', stamp, manifest, false, probe);
+  await api.publish(source, staging, 'day', stamp, manifest, false, probe, []);
   assert.equal(readFileSync(join(source, 'current'), 'utf8'), 'day\n');
   const installed = join(source, 'generations', 'day');
   const base = join(source, 'base');
@@ -894,7 +894,7 @@ test('a resolved fresh install verifies, smoke tests and publishes before servin
     await restage();
     const shim = join(source, 'kill-publisher.so');
     execFileSync('cc', ['-shared', '-fPIC', join(here, 'kill-publisher.c'), '-ldl', '-o', shim]);
-    const args = [source, staging, 'next', stamp, manifest, false, probe];
+    const args = [source, staging, 'next', stamp, manifest, false, probe, []];
     const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
       const [library, args] = process.argv.slice(1);
       const addon = {exports: {}};
@@ -915,6 +915,25 @@ test('a resolved fresh install verifies, smoke tests and publishes before servin
     assert.equal(statSync(next).ino, inode);
     assert.ok(!existsSync(staging));
     await api.verifyFiles(next, resolved);
+  });
+
+  await t.test('a name retained by a lagging worker cannot be replaced', async () => {
+    const retiredRoot = join(source, 'retired-test');
+    const retired = join(retiredRoot, 'generations', 'day');
+    const candidate = join(retiredRoot, 'staging', 'retry');
+    cpSync(installed, retired, { recursive: true });
+    cpSync(installed, candidate, { recursive: true });
+    writeFileSync(join(retiredRoot, 'current'), 'other-day\n');
+    const inode = statSync(retired).ino;
+    const nextStamp = { ...stamp, preset: stamp.preset + '-rebuilt' };
+    await assert.rejects(
+      api.publish(retiredRoot, candidate, 'day', nextStamp, manifest, false, probe, ['day']), /retained/,
+    );
+    assert.equal(statSync(retired).ino, inode);
+    assert.equal(readFileSync(join(retiredRoot, 'current'), 'utf8'), 'other-day\n');
+    await api.publish(retiredRoot, candidate, 'unique-name', nextStamp, manifest, false, probe, ['day']);
+    assert.equal(statSync(retired).ino, inode);
+    assert.equal(readFileSync(join(retiredRoot, 'current'), 'utf8'), 'unique-name\n');
   });
 });
 

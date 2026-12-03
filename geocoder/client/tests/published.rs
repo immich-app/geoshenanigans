@@ -108,6 +108,7 @@ fn published_pair() {
         &stamp(&base_manifest),
         &base_manifest,
         false,
+        &[],
         |p, _| indexed(p, true),
     )
     .unwrap();
@@ -194,6 +195,7 @@ fn published_pair() {
             &stamp(&manifest),
             &manifest,
             false,
+            &[],
             |p, _| indexed(p, true),
         )
         .unwrap();

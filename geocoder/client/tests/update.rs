@@ -41,8 +41,10 @@ fn patches_stop_at_the_pruned_local_manifest_and_apply_in_date_order() {
 #[test]
 fn patch_budget_uses_the_peak_measured_on_any_selected_hop() {
     let mut req = input();
-    req["builds"]["2026-12-01"]["manifest"]["patch_scratch_sizes"]["oceania/admin/patch.gcpatch"] = 51.into();
-    req["builds"]["2026-12-03"]["manifest"]["patch_scratch_sizes"]["unused/patch.gcpatch"] = 1000.into();
+    req["builds"]["2026-12-01"]["manifest"]["patch_scratch_sizes"]["oceania/admin/patch.gcpatch"] =
+        51.into();
+    req["builds"]["2026-12-03"]["manifest"]["patch_scratch_sizes"]["unused/patch.gcpatch"] =
+        1000.into();
     assert_eq!(result(req)["disk"]["intermediate"], 180 + 51);
 }
 
@@ -124,8 +126,16 @@ fn fresh_target_costs_and_fallback_reasons() {
         ("/builds/2026-12-01/checksums", Value::Null, "checksum"),
         ("/builds/2026-12-01/checksums", json!("bad"), "checksum"),
         ("/builds/2026-12-01/patchSizes", json!({}), "patch"),
-        ("/builds/2026-12-01/manifest/patch_scratch_sizes", json!({}), "patch"),
-        ("/builds/2026-12-01/manifest/patch_scratch_sizes/oceania~1admin~1patch.gcpatch", json!(2), "patch"),
+        (
+            "/builds/2026-12-01/manifest/patch_scratch_sizes",
+            json!({}),
+            "patch",
+        ),
+        (
+            "/builds/2026-12-01/manifest/patch_scratch_sizes/oceania~1admin~1patch.gcpatch",
+            json!(2),
+            "patch",
+        ),
         (
             "/builds/2026-12-01/manifest/patch_raw_sizes",
             json!({}),
@@ -158,8 +168,23 @@ fn only_a_verified_open_generation_can_replace_the_pointer() {
     fs::write(root.join("current"), "serving\n").unwrap();
     let mut stamp = r.local.unwrap();
     stamp.build_date = r.latest.latest;
-    assert!(publish(root, &stage, "../bad", &stamp, build, false, |_, _| Ok(())).is_err());
-    assert!(publish(root, &stage, "next", &stamp, build, false, |_, _| Ok(())).is_err());
+    assert!(publish(
+        root,
+        &stage,
+        "../bad",
+        &stamp,
+        build,
+        false,
+        &[],
+        |_, _| Ok(())
+    )
+    .is_err());
+    assert!(
+        publish(root, &stage, "next", &stamp, build, false, &[], |_, _| Ok(
+            ()
+        ))
+        .is_err()
+    );
     assert_eq!(
         fs::read_to_string(root.join("current")).unwrap(),
         "serving\n"
@@ -210,19 +235,19 @@ fn publish_flushes_a_generation_and_can_reconstruct_its_patch_base() {
     let failed = |_: &std::path::Path, _: &geocoder_client::verify::VerifiedFiles| {
         Err(std::io::Error::other("unreadable index"))
     };
-    assert!(publish(root, &stage, "next", &stamp, m, false, |_, _| Ok(())).is_err());
+    assert!(publish(root, &stage, "next", &stamp, m, false, &[], |_, _| Ok(())).is_err());
     stamp.build_date = r.latest.latest;
-    assert!(publish(root, &stage, "next", &stamp, m, false, failed)
+    assert!(publish(root, &stage, "next", &stamp, m, false, &[], failed)
         .unwrap_err()
         .to_string()
         .contains("unreadable index"));
     assert!(!root.join("current").exists());
     fs::write(stage.join("stale"), "mixed").unwrap();
-    assert!(publish(root, &stage, "next", &stamp, m, false, |_, _| Ok(())).is_err());
+    assert!(publish(root, &stage, "next", &stamp, m, false, &[], |_, _| Ok(())).is_err());
     fs::remove_file(stage.join("stale")).unwrap();
     fs::create_dir(stage.join("search")).unwrap();
     fs::write(stage.join("search/local.idx"), b"index").unwrap();
-    publish(root, &stage, "next", &stamp, m, false, |_, _| Ok(())).unwrap();
+    publish(root, &stage, "next", &stamp, m, false, &[], |_, _| Ok(())).unwrap();
     let installed = root.join("generations/next");
     let generation = read_stamp(&installed).unwrap();
     assert_eq!(generation.files["a"].sha256, hash);
@@ -379,7 +404,7 @@ fn interrupted_pointer_publication_resumes_only_the_matching_installed_generatio
     let m = &r.builds[&stamp.build_date].manifest;
     // Force the final rename to fail after the whole generation has moved.
     fs::create_dir(root.join("current")).unwrap();
-    let activate = |stamp| publish(root, &stage, "next", stamp, m, false, |_, _| Ok(()));
+    let activate = |stamp| publish(root, &stage, "next", stamp, m, false, &[], |_, _| Ok(()));
     assert!(activate(&stamp).is_err());
     assert!(!stage.exists());
     fs::remove_dir(root.join("current")).unwrap();
@@ -423,7 +448,7 @@ fn interrupted_pointer_publication_resumes_only_the_matching_installed_generatio
     let staging = root.join("staging");
     let sibling = staging.join("another-job");
     fs::create_dir(&sibling).unwrap();
-    assert!(publish(root, &staging, "next", &stamp, m, false, |_, _| Ok(())).is_err());
+    assert!(publish(root, &staging, "next", &stamp, m, false, &[], |_, _| Ok(())).is_err());
     assert!(sibling.exists());
     fs::write(root.join("current"), "../invalid\n").unwrap();
     assert!(activate(&other).is_err());

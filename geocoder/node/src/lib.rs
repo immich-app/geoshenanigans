@@ -732,19 +732,23 @@ fn smoke(dir: &Path, files: &verify::VerifiedFiles, points: &SmokePoints) -> Res
     Ok(())
 }
 
+/// Hold the database dataset lock and root directory flock through publication.
+/// Use a unique name for each publication and reuse it only to retry that publication.
+/// A mismatched non-current destination is replaced during recovery. Supply the names
+/// retained for lagging workers until cleanup has confirmed their release.
 #[allow(clippy::too_many_arguments)] // Env supplies the JS promise and is absent from the public signature.
 #[cfg_attr(
     feature = "native-core",
     napi(
         namespace = "geocoder",
-        ts_args_type = "root: string, staging: string, name: string, stamp: Stamp, manifest: Manifest, shippedSearch: boolean, smoke: SmokePoints",
+        ts_args_type = "root: string, staging: string, name: string, stamp: Stamp, manifest: Manifest, shippedSearch: boolean, smoke: SmokePoints, retainedNames: string[]",
         ts_return_type = "Promise<void>"
     )
 )]
 #[cfg_attr(
     not(feature = "native-core"),
     napi(
-        ts_args_type = "root: string, staging: string, name: string, stamp: Stamp, manifest: Manifest, shippedSearch: boolean, smoke: SmokePoints",
+        ts_args_type = "root: string, staging: string, name: string, stamp: Stamp, manifest: Manifest, shippedSearch: boolean, smoke: SmokePoints, retainedNames: string[]",
         ts_return_type = "Promise<void>"
     )
 )]
@@ -757,6 +761,7 @@ pub fn publish(
     manifest: Value,
     shipped_search: bool,
     points: SmokePoints,
+    retained_names: Vec<String>,
 ) -> Result<Object<'_>> {
     background(env, move || {
         verify::publish(
@@ -766,6 +771,7 @@ pub fn publish(
             &parse(stamp)?,
             &parse(manifest)?,
             shipped_search,
+            &retained_names,
             |dir, files| smoke(dir, files, &points).map_err(std::io::Error::other),
         )
         .map_err(reason)

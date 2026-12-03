@@ -30,6 +30,6 @@ async function useGeocoder(dir: string, req: geocoder.PlanRequest, probe: geocod
   await geocoder.assemble(dir, dir, 'flat');
   const verified = await geocoder.verifyFiles(dir, files);
   typed<typeof verified[string]>(true);
-  if (req.local) await geocoder.publish(dir, dir, 'next', req.local, manifest, false, probe);
+  if (req.local) await geocoder.publish(dir, dir, 'next', req.local, manifest, false, probe, []);
   await handle.close();
 }

@@ -166,6 +166,9 @@ export declare function preparePatchBase(generation: string, destination: string
 export declare function assemble(source: string, staging: string, files: SelectionFiles): Promise<void>;
 export declare function verifyFiles(staging: string, files: SelectionFiles): Promise<Record<string, string>>;
 export interface SmokePoints { landLat: number; landLon: number; oceanLat: number; oceanLon: number; query: string }
-/** Called under the dataset writer lock after opening/building the selected index in staging. */
+/** Hold the database dataset lock and root directory flock through publication.
+ * Use a unique name for each publication and reuse it only to retry that publication.
+ * A mismatched non-current destination is replaced during recovery. Supply the names
+ * retained for lagging workers until cleanup has confirmed their release. */
 export declare function publish(root: string, staging: string, name: string, stamp: Stamp, manifest: Manifest,
-  shippedSearch: boolean, smoke: SmokePoints): Promise<void>;
+  shippedSearch: boolean, smoke: SmokePoints, retainedNames: string[]): Promise<void>;
