@@ -634,7 +634,7 @@ components' raw and wire bytes.
 
 Each engine ships only where it is used. A mode dir beside every POI (full,
 no-addresses or admin with POI all) searches with the immich-profile core,
-format 3 (`core.ent`, `core.chn`, `core.area`, `core.fst`, `core.post`,
+format 5 (`core.ent`, `core.chn`, `core.area`, `core.fst`, `core.post`,
 `core.pfx.fst`, `core.pfx`, `core.bounds` and `search_meta.json`), and takes
 the chain and importance files its device build reads. The selections in
 `search_index.shipped` (the full mode beside every POI: addresses and max)
@@ -643,6 +643,14 @@ each patch, as the shipped ones do. Every other selection (cities, standard,
 streets) builds the format 2 index described below on the device and takes no
 chain files. The binding (`openPlaceSearch`) searches a dataset holding
 `search_chains.bin` with the core, and any other with the format 2 index.
+
+On planet-b admin with all POIs, cold one-core device builds under 32 MiB
+with swap disabled took 17m 08.31s before the settlement changes and
+19m 46.28s after (+15.4%). User and system CPU together rose from 526.09s
+to 539.04s. A separate build timed the label pass in place, from the scan
+of hidden nodes through sorting and deduplication. It took 77.97s for
+447,364 labelled polygons, about half the 157.97s wall-time difference.
+The measurements do not isolate the remaining difference.
 
 The everything preset searches with the full profile instead
 (`search_index.full`). That index has the `core` and `addr` sub-indexes,

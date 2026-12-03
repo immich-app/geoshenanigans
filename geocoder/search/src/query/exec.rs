@@ -963,10 +963,12 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             }
             let base = if request_filters { penalty + self.filter(req, candidate()?)? } else { penalty };
             let accuracy = base + cost;
-            let units = if projection.get().is_none() && self.engine.core.entities.kind(id) == Some(EntityKind::Poi) {
-                self.engine.records.poi_posting_importance(self.engine.core.entities.get(id)?)?
+            let poi_only = projection.get().is_none() && self.engine.core.entities.kind(id) == Some(EntityKind::Poi);
+            let (units, settlement) = if poi_only {
+                (self.engine.records.poi_posting_importance(self.engine.core.entities.get(id)?)?, false)
             } else {
-                candidate()?.importance
+                let row = candidate()?;
+                (row.importance, req.profile == Profile::Immich && row.settlement(&self.engine.core.areas))
             };
             let raw = f64::from(units) * IMP_UNIT;
             let importance = match bias {
@@ -980,8 +982,6 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                 }
                 None => importance,
             };
-            let settlement = req.profile == Profile::Immich
-                && projection.get().and_then(Option::as_ref).is_some_and(|row| row.settlement(&self.engine.core.areas));
             let priority = (importance.to_bits(), settlement);
             Some((
                 priority,
@@ -998,18 +998,16 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         if joined && !single_name {
             let ids: Vec<_> = self.candidate_ids(data).collect();
             let mut scored = Vec::new();
-            let mut admit = |id| {
-                if let Some((_, ((walk, settlement), accuracy, importance, _))) = score(id, None, false) {
-                    scored.push(PlaceScore {
-                        id,
-                        walk_importance: f64::from_bits(walk),
-                        settlement,
-                        accuracy: f64::from_bits(accuracy),
-                        importance: f64::from_bits(importance),
-                        deferred_base: None,
-                    });
-                }
-                scored.len()
+            let score_id = |id| {
+                let (_, ((walk, settlement), accuracy, importance, _)) = score(id, None, false)?;
+                Some(PlaceScore {
+                    id,
+                    walk_importance: f64::from_bits(walk),
+                    settlement,
+                    accuracy: f64::from_bits(accuracy),
+                    importance: f64::from_bits(importance),
+                    deferred_base: None,
+                })
             };
             if bias.is_none() && ids.len() > cap {
                 let mut ranked = Vec::with_capacity(ids.len());
@@ -1017,18 +1015,30 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                     ranked.push((std::cmp::Reverse(units), id))
                 });
                 ranked.sort_unstable();
-                for (_, id) in ranked {
-                    if admit(id) == cap {
-                        break;
+                for group in ranked.chunk_by(|a, b| a.0 == b.0) {
+                    let start = scored.len();
+                    let room = cap - start;
+                    let mut matches = group.iter().filter_map(|&(_, id)| score_id(id));
+                    scored.extend(matches.by_ref().take(room));
+                    if scored.len() < cap {
+                        continue;
                     }
+                    if req.profile == Profile::Immich && group.len() > room {
+                        // Only later settlements at the last admitted importance can displace a row.
+                        let replaceable = scored[start..].iter().filter(|r| !r.settlement).count();
+                        scored.extend(matches.filter(|r| r.settlement).take(replaceable));
+                        scored[start..].sort_unstable_by_key(|r| (!r.settlement, r.id));
+                        scored.truncate(cap);
+                    }
+                    break;
                 }
             } else {
-                for id in ids {
-                    admit(id);
-                }
+                scored.extend(ids.into_iter().filter_map(score_id));
                 if scored.len() > cap {
                     scored.select_nth_unstable_by(cap, |a, b| {
-                        b.walk_importance.total_cmp(&a.walk_importance).then(a.id.cmp(&b.id))
+                        b.walk_importance.total_cmp(&a.walk_importance)
+                            .then(b.settlement.cmp(&a.settlement))
+                            .then(a.id.cmp(&b.id))
                     });
                     scored.truncate(cap);
                 }

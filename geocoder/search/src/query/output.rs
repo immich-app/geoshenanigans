@@ -690,7 +690,7 @@ pub(super) fn area(b: Option<BBox>) -> f64 {
 
 pub(crate) fn compare_matches(profile: Profile, a: &PlaceMatch<'_>, b: &PlaceMatch<'_>) -> std::cmp::Ordering {
     let settlement = |m: &PlaceMatch| {
-        profile == Profile::Immich && matches!(m.kind, Kind::Place | Kind::Linked) && crate::model::settlement_type(&m.immich.typ)
+        profile == Profile::Immich && matches!(m.kind, Kind::Place | Kind::Linked) && crate::model::is_populated_place_type(&m.immich.typ)
     };
     a.result.ranking.total_cmp(&b.result.ranking)
         .then_with(|| settlement(b).cmp(&settlement(a)))

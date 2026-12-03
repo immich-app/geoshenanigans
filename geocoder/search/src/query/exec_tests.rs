@@ -510,6 +510,31 @@ fn a_boundary_displays_its_settlement_on_the_part_containing_its_label() {
 }
 
 #[test]
+fn only_the_device_prefers_a_settlement_and_only_on_an_importance_tie() {
+    use crate::model::Kind;
+    let tmp = TempDir::new("eastport-ranking");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    f.boundary("Eastport", 4, [4., 4., 5., 5.]);
+    f.place("Eastport", 0, 4.5, 4.5);
+    let geo = f.load(&set);
+    let wiki = 400_000_000;
+    std::fs::write(set.join("place_imp.bin"), query_server::side_blocks::encode(&[wiki])).unwrap();
+    for (area_wiki, device_first) in [(wiki, Kind::Place), (wiki + 10_000_000, Kind::Area)] {
+        std::fs::write(set.join("admin_imp.bin"), query_server::side_blocks::encode(&[area_wiki])).unwrap();
+        let stamps = core_stamps(&set).unwrap();
+        for (profile, expected) in [(Profile::Immich, device_first), (Profile::Full, Kind::Area)] {
+            let out = tmp.0.join(format!("{}-{area_wiki}", profile.as_str()));
+            build_core(&geo, &stamps, &set, &out, profile, &BuildOpts::new(out.join("runs"))).unwrap();
+            let core = CoreIndex::open(&out).unwrap();
+            let engine = CoreSearch::new(&core, &geo, &set).unwrap();
+            let found = engine.search(&SearchRequest::new("Eastport", profile)).unwrap();
+            assert_eq!(found.results[0].kind, expected, "{profile:?} area importance {area_wiki}");
+        }
+    }
+}
+
+#[test]
 fn equally_important_settlements_survive_the_candidate_limit_and_nearby_name_dedupe() {
     use crate::index::terms::{TermKind, TermSource};
     let tmp = TempDir::new("settlement-order");

@@ -59,6 +59,9 @@ impl AreaRanges {
     }
     /// Each nonempty device row begins with its hidden label reference and settlement bit.
     pub(crate) fn device_label(&self, slot: u32) -> u32 {
+        if self.profile != Profile::Immich {
+            return 0;
+        }
         self.table.slice(slot as usize).and_then(|bytes| small(bytes, &mut 0)).unwrap_or(0)
     }
 

@@ -1763,6 +1763,69 @@ mod tests {
     }
 
     #[test]
+    fn a_joined_device_lookup_keeps_a_tied_city_at_both_candidate_cuts() {
+        use crate::{
+            build::{build_core, BuildOpts},
+            dataset::core_stamps,
+            fixture::{Geo, TempDir},
+            index::{NAME_READS, SOURCE_ROWS},
+            profile::Bias,
+        };
+        use plan::FieldLookup;
+        let tmp = TempDir::new("joined-settlement-cut");
+        let set = tmp.0.join("set");
+        let mut f = Geo::default();
+        for _ in 0..PLACE_CANDIDATES {
+            f.place("Maple Elm", 3, 1., 1.);
+        }
+        f.place("Maple Elm", 0, 1., 1.);
+        f.place("Maple Elm", 3, 1., 1.);
+        f.poi("Maple Elm", 2., 2., 0);
+        let geo = f.load(&set);
+        let mut wiki = vec![400_000_001; PLACE_CANDIDATES - 1];
+        wiki.extend([400_000_000, 400_000_000, 399_999_999]);
+        std::fs::write(set.join("place_imp.bin"), query_server::side_blocks::encode(&wiki)).unwrap();
+        std::fs::write(set.join("poi_imp.bin"), query_server::side_blocks::encode(&[400_000_002])).unwrap();
+        let profile = Profile::Immich;
+        let opts = BuildOpts::new(tmp.0.join("runs"));
+        build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &opts).unwrap();
+        let index = CoreIndex::open(&tmp.0).unwrap();
+        let engine = CoreSearch::new(&index, &geo, &set).unwrap();
+        let mut req = SearchRequest::new("Maple Elm", profile);
+        let plan = plan::read(&req, &engine, Pass::First).unwrap();
+        let terms = ["maple", "elm"].map(|word| {
+            TermId(plan.terms.iter().position(|t| t.kind == TermKind::Partial && t.token == word).unwrap() as u32)
+        });
+        let data = SearchData {
+            lookups: vec![FieldLookup { field: Field::Name, kind: LookupKind::All, terms: terms.to_vec() }],
+            ..Default::default()
+        };
+        // Rejecting the higher-ranked POI moves the last slot into the suburb/city tie.
+        let bounds = Viewbox::Bounded(BBox { min_lat: 0., min_lon: 0., max_lat: 1.5, max_lon: 1.5 });
+        let cases = [(None, None), (Some(bounds), None), (Some(bounds), Some(Bias::at(1., 1.)))];
+        let kept = cases.map(|(viewbox, bias)| {
+            req.viewbox = viewbox;
+            req.bias = bias;
+            let vectors = Vectors::new(&engine, &plan);
+            SOURCE_ROWS.with(|n| n.set(0));
+            NAME_READS.with(|n| n.set(0));
+            let scores = vectors.place_scores(&req, 0., &data, false, true);
+            assert_eq!(scores.len(), PLACE_CANDIDATES);
+            if bias.is_none() {
+                // Importance validation reads one name per source row on each ranking thread.
+                let scored_reads = SOURCE_ROWS.with(|n| n.get()) - NAME_READS.with(|n| n.get());
+                if viewbox.is_some() {
+                    assert_eq!(scored_reads, PLACE_CANDIDATES + 2, "one rejected POI and one extra tied row");
+                } else {
+                    assert!(scored_reads <= PLACE_CANDIDATES, "read past a cutoff with no tie: {scored_reads}");
+                }
+            }
+            scores.iter().any(|row| row.settlement)
+        });
+        assert_eq!(kept, [false, true, true]);
+    }
+
+    #[test]
     fn candidate_ids_intersect_required_words_before_decoding_rows() {
         use super::plan::FieldLookup;
         use crate::{

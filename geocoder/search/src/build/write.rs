@@ -274,9 +274,6 @@ pub(crate) fn build_profile_held(
                     "dataset": dataset
                 }
             });
-            if profile == Profile::Immich {
-                meta["core"]["device_layout"] = DEVICE_CORE_LAYOUT.into();
-            }
             if let Some(addr) = addr {
                 meta["addr"] = addr;
             }
