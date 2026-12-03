@@ -15,7 +15,7 @@ import unittest
 HERE = Path(__file__).resolve().parent
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(HERE))
-from build import PRESETS, SORT_MEMORY_MIB, copy_selection, read_json, sha256, verify_patches
+from build import CORE_BUILD_METRICS, PRESETS, SORT_MEMORY_MIB, copy_selection, read_json, sha256, verify_patches
 
 PLACE_TOLERANCE_DEGREES = 0.04
 BUNDLE_LIMIT = 10_000_000
@@ -101,6 +101,10 @@ class Fixture(unittest.TestCase):
                     self.check_search(dataset, index, rows("cities.tsv") + rows("names.tsv"))
                 if name == "addresses":
                     index = raw / manifest["search_index"]["dir"].format(**selection)
+                    meta = read_json(index / "search_meta.json")["core"]
+                    self.assertFalse(CORE_BUILD_METRICS & meta.keys())
+                    for file, digest in meta["dataset"].items():
+                        self.assertEqual(sha256(dataset / file), digest, file)
                     query = rows("cities.tsv")[0]
                     self.check_search(dataset, index, [query], "--profile", "immich")
                 self.check_reverse(dataset, name, first_day)

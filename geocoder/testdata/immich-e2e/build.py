@@ -24,6 +24,7 @@ REGION = "test"
 PRESETS = {"cities", "standard", "streets", "addresses"}
 SEED_SEARCH_FORMAT = 2
 SORT_MEMORY_MIB = 32
+CORE_BUILD_METRICS = {"chain_s", "emit_s", "fst_s", "merge_s", "prefix_s", "sort_s", "vm_hwm_kb", "wall_s"}
 
 
 def run(*command, **options):
@@ -74,6 +75,12 @@ def publish_day(raw, dest, config, day, previous, scratch):
     write_json(raw / "configurations.json", config)
     tool("build_search_indexes.py", raw, shutil.which("place-search"),
          "--jobs", "1", "--threads", "1", "--mem-mb", str(SORT_MEMORY_MIB))
+    # Wall time and RSS are diagnostics from this run, outside the index format.
+    for path in (raw / REGION / "search").rglob("search_meta.json"):
+        meta = read_json(path)
+        for field in CORE_BUILD_METRICS:
+            del meta["core"][field]
+        write_json(path, meta)
     tool("compress_index.py", raw, "--transport-bin", shutil.which("geocoder-transport"))
 
     manifest = read_json(raw / "configurations.json")
