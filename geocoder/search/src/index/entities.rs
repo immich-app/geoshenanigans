@@ -1,4 +1,4 @@
-//! What a format-3 index names: entities, each a kind and a record of that kind, and what a
+//! What a core index names: entities, each a kind and a record of that kind, and what a
 //! search reads of one (its record) through an `Entities` resolver.
 use crate::constants::{
     CORE_KINDS, CORE_KIND_BITS, ENTITY_BLOCK_ROWS, ENTITY_HEADER_BYTES, ENTITY_MAGIC, ENTITY_RECORD_BITS,

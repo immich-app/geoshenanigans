@@ -131,7 +131,7 @@ fn core_membership_counts_and_names_follow_the_dataset() {
         assert_eq!(core.terms.fuzzy(TermKind::Word, "ftuo", Fuzz { edits: 1, anchor: 1 }, 1)[0].token, "futo");
         assert_eq!(core.terms.exact(TermKind::Country, "us")[0].info, TermInfo::Country(*b"us"));
         let meta: serde_json::Value = serde_json::from_slice(&fs::read(out.join("search_meta.json")).unwrap()).unwrap();
-        assert_eq!(meta["format"], 3);
+        assert_eq!(meta["format"], 4);
         assert!(meta["core"]["dataset"]["poi_tags.bin"].is_string());
     }
 }
@@ -186,22 +186,25 @@ fn a_frequent_term_seeks_and_walks_past_its_importance_head() {
 }
 
 #[test]
-fn a_device_core_without_indexed_settlement_labels_is_rebuilt_on_open() {
+fn a_format_three_core_is_rebuilt_on_open_for_each_profile() {
     use crate::dataset::{open_core, BuildOnDevice, Origin};
-    let tmp = TempDir::new("older-device-labels");
+    let tmp = TempDir::new("older-core-format");
     let set = tmp.0.join("set");
     let mut f = Geo::default();
     f.place("Westport", 0, 1., 1.);
     let geo = f.load(&set);
     let stamps = crate::dataset::core_stamps(&set).unwrap();
-    let open = || open_core(&geo, &stamps, &set, &tmp.0, Profile::Immich, &BuildOnDevice::default()).unwrap().1;
-    assert_eq!(open(), Origin::Built);
-    let file = tmp.0.join(crate::constants::META_FILE);
-    let mut meta: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-    meta["core"].as_object_mut().unwrap().remove("label_nodes");
-    fs::write(file, serde_json::to_vec(&meta).unwrap()).unwrap();
-    assert_eq!(open(), Origin::Built);
-    assert_eq!(open(), Origin::Current);
+    for profile in [Profile::Immich, Profile::Full] {
+        let out = tmp.0.join(profile.as_str());
+        let open = || open_core(&geo, &stamps, &set, &out, profile, &BuildOnDevice::default()).unwrap().1;
+        assert_eq!(open(), Origin::Built);
+        let file = out.join(crate::constants::META_FILE);
+        let mut meta: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        meta["format"] = 3.into();
+        fs::write(file, serde_json::to_vec(&meta).unwrap()).unwrap();
+        assert_eq!(open(), Origin::Built);
+        assert_eq!(open(), Origin::Current);
+    }
 }
 
 #[test]

@@ -162,7 +162,7 @@ impl ProfileSearch {
     }
 }
 
-/// A region's search by the format 3 engine, whose answers carry their ranking.
+/// A region's search by the core search engine, whose answers carry their ranking.
 pub trait RankedSearch {
     fn answer(&self, req: &SearchRequest) -> Result<Answer<'_>, String>;
 }

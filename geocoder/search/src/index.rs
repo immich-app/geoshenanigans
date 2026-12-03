@@ -1,4 +1,4 @@
-//! What a format-3 index holds, as the search reads it: its entities and the records they are, its
+//! What a core index holds, as the search reads it: its entities and the records they are, its
 //! terms, and its streets.
 pub mod entities;
 pub mod streets;
@@ -113,13 +113,10 @@ impl CoreIndex {
         }
         let meta: serde_json::Value = serde_json::from_reader(File::open(dir.join(META_FILE))?)?;
         if meta[META_FORMAT_KEY] != INDEX_FORMAT {
-            return Err(invalid("expected a format 3 index"));
+            return Err(invalid(format!("expected a format {INDEX_FORMAT} index")));
         }
         let profile =
             meta["profile"].as_str().and_then(|s| s.parse().ok()).ok_or_else(|| invalid("unknown core profile"))?;
-        if profile == crate::profile::Profile::Immich && meta["core"]["label_nodes"] != true {
-            return Err(invalid("missing device area labels"));
-        }
         let entities = entities::EntityTable::open(dir)?;
         Ok(Self {
             geographic_postings: Default::default(),
