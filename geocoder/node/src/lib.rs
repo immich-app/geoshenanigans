@@ -321,7 +321,7 @@ impl Geocoder {
         };
         let mut on_device = BuildOnDevice {
             never_build,
-            portable: build.is_some(),
+            portable: true,
             ..Default::default()
         };
         if let Some(threads) = threads {

@@ -718,6 +718,14 @@ test('a serving handle refuses a missing or stale search index without changing 
     await assert.rejects(handle.openPlaceSearch({ build: 'never' }), /stale|missing/);
     assert.ok(!readdirSync(dir).includes('search'));
     assert.equal(await handle.openPlaceSearch({ build: 'ifStale' }), 'built');
+    const twin = dataset(['Testville', 'Otherton']);
+    if (core) writeChains(twin);
+    const defaultBuild = await api.open(twin);
+    assert.equal(await defaultBuild.openPlaceSearch(), 'built');
+    const searchTree = dir => Object.fromEntries(readdirSync(join(dir, 'search'), {withFileTypes:true})
+      .filter(f => f.isFile()).map(f => [f.name, sha256(readFileSync(join(dir, 'search', f.name)))]));
+    assert.deepEqual(searchTree(twin), searchTree(dir));
+    await defaultBuild.close();
     const meta = JSON.parse(readFileSync(join(dir, 'search', 'search_meta.json'), 'utf8'));
     assert.equal(core ? meta.core.wall_s : meta.places, undefined);
     assert.ok(!readdirSync(join(dir, 'search')).includes('dataset_hashes.json'));
@@ -833,6 +841,8 @@ test('a resolved fresh install verifies, smoke tests and publishes before servin
   assert.deepEqual(readFileSync(join(base, paths[0])), readFileSync(join(parts, paths[0])));
   const serving = await api.open(installed);
   assert.equal(await serving.openPlaceSearch({ build: 'never' }), 'current');
+  assert.equal(await serving.openPlaceSearch(), 'current');
+  await api.verifyFiles(installed, resolved);
   assert.equal(serving.info().buildDate, stamp.buildDate);
   await serving.close();
 });
