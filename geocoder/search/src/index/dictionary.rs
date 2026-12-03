@@ -105,7 +105,7 @@ impl Dictionary {
         }
         let mut logical = Vec::new();
         self.visit(aut, anchor, |key, offset| {
-            if TermKind::stored(key, true) != Some(kind) { return true; }
+            if TermKind::stored(key, self.shared_names) != Some(kind) { return true; }
             if kind == TermKind::Word { return visit(key, offset); }
             logical.clear();
             logical.push(kind as u8);
@@ -186,6 +186,11 @@ impl Dictionary {
     }
 
     pub(crate) fn fuzzy_name_terms(&self, word: &FuzzyWord, max: usize) -> Vec<Term> {
+        if !self.shared_names {
+            let mut names = self.fuzzy_words(TermKind::Word, &[word], max);
+            names.extend(self.fuzzy_words(TermKind::Partial, &[word], max));
+            return names;
+        }
         if max == 0 { return Vec::new(); }
         let mut anchor = vec![TermKind::Word as u8];
         anchor.extend_from_slice(&word.anchor);
@@ -193,7 +198,7 @@ impl Dictionary {
         let mut names = BestTerms::default();
         let mut partials = BestTerms::default();
         self.visit(Fuzzy { kind: TermKind::Word as u8, words: &words }, &anchor, |key, offset| {
-            let Some(kind) = TermKind::stored(key, true) else { return true };
+            let Some(kind) = TermKind::stored(key, self.shared_names) else { return true };
             if let Some(list) = self.posting(PostingRef { sub: self.sub, offset }) {
                 let best = if kind == TermKind::Partial { &mut partials } else { &mut names };
                 best.keep(max, key, kind, offset, list, list.count);

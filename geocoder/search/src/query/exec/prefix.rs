@@ -206,9 +206,6 @@ impl TermSource for CoreSearch<'_> {
         self.core.terms.fuzzy_phrase(words, max)
     }
     fn fuzzy_name_terms(&self, word: &FuzzyWord, max: usize) -> (Vec<Term>, Vec<Term>) {
-        if self.core.areas.profile != crate::profile::Profile::Immich {
-            return (self.fuzzy_compiled(TermKind::Word, word, max), self.fuzzy_compiled(TermKind::Partial, word, max));
-        }
         self.cached_terms(Lookup::FuzzyNames(word.edits, word.anchor.len(), max), TermKind::Word, &word.text, || {
             self.core.terms.fuzzy_name_terms(word, max)
         }).into_iter().partition(|term| term.kind == TermKind::Word)

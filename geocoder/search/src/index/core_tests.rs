@@ -996,6 +996,24 @@ fn sparse_dictionary_blocks_preserve_order_across_variant_sources() {
 }
 
 #[test]
+fn full_dictionary_returns_both_fuzzy_name_families() {
+    let tmp = TempDir::new("two-name-families");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    f.poi("Cedar", 0., 0., 0);
+    f.poi("Cedar Grove", 0., 0., 0);
+    let geo = f.load(&set);
+    build_core(&geo, &crate::dataset::core_stamps(&set).unwrap(), &set, &tmp.0,
+        Profile::Full, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    let core = CoreIndex::open(&tmp.0).unwrap();
+    let word = crate::index::terms::FuzzyWord::new("cedar", Fuzz { edits: 1, anchor: 1 }).unwrap();
+    let names = core.terms.fuzzy_compiled(TermKind::Word, &word, 1);
+    let partials = core.terms.fuzzy_compiled(TermKind::Partial, &word, 1);
+    assert_eq!((names.len(), partials.len()), (1, 1));
+    assert_eq!(core.terms.fuzzy_name_terms(&word, 1), [names, partials].concat());
+}
+
+#[test]
 fn reading_a_full_area_uses_its_indexed_label_point() {
     let tmp = TempDir::new("label-point");
     let set = tmp.0.join("dataset");
