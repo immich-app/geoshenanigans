@@ -566,6 +566,10 @@ pub const LOOKUP_IS_TOKEN: u8 = 1;
 /// buckets share the device page cache with the tag tier and sort runs.
 pub const NAME_WINDOW_BYTES: u32 = 2 * 1024 * 1024;
 pub const NAME_WINDOW_BUDGET_DIVISOR: usize = 8;
+/// Page tables for the mapped planet inputs still occupy about 3.5 MiB when the
+/// membership pass has finished and name emission faults in its own inputs.
+pub const DEVICE_MAPPING_RESERVE_BYTES: usize = 4 * 1024 * 1024;
+pub const DEVICE_MAPPING_BUDGET_DIVISOR: usize = 4;
 pub const SPELLING_SLOT_BYTES: usize = 1024;
 pub const MAX_SPELLING_SLOTS: usize = 2048;
 pub const SPELLING_BUDGET_DIVISOR: usize = 16;
