@@ -39,6 +39,8 @@ pub struct Request {
     /// Size estimates for the index and its external sort on this device.
     pub search_bytes: u64,
     pub search_scratch: u64,
+    /// A device-specific spill estimate. The default matches publisher verification.
+    pub patch_spill_bytes: Option<u64>,
     /// Old files that must be copied to this filesystem to supply the first patch.
     #[serde(default)]
     pub base_copy_bytes: u64,
@@ -186,6 +188,7 @@ pub fn plan(input: &Request) -> Result<Plan, String> {
     let mut dates = Vec::new();
     let mut hops = Vec::new();
     let mut sizes = Vec::new();
+    let mut largest_raw_patch = 0;
     let mut date = &latest.latest;
     while date != &local.build_date {
         let Some(build) = input.builds.get(date) else {
@@ -225,6 +228,10 @@ pub fn plan(input: &Request) -> Result<Plan, String> {
             let Some(&bytes) = build.patch_sizes.get(&path) else {
                 return fresh("patch");
             };
+            let Some(&raw_size) = build.manifest.patch_raw_sizes.get(&path) else {
+                return fresh("patch");
+            };
+            largest_raw_patch = largest_raw_patch.max(raw_size);
             patches.push(Patch {
                 date: date.clone(),
                 path,
@@ -251,7 +258,13 @@ pub fn plan(input: &Request) -> Result<Plan, String> {
         .saturating_sub(sizes[0]);
     let disk = Disk::needed(
         stage,
-        extra,
+        sum([
+            extra,
+            largest_raw_patch,
+            input
+                .patch_spill_bytes
+                .unwrap_or(crate::constants::DEFAULT_PATCH_SPILL_BYTES),
+        ])?,
         patches.iter().map(|p| p.bytes).max().unwrap_or(0),
         input.search_scratch,
         input.available_bytes,

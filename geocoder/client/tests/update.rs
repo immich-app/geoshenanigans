@@ -11,7 +11,7 @@ fn input() -> Value {
     let hash = "a".repeat(64);
     let build = |date, prev, size| {
         json!({
-            "manifest":{"build":{"date":date,"previous":prev,"version":3,"patch_version":4},
+            "manifest":{"patch_raw_sizes":{"oceania/admin/patch.gcpatch":17},"build":{"date":date,"previous":prev,"version":3,"patch_version":4},
             "components":{"mode.admin":{"files":["{region}/admin/a"]},"quality.exact":{},"poi_tier.none":{},"water.none":{},"names.en":{}},
             "files":{"oceania/admin/a":{"size_raw":size,"size_zst":10,"sha256":hash}}},
             "checksums":format!("{hash}  ./oceania/admin/patch.gcpatch\n"),"patchSizes":{"oceania/admin/patch.gcpatch":3}
@@ -20,7 +20,7 @@ fn input() -> Value {
     json!({"latest":{"latest":"2026-12-03","oldest_patches":"2026-11-30","build_version":3,"patch_version":4},
         "builds":{"2026-12-03":build("2026-12-03","2026-12-01",100),"2026-12-01":build("2026-12-01","2026-11-30",180)},
         "wanted":selection,"local":{"buildDate":"2026-11-30","buildVersion":3,"patchVersion":4,"selection":selection,"preset":"custom"},
-        "searchBytes":12,"searchScratch":15})
+        "patchSpillBytes":5,"searchBytes":12,"searchScratch":15})
 }
 fn result(v: Value) -> Value {
     let input: Request = serde_json::from_value(v).unwrap();
@@ -34,9 +34,18 @@ fn patches_stop_at_the_pruned_local_manifest_and_apply_in_date_order() {
     assert_eq!(p["dirs"], json!(["oceania/admin"]));
     assert_eq!(p["bytes"], 6);
     assert_eq!(p["disk"]["staging"], 112);
-    assert_eq!(p["disk"]["intermediate"], 180);
+    assert_eq!(p["disk"]["intermediate"], 202);
     assert_eq!(p["disk"]["transport"], 3);
-    assert_eq!(p["disk"]["total"], 310);
+    assert_eq!(p["disk"]["total"], 332);
+}
+#[test]
+fn patch_budget_reserves_the_largest_raw_delta_and_default_spill_once() {
+    let mut req = input();
+    req.as_object_mut().unwrap().remove("patchSpillBytes");
+    req["builds"]["2026-12-01"]["manifest"]["patch_raw_sizes"]["oceania/admin/patch.gcpatch"] =
+        51.into();
+    let plan = result(req);
+    assert_eq!(plan["disk"]["intermediate"], 180 + 51 + (1_u64 << 30));
 }
 #[test]
 fn current_generation_needs_no_disk_or_chain() {
@@ -81,6 +90,11 @@ fn fresh_target_costs_and_fallback_reasons() {
         ("/builds/2026-12-01/checksums", Value::Null, "checksum"),
         ("/builds/2026-12-01/checksums", json!("bad"), "checksum"),
         ("/builds/2026-12-01/patchSizes", json!({}), "patch"),
+        (
+            "/builds/2026-12-01/manifest/patch_raw_sizes",
+            json!({}),
+            "patch",
+        ),
     ] {
         let mut i = input();
         *i.pointer_mut(path).unwrap() = value;
@@ -192,8 +206,8 @@ fn disk_budget_reports_the_shortfall_before_an_install_or_a_cross_volume_patch()
     i["baseCopyBytes"] = 125.into();
     let p = result(i.clone());
     // 125 bytes of seed coexist with the 180-byte first intermediate.
-    assert_eq!(p["disk"]["total"], 335);
-    assert_eq!(p["disk"]["shortfall"], 135);
+    assert_eq!(p["disk"]["total"], 357);
+    assert_eq!(p["disk"]["shortfall"], 157);
     i["local"] = Value::Null;
     assert_eq!(result(i.clone())["disk"]["shortfall"], 0);
     i["availableBytes"] = 1.into();

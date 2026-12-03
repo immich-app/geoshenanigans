@@ -17,6 +17,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(TOOLS))
 from build_search_indexes import resolve as resolve_search_files
 from compress_index import required_files
+from patch_sizes import raw_sizes
 
 DAY_ONE = "2026-12-02"
 DAY_TWO = "2026-12-03"
@@ -84,6 +85,7 @@ def publish_day(raw, dest, config, day, previous, scratch):
     tool("compress_index.py", raw, "--transport-bin", shutil.which("geocoder-transport"))
 
     manifest = read_json(raw / "configurations.json")
+    manifest["patch_raw_sizes"] = raw_sizes(raw)
     manifest["build"].update(
         date=day, previous=previous, built_at=f"{day}T00:00:00Z",
         wikidata_date=None, postal_cities_previous=None, postal_cities_previous_sha256=None,

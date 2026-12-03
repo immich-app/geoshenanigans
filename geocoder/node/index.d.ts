@@ -115,6 +115,7 @@ export declare function open(directory: string): Promise<Geocoder>;
 export declare function immichLine(answer: ReverseAnswer): LocationLine;
 
 export interface Manifest {
+  patch_raw_sizes?: Record<string, number>;
   build: { date: string; version: number; patch_version: number; previous?: string | null };
   components: Record<string, {
     files?: string[]; optional_files?: string[]; replaces?: string[]; extends?: string; dir?: string;
@@ -144,6 +145,8 @@ export interface PlanRequest {
   searchScratch: number;
   /** Old dataset bytes copied into scratch if the first hop cannot use hard links. */
   baseCopyBytes?: number;
+  /** Spill-table allowance for one patch child. Defaults to the publisher’s 1 GiB reserve. */
+  patchSpillBytes?: number;
   availableBytes?: number;
 }
 export interface DiskBudget {
@@ -155,7 +158,9 @@ export type UpdatePlan = {kind: 'ahead'; disk: DiskBudget} | {kind: 'current'; d
     patches: Array<{date: string; path: string; bytes: number; sha256: string}>};
 export declare function resolveFiles(manifest: Manifest, selection: Selection, shippedSearch: boolean): SelectionFiles;
 export declare function planUpdate(request: PlanRequest): UpdatePlan;
-/** Run once in a forked child after checking the patch's on-wire SHA-256. */
+/** Run once per child with an absent or empty outDir and capture stderr for codec diagnostics.
+ * The output becomes visible after success. After killing and reaping a child, sweep its
+ * .geocoder-patch-output-* staging and scratch/geocoder-patch-* under the dataset writer lock. */
 export declare function applyPatch(oldDir: string, patchFile: string, outDir: string, options: {threads: boolean; scratch: string}): void;
 export declare function preparePatchBase(generation: string, destination: string): Promise<void>;
 export declare function assemble(source: string, staging: string, files: SelectionFiles): Promise<void>;

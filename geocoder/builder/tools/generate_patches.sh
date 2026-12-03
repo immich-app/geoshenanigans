@@ -291,6 +291,9 @@ log_job() { echo "[$(date -u +%H:%M:%S)] $*" >&2; }
 queue_verify() {
   local variant=$1 raw
   raw=$(sed -n 's/^Uncompressed patch: \([0-9][0-9]*\) bytes.*/\1/p' "$log_dir/${variant//\//_}.log" 2> /dev/null | tail -1) || true
+  if [ -n "$raw" ]; then
+    echo "$raw" > "$new_root/$variant/.patch-raw-size"
+  fi
   verify_scratch[$variant]=$(( verify_scratch[$variant] + $(kib_of "${raw:-0}") ))
   verifies+=("$variant")
 }

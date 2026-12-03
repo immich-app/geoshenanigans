@@ -669,6 +669,8 @@ pub fn relative(path: &str) -> bool {
 
 #[derive(Deserialize, Debug)]
 pub struct Manifest {
+    #[serde(default)]
+    pub patch_raw_sizes: BTreeMap<String, u64>,
     #[serde(flatten)]
     pub config: Configurations,
     pub search_index: Option<SearchIndex>,

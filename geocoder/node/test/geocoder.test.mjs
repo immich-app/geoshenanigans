@@ -14,7 +14,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
@@ -916,6 +916,11 @@ test('a patch child applies the directory command and propagates a failed patch'
     ),
   );
   const run = (patch, output) => applyInChild(old, patch, output, dir, false);
+  const broken = join(dir, 'broken');
+  const raw = execFileSync('zstd', ['-dc', delta]);
+  writeFileSync(broken, execFileSync('zstd', ['-qc'], {input:raw.subarray(0,raw.length-1)}));
+  assert.throws(() => run(broken, out), /patch failed/);
+  assert.ok(!existsSync(out) || readdirSync(out).length === 0);
   run(delta, out);
   assert.equal(readFileSync(join(out, 'attribution.json'), 'utf8'), '[1]\n');
   assert.throws(() => run(join(dir, 'absent'), join(dir, 'failed')), /patch failed/);

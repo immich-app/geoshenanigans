@@ -58,6 +58,10 @@ class Fixture(unittest.TestCase):
                     self.assertEqual(set(presets(manifest)), PRESETS)
                     self.assertEqual({p["region"] for p in presets(manifest).values()}, {"test"})
                     self.assertTrue(manifest["units"])
+                    raw_sizes = manifest["patch_raw_sizes"]
+                    self.assertEqual(set(raw_sizes), {str(p.relative_to(root)) for p in root.rglob("*.gcpatch")})
+                    for name, size in raw_sizes.items():
+                        self.assertEqual(size, len(command("zstd", "-dc", root / name)))
                     subprocess.run(["sha256sum", "--quiet", "--strict", "-c", "checksums.sha256"],
                                    cwd=root, check=True)
                     raw = work / day

@@ -1620,13 +1620,14 @@ jobs:
           # build yesterday's names, and its sha256 theirs, which a rerun of
           # this day takes again.
           PREV_VAL="$( [ "$HAS_PREVIOUS" = "true" ] && [ -z "${PATCH_VERIFY_FAILED:-}" ] && echo "$OLD_DATE" || echo "null" )"
-          jq --arg date "$NEW_DATE" \
+          python3 -I "$GITHUB_WORKSPACE/geocoder/builder/tools/patch_sizes.py" "$WORKDIR/output" > "$WORKDIR/patch-sizes.json"
+          jq --slurpfile raw_sizes "$WORKDIR/patch-sizes.json" --arg date "$NEW_DATE" \
              --arg previous "$PREV_VAL" \
              --arg built_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
              --arg wikidata_date "$WIKIDATA_DATE" \
              --arg postal_cities_previous "$POSTAL_CITIES_PREVIOUS" \
              --arg postal_cities_previous_sha256 "$POSTAL_CITIES_PREVIOUS_SHA256" \
-             '.build = ((.build // {}) + {date: $date, previous: (if $previous == "null" then null else $previous end), built_at: $built_at, wikidata_date: (if $wikidata_date == "null" then null else $wikidata_date end), postal_cities_previous: (if $postal_cities_previous == "null" then null else $postal_cities_previous end), postal_cities_previous_sha256: (if $postal_cities_previous_sha256 == "null" then null else $postal_cities_previous_sha256 end)})' \
+             '.patch_raw_sizes = $raw_sizes[0] | .build = ((.build // {}) + {date: $date, previous: (if $previous == "null" then null else $previous end), built_at: $built_at, wikidata_date: (if $wikidata_date == "null" then null else $wikidata_date end), postal_cities_previous: (if $postal_cities_previous == "null" then null else $postal_cities_previous end), postal_cities_previous_sha256: (if $postal_cities_previous_sha256 == "null" then null else $postal_cities_previous_sha256 end)})' \
              "$WORKDIR/output/configurations.json" > "$WORKDIR/output/configurations.tmp" \
              && mv "$WORKDIR/output/configurations.tmp" "$WORKDIR/output/configurations.json"
           echo "configurations.json size: $(stat -c%s "$WORKDIR/output/configurations.json") bytes"
