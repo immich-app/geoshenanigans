@@ -326,9 +326,7 @@ fn interrupted_pointer_publication_resumes_only_the_matching_installed_generatio
     let mut other = stamp.clone();
     other.preset = "other".into();
     assert!(activate(&other).is_err());
-    fs::create_dir(&stage).unwrap();
-    assert!(activate(&stamp).is_err());
-    fs::remove_dir(&stage).unwrap();
+
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(root.join("generations/next"), &stage).unwrap();
@@ -345,8 +343,22 @@ fn interrupted_pointer_publication_resumes_only_the_matching_installed_generatio
         |_| Ok(())
     )
     .is_err());
+    fs::create_dir(&stage).unwrap();
+    fs::write(stage.join("a"), "x").unwrap();
+    activate(&stamp).unwrap();
+    assert!(!stage.exists());
     activate(&stamp).unwrap();
     assert_eq!(fs::read_to_string(root.join("current")).unwrap(), "next\n");
+    fs::create_dir(&stage).unwrap();
+    fs::write(stage.join("a"), "x").unwrap();
+    assert!(activate(&other).is_err());
+    assert!(stage.exists());
+    assert_eq!(geocoder_client::verify::read_stamp(&root.join("generations/next")).unwrap().stamp.preset, stamp.preset);
+    fs::write(root.join("current"), "previous\n").unwrap();
+    activate(&other).unwrap();
+    assert!(!stage.exists());
+    assert_eq!(geocoder_client::verify::read_stamp(&root.join("generations/next")).unwrap().stamp.preset, other.preset);
+
 }
 
 #[cfg(unix)]

@@ -115,7 +115,7 @@ pub fn publish(
     stamp: &Stamp,
     manifest: &Manifest,
     shipped: bool,
-    test_open: impl FnOnce(&Path) -> io::Result<()>,
+    mut test_open: impl FnMut(&Path) -> io::Result<()>,
 ) -> io::Result<()> {
     if !relative(name) || name.contains('/') {
         return Err(invalid("invalid generation name"));
@@ -138,9 +138,6 @@ pub fn publish(
     directory_exists(&generations)?;
     let dest = generations.join(name);
     let installed = directory_exists(&dest)?;
-    if installed && stage_exists {
-        return Err(invalid("generation already exists"));
-    }
     let build = &manifest.config.build;
     if build.date != stamp.build_date
         || build.version != Some(stamp.build_version)
@@ -157,15 +154,37 @@ pub fn publish(
         .iter()
         .map(|(dest, f)| (f.source.clone(), dest.clone()))
         .collect();
+    let mut reuse = false;
     if installed {
-        // The directory rename can survive a crash before the pointer rename.
-        let saved = read_stamp(&dest)?;
-        if &saved.stamp != stamp || saved.sources != sources {
-            return Err(invalid("installed generation differs from request"));
+        let check = (|| {
+            let saved = read_stamp(&dest)?;
+            if &saved.stamp != stamp || saved.sources != sources {
+                return Err(invalid("installed generation differs from request"));
+            }
+            verify(&dest, &spec)?;
+            test_open(&dest)
+        })();
+        match check {
+            Ok(()) => {
+                reuse = true;
+                if stage_exists {
+                    fs::remove_dir_all(stage)?;
+                    sync(stage.parent().unwrap())?;
+                }
+            }
+            Err(error) => {
+                if !stage_exists { return Err(error); }
+                match fs::read_to_string(root.join("current")) {
+                    Ok(pointer) if pointer.trim_end() == name => return Err(error),
+                    Ok(pointer) if relative(pointer.trim_end()) && !pointer.trim_end().contains('/') => (),
+                    Ok(_) => return Err(invalid("invalid current generation name")),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                    Err(e) => return Err(e),
+                }
+            }
         }
-        verify(&dest, &spec)?;
-        test_open(&dest)?;
-    } else {
+    }
+    if !reuse {
         let files = verify(stage, &spec)?;
         test_open(stage)?;
         let mut written = tempfile::NamedTempFile::new_in(stage)?;
@@ -180,6 +199,10 @@ pub fn publish(
         written.as_file().sync_all()?;
         written.persist(stage.join(STAMP))?;
         sync(stage)?;
+        if installed {
+            // Keep the orphan until its replacement is verified and durable.
+            fs::remove_dir_all(&dest)?;
+        }
         fs::rename(stage, &dest)?;
         sync(stage.parent().unwrap())?;
     }
