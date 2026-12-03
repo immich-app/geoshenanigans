@@ -880,10 +880,12 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             }
             let base = if request_filters { penalty + self.filter(req, candidate()?)? } else { penalty };
             let accuracy = base + cost;
-            let units = if projection.get().is_none() && self.engine.core.entities.kind(id) == Some(EntityKind::Poi) {
-                self.engine.records.poi_posting_importance(self.engine.core.entities.get(id)?)?
+            let poi_only = projection.get().is_none() && self.engine.core.entities.kind(id) == Some(EntityKind::Poi);
+            let (units, settlement) = if poi_only {
+                (self.engine.records.poi_posting_importance(self.engine.core.entities.get(id)?)?, false)
             } else {
-                candidate()?.importance
+                let row = candidate()?;
+                (row.importance, req.profile == Profile::Immich && row.settlement(&self.engine.core.areas))
             };
             let raw = f64::from(units) * IMP_UNIT;
             let importance = match bias {
@@ -897,8 +899,6 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                 }
                 None => importance,
             };
-            let settlement = req.profile == Profile::Immich
-                && projection.get().and_then(Option::as_ref).is_some_and(|row| row.settlement(&self.engine.core.areas));
             let priority = (importance.to_bits(), settlement);
             Some((
                 priority,
