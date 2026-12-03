@@ -148,6 +148,7 @@ pub struct Policy {
     pub default_name: DefaultName,
     pub output: Output,
     pub paging: Paging,
+    pub posting_head: usize,
 }
 
 /// Each profile's policy, in Profile's order.
@@ -166,6 +167,7 @@ pub const PROFILES: [Policy; 2] = [
         default_name: DefaultName::Stored,
         output: Output::Immich,
         paging: Paging::Sparse,
+        posting_head: PLACE_CANDIDATES,
     },
     Policy {
         profile: Profile::Full,
@@ -181,6 +183,7 @@ pub const PROFILES: [Policy; 2] = [
         default_name: DefaultName::Local,
         output: Output::NominatimJsonV2,
         paging: Paging::Ahead,
+        posting_head: TOPK_PER_TERM,
     },
 ];
 

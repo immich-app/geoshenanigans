@@ -16,7 +16,7 @@ pub struct PostingList<'a> {
     entities: u32,
 }
 impl<'a> PostingList<'a> {
-    pub(super) fn read(bytes: &'a [u8], reference: PostingRef, entities: u32) -> Option<Self> {
+    pub(super) fn read(bytes: &'a [u8], reference: PostingRef, entities: u32, head_rows: usize) -> Option<Self> {
         let value = reference.offset;
         if value & INLINE_POSTING != 0 {
             let id = u32::try_from(value >> 1).ok()?;
@@ -44,7 +44,7 @@ impl<'a> PostingList<'a> {
         let tail = bytes.get(at..)?;
         let (skips, tail) = tail.split_at_checked((n as usize).checked_mul(SKIP_BYTES)?)?;
         let (deltas, tail) = tail.split_at_checked(len)?;
-        let head = tail.get(..if df >= TOPK_MIN_DF { 4 * TOPK_PER_TERM } else { 0 })?;
+        let head = tail.get(..if df >= TOPK_MIN_DF { size_of::<u32>() * head_rows } else { 0 })?;
         Some(Self { reference, count, addr_count, df, skips, deltas, head, singleton: None, entities })
     }
     pub fn head(&self) -> impl Iterator<Item = u32> + '_ {
@@ -342,6 +342,7 @@ mod tests {
                         &[],
                         PostingRef { sub: Sub::Core, offset: (u64::from(2 * i) << 1) | INLINE_POSTING },
                         n * 2,
+                        TOPK_PER_TERM,
                     )
                     .unwrap()
                     .cursor()
@@ -366,6 +367,7 @@ mod tests {
                     &[],
                     PostingRef { sub: Sub::Core, offset: (u64::from(i * 2) << 1) | INLINE_POSTING },
                     count * 2,
+                    TOPK_PER_TERM,
                 )
                 .unwrap()
             })

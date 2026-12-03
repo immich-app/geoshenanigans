@@ -138,7 +138,7 @@ fn core_membership_counts_and_names_follow_the_dataset() {
 
 #[test]
 fn a_frequent_term_seeks_and_walks_past_its_importance_head() {
-    use crate::constants::{SKIP_EVERY, TOPK_MIN_DF, TOPK_PER_TERM};
+    use crate::constants::{PLACE_CANDIDATES, SKIP_EVERY, TOPK_MIN_DF};
     let tmp = TempDir::new("frequent");
     let set = tmp.0.join("set");
     let mut f = Geo::default();
@@ -154,7 +154,7 @@ fn a_frequent_term_seeks_and_walks_past_its_importance_head() {
     let core = CoreIndex::open(&tmp.0).unwrap();
     let term = &core.terms.exact(TermKind::Word, "common")[0];
     let list = core.terms.posting(term.postings[0]).unwrap();
-    assert_eq!(list.head().collect::<Vec<_>>(), (n - TOPK_PER_TERM as u32..n).rev().collect::<Vec<_>>());
+    assert_eq!(list.head().collect::<Vec<_>>(), (n - PLACE_CANDIDATES as u32..n).rev().collect::<Vec<_>>());
     for target in [0, SKIP_EVERY - 1, SKIP_EVERY, SKIP_EVERY + 1, n - 1, n, u32::MAX] {
         assert_eq!(list.seek(target).collect::<Vec<_>>(), (target..n).collect::<Vec<_>>());
     }
@@ -186,7 +186,7 @@ fn a_frequent_term_seeks_and_walks_past_its_importance_head() {
 }
 
 #[test]
-fn a_device_core_without_indexed_settlement_labels_is_rebuilt_on_open() {
+fn a_device_core_with_the_previous_posting_layout_is_rebuilt_on_open() {
     use crate::dataset::{open_core, BuildOnDevice, Origin};
     let tmp = TempDir::new("older-device-labels");
     let set = tmp.0.join("set");
@@ -198,7 +198,8 @@ fn a_device_core_without_indexed_settlement_labels_is_rebuilt_on_open() {
     assert_eq!(open(), Origin::Built);
     let file = tmp.0.join(crate::constants::META_FILE);
     let mut meta: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-    meta["core"].as_object_mut().unwrap().remove("label_nodes");
+    meta["core"].as_object_mut().unwrap().remove("device_layout");
+    meta["core"]["label_nodes"] = true.into();
     fs::write(file, serde_json::to_vec(&meta).unwrap()).unwrap();
     assert_eq!(open(), Origin::Built);
     assert_eq!(open(), Origin::Current);

@@ -117,8 +117,8 @@ impl CoreIndex {
         }
         let profile =
             meta["profile"].as_str().and_then(|s| s.parse().ok()).ok_or_else(|| invalid("unknown core profile"))?;
-        if profile == crate::profile::Profile::Immich && meta["core"]["label_nodes"] != true {
-            return Err(invalid("missing device area labels"));
+        if profile == crate::profile::Profile::Immich && meta["core"]["device_layout"] != DEVICE_CORE_LAYOUT {
+            return Err(invalid("unsupported device core layout"));
         }
         let entities = entities::EntityTable::open(dir)?;
         Ok(Self {
@@ -128,7 +128,7 @@ impl CoreIndex {
                 .transpose()?,
             chains: chains::ChainTable::open(dir, entities.len())?,
             areas: areas::AreaRanges::open(dir, entities.len(), profile)?,
-            terms: Dictionary::open(dir, entities.len(), profile.policy().paging)?,
+            terms: Dictionary::open(dir, entities.len(), profile)?,
             prefix: prefix::PrefixTable::open(dir, entities.len(), profile.policy().paging)?,
             entities,
         })

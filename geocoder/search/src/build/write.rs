@@ -275,7 +275,7 @@ pub(crate) fn build_profile_held(
                 }
             });
             if profile == Profile::Immich {
-                meta["core"]["label_nodes"] = true.into();
+                meta["core"]["device_layout"] = DEVICE_CORE_LAYOUT.into();
             }
             if let Some(addr) = addr {
                 meta["addr"] = addr;

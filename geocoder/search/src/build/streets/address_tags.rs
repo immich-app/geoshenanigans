@@ -10,8 +10,7 @@ pub(super) struct NameLookup {
 }
 impl NameLookup {
     pub fn open(dir: &Path, n: u32) -> io::Result<Self> {
-        let paging = crate::profile::Profile::Full.policy().paging;
-        Ok(Self { terms: Dictionary::open(dir, n, paging)?, entities: EntityTable::open(dir)? })
+        Ok(Self { terms: Dictionary::open(dir, n, crate::profile::Profile::Full)?, entities: EntityTable::open(dir)? })
     }
 }
 struct Candidate {
