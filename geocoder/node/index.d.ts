@@ -87,6 +87,7 @@ export interface DataCredit {
   text: string;
   url: string;
   licence: string;
+  licence_url?: string;
   notices?: string[];
 }
 export interface NamedFeature { name: string; class: string; type: string; landmark?: boolean }

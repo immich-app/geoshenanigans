@@ -23,6 +23,8 @@ use std::sync::Condvar;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::thread::JoinHandle;
 
+type DecodeThread = JoinHandle<std::result::Result<Vec<String>, String>>;
+
 #[cfg_attr(feature = "native-core", napi(namespace = "geocoder"))]
 #[cfg_attr(not(feature = "native-core"), napi)]
 pub struct Geocoder {
@@ -311,12 +313,15 @@ impl Geocoder {
             Some(profile) => profile.parse::<Profile>().map_err(|e| Error::from_reason(e.to_string()))?,
             None => Profile::Immich,
         };
-        let mut on_device = BuildOnDevice::default();
-        on_device.portable = build.is_some();
-        on_device.never_build = match build.as_deref().unwrap_or("ifStale") {
+        let never_build = match build.as_deref().unwrap_or("ifStale") {
             "never" => true,
             "ifStale" => false,
             _ => return Err(reason("unknown build policy")),
+        };
+        let mut on_device = BuildOnDevice {
+            never_build,
+            portable: build.is_some(),
+            ..Default::default()
         };
         if let Some(threads) = threads {
             if !(1.0..=f64::from(u32::MAX)).contains(&threads) || threads.fract() != 0.0 {
@@ -404,7 +409,7 @@ pub struct TransportDecoder {
     sender: Arc<Mutex<Option<SyncSender<Vec<u8>>>>>,
     finished: Arc<AtomicBool>,
     cancelled: Arc<AtomicBool>,
-    decode: Mutex<Option<JoinHandle<std::result::Result<Vec<String>, String>>>>,
+    decode: Mutex<Option<DecodeThread>>,
     /// Why the decode stopped, set before its channel closes.
     failed: Arc<OnceLock<String>>,
 }
@@ -655,6 +660,7 @@ fn smoke(dir: &Path, points: &SmokePoints) -> Result<()> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)] // Env supplies the JS promise and is absent from the public signature.
 #[cfg_attr(feature = "native-core", napi(namespace = "geocoder", ts_return_type = "Promise<void>"))]
 #[cfg_attr(not(feature = "native-core"), napi(ts_return_type = "Promise<void>"))]
 pub fn publish(
