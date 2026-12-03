@@ -521,10 +521,7 @@ impl QueryGraph {
             let (names, words) = phrases.words.entry(token.clone()).or_insert_with(|| {
                 #[cfg(test)]
                 SPELLING_LOOKUPS.with(|n| n.set(n.get() + 1));
-                (
-                    source.fuzzy_compiled(TermKind::Word, matcher, FUZZY_TERMS_MAX),
-                    source.fuzzy_compiled(TermKind::Partial, matcher, FUZZY_TERMS_MAX),
-                )
+                source.fuzzy_name_terms(matcher, FUZZY_TERMS_MAX)
             });
             for term in names.iter() {
                 self.add_near_name(Span::new(i, i + 1), token, term.clone());

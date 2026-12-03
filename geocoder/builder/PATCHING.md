@@ -109,9 +109,10 @@ sparse delta did. A dir without centroids carries the empty merge section,
 
 The nightly's way on planet-b and planet-c (2026-12-03): what each preset
 downloads, holds on disk and patches in a day. A download counts the
-published core of addresses and max (667.8 MiB). On disk counts that core
-(1,420.7 MiB) or the format 2 index the device builds: 57.9 MiB for cities,
-169.0 for standard and 170.0 for streets. A day's patch sums the patches of
+published core of addresses and max at the time of this replay (667.8 MiB).
+The disk figures include that core (1,420.7 MiB) or the format 2 index
+the device builds (57.9 MiB for cities, 169.0 for standard and 170.0 for
+streets). A day's patch sums the patches of
 every dir the preset takes a file of, its island and Antarctic dirs among
 them. Every variant dir's patch verified (324 of 324).
 
@@ -670,9 +671,10 @@ components' raw and wire bytes.
 
 Each engine ships only where it is used. A mode dir beside every POI (full,
 no-addresses or admin with POI all) searches with the immich-profile core,
-format 6 (`core.ent`, `core.chn`, `core.area`, `core.fst`, `core.post`,
-`core.pfx.fst`, `core.pfx`, `core.bounds` and `search_meta.json`), and takes
-the chain and importance files its device build reads. The selections in
+format 14. Its eleven files are `core.ent`, `core.chn`, `core.area`,
+`core.fst`, `core.post`, `core.pfx.fst`, `core.pfx`, `core.bounds`,
+`core.members`, `core.member_ids` and `search_meta.json`. These modes also
+take the chain and importance files the device build reads. The selections in
 `search_index.shipped` (the full mode beside every POI: addresses and max)
 also download the core; the others build it on the device, and again after
 each patch, as the shipped ones do. Every other selection (cities, standard,
@@ -680,10 +682,24 @@ streets) builds the format 2 index described below on the device and takes no
 chain files. The binding (`openPlaceSearch`) searches a dataset holding
 `search_chains.bin` with the core, and any other with the format 2 index.
 
-On planet-b admin with all POIs, cold one-core device builds under 32 MiB
-with swap disabled took 17m 08.31s before the settlement changes and
-19m 46.28s after (+15.4%). User and system CPU together rose from 526.09s
-to 539.04s. A separate build timed the label pass in place, from the scan
+On planet-b, the eleven format 14 files for Addresses (full mode, all
+POIs) total 680.20 MiB to download with zstd 1.5.7 at level 18 and
+1,477.81 MiB on disk. The two polygon membership files account for
+12.68 MiB of the download and 36.42 MiB on disk.
+
+The format 14 device build took 24m 57.37s and 25m 34.05s on
+planet-b admin with all POIs, and 27m 54.18s on full with all POIs.
+Each used one thread on core 43, a 16 MiB sorter setting, a 32 MiB
+cgroup, and no swap. All ten binary payloads matched their host builds.
+
+The core build reports chain construction in `search_meta.json` under
+`core.chain_s`. It merges the names before building the polygon membership
+files and records that final pass in `core.members_s`.
+
+With an earlier core format, cold one-core builds of planet-b admin with
+all POIs under 32 MiB and no swap took 17m 08.31s before the settlement
+changes and 19m 46.28s after (+15.4%). User and system CPU together rose
+from 526.09s to 539.04s. A separate build timed the label pass in place, from the scan
 of hidden nodes through sorting and deduplication. It took 77.97s for
 447,364 labelled polygons, about half the 157.97s wall-time difference.
 The measurements do not isolate the remaining difference.

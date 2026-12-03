@@ -149,6 +149,7 @@ pub(super) fn build(
             counts::AreaDetails::Bounds(file)
         }
     };
+    let mut centres = (profile == Profile::Immich).then(|| writer(&tmp.join("area-centres"))).transpose()?;
     for kind in CORE_KINDS {
         let n = records.sizes[kind as usize];
         let ids = side(&set.join(CORE_CHAIN_FILES[kind as usize]), n)?;
@@ -178,6 +179,11 @@ pub(super) fn build(
                 _ => row.point(records.geo),
             };
             let Some((lat, lon)) = point else { continue };
+            if let (EntityKind::Area, Some(file)) = (kind, &mut centres) {
+                file.write_all(&i.to_le_bytes())?;
+                file.write_all(&lat.to_le_bytes())?;
+                file.write_all(&lon.to_le_bytes())?;
+            }
             if let (SourceRow::Area(_), counts::AreaDetails::Bounds(file)) = (row, &mut details) {
                 let cc = row.country().or_else(|| records.geo.find_admin(lat, lon).country_code);
                 let country = u32::from(cc.map_or(0, u16::from_be_bytes));
@@ -202,6 +208,10 @@ pub(super) fn build(
             let point = crate::index::point_bounds::grid_point(lat, lon);
             sort.push(&key, [chain_id, e.packed(), rank, point])?;
         }
+    }
+    if let Some(mut file) = centres {
+        file.write_all(&u32::MAX.to_le_bytes())?;
+        file.flush()?;
     }
     let mut input = sort.finish()?.merge(tmp, "chain-merge")?;
     let mut ents = EntityWriter::new(out, tmp)?;

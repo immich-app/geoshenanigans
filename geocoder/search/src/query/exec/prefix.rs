@@ -164,6 +164,7 @@ pub(super) enum Lookup {
     Exact,
     Prefix(usize),
     Fuzzy(u8, usize, usize),
+    FuzzyNames(u8, usize, usize),
 }
 
 pub(super) type DeviceTerms =
@@ -203,6 +204,11 @@ impl TermSource for CoreSearch<'_> {
     }
     fn fuzzy_phrase(&self, words: &[&FuzzyWord], max: usize) -> Vec<Term> {
         self.core.terms.fuzzy_phrase(words, max)
+    }
+    fn fuzzy_name_terms(&self, word: &FuzzyWord, max: usize) -> (Vec<Term>, Vec<Term>) {
+        self.cached_terms(Lookup::FuzzyNames(word.edits, word.anchor.len(), max), TermKind::Word, &word.text, || {
+            self.core.terms.fuzzy_name_terms(word, max)
+        }).into_iter().partition(|term| term.kind == TermKind::Word)
     }
     fn fuzzy_compiled(&self, kind: TermKind, word: &FuzzyWord, max: usize) -> Vec<Term> {
         // The anchor is a prefix of the word, so its byte length identifies it.

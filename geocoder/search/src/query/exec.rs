@@ -259,10 +259,7 @@ impl<'a> CoreSearch<'a> {
                     address(i).postcodes(vectors, req, data, *penalty)
                 }
                 Search::Place { data, .. } => vectors.places(req, search.penalty(), data, country_found, |id, e| {
-                    // A point record always displays the coordinates sampled by its chain writer.
-                    if matches!(e.kind(), EntityKind::Place | EntityKind::Poi) {
-                        core_rows.insert(e, id);
-                    }
+                    core_rows.insert(e, id);
                 }),
                 Search::Country { countries, penalty } => {
                     let found = vectors.countries(req, countries, *penalty);

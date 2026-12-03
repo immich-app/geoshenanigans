@@ -273,6 +273,7 @@ pub struct CoreRecords<'a> {
     files: crate::dataset::SearchFiles,
     pub(super) sizes: [u32; 3],
     areas: Option<&'a crate::index::areas::AreaRanges>,
+    members: Option<&'a (crate::index::BlobTable, SideBlocks)>,
     osm: [Option<OsmRows>; 3],
     boundary_parts: std::sync::OnceLock<std::collections::HashMap<OsmRef, Box<[u32]>>>,
     raster: [Option<SideBlocks>; 3],
@@ -330,6 +331,7 @@ impl<'a> CoreRecords<'a> {
     /// A resolver for the same generation as the index's entities and outline bounds.
     pub fn for_index(geo: &'a Index, set: &Path, core: &'a crate::index::CoreIndex) -> io::Result<Self> {
         let mut records = Self::with_areas(geo, set, Some(&core.areas), core.areas.profile, false)?;
+        records.members = core.members.as_ref();
         records.indexed_centres = true;
         Ok(records)
     }
@@ -381,6 +383,7 @@ impl<'a> CoreRecords<'a> {
             files: crate::dataset::SearchFiles::with_access(set, geo, sequential).map_err(invalid)?,
             sizes,
             areas,
+            members: None,
             osm,
             boundary_parts: Default::default(),
             raster,
@@ -462,6 +465,26 @@ impl<'a> CoreRecords<'a> {
         }
         TagBundle::parse(self.poi_addresses.as_ref()?.get(e.record())?)
     }
+    pub(crate) fn description_members(
+        &self,
+        id: u32,
+        e: EntityRef,
+        node_point: Option<(f64, f64)>,
+        point: (f64, f64),
+    ) -> Option<Vec<u32>> {
+        let (lists, ids) = self.members?;
+        let sample = match e.kind() {
+            EntityKind::Area => self.areas?.device_point(e.record())?,
+            _ => node_point?,
+        };
+        if sample != point { return None; }
+        let bytes = lists.slice(ids.get(id)? as usize)?;
+        let mut slots = Vec::new();
+        let mut at = 0;
+        while at < bytes.len() { slots.push(crate::index::small(bytes, &mut at)?); }
+        Some(slots)
+    }
+
     pub(crate) fn poi_posting_importance(&self, entity: EntityRef) -> Option<u32> {
         (entity.kind() == EntityKind::Poi && entity.record() < self.sizes[EntityKind::Poi as usize])
             .then(|| self.resolve_importance(entity, || POI_SEARCH_RANK))
@@ -531,8 +554,11 @@ impl<'a> CoreRecords<'a> {
         }
         let indexed_country = if let Some(areas) = self.areas.filter(|_| self.indexed_centres) {
             let (label, country) = self.indexed_area(e, row, outer, areas);
-            if label.is_some() {
-                return label;
+            if let Some(label) = label {
+                return Some(label);
+            }
+            if areas.profile == crate::profile::Profile::Immich {
+                return Some(AreaLabel { point: areas.device_point(e.record())?, country });
             }
             country
         } else {

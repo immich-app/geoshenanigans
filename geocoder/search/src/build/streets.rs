@@ -730,7 +730,7 @@ fn write_categories(
             cross.push(key, terms::occurrence(id, NAME_OCCURRENCE, imp))?;
             points.push(
                 token.as_bytes(),
-                [(band(lat) as u32) ^ (1 << (u32::BITS - 1)), ordered_float(lon), ordered_float(lat), id],
+                [(band(lat) as u32) ^ COORDINATE_SIGN_BIT, ordered_float(lon), ordered_float(lat), id],
             )?;
             *n += 1;
             count += 1;

@@ -189,8 +189,75 @@ pub fn encode_tags(values: &[u32]) -> Vec<u8> {
 }
 
 #[cfg(any(test, feature = "side-encoder"))]
-fn encode_column(values: &[u32], tags: bool) -> Vec<u8> {
+fn encode_block(chunk: &[u32], blocks: &mut Vec<u8>) {
     use crate::coord_keys::BitWriter;
+    let least = *chunk.iter().min().unwrap();
+    let wf = bit_length(chunk.iter().max().unwrap() - least);
+    // The distinct values in the order they first come, and each value's index among them.
+    let mut entries: Vec<u32> = Vec::new();
+    let indexes: Vec<u32> = chunk
+        .iter()
+        .map(|v| {
+            let known = entries.iter().position(|e| e == v);
+            known.unwrap_or_else(|| {
+                entries.push(*v);
+                entries.len() - 1
+            }) as u32
+        })
+        .collect();
+    let wd = bit_length(entries.len() as u32 - 1);
+    let dictionary_bits = (3 + 4 * entries.len()) * 8 + chunk.len() * wd as usize;
+    let for_bits = FOR_HEAD_BYTES * 8 + chunk.len() * wf as usize;
+    let mut bits = BitWriter::default();
+    if dictionary_bits < for_bits {
+        blocks.extend([MODE_DICTIONARY, entries.len() as u8]);
+        for e in &entries {
+            blocks.extend(e.to_le_bytes());
+        }
+        blocks.push(wd as u8);
+        for x in indexes {
+            bits.put(x, wd);
+        }
+    } else {
+        blocks.push(MODE_FOR);
+        blocks.extend(least.to_le_bytes());
+        blocks.push(wf as u8);
+        for v in chunk {
+            bits.put(v - least, wf);
+        }
+    }
+    blocks.extend(bits.finish());
+}
+
+/// Writes the same dense column as encode, retaining a single block and spooling
+/// its offset table separately so the encoder's memory does not grow with the input.
+#[cfg(feature = "side-encoder")]
+pub fn write_dense(count: u32, mut value: impl FnMut(u32) -> std::io::Result<u32>,
+                   out: &mut impl std::io::Write, offsets: &mut std::fs::File) -> std::io::Result<()> {
+    use std::io::{BufWriter, Seek, Write};
+    let mut table = BufWriter::new(&mut *offsets);
+    let mut chunk = [0; BLOCK_VALUES];
+    let mut bytes = Vec::new();
+    let mut pos = 0u32;
+    for first in (0..count).step_by(BLOCK_VALUES) {
+        let n = ((count - first) as usize).min(BLOCK_VALUES);
+        for (i, dst) in chunk[..n].iter_mut().enumerate() { *dst = value(first + i as u32)?; }
+        table.write_all(&pos.to_le_bytes())?;
+        bytes.clear();
+        encode_block(&chunk[..n], &mut bytes);
+        out.write_all(&bytes)?;
+        pos = pos.checked_add(bytes.len() as u32).ok_or_else(|| std::io::Error::other("side column exceeds 4 GiB"))?;
+    }
+    table.flush()?;
+    drop(table);
+    offsets.rewind()?;
+    std::io::copy(offsets, out)?;
+    out.write_all(&count.to_le_bytes())?;
+    out.write_all(MAGIC)
+}
+
+#[cfg(any(test, feature = "side-encoder"))]
+fn encode_column(values: &[u32], tags: bool) -> Vec<u8> {
     let (mut blocks, mut table) = (Vec::new(), Vec::new());
     for chunk in values.chunks(BLOCK_VALUES) {
         table.extend((blocks.len() as u32).to_le_bytes());
@@ -211,42 +278,7 @@ fn encode_column(values: &[u32], tags: bool) -> Vec<u8> {
         } else {
             chunk
         };
-        let least = *chunk.iter().min().unwrap();
-        let wf = bit_length(chunk.iter().max().unwrap() - least);
-        // The distinct values in the order they first come, and each value's index among them.
-        let mut entries: Vec<u32> = Vec::new();
-        let indexes: Vec<u32> = chunk
-            .iter()
-            .map(|v| {
-                let known = entries.iter().position(|e| e == v);
-                known.unwrap_or_else(|| {
-                    entries.push(*v);
-                    entries.len() - 1
-                }) as u32
-            })
-            .collect();
-        let wd = bit_length(entries.len() as u32 - 1);
-        let dictionary_bits = (3 + 4 * entries.len()) * 8 + chunk.len() * wd as usize;
-        let for_bits = FOR_HEAD_BYTES * 8 + chunk.len() * wf as usize;
-        let mut bits = BitWriter::default();
-        if dictionary_bits < for_bits {
-            blocks.extend([MODE_DICTIONARY, entries.len() as u8]);
-            for e in &entries {
-                blocks.extend(e.to_le_bytes());
-            }
-            blocks.push(wd as u8);
-            for x in indexes {
-                bits.put(x, wd);
-            }
-        } else {
-            blocks.push(MODE_FOR);
-            blocks.extend(least.to_le_bytes());
-            blocks.push(wf as u8);
-            for v in chunk {
-                bits.put(v - least, wf);
-            }
-        }
-        blocks.extend(bits.finish());
+        encode_block(chunk, &mut blocks);
     }
     blocks.extend(table);
     blocks.extend((values.len() as u32).to_le_bytes());

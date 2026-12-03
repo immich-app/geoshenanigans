@@ -285,15 +285,53 @@ pub(super) fn describe<'a>(
         r.bbox = area.and_then(|e| boxes.get(geo, e.record()));
     }
     let (lat, lon) = r.point;
-    let mut scan = AdminScan::new(geo, lat, lon);
-    if let Some(slots) = chain.and_then(|(table, id)| table.of_entity(id)) {
+    use crate::result::ResultKind;
+    let rank = if r.kind == ResultKind::Postcode {
+        POI_SEARCH_RANK
+    } else if r.rank_address == 0 {
+        r.rank_search
+    } else {
+        r.rank_address
+    };
+    let label = area.and_then(|e| records.label(e.record()));
+    let (kind, typ, node_point) = match entity.map(|e| (e.kind(), e.record())) {
+        Some((EntityKind::Area, slot)) => geo.admin_polygon(slot).map_or_else(
+            || (if label.is_some() { Kind::Linked } else { Kind::Area }, String::new(), None),
+            |p| {
+                let (kind, typ) = boundary_kind_and_type(&p, label.as_ref());
+                (kind, typ.into_owned(), None)
+            },
+        ),
+        Some((EntityKind::Place, slot)) => {
+            let node = geo.place_node_record(slot);
+            let kind = node.map_or(Kind::Place, |p| place_node_kind(p.place_type));
+            (kind, r.category.typ.to_string(), node.map(|p| (p.lat.into(), p.lng.into())))
+        }
+        Some((EntityKind::Poi, slot)) => {
+            let poi = geo.poi_record(slot);
+            let typ = poi.map(|p| geo.poi_meta.category_name(p.category).to_owned()).unwrap_or_default();
+            (Kind::Poi, typ, poi.map(|p| (p.lat.into(), p.lng.into())))
+        }
+        _ => (Kind::Poi, r.category.typ.to_string(), None),
+    };
+    let raw = chain.and_then(|(_, id)| records.description_members(id, entity?, node_point, (lat, lon)));
+    let mut scan = if let Some(slots) = raw {
         #[cfg(test)]
         CONFIRMED_CHAINS.with(|n| n.set(n.get() + usize::from(!slots.is_empty())));
-        scan.confirm_members(&slots);
-    }
+        AdminScan::from_members(geo, lat, lon, &slots)
+    } else {
+        let mut scan = AdminScan::new(geo, lat, lon);
+        if entity.is_some_and(|e| matches!(e.kind(), EntityKind::Place | EntityKind::Poi)) {
+            if let Some(slots) = chain.and_then(|(table, id)| table.of_entity(id)) {
+                #[cfg(test)]
+                CONFIRMED_CHAINS.with(|n| n.set(n.get() + usize::from(!slots.is_empty())));
+                scan.confirm_members(&slots);
+            }
+        }
+        scan
+    };
     let point = PlaceFeature::Point(lat, lon);
     let mut admin = geo.find_admin_in(&mut scan, point);
-    let label = area.and_then(|e| records.label(e.record()));
     if req.langs.is_empty() && req.policy().default_name == DefaultName::Stored {
         if let Some(node) = label.as_ref().filter(|p| p.name_id != query_server::NO_DATA) {
             let name = geo.get_string(node.name_id);
@@ -302,24 +340,6 @@ pub(super) fn describe<'a>(
             }
         }
     }
-    let (kind, typ) = match entity.map(|e| (e.kind(), e.record())) {
-        Some((EntityKind::Area, slot)) => geo.admin_polygon(slot).map_or_else(
-            || (if label.is_some() { Kind::Linked } else { Kind::Area }, String::new()),
-            |p| {
-                let (kind, typ) = boundary_kind_and_type(&p, label.as_ref());
-                (kind, typ.into_owned())
-            },
-        ),
-        Some((EntityKind::Place, slot)) => (
-            geo.place_node_record(slot).map_or(Kind::Place, |p| place_node_kind(p.place_type)),
-            r.category.typ.to_string(),
-        ),
-        Some((EntityKind::Poi, slot)) => (
-            Kind::Poi,
-            geo.poi_record(slot).map(|p| geo.poi_meta.category_name(p.category).to_owned()).unwrap_or_default(),
-        ),
-        _ => (Kind::Poi, r.category.typ.to_string()),
-    };
     let polygon_name = |p: &query_server::RankedPoly| {
         let stored = geo.get_string(p.poly.name_id);
         if req.langs.is_empty() && req.policy().default_name == DefaultName::Stored {
@@ -362,7 +382,6 @@ pub(super) fn describe<'a>(
         country_code: String::from_utf8_lossy(&r.country_code.unwrap_or_default()).to_ascii_uppercase(),
         typ,
     };
-    use crate::result::ResultKind;
     let own_label = match r.kind {
         ResultKind::Area if kind == Kind::Linked || !immich.typ.starts_with("admin") => immich.typ.as_str(),
         ResultKind::Area => query_server::rank_to_field(r.rank_address).unwrap_or("administrative"),
@@ -373,13 +392,6 @@ pub(super) fn describe<'a>(
         _ => &r.category.class,
     };
     let address_type = own_label.to_string();
-    let rank = if r.kind == ResultKind::Postcode {
-        POI_SEARCH_RANK
-    } else if r.rank_address == 0 {
-        r.rank_search
-    } else {
-        r.rank_address
-    };
     let mut rows = admin.rows;
     rows.retain(|line| line.rank < rank);
     if rank > query_server::CurrentBoundaries::CITY {

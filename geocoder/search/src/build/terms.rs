@@ -291,6 +291,15 @@ fn table_bytes<T>(table: &std::sync::OnceLock<Vec<T>>) -> usize {
     table.get().map_or(0, |rows| rows.capacity() * size_of::<T>())
 }
 
+fn posting_key<'a>(profile: crate::profile::Profile, key: &'a [u8], scratch: &'a mut Vec<u8>) -> &'a [u8] {
+    if profile == crate::profile::Profile::Immich && key[0] == TermKind::Partial as u8 {
+        scratch.clear();
+        scratch.push(TermKind::Word as u8);
+        scratch.extend_from_slice(&key[1..]);
+        scratch
+    } else { key }
+}
+
 fn emit(
     records: &CoreRecords,
     areas: &AreaRanges,
@@ -334,6 +343,7 @@ fn emit(
         tmp,
         format!("names-{worker}"),
     )?;
+    let mut partial = Vec::new();
     while let Some(row) = ordered.next(&mut key)? {
         let (input, e, id, imp) = NameInput::from_row(row);
         keys.with(
@@ -341,6 +351,7 @@ fn emit(
             || name_keys(records, input, std::str::from_utf8(&input.country).unwrap_or("").trim(), &mut cache),
             |keys| -> io::Result<()> {
                 for k in keys {
+                    let k = posting_key(areas.profile, k, &mut partial);
                     sort.push(k, occurrence(id, NAME_OCCURRENCE, imp))?;
                     if e.kind() == EntityKind::Area && k[0] != TermKind::Country as u8 {
                         for r in areas.ranges(e.record()) {
@@ -682,12 +693,12 @@ pub(super) fn build(
         + table_bytes(&records.geo.linked_names);
     let buffers = worker_buffers(budget, opts.threads, resident);
     let mut names = SortedRuns::default();
+    let chunk = (n as usize).div_ceil(opts.threads).max(1) * CORE_RECORD_BYTES;
     std::thread::scope(|scope| -> io::Result<()> {
         let areas = &areas;
         let records = &records;
         let named = &named;
         let mut workers = Vec::new();
-        let chunk = (n as usize).div_ceil(opts.threads).max(1) * CORE_RECORD_BYTES;
         for (worker, rows) in rows.chunks(chunk).enumerate() {
             workers.push(scope.spawn(move || emit(records, areas, named, rows, buffers, tmp, worker)));
         }
@@ -742,9 +753,10 @@ pub(super) fn merge(
         terms += 1;
         let value = list.finish(&mut post, &mut pos, &mut top, sub)?;
         dictionary.add(k, value, &mut post, &mut pos)?;
-        if k[0] == TermKind::Word as u8 || k[0] == TermKind::Partial as u8 {
+        let kind = TermKind::stored(k, profile == crate::profile::Profile::Immich);
+        if matches!(kind, Some(TermKind::Word | TermKind::Partial)) {
             let token = std::str::from_utf8(k[1..].split(|&b| b == 0).next().unwrap()).map_err(io::Error::other)?;
-            let first = if k[0] == TermKind::Word as u8 { 0 } else { PREFIX_TABLE_MAX_CHARS };
+            let first = if kind == Some(TermKind::Word) { 0 } else { PREFIX_TABLE_MAX_CHARS };
             for ((i, c), slot) in token.char_indices().zip(&mut prefixes[first..first + PREFIX_TABLE_MAX_CHARS]) {
                 let prefix = &token[..i + c.len_utf8()];
                 if slot.key != prefix {
@@ -814,10 +826,12 @@ mod tests {
     #[test]
     fn term_workers_share_the_budget_with_resident_tables_and_string_pages() {
         let mib = 1 << 20;
-        let (run, slots) = worker_buffers(16 * mib, 1, 7 * mib);
-        assert_eq!(run + slots * SPELLING_SLOT_BYTES, 9 * mib * 7 / 8);
-        let (run, slots) = worker_buffers(4 * mib, 4, 7 * mib);
-        assert_eq!(4 * (run + slots * SPELLING_SLOT_BYTES), 9 * mib * 7 / 8);
+        for threads in [1, 4] {
+            let (run, slots) = worker_buffers(16 * mib / threads, threads, 7 * mib);
+            assert_eq!(threads * (run + slots * SPELLING_SLOT_BYTES), 9 * mib * 7 / 8);
+        }
+        let (run, slots) = worker_buffers(512 * mib, 1, 0);
+        assert_eq!(run + slots * SPELLING_SLOT_BYTES, 512 * mib - NAME_WINDOW_BYTES as usize);
         assert_eq!(worker_buffers(mib, 1, 2 * mib), (MIN_RUN_BUDGET_BYTES, 0));
         let mut uncached = SpellingCache::new(0);
         let mut spellings = Vec::new();
@@ -831,12 +845,15 @@ mod tests {
         let dir = TempDir::new("long-posting");
         let budget = DEFAULT_RUN_BUDGET_MB << 20;
         let mut sort = ExternalSort::new(budget, &dir.0, "input".into()).unwrap();
+        let profile = crate::profile::Profile::Immich;
+        let mut scratch = Vec::new();
         let k = key(TermKind::Partial, "de", "de", "de", None);
+        let k = posting_key(profile, &k, &mut scratch);
         for i in (0..N).rev() {
-            sort.push(&k, occurrence(i, NAME_OCCURRENCE, i)).unwrap()
+            sort.push(k, occurrence(i, NAME_OCCURRENCE, i)).unwrap()
         }
         let empty = key(TermKind::Partial, "z", "z", "z", None);
-        sort.push(&empty, occurrence(2, AREA_MEMBERS, 19)).unwrap();
+        sort.push(posting_key(profile, &empty, &mut scratch), occurrence(2, AREA_MEMBERS, 19)).unwrap();
         let runs = sort.finish().unwrap();
         assert!(runs.spilled_bytes() < u64::from(N) * 11, "repeated keys occupied {} bytes", runs.spilled_bytes());
         let stats = merge(runs, &dir.0, &dir.0, crate::index::Sub::Core, crate::profile::Profile::Immich, None).unwrap();

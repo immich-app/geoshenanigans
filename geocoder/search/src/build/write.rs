@@ -229,6 +229,13 @@ pub(crate) fn build_profile_held(
             let (n, named) = chains::build(&records, set, &stage, &tmp, opts, profile)?;
             let chain_s = start.elapsed().as_secs_f64();
             let stats = terms::build(records, set, &stage, &tmp, opts, (n, named), profile)?;
+            let members_s = if profile == Profile::Immich {
+                let members_start = Instant::now();
+                super::members::build(geo, n, &stage, &tmp, opts)?;
+                members_start.elapsed().as_secs_f64()
+            } else {
+                0.
+            };
             let core_wall = start.elapsed().as_secs_f64();
             let core_rss = super::vm_hwm_kb();
             let mut addr = None;
@@ -247,7 +254,7 @@ pub(crate) fn build_profile_held(
                 dataset::core_fingerprint(set, loaded, hashes, profile).map_err(invalid)?
             };
             let mut bytes = std::collections::BTreeMap::new();
-            for name in CORE_FILES.iter().copied().chain((profile == Profile::Immich).then_some(POINT_BOUNDS_FILE)) {
+            for name in CORE_FILES.iter().copied().chain(DEVICE_CORE_FILES.into_iter().filter(|_| profile == Profile::Immich)) {
                 bytes.insert(name, fs::metadata(stage.join(name))?.len());
             }
             let mut meta = serde_json::json!({
@@ -269,6 +276,7 @@ pub(crate) fn build_profile_held(
                     "merge_passes": stats.merge_passes,
                     "bytes": bytes,
                     "chain_s": chain_s,
+                    "members_s": members_s,
                     "wall_s": core_wall,
                     "vm_hwm_kb": core_rss,
                     "dataset": dataset

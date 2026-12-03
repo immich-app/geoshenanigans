@@ -1384,6 +1384,12 @@ impl AdminScan {
         AdminScan { rings, pip: ScanPip { point, memo: PipMemo::new() } }
     }
 
+    /// A complete list of scalar membership hits, in the point's original cell order.
+    pub fn from_members(index: &Index, lat: f64, lng: f64, slots: &[u32]) -> Self {
+        let rings = slots.iter().filter_map(|&slot| Some((slot | INTERIOR_FLAG, index.admin_polygon(slot)?))).collect();
+        Self { rings, pip: ScanPip { point: AdminPoint::new(lat, lng), memo: PipMemo::new() } }
+    }
+
     /// The supplied slots have already been tested at this exact point. Other
     /// overlapping boundaries and postal areas still take their usual tests.
     pub fn confirm_members(&mut self, slots: &[u32]) {

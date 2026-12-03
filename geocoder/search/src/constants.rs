@@ -456,7 +456,7 @@ pub const BOTH_PARTIALS_TERMS: usize = 3;
 /// that many are wrapped (geocoder.py:276).
 pub const SEARCHES_MAX: usize = 50;
 
-pub const INDEX_FORMAT: u64 = 6;
+pub const INDEX_FORMAT: u64 = 14;
 pub const SUB_INDEXES: &[&str] = &["core", "addr"];
 pub const CORE_FILES: &[&str] =
     &["core.ent", "core.chn", "core.area", "core.fst", "core.post", "core.pfx.fst", "core.pfx"];
@@ -466,6 +466,28 @@ pub const DEVICE_TERM_CACHE_SLOTS: usize = 512;
 pub const DEVICE_TERM_ENTRY_BYTES: usize = 8192;
 pub const DEVICE_DESCRIPTION_CACHE_SLOTS: usize = 2048;
 pub const DEVICE_DESCRIPTION_ENTRY_BYTES: usize = 2048;
+/// Flipping the sign bit orders signed coordinates in an unsigned sort run.
+pub const COORDINATE_SIGN_BIT: u32 = i32::MIN as u32;
+pub const DEVICE_POINT_FLAG: u32 = 1;
+pub const DEVICE_LABEL_SHIFT: u32 = DEVICE_POINT_FLAG.ilog2() + 1;
+pub const MEMBERS_FILE: &str = "core.members";
+pub const MEMBER_IDS_FILE: &str = "core.member_ids";
+/// Leave page cache for the mapped source records and polygon geometry.
+pub const MEMBERS_SORT_DIVISOR: usize = 4;
+/// Share one arc walk across nearby points while bounding the live polygon lists.
+pub const MEMBERS_BATCH: usize = 256;
+/// Limit distinct lists kept across adjacent batches during the cell-order scan.
+pub const MEMBERS_CACHE_ROWS: usize = 4096;
+/// Long lists are written directly so one dense cell cannot fill the deduplication cache.
+pub const MEMBERS_CACHE_SLOTS: usize = 64;
+/// Allow two buckets per retained key for the hash table's load factor and
+/// power-of-two rounding, including each bucket's control byte. The boxed
+/// lists hold exactly their slots, plus room for allocator alignment.
+pub const MEMBERS_CACHE_BYTES: usize = MEMBERS_CACHE_ROWS
+    * (MEMBERS_CACHE_SLOTS * size_of::<u32>()
+        + 2 * size_of::<usize>()
+        + 2 * (size_of::<(Box<[u32]>, u32)>() + size_of::<u8>()));
+pub const DEVICE_CORE_FILES: [&str; 3] = [POINT_BOUNDS_FILE, MEMBERS_FILE, MEMBER_IDS_FILE];
 pub const POINT_BOUNDS_FILE: &str = "core.bounds";
 pub const POINT_BLOCK_ROWS: u32 = 16;
 pub const POINT_GRID_SCALE: f64 = 128.;

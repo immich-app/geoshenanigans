@@ -599,7 +599,7 @@ impl Engine {
     pub fn index_files(self) -> Vec<String> {
         match self {
             Engine::V2 => PLACES_SUB_INDEXES.iter().flat_map(|s| sub_index_files(s)).chain([BOUNDARY_FILE.to_string()]).collect(),
-            Engine::V3 => CORE_FILES.iter().chain([&POINT_BOUNDS_FILE]).map(|f| f.to_string()).collect(),
+            Engine::V3 => CORE_FILES.iter().chain(&DEVICE_CORE_FILES).map(|f| f.to_string()).collect(),
         }
     }
 }
