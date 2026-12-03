@@ -1,1 +1,10 @@
-{"name":"geocoder-embedding","version":"0.1.0","private":true}
+{
+  "name": "geocoder-embedding",
+  "version": "0.1.0",
+  "private": true,
+  "devDependencies": {
+    "@napi-rs/cli": "3.11.1",
+    "@types/node": "26.6.6",
+    "typescript": "npm:@typescript/typescript6@6.0.2"
+  }
+}
