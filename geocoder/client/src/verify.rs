@@ -187,17 +187,9 @@ pub fn publish(
     if !reuse {
         let files = verify(stage, &spec)?;
         test_open(stage)?;
-        let mut written = tempfile::NamedTempFile::new_in(stage)?;
-        serde_json::to_writer(
-            &mut written,
-            &Generation {
-                stamp: stamp.clone(),
-                files,
-                sources,
-            },
-        )?;
-        written.as_file().sync_all()?;
-        written.persist(stage.join(STAMP))?;
+        write_stamp(stage, |out| {
+            Ok(serde_json::to_writer(out, &Generation {stamp: stamp.clone(), files, sources})?)
+        })?;
         sync(stage)?;
         if installed {
             // Keep the orphan until its replacement is verified and durable.
@@ -227,5 +219,40 @@ pub fn optional_stamp(dir: &Path) -> io::Result<Option<Generation>> {
         Ok(stamp) => Ok(Some(stamp)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
+    }
+}
+
+fn write_stamp(stage: &Path, write: impl FnOnce(&mut fs::File) -> io::Result<()>) -> io::Result<()> {
+    let mut tmp = tempfile::NamedTempFile::new_in(stage.parent().ok_or_else(|| invalid("missing staging parent"))?)?;
+    write(tmp.as_file_mut())?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(stage.join(STAMP))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    #[test]
+    fn interrupted_stamp_write_leaves_a_verifiable_stage() {
+        const ENV: &str = "GEOCODER_STAMP_CRASH_STAGE";
+        if let Some(stage) = std::env::var_os(ENV) {
+            write_stamp(Path::new(&stage), |out| {
+                out.write_all(b"{")?;
+                std::process::exit(23);
+            }).unwrap();
+        }
+        let root = tempfile::tempdir().unwrap();
+        let stage = root.path().join("staging");
+        fs::create_dir(&stage).unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "verify::tests::interrupted_stamp_write_leaves_a_verifiable_stage"])
+            .env(ENV, &stage).status().unwrap();
+        assert_eq!(status.code(), Some(23));
+        verify(&stage, &SelectionFiles::default()).unwrap();
+        write_stamp(&stage, |out| out.write_all(b"complete")).unwrap();
+        assert_eq!(fs::read(stage.join(STAMP)).unwrap(), b"complete");
     }
 }
