@@ -175,6 +175,9 @@ pub trait TermSource {
     /// Complete names with one independently anchored edit budget per word.
     fn fuzzy_phrase(&self, words: &[&FuzzyWord], max: usize) -> Vec<Term>;
     fn fuzzy_compiled(&self, kind: TermKind, word: &FuzzyWord, max: usize) -> Vec<Term>;
+    fn fuzzy_name_terms(&self, word: &FuzzyWord, max: usize) -> (Vec<Term>, Vec<Term>) {
+        (self.fuzzy_compiled(TermKind::Word, word, max), self.fuzzy_compiled(TermKind::Partial, word, max))
+    }
     /// The terms of `kind` whose token is within `fuzz` of `word`.
     fn fuzzy(&self, kind: TermKind, word: &str, fuzz: Fuzz, max: usize) -> Vec<Term> {
         if max == 0 {

@@ -983,6 +983,16 @@ fn sparse_dictionary_blocks_preserve_order_across_variant_sources() {
     assert_eq!(core.terms.exact(TermKind::Word, "aprt099")[0].word, "aprt099");
     assert!(core.terms.exact(TermKind::Word, "aprt09").is_empty());
     assert_eq!(core.terms.fuzzy(TermKind::Word, "aprt099", Fuzz { edits: 1, anchor: 4 }, 2).len(), 2);
+    let word = crate::index::terms::FuzzyWord::new("aprt099", Fuzz { edits: 1, anchor: 4 }).unwrap();
+    let reads = &crate::index::BLOCK_READS;
+    reads.with(|n| n.set(0));
+    let expected = (core.terms.fuzzy_compiled(TermKind::Word, &word, 2),
+                    core.terms.fuzzy_compiled(TermKind::Partial, &word, 2));
+    let separate = reads.with(|n| n.replace(0));
+    let search = crate::query::exec::CoreSearch::new(&core, &geo, &set).unwrap();
+    assert_eq!(search.fuzzy_name_terms(&word, 2), expected);
+    assert!(reads.with(|n| n.get()) < separate, "the fuzzy lookups read the same blocks twice");
+
 }
 
 #[test]

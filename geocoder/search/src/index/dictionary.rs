@@ -164,33 +164,17 @@ impl Dictionary {
         scan_limit: usize,
         weight: impl Fn(u32, u32) -> u32,
     ) -> Vec<Term> {
-        use std::{cmp::Reverse, collections::BinaryHeap};
-        if max == 0 {
-            return Vec::new();
-        }
-        // The stream is lexical. At equal weight an earlier key wins the last seat.
-        let mut best = BinaryHeap::<(Reverse<u32>, Vec<u8>, u64, u32, u32)>::new();
+        if max == 0 { return Vec::new(); }
+        let mut best = BestTerms::default();
         let mut scanned = 0;
         self.visit_kind(kind, aut, anchor, |key, value| {
             scanned += 1;
             if let Some(list) = self.posting(PostingRef { sub: self.sub, offset: value }) {
-                let w = weight(list.count, list.addr_count);
-                if best.len() < max || best.peek().is_some_and(|(Reverse(heaviest), ..)| w > *heaviest) {
-                    if best.len() == max {
-                        best.pop();
-                    }
-                    best.push((Reverse(w), key.to_vec(), value, list.count, list.addr_count));
-                }
+                best.keep(max, key, kind, value, list, weight(list.count, list.addr_count));
             }
             scanned < scan_limit
         });
-        let mut kept = best.into_vec();
-        kept.sort_unstable_by(|a, b| a.1.cmp(&b.1));
-        kept.into_iter()
-            .filter_map(|(_, key, offset, count, addr_count)| {
-                Self::term(&key, count, addr_count, vec![PostingRef { sub: self.sub, offset }])
-            })
-            .collect()
+        best.finish(self.sub)
     }
 
     pub(super) fn fuzzy_words(&self, kind: TermKind, words: &[&FuzzyWord], max: usize) -> Vec<Term> {
@@ -199,6 +183,26 @@ impl Dictionary {
             anchor.extend_from_slice(&first.anchor);
         }
         self.common(kind, Fuzzy { kind: self.route_kind(kind), words }, &anchor, max, usize::MAX)
+    }
+
+    pub(crate) fn fuzzy_name_terms(&self, word: &FuzzyWord, max: usize) -> Vec<Term> {
+        if max == 0 { return Vec::new(); }
+        let mut anchor = vec![TermKind::Word as u8];
+        anchor.extend_from_slice(&word.anchor);
+        let words = [word];
+        let mut names = BestTerms::default();
+        let mut partials = BestTerms::default();
+        self.visit(Fuzzy { kind: TermKind::Word as u8, words: &words }, &anchor, |key, offset| {
+            let Some(kind) = TermKind::stored(key, true) else { return true };
+            if let Some(list) = self.posting(PostingRef { sub: self.sub, offset }) {
+                let best = if kind == TermKind::Partial { &mut partials } else { &mut names };
+                best.keep(max, key, kind, offset, list, list.count);
+            }
+            true
+        });
+        let mut out = names.finish(self.sub);
+        out.extend(partials.finish(self.sub));
+        out
     }
 
     fn visit<A: Automaton>(&self, aut: A, anchor: &[u8], mut visit: impl FnMut(&[u8], u64) -> bool) -> bool {
@@ -253,6 +257,30 @@ impl Dictionary {
         } else {
             Some(block.checked_sub(value >> 1)? << 1)
         }
+    }
+}
+
+/// Each name kind has its own quota. At equal weight the earlier key wins.
+#[derive(Default)]
+struct BestTerms(std::collections::BinaryHeap<(std::cmp::Reverse<u32>, Vec<u8>, u64, u32, u32)>);
+impl BestTerms {
+    fn keep(&mut self, max: usize, key: &[u8], kind: TermKind, offset: u64, list: PostingList, weight: u32) {
+        use std::cmp::Reverse;
+        if self.0.len() == max {
+            if self.0.peek().is_some_and(|(Reverse(cut), ..)| weight <= *cut) { return; }
+            self.0.pop();
+        }
+        let mut logical = key.to_vec();
+        logical[0] = kind as u8;
+        self.0.push((Reverse(weight), logical, offset, list.count, list.addr_count));
+    }
+
+    fn finish(self, sub: Sub) -> Vec<Term> {
+        let mut kept = self.0.into_vec();
+        kept.sort_unstable_by(|a, b| a.1.cmp(&b.1));
+        kept.into_iter().filter_map(|(_, key, offset, count, addr_count)| {
+            Dictionary::term(&key, count, addr_count, vec![PostingRef { sub, offset }])
+        }).collect()
     }
 }
 
