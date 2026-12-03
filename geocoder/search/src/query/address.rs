@@ -1768,6 +1768,7 @@ mod tests {
             build::{build_core, BuildOpts},
             dataset::core_stamps,
             fixture::{Geo, TempDir},
+            index::{NAME_READS, SOURCE_ROWS},
             profile::Bias,
         };
         use plan::FieldLookup;
@@ -1778,9 +1779,13 @@ mod tests {
             f.place("Maple Elm", 3, 1., 1.);
         }
         f.place("Maple Elm", 0, 1., 1.);
+        f.place("Maple Elm", 3, 1., 1.);
+        f.poi("Maple Elm", 2., 2., 0);
         let geo = f.load(&set);
-        let wiki = vec![400_000_000; PLACE_CANDIDATES + 1];
+        let mut wiki = vec![400_000_001; PLACE_CANDIDATES - 1];
+        wiki.extend([400_000_000, 400_000_000, 399_999_999]);
         std::fs::write(set.join("place_imp.bin"), query_server::side_blocks::encode(&wiki)).unwrap();
+        std::fs::write(set.join("poi_imp.bin"), query_server::side_blocks::encode(&[400_000_002])).unwrap();
         let profile = Profile::Immich;
         let opts = BuildOpts::new(tmp.0.join("runs"));
         build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &opts).unwrap();
@@ -1795,14 +1800,29 @@ mod tests {
             lookups: vec![FieldLookup { field: Field::Name, kind: LookupKind::All, terms: terms.to_vec() }],
             ..Default::default()
         };
-        let kept = [None, Some(Bias::at(1., 1.))].map(|bias| {
+        // Rejecting the higher-ranked POI moves the last slot into the suburb/city tie.
+        let bounds = Viewbox::Bounded(BBox { min_lat: 0., min_lon: 0., max_lat: 1.5, max_lon: 1.5 });
+        let cases = [(None, None), (Some(bounds), None), (Some(bounds), Some(Bias::at(1., 1.)))];
+        let kept = cases.map(|(viewbox, bias)| {
+            req.viewbox = viewbox;
             req.bias = bias;
             let vectors = Vectors::new(&engine, &plan);
+            SOURCE_ROWS.with(|n| n.set(0));
+            NAME_READS.with(|n| n.set(0));
             let scores = vectors.place_scores(&req, 0., &data, false, true);
             assert_eq!(scores.len(), PLACE_CANDIDATES);
+            if bias.is_none() {
+                // Importance validation reads one name per source row on each ranking thread.
+                let scored_reads = SOURCE_ROWS.with(|n| n.get()) - NAME_READS.with(|n| n.get());
+                if viewbox.is_some() {
+                    assert_eq!(scored_reads, PLACE_CANDIDATES + 2, "one rejected POI and one extra tied row");
+                } else {
+                    assert!(scored_reads <= PLACE_CANDIDATES, "read past a cutoff with no tie: {scored_reads}");
+                }
+            }
             scores.iter().any(|row| row.settlement)
         });
-        assert_eq!(kept, [true, true]);
+        assert_eq!(kept, [false, true, true]);
     }
 
     #[test]
