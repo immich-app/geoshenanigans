@@ -557,6 +557,16 @@ impl Prefix {
     }
 }
 
+pub(super) struct PrefixSpellings<'a> {
+    geo: &'a query_server::Index,
+    set: &'a Path,
+    sort_bytes: usize,
+}
+
+fn spelling_sort_bytes(mem_mb: usize) -> usize {
+    (mem_mb << 20) / PREFIX_SPELLING_SORT_DIVISOR
+}
+
 /// For each name kind and character length, prefixes left the term merge in byte order.
 /// At most one row of each of these streams is needed beside the prefix FST builder.
 fn prefix_files(
@@ -564,10 +574,11 @@ fn prefix_files(
     out: &Path,
     tmp: &Path,
     stem: &str,
-    source: Option<(&query_server::Index, &Path)>,
+    source: Option<PrefixSpellings<'_>>,
 ) -> io::Result<()> {
     let mut occurrences = source
-        .map(|_| ExternalSort::fixed(PREFIX_SPELLING_SORT_BYTES, tmp, "prefix-uses".into()))
+        .as_ref()
+        .map(|source| ExternalSort::fixed(source.sort_bytes, tmp, "prefix-uses".into()))
         .transpose()?;
     let mut readers = prefixes.into_iter().map(Prefix::reader).collect::<io::Result<Vec<_>>>()?;
     let mut heads = readers.iter_mut().map(super::read_prefix).collect::<io::Result<Vec<_>>>()?;
@@ -600,7 +611,7 @@ fn prefix_files(
         data.write_all(&buf)?;
         pos += buf.len() as u64;
     }
-    if let (Some(occurrences), Some((geo, set))) = (occurrences, source) {
+    if let (Some(occurrences), Some(PrefixSpellings { geo, set, .. })) = (occurrences, source) {
         let mut rows = occurrences.finish()?.merge(tmp, "prefix-uses")?;
         let entities = crate::index::entities::EntityTable::open(out)?;
         let chains = crate::index::chains::ChainTable::open(out, entities.len())?;
@@ -690,7 +701,7 @@ pub(super) fn build(
     let geo = records.geo;
     drop(records);
     let emit_s = start.elapsed().as_secs_f64();
-    let source = (profile == crate::profile::Profile::Immich).then_some((geo, set));
+    let source = (profile == crate::profile::Profile::Immich).then(|| PrefixSpellings { geo, set, sort_bytes: spelling_sort_bytes(opts.mem_mb) });
     let mut stats = merge(names, out, tmp, crate::index::Sub::Core, profile, source)?;
     stats.emit_s = emit_s;
     Ok(stats)
@@ -702,7 +713,7 @@ pub(super) fn merge(
     tmp: &Path,
     sub: crate::index::Sub,
     profile: crate::profile::Profile,
-    source: Option<(&query_server::Index, &Path)>,
+    source: Option<PrefixSpellings<'_>>,
 ) -> io::Result<TermStats> {
     let start = Instant::now();
     let mut stats = TermStats {
@@ -794,6 +805,12 @@ mod tests {
         fixture::TempDir,
         index::{terms::TermSource, Dictionary},
     };
+    #[test]
+    fn prefix_sort_runs_scale_with_the_build_memory_limit() {
+        assert_eq!(spelling_sort_bytes(16), 1 << 20);
+        assert_eq!(spelling_sort_bytes(256), 16 << 20);
+    }
+
     #[test]
     fn term_workers_share_the_budget_with_resident_tables_and_string_pages() {
         let mib = 1 << 20;

@@ -355,8 +355,9 @@ pub const PREFIX_FILTER_DRIVER_PER_KEY: usize = 2;
 pub const PREFIX_KEY_CACHE_BYTES: usize = 4 * 1024 * 1024;
 /// Reuse the spellings of an entity selected by this many saturated prefixes.
 pub const PREFIX_SPELLING_MIN_USES: usize = 16;
-/// The occurrence sort shares the device build budget with the prefix FST.
-pub const PREFIX_SPELLING_SORT_BYTES: usize = 1 << 20;
+/// Fraction of the configured sort memory for prefix occurrences. The prefix
+/// FST has separate working storage while this sort is collecting rows.
+pub const PREFIX_SPELLING_SORT_DIVISOR: usize = 16;
 pub const FUZZY_TERMS_MAX: usize = 64;
 /// Photon's AUTO fuzziness (SearchQueryBuilder.java:47-49, 113): no edit in a query shorter than
 /// TYPO_MIN_QUERY_CHARS; per word, one edit from TYPO_ONE_EDIT_MIN_CHARS characters and two from
