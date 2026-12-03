@@ -783,7 +783,7 @@ pub(super) fn merge(
         }
     }
     flush(&prev, &mut list)?;
-    dictionary.finish(&mut post, &mut pos)?;
+    dictionary.finish(&out.join(format!("{}.fst", sub.as_str())), &mut post, &mut pos)?;
     post.flush()?;
     drop(rows);
     stats.fst_s = (start.elapsed() - final_read).as_secs_f64();

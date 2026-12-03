@@ -316,7 +316,7 @@ fn earlier_core_formats_are_rebuilt_on_open_for_each_profile() {
         assert_eq!(open(), Origin::Built);
         let file = out.join(crate::constants::META_FILE);
         let mut meta: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-        for format in [3, 4, 5] {
+        for format in [3, 4, 5, 6] {
             meta["format"] = format.into();
             fs::write(&file, serde_json::to_vec(&meta).unwrap()).unwrap();
             assert_eq!(open(), Origin::Built, "format {format}");

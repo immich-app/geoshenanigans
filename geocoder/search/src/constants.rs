@@ -456,7 +456,7 @@ pub const BOTH_PARTIALS_TERMS: usize = 3;
 /// that many are wrapped (geocoder.py:276).
 pub const SEARCHES_MAX: usize = 50;
 
-pub const INDEX_FORMAT: u64 = 6;
+pub const INDEX_FORMAT: u64 = 7;
 pub const SUB_INDEXES: &[&str] = &["core", "addr"];
 pub const CORE_FILES: &[&str] =
     &["core.ent", "core.chn", "core.area", "core.fst", "core.post", "core.pfx.fst", "core.pfx"];
@@ -525,6 +525,8 @@ pub const CORE_KINDS: [crate::index::entities::EntityKind; 3] = [
 pub const INLINE_POSTING: u64 = 1;
 /// A sparse FST entry points at a front-coded group; other entries hold their posting reference directly.
 pub const TERM_BLOCK: u64 = 1;
+/// The term kind and first four spelling bytes, visited across many fuzzy branches.
+pub const DEVICE_FST_CLUSTER_LEVELS: usize = 6;
 pub const DEVICE_TERM_ROUTE_BYTES: usize = 7;
 pub const TERM_BLOCK_ROWS: usize = 64;
 pub const TERM_BLOCK_BYTES: usize = 64 * 1024;
