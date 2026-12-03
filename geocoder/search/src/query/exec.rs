@@ -797,7 +797,11 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             let ids = self.possible_prefix_members(&term.token, rows)?;
             return (ids.len() <= limit).then(|| ranges(ids));
         }
-        let limit = limit.min(PLACE_CANDIDATES);
+        // Each spelling walks its own posting. A shared intersection can span
+        // several candidate windows while still saving work across those walks.
+        let lists = self.by_term[driver.0 as usize].len();
+        let budget = if lists > 1 { PLACE_CANDIDATES.max(limit / lists) } else { PLACE_CANDIDATES };
+        let limit = limit.min(budget);
         let ids: Vec<_> = self.candidate_ids(data).take(limit + 1).collect();
         (ids.len() <= limit).then(|| ranges(&ids))
     }
@@ -1426,6 +1430,34 @@ mod tests {
             assert_eq!(rows.len(), 1);
             assert_eq!(rows[0].name, "Grove Cedar");
             assert_eq!(MATCH_COSTS.with(|n| n.get()), 1);
+        });
+    }
+
+    #[test]
+    fn a_spelling_union_can_share_an_intersection_larger_than_one_posting_window() {
+        let common = PLACE_CANDIDATES + 1;
+        let mut names = vec!["Cedar"; 5 * PLACE_CANDIDATES];
+        names.extend(std::iter::repeat_n("Cedar Grove", common / 2));
+        names.extend(std::iter::repeat_n("Cider Grove", common - common / 2));
+        names.extend(std::iter::repeat_n("Grove", 6 * PLACE_CANDIDATES));
+        crate::query::exec_tests::query_fixture(&names, |engine| {
+            let mut cedar = engine.exact(TermKind::Partial, "cedar").remove(0);
+            let cider = engine.exact(TermKind::Partial, "cider").remove(0);
+            cedar.count += cider.count;
+            cedar.postings.extend(cider.postings);
+            let grove = engine.exact(TermKind::Partial, "grove").remove(0);
+            let plan = SearchPlan { terms: vec![cedar, grove], ..Default::default() };
+            let data = SearchData {
+                lookups: vec![plan::FieldLookup {
+                    field: Field::Name,
+                    kind: LookupKind::All,
+                    terms: vec![TermId(0), TermId(1)],
+                }],
+                ..Default::default()
+            };
+            let v = Vectors::new(engine, &plan);
+            let ranges = v.required_name_ranges(&data, &v.drivers(&data).unwrap()).expect("narrow common rows");
+            assert_eq!(ranges.iter().map(|r| r.len()).sum::<usize>(), common);
         });
     }
 
