@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -113,6 +114,7 @@ struct Reader {
     uint64_t end = 0, fpos = 0;  // fpos: file offset of buf[0]
     std::vector<uint8_t> buf;
     size_t len = 0, cur = 0, cap;
+    std::function<void(const uint8_t*, size_t)> on_read;
 
     explicit Reader(const std::string& p, size_t cap_ = READ_BUF, uint64_t start = 0, uint64_t stop = ~0ull) : path(p), cap(cap_) {
         fd = open(p.c_str(), O_RDONLY | O_CLOEXEC);
@@ -174,6 +176,7 @@ struct Reader {
                 die("read %s: %s", path.c_str(), strerror(errno));
             }
             if (r == 0) break;
+            if (on_read) on_read(&buf[len], size_t(r));
             len += size_t(r);
         }
         if (len < n) {

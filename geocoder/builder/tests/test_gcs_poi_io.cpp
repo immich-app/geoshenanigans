@@ -136,3 +136,21 @@ TEST(gcs_poi_round_trip_through_interrupted_and_short_positional_io) {
     CHECK(interrupted > 0);
     CHECK(cut > 0);
 }
+
+TEST(gcs_sequential_read_observer_sees_each_file_byte_once_despite_lookahead_and_short_reads) {
+    ScratchDir dir("read-observer");
+    const std::string path = dir.path() + "/input";
+    const std::vector<char> bytes{'a', 'b', 'c', 'd', 'e', 'f', 'g'};
+    REQUIRE(write_file(path, bytes));
+    Reader reader(path, 3);
+    std::vector<char> seen;
+    reader.on_read = [&](const uint8_t* p, size_t n) { seen.insert(seen.end(), p, p + n); };
+    Armed fail_short;
+    CHECK_EQ(*reader.take(2), 'a');
+    CHECK_EQ(*reader.need(3), 'c');
+    CHECK_EQ(*reader.take(3), 'c');
+    CHECK_EQ(reader.need(3, true)[2], 0);
+    CHECK_EQ(*reader.take(2), 'f');
+    CHECK(seen == bytes);
+}
+
