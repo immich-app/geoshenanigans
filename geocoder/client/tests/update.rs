@@ -290,6 +290,15 @@ fn verification_detects_a_changed_locally_built_index_after_install() {
         .unwrap_err()
         .to_string()
         .contains("stamp"));
+    #[cfg(unix)]
+    {
+        fs::remove_file(dir.join(".generation.json")).unwrap();
+        std::os::unix::fs::symlink("search/places.idx", dir.join(".generation.json")).unwrap();
+        assert!(verify(dir, &Default::default())
+            .unwrap_err()
+            .to_string()
+            .contains("regular file"));
+    }
 }
 
 #[test]

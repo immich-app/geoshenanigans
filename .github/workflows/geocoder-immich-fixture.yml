@@ -5,6 +5,7 @@ on:
     paths:
       - "geocoder/builder/**"
       - "geocoder/client/**"
+      - "geocoder/node/**"
       - "geocoder/search/**"
       - "geocoder/server/**"
       - "geocoder/testdata/immich-e2e/**"
@@ -75,6 +76,14 @@ jobs:
           mv "$TMPDIR/first.tar.gz" "$TMPDIR/artifact/immich-geocoder-fixture.tar.gz"
           cd "$TMPDIR/artifact"
           sha256sum immich-geocoder-fixture.tar.gz > immich-geocoder-fixture.tar.gz.sha256
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version-file: geocoder/node/.nvmrc
+      - name: Patch the read-only seed through the Node binding
+        run: |
+          cargo build --manifest-path geocoder/node/Cargo.toml --locked --release --target-dir "$TMPDIR/node"
+          GEOCODER_TEST_FIXTURE="$TMPDIR/first" GEOCODER_NODE="$TMPDIR/node/release/libgeocoder_node.so" \
+            node --test --test-name-pattern='an image seed' geocoder/node/test/geocoder.test.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: immich-geocoder-fixture

@@ -14,7 +14,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
@@ -22,7 +22,8 @@ import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const addon = { exports: {} };
-process.dlopen(addon, process.env.GEOCODER_NODE ?? join(here, '../target/release/libgeocoder_node.so'));
+const library = process.env.GEOCODER_NODE ?? join(here, '../target/release/libgeocoder_node.so');
+process.dlopen(addon, library);
 const api = addon.exports.geocoder ?? addon.exports;
 const { Geocoder, createTransportDecoder } = api;
 
@@ -816,6 +817,21 @@ test('a resolved fresh install verifies, smoke tests and publishes before servin
   await serving.close();
 });
 
+function applyInChild(old, patch, out, scratch, threads) {
+  const child = `
+    const assert = require('node:assert/strict');
+    const [library, old, patch, out, scratch, threads] = process.argv.slice(1);
+    const addon = { exports: {} };
+    process.dlopen(addon, library);
+    const { applyPatch } = addon.exports.geocoder ?? addon.exports;
+    const options = { scratch, threads: threads === 'true' };
+    assert.throws(() => applyPatch(old, patch, out, { ...options, scratch: scratch + String.fromCharCode(0) }));
+    applyPatch(old, patch, out, options);
+    assert.throws(() => applyPatch(old, patch, out, options), /new patch child/);
+  `;
+  execFileSync(process.execPath, ['-e', child, library, old, patch, out, scratch, String(threads)], { stdio: 'pipe' });
+}
+
 test('a patch child applies the directory command and propagates a failed patch', () => {
   const dir = mkdtempSync(join(root, 'patch-'));
   const old = join(dir, 'old'),
@@ -831,29 +847,66 @@ test('a patch child applies the directory command and propagates a failed patch'
       'base64',
     ),
   );
-  const run = (patch, output) =>
-    execFileSync(
-      process.execPath,
-      [
-        '-e',
-        `
-    const [lib,old,delta,out,scratch]=process.argv.slice(1);
-    const addon={exports:{}}; process.dlopen(addon,lib);
-    const api = addon.exports.geocoder ?? addon.exports;
-    const assert = require('node:assert/strict');
-    assert.throws(() => api.applyPatch(old,delta,out,{threads:false,scratch:scratch+String.fromCharCode(0)}));
-    api.applyPatch(old,delta,out,{threads:false,scratch});
-    assert.throws(() => api.applyPatch(old,delta,out,{threads:false,scratch}), /new patch child/);
-  `,
-        process.env.GEOCODER_NODE ?? join(here, '../target/release/libgeocoder_node.so'),
-        old,
-        patch,
-        output,
-        dir,
-      ],
-      { stdio: 'pipe' },
-    );
+  const run = (patch, output) => applyInChild(old, patch, output, dir, false);
   run(delta, out);
   assert.equal(readFileSync(join(out, 'attribution.json'), 'utf8'), '[1]\n');
   assert.throws(() => run(join(dir, 'absent'), join(dir, 'failed')), /patch failed/);
 });
+
+test(
+  'an image seed can supply all first-hop patches after its build manifest expires',
+  {
+    skip: !process.env.GEOCODER_TEST_FIXTURE,
+  },
+  async () => {
+    const builds = join(process.env.GEOCODER_TEST_FIXTURE, 'mirror/builds');
+    const seed = join(process.env.GEOCODER_TEST_FIXTURE, 'seed/cities');
+    const json = (path) => JSON.parse(readFileSync(path, 'utf8'));
+    const latest = json(join(builds, 'latest.json'));
+    const day = join(builds, latest.latest);
+    const manifest = json(join(day, 'configurations.json'));
+    const current = await api.open(seed);
+    const local = current.info();
+    assert.equal(local.buildDate, latest.previous);
+    assert.equal(await current.openPlaceSearch({ build: 'never' }), 'current');
+    const wanted = local.selection;
+    const output = api.resolveFiles(manifest, wanted, false);
+    const dirs = [...new Set(Object.values(output.files).map((f) => dirname(f.source)))];
+    const patchSizes = Object.fromEntries(
+      dirs.map((dir) => {
+        const patch = dir + '/patch.gcpatch';
+        return [patch, statSync(join(day, patch)).size];
+      }),
+    );
+    const checksums = readFileSync(join(day, 'checksums.sha256'), 'utf8');
+    const request = {
+      latest,
+      builds: { [latest.latest]: { manifest, checksums, patchSizes } },
+      local,
+      wanted,
+      searchBytes: 0,
+      searchScratch: 0,
+    };
+    const update = api.planUpdate(request);
+    assert.equal(update.kind, 'patch');
+    const work = mkdtempSync(join(root, 'seed-'));
+    const old = join(work, 'old'),
+      patched = join(work, 'patched');
+    await api.preparePatchBase(seed, old);
+    for (const patch of update.patches) {
+      const dir = dirname(patch.path);
+      const delta = join(day, patch.path);
+      assert.equal(sha256(readFileSync(delta)), patch.sha256);
+      const out = join(patched, dir);
+      mkdirSync(out, { recursive: true });
+      applyInChild(join(old, dir), delta, out, work, true);
+    }
+    const flat = join(work, 'flat');
+    await api.assemble(patched, flat, output);
+    const verified = await api.verifyFiles(flat, output);
+    assert.equal(Object.keys(verified).length, Object.keys(output.files).length);
+    const seedFiles = await api.verifyFiles(seed, { files: {}, objects: [] });
+    assert.equal(seedFiles['seed-manifest.json'], sha256(readFileSync(join(seed, 'seed-manifest.json'))));
+    await current.close();
+  },
+);

@@ -105,6 +105,7 @@ def publish_day(raw, dest, config, day, previous, scratch):
 def copy_selection(raw, dataset, manifest, selection):
     flat, _ = resolve_search_files(manifest, selection)
     side = required_files(manifest, selection) - set(flat)
+    sources = {}
     for rel in sorted((set(flat) | side) & manifest["files"].keys()):
         source = raw / rel
         # Reverse-only components keep their files in layer dirs. The search
@@ -112,11 +113,13 @@ def copy_selection(raw, dataset, manifest, selection):
         out = dataset / source.name if rel not in side else dataset / Path(rel).parts[1] / source.name
         out.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, out)
+        sources[rel] = out.relative_to(dataset).as_posix()
+    return sources
 
 
 def build_seed(raw, day, manifest, seed, scratch):
     cities = next(p["selections"] for p in manifest["presets"] if p["id"] == "cities")
-    copy_selection(raw, seed, manifest, cities)
+    sources = copy_selection(raw, seed, manifest, cities)
     run("place-search", "build", seed, seed / "search", "--threads", "1",
         "--mem-mb", str(SORT_MEMORY_MIB), "--tmp", scratch / "v2-sort")
     # The CLI records build duration and RSS in this diagnostics block.
@@ -137,6 +140,15 @@ def build_seed(raw, day, manifest, seed, scratch):
         "attribution": manifest["attribution"],
         "search_format": SEED_SEARCH_FORMAT,
         "files": files,
+    })
+    # The publisher may prune this date before the first patch from the image.
+    hashes = {name: info["sha256"] for name, info in files.items()}
+    hashes["seed-manifest.json"] = sha256(seed / "seed-manifest.json")
+    write_json(seed / ".generation.json", {
+        "buildDate": manifest["build"]["date"],
+        "buildVersion": manifest["build"]["version"],
+        "patchVersion": manifest["build"]["patch_version"],
+        "preset": "cities", "selection": cities, "files": hashes, "sources": sources,
     })
     for p in [seed, *seed.rglob("*")]:
         p.chmod(0o555 if p.is_dir() else 0o444)

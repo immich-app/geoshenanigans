@@ -126,7 +126,15 @@ class Fixture(unittest.TestCase):
         self.assertEqual(stamp["manifest_sha256"], sha256(config))
         self.assertEqual(stamp["search_format"], 2)
         files = {str(p.relative_to(seed)): p for p in seed.rglob("*") if p.is_file()}
-        self.assertEqual(set(files) - {"seed-manifest.json"}, set(stamp["files"]))
+        self.assertEqual(set(files) - {"seed-manifest.json", ".generation.json"}, set(stamp["files"]))
+        generation = read_json(seed / ".generation.json")
+        self.assertEqual(generation["buildDate"], latest["previous"])
+        self.assertEqual(generation["buildVersion"], manifest["build"]["version"])
+        self.assertEqual(generation["patchVersion"], manifest["build"]["patch_version"])
+        self.assertEqual((generation["preset"], generation["selection"]), ("cities", stamp["selection"]))
+        self.assertEqual(generation["files"], {name: sha256(path) for name, path in files.items() if name != ".generation.json"})
+        for source, name in generation["sources"].items():
+            self.assertEqual(manifest["files"][source]["sha256"], generation["files"][name])
         for path in [seed, *seed.rglob("*")]:
             self.assertFalse(path.stat().st_mode & 0o222, path)
         for name, info in stamp["files"].items():

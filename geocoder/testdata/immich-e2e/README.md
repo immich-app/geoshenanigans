@@ -20,6 +20,8 @@ consumer before extracting it. The archive has two top-level directories.
   in `search/`. Its read-only file and directory modes are in the archive.
   `seed-manifest.json` records the selection, versions, date, source
   manifest digest, credits, and hashes for the seed and index files.
+  The binding reads `.generation.json` to identify the seed and recover
+  each file’s publisher path for patching after the first date expires.
 
 Use `(39, -108)` to check that an update actually swapped generations.
 The December 2 answer is **Fixture Crossing, Colorado, United States**.

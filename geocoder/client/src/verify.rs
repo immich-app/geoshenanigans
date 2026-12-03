@@ -32,6 +32,7 @@ fn inspect(
     root: &Path,
     dir: &Path,
     spec: &SelectionFiles,
+    saved: Option<&Generation>,
     hashes: &mut BTreeMap<String, String>,
 ) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
@@ -47,11 +48,12 @@ fn inspect(
             continue;
         }
         if ty.is_dir() {
-            inspect(root, &path, spec, hashes)?;
+            inspect(root, &path, spec, saved, hashes)?;
             continue;
         }
         let local_index = name.starts_with(&format!("{SEARCH_DIR}/"));
-        if !ty.is_file() || (!spec.files.contains_key(name) && !local_index) {
+        let stamped = saved.is_some_and(|generation| generation.files.contains_key(name));
+        if !ty.is_file() || (!spec.files.contains_key(name) && !local_index && !stamped) {
             return Err(invalid(format!("unexpected file {name}")));
         }
         let mut file = fs::File::open(&path)?;
@@ -81,13 +83,14 @@ fn inspect(
 
 pub fn verify(stage: &Path, spec: &SelectionFiles) -> io::Result<BTreeMap<String, String>> {
     let mut hashes = BTreeMap::new();
-    inspect(stage, stage, spec, &mut hashes)?;
+    let saved = optional_stamp(stage)?;
+    inspect(stage, stage, spec, saved.as_ref(), &mut hashes)?;
     for name in spec.files.keys() {
         if !hashes.contains_key(name) {
             return Err(invalid(format!("missing file {name}")));
         }
     }
-    if let Some(generation) = optional_stamp(stage)? {
+    if let Some(generation) = saved {
         if generation.files != hashes {
             return Err(invalid("file hashes differ from the generation stamp"));
         }
@@ -189,7 +192,11 @@ pub fn publish(
 }
 
 pub fn read_stamp(dir: &Path) -> io::Result<Generation> {
-    Ok(serde_json::from_reader(fs::File::open(dir.join(STAMP))?)?)
+    let path = dir.join(STAMP);
+    if !path.symlink_metadata()?.is_file() {
+        return Err(invalid("generation stamp must be a regular file"));
+    }
+    Ok(serde_json::from_reader(fs::File::open(path)?)?)
 }
 
 pub fn optional_stamp(dir: &Path) -> io::Result<Option<Generation>> {
