@@ -671,6 +671,8 @@ pub fn relative(path: &str) -> bool {
 pub struct Manifest {
     #[serde(default)]
     pub patch_raw_sizes: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub patch_scratch_sizes: BTreeMap<String, u64>,
     #[serde(flatten)]
     pub config: Configurations,
     pub search_index: Option<SearchIndex>,

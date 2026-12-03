@@ -94,6 +94,9 @@ interface! { LocationLine {
 interface! { Manifest {
     #[napi(js_name = "patch_raw_sizes", ts_type = "Record<string, number>")]
     pub patch_raw_sizes: Option<Value>,
+    /// Peak additional bytes during a verified apply, including its raw patch.
+    #[napi(js_name = "patch_scratch_sizes", ts_type = "Record<string, number>")]
+    pub patch_scratch_sizes: Option<Value>,
     #[napi(ts_type = "{ date: string; version: number; patch_version: number; previous?: string | null }")]
     pub build: Value,
     #[napi(ts_type = "Record<string, { files?: string[]; optional_files?: string[]; replaces?: string[]; extends?: string; dir?: string; variants?: Array<{ when?: Partial<Selection>; component: string }>; }>")]
@@ -126,7 +129,6 @@ interface! { PlanRequest {
     pub search_bytes: f64,
     pub search_scratch: f64,
     pub base_copy_bytes: Option<f64>,
-    pub patch_spill_bytes: Option<f64>,
     pub available_bytes: Option<f64>,
 } }
 

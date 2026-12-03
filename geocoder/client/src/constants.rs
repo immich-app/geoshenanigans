@@ -1,5 +1,3 @@
-/// The publisher reserves this much space for patch remap spills during verification.
-pub const DEFAULT_PATCH_SPILL_BYTES: u64 = 1 << 30;
 pub const TRANSPORT_VERSION: u32 = 3;
 pub const SHA256_HEX_LEN: usize = 64;
 pub const STAMP: &str = ".generation.json";

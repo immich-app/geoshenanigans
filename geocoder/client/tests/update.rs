@@ -11,7 +11,7 @@ fn input() -> Value {
     let hash = "a".repeat(64);
     let build = |date, prev, size| {
         json!({
-            "manifest":{"patch_raw_sizes":{"oceania/admin/patch.gcpatch":17},"build":{"date":date,"previous":prev,"version":3,"patch_version":4},
+            "manifest":{"patch_scratch_sizes":{"oceania/admin/patch.gcpatch":22},"patch_raw_sizes":{"oceania/admin/patch.gcpatch":17},"build":{"date":date,"previous":prev,"version":3,"patch_version":4},
             "components":{"mode.admin":{"files":["{region}/admin/a"]},"quality.exact":{},"poi_tier.none":{},"water.none":{},"names.en":{}},
             "files":{"oceania/admin/a":{"size_raw":size,"size_zst":10,"sha256":hash}}},
             "checksums":format!("{hash}  ./oceania/admin/patch.gcpatch\n"),"patchSizes":{"oceania/admin/patch.gcpatch":3}
@@ -20,7 +20,7 @@ fn input() -> Value {
     json!({"latest":{"latest":"2026-12-03","oldest_patches":"2026-11-30","build_version":3,"patch_version":4},
         "builds":{"2026-12-03":build("2026-12-03","2026-12-01",100),"2026-12-01":build("2026-12-01","2026-11-30",180)},
         "wanted":selection,"local":{"buildDate":"2026-11-30","buildVersion":3,"patchVersion":4,"selection":selection,"preset":"custom"},
-        "patchSpillBytes":5,"searchBytes":12,"searchScratch":15})
+        "searchBytes":12,"searchScratch":15})
 }
 fn result(v: Value) -> Value {
     let input: Request = serde_json::from_value(v).unwrap();
@@ -39,13 +39,32 @@ fn patches_stop_at_the_pruned_local_manifest_and_apply_in_date_order() {
     assert_eq!(p["disk"]["total"], 332);
 }
 #[test]
-fn patch_budget_reserves_the_largest_raw_delta_and_default_spill_once() {
+fn patch_budget_uses_the_peak_measured_on_any_selected_hop() {
     let mut req = input();
-    req.as_object_mut().unwrap().remove("patchSpillBytes");
-    req["builds"]["2026-12-01"]["manifest"]["patch_raw_sizes"]["oceania/admin/patch.gcpatch"] =
-        51.into();
-    let plan = result(req);
-    assert_eq!(plan["disk"]["intermediate"], 180 + 51 + (1_u64 << 30));
+    req["builds"]["2026-12-01"]["manifest"]["patch_scratch_sizes"]["oceania/admin/patch.gcpatch"] = 51.into();
+    req["builds"]["2026-12-03"]["manifest"]["patch_scratch_sizes"]["unused/patch.gcpatch"] = 1000.into();
+    assert_eq!(result(req)["disk"]["intermediate"], 180 + 51);
+}
+
+#[test]
+fn a_daily_cities_patch_needs_less_free_space_than_a_fresh_install() {
+    let mut req = input();
+    let mib = 1 << 20;
+    req["local"]["buildDate"] = json!("2026-12-01");
+    req["local"]["preset"] = json!("cities");
+    let build = &mut req["builds"]["2026-12-03"];
+    let file = &mut build["manifest"]["files"]["oceania/admin/a"];
+    file["size_raw"] = json!(143 * mib);
+    file["size_zst"] = json!(94 * mib);
+    build["patchSizes"]["oceania/admin/patch.gcpatch"] = json!(100 * 1024);
+    build["manifest"]["patch_scratch_sizes"]["oceania/admin/patch.gcpatch"] = json!(mib);
+    req["availableBytes"] = json!(800 * mib);
+    let patch = result(req.clone());
+    req["local"] = Value::Null;
+    let fresh = result(req);
+    assert_eq!(patch["kind"], "patch");
+    assert_eq!(patch["disk"]["shortfall"], 0);
+    assert!(patch["disk"]["total"].as_u64().unwrap() < fresh["disk"]["total"].as_u64().unwrap());
 }
 #[test]
 fn current_generation_needs_no_disk_or_chain() {
@@ -105,6 +124,8 @@ fn fresh_target_costs_and_fallback_reasons() {
         ("/builds/2026-12-01/checksums", Value::Null, "checksum"),
         ("/builds/2026-12-01/checksums", json!("bad"), "checksum"),
         ("/builds/2026-12-01/patchSizes", json!({}), "patch"),
+        ("/builds/2026-12-01/manifest/patch_scratch_sizes", json!({}), "patch"),
+        ("/builds/2026-12-01/manifest/patch_scratch_sizes/oceania~1admin~1patch.gcpatch", json!(2), "patch"),
         (
             "/builds/2026-12-01/manifest/patch_raw_sizes",
             json!({}),

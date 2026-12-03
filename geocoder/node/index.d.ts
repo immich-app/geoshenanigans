@@ -116,6 +116,8 @@ export declare function immichLine(answer: ReverseAnswer): LocationLine;
 
 export interface Manifest {
   patch_raw_sizes?: Record<string, number>;
+  /** Peak additional bytes during a verified apply, including its raw patch. */
+  patch_scratch_sizes?: Record<string, number>;
   build: { date: string; version: number; patch_version: number; previous?: string | null };
   components: Record<string, {
     files?: string[]; optional_files?: string[]; replaces?: string[]; extends?: string; dir?: string;
@@ -145,8 +147,6 @@ export interface PlanRequest {
   searchScratch: number;
   /** Old dataset bytes copied into scratch if the first hop cannot use hard links. */
   baseCopyBytes?: number;
-  /** Spill-table allowance for one patch child. Defaults to the publisher’s 1 GiB reserve. */
-  patchSpillBytes?: number;
   availableBytes?: number;
 }
 export interface DiskBudget {
