@@ -1,4 +1,5 @@
 build/
+client/target/
 server/target/
 search/target/
 *.osm.pbf

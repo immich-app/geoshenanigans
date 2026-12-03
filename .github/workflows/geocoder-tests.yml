@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "geocoder/builder/**"
+      - "geocoder/client/**"
       - "geocoder/node/**"
       - "geocoder/search/**"
       - "geocoder/server/**"
@@ -213,6 +214,8 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: geocoder/node/.nvmrc
+      - name: Test dataset client
+        run: cargo test --release --locked --manifest-path geocoder/client/Cargo.toml
       - name: Build + test
         run: |
           cd geocoder/node

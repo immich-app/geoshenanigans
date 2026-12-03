@@ -193,7 +193,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .tools-cache
-          key: tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('geocoder/builder/**', '!geocoder/builder/**/*.md', 'geocoder/search/src/**', 'geocoder/search/data/**', 'geocoder/search/Cargo.*', 'geocoder/server/src/**', 'geocoder/server/Cargo.toml') }}
+          key: tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('geocoder/builder/**', '!geocoder/builder/**/*.md', 'geocoder/client/**', 'geocoder/search/src/**', 'geocoder/search/data/**', 'geocoder/search/Cargo.*', 'geocoder/server/src/**', 'geocoder/server/Cargo.toml') }}
 
       # place-search, for the place search indexes the bigger packs ship
       # (Build place search indexes), and geocoder-transport, a bin of the

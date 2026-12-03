@@ -8,6 +8,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # query-portal is a bin of place-search, its sources query-server's
 WORKDIR /src
+COPY client/ client/
 COPY server/ server/
 COPY search/ search/
 COPY test-portal/index.html test-portal/index.html
