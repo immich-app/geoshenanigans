@@ -7,6 +7,7 @@
 // (server/src/strings.rs reads the same ones); and the codec refuses each pool
 // it can't hold and each file it never writes.
 #include "string_files.h"
+#include "string_tier_spill.h"
 
 #include <algorithm>
 #include <cstdio>

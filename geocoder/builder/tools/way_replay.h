@@ -324,7 +324,7 @@ struct Result {
 // field and node_offset as the generic replay does. on_run(old_start, new_start, count) for
 // each MATCH and REPLACE run (the record remap). The old files must hash to old_hashes.
 template <typename Fix, typename OnRun>
-Result replay(const wf::Kind& kind, const char* seq, size_t seq_size, const char* P, size_t patch_size, size_t child_at,
+Result replay(const wf::Kind& kind, PatchBytes seq, size_t seq_size, PatchBytes P, size_t patch_size, size_t child_at,
               const std::string& cur_dir, const std::string& out_dir, uint64_t old_size, uint64_t new_size,
               uint32_t file_records_max, const Hashes& old_hashes, Fix fix, OnRun on_run) {
     Result r(kind);
@@ -385,7 +385,7 @@ Result replay(const wf::Kind& kind, const char* seq, size_t seq_size, const char
                     child.at_bytes();
                     const uint64_t k = std::min<uint64_t>(bytes - have, child.left);
                     if (child.op != OP_MATCH_RUN) {
-                        memcpy(nodes.data() + have, P + child.data, static_cast<size_t>(k));
+                        (P + child.data).read(nodes.data() + have, static_cast<size_t>(k));
                         child.took(k);
                         have += static_cast<size_t>(k);
                         continue;
@@ -423,7 +423,7 @@ Result replay(const wf::Kind& kind, const char* seq, size_t seq_size, const char
         if (pos + 5 > seq_size) throw std::runtime_error("Malformed merge sequence: " + ways_file);
         const uint8_t op = static_cast<uint8_t>(seq[pos++]);
         uint32_t count;
-        memcpy(&count, seq + pos, 4);
+        (seq + pos).read(&count, 4);
         pos += 4;
         if ((op == OP_MATCH_RUN || op == OP_DELETE_RUN || op == OP_REPLACE_RUN) && count > old.ways() - old_rec)
             throw std::runtime_error("Malformed merge sequence: " + ways_file + " (a " +
@@ -444,7 +444,7 @@ Result replay(const wf::Kind& kind, const char* seq, size_t seq_size, const char
             if (!run) throw std::runtime_error("Malformed merge sequence: " + ways_file);
             for (uint32_t k = 0; k < count; k++) {
                 if (op == OP_REPLACE_RUN) old.next();
-                put(reinterpret_cast<const uint8_t*>(seq + pos + size_t(k) * kind.stride));
+                put(reinterpret_cast<const uint8_t*>((seq + pos + size_t(k) * kind.stride).view(kind.stride)));
             }
             if (op == OP_REPLACE_RUN) {
                 on_run(old_rec, new_rec, count);

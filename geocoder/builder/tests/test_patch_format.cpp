@@ -443,7 +443,9 @@ TEST(chain_edits_remap_a_tuple_that_moves_when_a_polygon_changes_level) {
     SectionReader in(wire.data(), wire.size(), at, "chains");
     FILE* out = std::fopen((dir.path() + "/dictionary").c_str(), "wb");
     REQUIRE(out);
-    chain_replay::dictionary(in, {a,sizeof a}, sizeof b, out, dir.path(), map, FILE_RECORDS_MAX);
+    REQUIRE(write_file(dir.path() + "/old", a, sizeof a));
+    PatchFile source(dir.path() + "/old");
+    chain_replay::dictionary(in, source, sizeof b, out, dir.path(), map, FILE_RECORDS_MAX);
     REQUIRE(std::fclose(out) == 0);
     CHECK(in.at_end());
     CHECK((*map)[0] == 1 && (*map)[1] == 2 && (*map)[2] == 0);
@@ -453,6 +455,8 @@ TEST(chain_edits_remap_a_tuple_that_moves_when_a_polygon_changes_level) {
 TEST(chain_dictionary_edits_validate_sources_insert_positions_and_column_id_runs) {
     const char old[]{1, 4};
     ScratchDir dir("chain-invalid");
+    REQUIRE(write_file(dir.path() + "/old", old, sizeof old));
+    PatchFile source(dir.path() + "/old");
     // Every section has one old and one new tuple. The last two cases have
     // a valid copied tuple followed by an out-of-range old skip or new id.
     for (const std::vector<char>& wire : std::vector<std::vector<char>>{
@@ -469,7 +473,7 @@ TEST(chain_dictionary_edits_validate_sources_insert_positions_and_column_id_runs
         std::optional<RecordRemap> remap;
         FILE* out = std::fopen((dir.path() + "/out").c_str(), "wb");
         REQUIRE(out);
-        CHECK(!refusal_of([&] { chain_replay::dictionary(in, {old,sizeof old}, sizeof old, out, dir.path(), remap, FILE_RECORDS_MAX); }).empty());
+        CHECK(!refusal_of([&] { chain_replay::dictionary(in, source, sizeof old, out, dir.path(), remap, FILE_RECORDS_MAX); }).empty());
         CHECK(std::fclose(out) == 0);
     }
 }
@@ -620,7 +624,7 @@ TEST(patch_format_client_files_round_trip) {
     CHECK(got[1].name == "strings_layout.json");
     CHECK_EQ(got[1].size, uint64_t(4));
     CHECK(got[1].bytes == buf.data() + buf.size() - 4);
-    CHECK(std::string(got[1].bytes, 4) == SAMPLE_LAYOUT);
+    CHECK(std::string(got[1].bytes.view(4), 4) == SAMPLE_LAYOUT);
 }
 
 TEST(patch_format_client_files_round_trip_an_empty_inline_file) {
@@ -1953,14 +1957,13 @@ TEST(patch_format_scratch_table_refuses_a_key_out_of_order_or_twice) {
 }
 
 TEST(patch_format_scratch_table_holds_its_records_in_an_unnamed_file) {
-    // Three buffers' worth: the table is mapped from a file the dir no
-    // longer names, and a move keeps the mapping.
+    // The reader keeps the unlinked file open across a move.
     ScratchDir dir("scratch-table");
     const uint32_t n = 3 * SCRATCH_TABLE_BUF / sizeof(RemapPair) + 1;
     ScratchTable<RemapPair> sut(dir.path(), "test pairs");
     for (uint32_t i = 0; i < n; i++) sut.append({2 * i, i});
 
-    const char* data = sut.finish().data();
+    const PatchBytes data = sut.finish().data();
 
     CHECK(std::filesystem::is_empty(dir.path()));
     const ScratchTable<RemapPair> moved = std::move(sut);
@@ -1970,7 +1973,7 @@ TEST(patch_format_scratch_table_holds_its_records_in_an_unnamed_file) {
     CHECK_EQ(moved.table().floor(2 * n), size_t(n - 1));
 }
 
-TEST(patch_format_scratch_table_maps_nothing_until_a_record_comes) {
+TEST(patch_format_scratch_table_opens_no_file_until_a_record_comes) {
     ScratchDir dir("scratch-table");
     ScratchTable<RemapPair> none(dir.path(), "test pairs");
 
@@ -2598,7 +2601,7 @@ StringTierEdit edit_of(const std::vector<char>& bytes) {
 }
 
 // The n u32 indices of a list where it sits.
-std::vector<uint32_t> indices_of(const char* list, uint32_t n) {
+std::vector<uint32_t> indices_of(PatchBytes list, uint32_t n) {
     std::vector<uint32_t> out;
     for (uint32_t i = 0; i < n; i++) out.push_back(string_index_at(list, i));
     return out;
@@ -2767,7 +2770,7 @@ TEST(patch_format_derived_and_sent_string_runs_map_every_offset_alike) {
 }
 
 TEST(patch_format_string_remap_lookups_never_read_the_old_pool) {
-    // The patcher unmaps a shipped tier's old pool once its walk is done:
+    // The patcher releases a shipped tier's old pool once its walk is done:
     // scribbled over afterwards, every string start still maps as the
     // per-string pairs did.
     const std::string o = pool_of({"a", "bb", "c", "dd", "e", "ff", "g"});
@@ -3524,11 +3527,11 @@ TEST(patch_format_strings_section_reads_tier_edits_where_they_sit) {
 
     const StringsSection s = parse_strings_section(buf.data(), buf.size(), pos);
 
-    auto in_buf = [&](const char* p, size_t len) { return p >= buf.data() && p + len <= buf.data() + buf.size(); };
+    auto in_buf = [&](PatchBytes bytes, size_t len) { const char* p = bytes.view(len); return p >= buf.data() && p + len <= buf.data() + buf.size(); };
     const StringTierEdit& e = s.edits[4];
     REQUIRE(e.n_added == 2 && e.n_deleted == 1 && !e.sorted);
     CHECK(in_buf(e.added, 9));
-    CHECK_EQ(std::string(e.added, 9), std::string("cafe\0tea\0", 9));
+    CHECK_EQ(std::string(e.added.view(9), 9), std::string("cafe\0tea\0", 9));
     CHECK(in_buf(e.added_at, 8));
     CHECK(indices_of(e.added_at, 2) == std::vector<uint32_t>({2, 3}));
     CHECK(in_buf(e.deleted, 4));
@@ -3972,4 +3975,34 @@ TEST(patch_format_ensure_dir_throws_when_it_cannot_create) {
     const std::string file = dir.path() + "/a-file";
     std::ofstream(file) << "x";
     CHECK_EQ(refusal_of([&] { ensure_dir(file + "/sub"); }).find("Cannot create directory " + file + "/sub"), size_t(0));
+}
+
+TEST(file_backed_patch_offsets_survive_eviction_and_straddling_records) {
+    ScratchDir dir("patch-windows");
+    std::vector<char> data(PATCH_CACHE_BYTES * (PATCH_CACHE_WINDOWS + 2));
+    for (size_t i = 0; i < data.size(); ++i) data[i] = static_cast<char>(i * 19 + i / PATCH_CACHE_BYTES);
+    const std::string name = dir.path() + "/bytes";
+    REQUIRE(write_file(name, data));
+    PatchFile file(name);
+    const PatchBytes start(file), saved = start + (PATCH_CACHE_BYTES - 1);
+    CHECK_EQ(*saved.view(1), data[PATCH_CACHE_BYTES - 1]);
+    for (size_t at = 0; at < data.size(); at += PATCH_CACHE_BYTES) CHECK_EQ(start[at], data[at]);
+    std::vector<char> got(2 * PATCH_CACHE_BYTES + 1);
+    saved.read(got.data(), got.size());
+    CHECK(std::equal(got.begin(), got.end(), data.begin() + PATCH_CACHE_BYTES - 1));
+    CHECK_EQ(memcmp(saved.view(sizeof(uint32_t)), data.data() + PATCH_CACHE_BYTES - 1, sizeof(uint32_t)), 0);
+    CHECK(!refusal_of([&] { (start + data.size()).view(1); }).empty());
+}
+
+TEST(chain_retirements_accept_duplicate_slots_and_revisits_to_sparse_pages) {
+    ScratchDir dir("retired-slots");
+    const uint32_t page = PATCH_CACHE_BYTES * CHAR_BIT;
+    std::vector<char> wire;
+    for (uint32_t value : {5u, 2 * page, UINT32_MAX, 0u, 2 * page + 1, 0u}) write_varint(wire, value);
+    size_t at = 0;
+    SectionReader in(wire.data(), wire.size(), at, "retired slots");
+    chain_replay::RetiredSlots slots(in, dir.path());
+    REQUIRE(in.at_end());
+    for (uint32_t value : {0u, 2 * page, 2 * page + 1, UINT32_MAX}) CHECK(slots.contains(value));
+    for (uint32_t value : {1u, page, 2 * page + 2, UINT32_MAX - 1}) CHECK(!slots.contains(value));
 }

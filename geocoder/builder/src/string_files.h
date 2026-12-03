@@ -114,9 +114,8 @@ inline void put_footer(uint8_t* f, uint32_t buckets, uint32_t raw_size) {
 }
 
 // The footer of a file of `size` bytes at `file`, checked against the size.
-inline Footer read_footer(const uint8_t* file, uint64_t size, const std::string& name = "string tier") {
+inline Footer parse_footer(const uint8_t* f, uint64_t size, const std::string& name = "string tier") {
     if (size < FOOTER_BYTES) malformed(name, "a file of " + std::to_string(size) + " bytes, shorter than its footer");
-    const uint8_t* f = file + size - FOOTER_BYTES;
     if (memcmp(f + 8, MAGIC, 4) != 0) malformed(name, "no FCC2 footer");
     Footer ft;
     ft.buckets = rd32(f);
@@ -130,6 +129,10 @@ inline Footer read_footer(const uint8_t* file, uint64_t size, const std::string&
         malformed(name, std::to_string(ft.buckets) + " buckets of " + std::to_string(ft.raw_size) + " bytes in a body of " +
                   std::to_string(ft.body));
     return ft;
+}
+
+inline Footer read_footer(const uint8_t* file, uint64_t size, const std::string& name = "string tier") {
+    return parse_footer(size >= FOOTER_BYTES ? file + (size - FOOTER_BYTES) : nullptr, size, name);
 }
 
 // Encodes a pool given in pieces of any size, holding one bucket and the
@@ -329,64 +332,6 @@ inline void write_file(const std::string& path, const char* pool, size_t size) {
     if (fclose(f) != 0 || !ok) throw std::runtime_error("Cannot write " + path);
 }
 
-// Writes a pool given in pieces as FCC2 to out, holding one bucket: the
-// table goes to a scratch file at spill_path until finish appends it (the
-// patcher's constant memory). on_bucket, if given, sees each bucket as it
-// goes out.
-class SpillWriter {
-public:
-    SpillWriter(FILE* out, std::string spill_path, Encoder::OnBucket on_bucket = nullptr)
-        : out_(out), spill_path_(std::move(spill_path)), on_bucket_(std::move(on_bucket)),
-          enc_([this](const uint8_t* c, size_t n, uint32_t span) {
-              ok_ &= fwrite(c, 1, n, out_) == n;
-              uint8_t t[ENTRY_BYTES];
-              put_entry(t, n, span);
-              ok_ &= fwrite(t, 1, ENTRY_BYTES, spill_) == ENTRY_BYTES;
-              if (on_bucket_) on_bucket_(c, n, span);
-          }) {
-        spill_ = fopen(spill_path_.c_str(), "w+b");
-        if (!spill_) throw std::runtime_error("Cannot create " + spill_path_);
-    }
-    SpillWriter(const SpillWriter&) = delete;
-    SpillWriter& operator=(const SpillWriter&) = delete;
-    ~SpillWriter() { drop_spill(); }
-
-    void write(const char* p, size_t n) { enc_.write(p, n); }
-    // One whole string (Encoder::put).
-    void put(const char* s, size_t len) { enc_.put(s, len); }
-    // The pool's end: appends the table and footer to out (which stays open).
-    void finish() {
-        enc_.finish();
-        if (fflush(spill_) != 0 || fseek(spill_, 0, SEEK_SET) != 0) ok_ = false;
-        std::vector<char> buf(64 << 10);
-        for (size_t n; (n = fread(buf.data(), 1, buf.size(), spill_)) > 0;) ok_ &= fwrite(buf.data(), 1, n, out_) == n;
-        ok_ &= !ferror(spill_);
-        uint8_t ft[FOOTER_BYTES];
-        put_footer(ft, enc_.buckets(), enc_.raw_size());
-        ok_ &= fwrite(ft, 1, FOOTER_BYTES, out_) == FOOTER_BYTES;
-        drop_spill();
-        if (!ok_) throw std::runtime_error("Cannot write a string tier's table through " + spill_path_);
-    }
-    uint32_t raw_size() const { return enc_.raw_size(); }
-    uint32_t buckets() const { return enc_.buckets(); }
-    // Strings and whole buckets (Encoder::cut_before, put_bucket).
-    Encoder& encoder() { return enc_; }
-
-private:
-    void drop_spill() {
-        if (!spill_) return;
-        fclose(spill_);
-        spill_ = nullptr;
-        remove(spill_path_.c_str());
-    }
-    FILE* out_;
-    std::string spill_path_;
-    FILE* spill_ = nullptr;
-    bool ok_ = true;
-    Encoder::OnBucket on_bucket_;
-    Encoder enc_;
-};
-
 // Decodes a file bucket by bucket, front to back, holding one bucket, and
 // refuses any file but the one encoding of its pool.
 class Decoder {
@@ -395,6 +340,12 @@ public:
         : name_(std::move(name)), ft_(read_footer(file, file_size, name_)), body_(file), table_(file + ft_.body) {
         buf_.resize(MAX_BUCKET + 1);
     }
+    enum class Part { TABLE, BODY, LOOKAHEAD };
+    using Read = std::function<const uint8_t*(Part, uint64_t, size_t)>;
+    // Body and lookahead views coexist until the next peek on the same stream.
+    Decoder(Read read, uint64_t size, std::string name)
+        : name_(std::move(name)), ft_(parse_footer(size >= FOOTER_BYTES ? read(Part::TABLE, size - FOOTER_BYTES, FOOTER_BYTES) : nullptr,
+                                                   size, name_)), read_(std::move(read)), buf_(MAX_BUCKET + 1) {}
     uint32_t raw_size() const { return ft_.raw_size; }
     uint32_t buckets() const { return ft_.buckets; }
 
@@ -408,10 +359,10 @@ public:
     };
     // The next bucket's entry, checked as next() checks it; false past the
     // last (next() then ends the walk).
-    bool peek(Entry& e) const { return entry_at(b_, coded_, raw_, e); }
+    bool peek(Entry& e) const { return entry_at(b_, coded_, raw_, e, Part::BODY); }
     // The entry of the bucket after e, likewise.
     bool peek_after(const Entry& e, Entry& after) const {
-        return entry_at(e.b + 1, e.coded_at + e.size, e.raw_at + e.span, after);
+        return entry_at(e.b + 1, e.coded_at + e.size, e.raw_at + e.span, after, Part::LOOKAHEAD);
     }
     // Passes the next bucket (e, from peek) undecoded: a walk that copies it
     // as it is. Nothing checks its bytes; the file's hash does.
@@ -507,9 +458,10 @@ public:
 private:
     [[noreturn]] void bad(const char* what) const { bad(b_, what); }
     [[noreturn]] void bad(uint32_t b, const char* what) const { malformed(name_, "bucket " + std::to_string(b) + what); }
-    bool entry_at(uint32_t b, uint64_t coded, uint64_t raw, Entry& e) const {
+    bool entry_at(uint32_t b, uint64_t coded, uint64_t raw, Entry& e, Part part) const {
         if (b >= ft_.buckets) return false;
-        const uint8_t* t = table_ + size_t(b) * ENTRY_BYTES;
+        const uint64_t at = uint64_t(b) * ENTRY_BYTES;
+        const uint8_t* t = read_ ? read_(Part::TABLE, ft_.body + at, ENTRY_BYTES) : table_ + at;
         e.b = b;
         e.coded_at = coded;
         e.raw_at = raw;
@@ -518,14 +470,15 @@ private:
         if (e.span == 0 || e.size == 0) bad(b, " is empty");
         if (e.size > ft_.body - coded) bad(b, " runs past the body");
         if (e.span > uint64_t(ft_.raw_size) - raw) bad(b, " runs past the pool's bytes");
-        e.coded = body_ + coded;
+        e.coded = read_ ? read_(part, coded, e.size) : body_ + coded;
         return true;
     }
 
     std::string name_;
     Footer ft_;
-    const uint8_t* body_;
-    const uint8_t* table_;
+    const uint8_t* body_ = nullptr;
+    const uint8_t* table_ = nullptr;
+    Read read_;
     std::vector<char> buf_;
     uint32_t b_ = 0;
     uint64_t raw_ = 0, coded_ = 0, raw_start_ = 0;

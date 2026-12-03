@@ -55,6 +55,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "diff_mapped_file.h"
 #include "addr_files.h"
 #include "cell_id_diff.h"
 #include "chain_diff.h"

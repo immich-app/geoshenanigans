@@ -231,7 +231,7 @@ struct Result {
 // run's first old index and count). on_run(old_start, new_start, count) for each MATCH and
 // REPLACE run (the record remap). The old R2 and V2 files must hash to old_hashes.
 template <typename Fix, typename OnRun>
-Result replay(const char* P, size_t patch_size, size_t pos, size_t seq_end, const std::string& cur_dir,
+Result replay(PatchBytes P, size_t patch_size, size_t pos, size_t seq_end, const std::string& cur_dir,
               const std::string& out_dir, uint64_t old_size, uint64_t new_size, uint32_t file_records_max,
               const Hashes& old_hashes, Fix fix, OnRun on_run) {
     using namespace poi_files;
@@ -298,7 +298,7 @@ Result replay(const char* P, size_t patch_size, size_t pos, size_t seq_end, cons
                 n -= g;
                 continue;
             }
-            enc.write(1, P + child.data, size_t(k));
+            (P + child.data).stream(k, [&](const char* p, size_t len) { enc.write(1, p, len); });
             child.took(k);
             n -= k;
         }
@@ -345,7 +345,7 @@ Result replay(const char* P, size_t patch_size, size_t pos, size_t seq_end, cons
         if (pos + 5 > seq_end) throw std::runtime_error("Malformed merge sequence: poi_records.bin");
         const uint8_t op = uint8_t(P[pos++]);
         uint32_t count;
-        memcpy(&count, P + pos, 4);
+        (P + pos).read(&count, 4);
         pos += 4;
         if ((op == OP_MATCH_RUN || op == OP_DELETE_RUN || op == OP_REPLACE_RUN) && count > old.rows() - old_rec)
             throw std::runtime_error(std::string("Malformed merge sequence: poi_records.bin (a ") +
@@ -365,7 +365,8 @@ Result replay(const char* P, size_t patch_size, size_t pos, size_t seq_end, cons
             const auto run = checked_size(0, count, LOGICAL_STRIDE, seq_end - pos);
             if (!run) throw std::runtime_error("Malformed merge sequence: poi_records.bin");
             for (uint32_t k = 0; k < count; k++) {
-                const uint8_t* nr = reinterpret_cast<const uint8_t*>(P + pos + size_t(k) * LOGICAL_STRIDE);
+                uint8_t nr[LOGICAL_STRIDE];
+                (P + pos + size_t(k) * LOGICAL_STRIDE).read(nr, sizeof nr);
                 if (op == OP_REPLACE_RUN) {
                     old.next();
                     put(nr, old.block() && same_place(nr, old.rec()) &&

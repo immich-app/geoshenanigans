@@ -1,5 +1,6 @@
 #pragma once
 
+#include "diff_mapped_file.h"
 #include "merge_sequence.h"
 #include "patch_format.h"
 #include "place_files.h"

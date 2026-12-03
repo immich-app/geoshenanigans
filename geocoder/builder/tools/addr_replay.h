@@ -352,7 +352,7 @@ struct Result {
 // REPLACE run (the record remap). The old addr_points.bin and addr_vertices.bin must hash to
 // old_hashes.
 template <typename Fix, typename OnRun>
-Result replay(const char* seq, size_t seq_size, const char* P, size_t patch_size, size_t child_at, const std::string& cur_dir,
+Result replay(PatchBytes seq, size_t seq_size, PatchBytes P, size_t patch_size, size_t child_at, const std::string& cur_dir,
               const std::string& out_dir, uint64_t old_size, uint64_t new_size, uint32_t file_records_max, const Hashes& old_hashes,
               Fix fix, OnRun on_run) {
     static constexpr size_t PIECE = gcs::ENCODER_PIECE;
@@ -414,7 +414,7 @@ Result replay(const char* seq, size_t seq_size, const char* P, size_t patch_size
                 n -= g;
                 continue;
             }
-            memcpy(dst, P + child.data, k);
+            (P + child.data).read(dst, k);
             child.took(k);
             dst += k;
             n -= k;
@@ -459,7 +459,8 @@ Result replay(const char* seq, size_t seq_size, const char* P, size_t patch_size
                     files.put_escape_bytes(piece.data(), g);
                     child.took(g);
                 } else {
-                    files.put_escape_bytes(reinterpret_cast<const uint8_t*>(P + child.data), k);
+                    (P + child.data).read(piece.data(), k);
+                    files.put_escape_bytes(piece.data(), k);
                     child.took(k);
                 }
             }
@@ -481,7 +482,7 @@ Result replay(const char* seq, size_t seq_size, const char* P, size_t patch_size
         if (seq_size - pos < 5) throw std::runtime_error("Malformed merge sequence: addr_points.bin");
         const uint8_t op = uint8_t(seq[pos++]);
         uint32_t count;
-        memcpy(&count, seq + pos, 4);
+        (seq + pos).read(&count, 4);
         pos += 4;
         if ((op == OP_MATCH_RUN || op == OP_DELETE_RUN || op == OP_REPLACE_RUN) && count > old.records() - old_rec)
             throw std::runtime_error(std::string("Malformed merge sequence: addr_points.bin (a ") +
@@ -501,7 +502,8 @@ Result replay(const char* seq, size_t seq_size, const char* P, size_t patch_size
             const auto run = checked_size(0, count, af::LOGICAL_STRIDE, seq_size - pos);
             if (!run) throw std::runtime_error("Malformed merge sequence: addr_points.bin");
             for (uint32_t k = 0; k < count; k++) {
-                const uint8_t* nr = reinterpret_cast<const uint8_t*>(seq + pos + size_t(k) * af::LOGICAL_STRIDE);
+                uint8_t nr[af::LOGICAL_STRIDE];
+                (seq + pos + size_t(k) * af::LOGICAL_STRIDE).read(nr, sizeof nr);
                 if (op == OP_REPLACE_RUN) {
                     old.next();
                     put(nr, old.blob() && same_point(nr, old.rec()));

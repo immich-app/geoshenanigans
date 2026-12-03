@@ -139,6 +139,9 @@ public:
         : path_(path), capacity_(std::max<size_t>(capacity, 1)) {
         open_file();
     }
+    // Takes ownership of an open descriptor, including an unlinked spill.
+    SequentialFileReader(int fd, size_t size, const std::string& name)
+        : path_(name), fd_(fd), size_(size), capacity_(SEQUENTIAL_READ_BUFFER_BYTES) {}
     ~SequentialFileReader() {
         // The window is an anonymous mapping, not the heap: glibc moves its
         // mmap and trim thresholds after large frees, which changes how the

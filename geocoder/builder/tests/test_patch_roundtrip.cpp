@@ -2208,10 +2208,7 @@ TEST(patch_needs_no_zstd_on_path_unless_built_on_the_zstd_cli) {
 }
 
 // The patch's zstd window is the diff's, 8 MiB (PATCH_ZSTD_WINDOW_LOG 23):
-// its frame declares no more, and a build on the zstd command, which holds
-// the window, refuses a frame declaring more (the command's own limit is
-// 128 MiB). A build on libzstd decompresses into the mapped output and holds
-// no window: it applies both.
+// both decoders refuse a frame declaring a larger history.
 TEST(patch_holds_a_zstd_window_no_larger_than_the_diffs) {
     ScratchDir dir("patch-window");
     const std::string& root = dir.path();
@@ -2229,11 +2226,7 @@ TEST(patch_holds_a_zstd_window_no_larger_than_the_diffs) {
 
         auto r = run_patch(root, name + ".gcpatch", name);
 
-#ifdef GEOCODER_PATCH_ZSTD_CLI
-        const bool refused = window_log > 23;
-#else
-        const bool refused = false;
-#endif
+        const bool refused = window_log > PATCH_ZSTD_WINDOW_LOG;
         CHECK_EQ(r.ok, !refused);
         if (refused) CHECK(logged(r, "Failed to decompress"));
         else CHECK(read_file(root + "/" + name + "/way_parents.bin") == written_way_parents(new_way_parents()));
@@ -2596,4 +2589,29 @@ TEST(patch_round_trip_moves_no_admin_slot_by_admin_polygon_content) {
     CHECK(logged(r, "admin_entries.bin: cell index delta (" + std::to_string(unchanged_index.size()) +
                         " bytes: 0 gone and 0 new cells, 0 lost and 0 gained runs)"));
     CHECK_EQ(merge_records(r, "admin_polygons.bin"), std::string("m/i/d/r=0/1/0/2"));
+}
+
+TEST(patch_streams_concatenated_and_skippable_frames_and_requires_the_last_frame_to_finish) {
+    ScratchDir dir("patch-frames");
+    const std::string& root = dir.path();
+    auto p = diff_way_parents(root);
+    REQUIRE(!p.raw.empty());
+    const auto mid = p.raw.begin() + p.raw.size() / 2;
+    auto frames = zstd_frame({p.raw.begin(), mid}, PATCH_ZSTD_WINDOW_LOG);
+    // A skippable frame larger than an input window, between two data frames.
+    const uint32_t skip[] = {0x184D2A50u, SEQUENTIAL_READ_BUFFER_BYTES + 1};
+    const char* header = reinterpret_cast<const char*>(skip);
+    frames.insert(frames.end(), header, header + sizeof skip);
+    frames.insert(frames.end(), skip[1], 'x');
+    const auto tail = zstd_frame({mid, p.raw.end()}, PATCH_ZSTD_WINDOW_LOG);
+    frames.insert(frames.end(), tail.begin(), tail.end());
+    REQUIRE(write_file(root + "/frames", frames));
+    CHECK(run_patch(root, "frames", "out").ok);
+    CHECK(read_file(root + "/out/way_parents.bin") == written_way_parents(new_way_parents()));
+    frames.pop_back();
+    REQUIRE(write_file(root + "/cut", frames));
+    const auto cut = run_patch(root, "cut", "incomplete");
+    CHECK(!cut.ok);
+    CHECK(logged(cut, "Failed to decompress"));
+    CHECK(!std::filesystem::exists(root + "/incomplete/way_parents.bin"));
 }

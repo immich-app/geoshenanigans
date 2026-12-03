@@ -554,17 +554,24 @@ std::vector<std::string> patch_words(const LowMemCase& c, const std::string& mod
 // patch (an edit of c's, named name) applied in each of modes, the patcher
 // given options: every mode in which the patcher doesn't refuse it with
 // `refusal`, and what it did instead, printed.
-std::vector<std::string> not_refused(const LowMemCase& c, const std::vector<std::string>& modes, const std::string& patch,
-                                     const std::string& name, const std::string& refusal,
+template<class Matches>
+std::vector<std::string> not_refused_by(const LowMemCase& c, const std::vector<std::string>& modes, const std::string& patch,
+                                     const std::string& name, Matches matches,
                                      const std::vector<std::string>& options = {}) {
     std::vector<std::string> bad;
     for (const std::string& mode : modes) {
         const ToolRun r = run_tool(patch_words(c, mode, patch, c.dir(name + ".out." + mode), options), c.log());
-        if (!r.ok && logged(r, refusal)) continue;
+        if (!r.ok && matches(r)) continue;
         bad.push_back(name + " (" + mode + "): " + (r.ok ? "applied" : r.log));
         std::printf("    %s\n", bad.back().c_str());
     }
     return bad;
+}
+
+std::vector<std::string> not_refused(const LowMemCase& c, const std::vector<std::string>& modes, const std::string& patch,
+                                     const std::string& name, const std::string& refusal,
+                                     const std::vector<std::string>& options = {}) {
+    return not_refused_by(c, modes, patch, name, [&](const ToolRun& r) { return logged(r, refusal); }, options);
 }
 
 // The state a --threads run left its codec buffers in, from the patcher's
@@ -614,7 +621,9 @@ Applied apply_modes(const LowMemCase& c, const std::vector<std::string>& modes, 
     for (const std::string& mode : modes) {
         const std::string out = c.dir("out." + mode);
         std::filesystem::remove(c.log());
-        const auto [ok, heap_peak] = gctest::run_with_heap_peak(patch_words(c, mode, c.patch(), out, options), c.log());
+        std::optional<uint64_t> decoder;
+        const auto [ok, heap_peak] = gctest::run_with_heap_peak(patch_words(c, mode, c.patch(), out, options), c.log(), &decoder);
+        if (decoder) a.heap_peaks["decompress"] = *decoder;
         const std::vector<char> text = read_file(c.log());
         const std::string log(text.begin(), text.end());
         if (heap_peak) a.heap_peaks[mode] = *heap_peak;
@@ -743,6 +752,11 @@ std::vector<std::string> heap_flat(const CaseOfSize& make_case, uint32_t n, uint
             const std::vector<std::string> modes = run == 0 ? ALL_MODES : std::vector<std::string>{"threads"};
             const Applied a = apply_modes(cases[s], modes);
             bad.insert(bad.end(), a.bad.begin(), a.bad.end());
+            if (run == 0) {
+                const auto decoder = a.heap_peaks.find("decompress");
+                if (decoder == a.heap_peaks.end()) fail(cases[s].name + ": no decompression peak");
+                else peaks[s]["decompress"] = decoder->second;
+            }
             for (const std::string& mode : modes) {
                 const auto peak = a.heap_peaks.find(mode);
                 if (peak == a.heap_peaks.end()) fail(cases[s].name + ": " + mode + ": no heap peak");
@@ -4475,10 +4489,7 @@ TEST(patch_refuses_a_stale_old_string_tier) {
 }
 
 // A frame declaring 2^32 + 1 bytes of content (then 8 KiB of them, an RLE
-// block, and the end) fails the run with an error. A 64-bit build maps that
-// decompression bound and finds the 8 KiB are no patch; a 32-bit size_t can't
-// hold it, so it is refused (narrowed, it was a one-byte mapping the block was
-// written past).
+// block, and the end) must fail without trusting the declared output size.
 TEST(patch_refuses_a_frame_declaring_content_past_32_bits) {
     ScratchDir dir("patch-bound");
     const std::string& root = dir.path();
@@ -4490,7 +4501,9 @@ TEST(patch_refuses_a_frame_declaring_content_past_32_bits) {
     auto r = run_tool({GEOCODER_PATCH_BIN, root + "/plain", root + "/p.gcpatch", "-o", root + "/out"}, root + "/log");
 
     CHECK(!r.ok);
-    CHECK(logged(r, sizeof(size_t) > 4 ? "Bad magic" : "Failed to decompress"));
+    // A decoder that accepts the inconsistent content size produces 8 KiB.
+    // Either diagnostic is a clean refusal, including on a 32-bit host.
+    CHECK(logged(r, "Bad magic") || logged(r, "Failed to decompress"));
 }
 
 // An option other than --threads (a staged apply's --only among them) is
@@ -8423,7 +8436,8 @@ namespace {
 std::optional<uint64_t> refused_heap_peak(const LowMemCase& c, const std::string& mode, const std::string& patch, const std::string& name) {
     const std::string out = c.dir(name + ".heap." + mode);
     std::filesystem::remove_all(out);
-    const auto [ok, peak] = gctest::run_with_heap_peak(patch_words(c, mode, patch, out), c.log());
+    std::optional<uint64_t> decoder;
+    const auto [ok, peak] = gctest::run_with_heap_peak(patch_words(c, mode, patch, out), c.log(), &decoder);
     return ok ? std::nullopt : peak;
 }
 
@@ -8497,14 +8511,14 @@ TEST(patch_refuses_bytes_no_record_of_a_family_owns_as_they_come) {
              put_op(ops, OP_INSERT_RUN, n, records.data(), WAY_HEADER_STRIDE);
              return with(ways, merge_of(PatchFileId::STREET_WAYS, static_cast<uint32_t>(WAY_HEADER_STRIDE), 0, 0, ops));
          },
-         "streets: input 0 runs 1114112 bytes ahead of input 1"},
+         "streets: input 0 runs ([0-9]+) bytes ahead of input 1"},
         {"nodes-first",
          [&](uint32_t mib) {
              std::vector<char> both = whole(PatchFileId::STREET_NODES, mib);
              both.insert(both.end(), raw.begin() + static_cast<std::ptrdiff_t>(ways.first), raw.begin() + static_cast<std::ptrdiff_t>(ways.second));
              return with({ways.first, nodes.second}, both);
          },
-         "streets: input 1 runs 1114112 bytes ahead of input 0"},
+         "streets: input 1 runs ([0-9]+) bytes ahead of input 0"},
     };
     constexpr uint32_t MIB = 4, FACTOR = 10, THREADS_RUNS = 3;
     for (const Unowned& u : cases) {
@@ -8513,8 +8527,18 @@ TEST(patch_refuses_bytes_no_record_of_a_family_owns_as_they_come) {
         REQUIRE(write_patch(c, patch, u.patch(MIB)));
         REQUIRE(write_patch(c, larger, u.patch(MIB * FACTOR)));
 
-        CHECK(not_refused(c, ALL_MODES, patch, u.name, u.refusal).empty());
-        CHECK(not_refused(c, ALL_MODES, larger, u.name + ".larger", u.refusal).empty());
+        const std::regex reason(u.refusal);
+        auto refused = [&](const ToolRun& r) {
+            std::smatch match;
+            if (!std::regex_search(r.log, match, reason)) return false;
+            if (match.size() == 1) return true;
+            // Stdio and the worker rings can split the last piece. The first
+            // write past the skew limit must fail, within one encoder piece.
+            const uint64_t ahead = std::stoull(match[1]);
+            return ahead > gcs::MAX_ENCODER_SKEW && ahead <= gcs::MAX_ENCODER_SKEW + gcs::ENCODER_PIECE;
+        };
+        CHECK(not_refused_by(c, ALL_MODES, patch, u.name, refused).empty());
+        CHECK(not_refused_by(c, ALL_MODES, larger, u.name + ".larger", refused).empty());
         if (gctest::heap_peak_shim()) {
             for (const std::string& mode : ALL_MODES) {
                 std::vector<uint64_t> peaks[2];
@@ -8872,4 +8896,84 @@ TEST(patch_refuses_the_postcode_sections_of_v18) {
         CHECK(not_refused(c, ALL_MODES, patch, e.name, e.refusal).empty());
     }
     CHECK(apply_modes(c, ALL_MODES).bad.empty());
+}
+
+// Write the dictionary section directly so each test scales just one wire
+// structure, independently of the diff's choice of recipes and literals.
+static std::string chain_heap_case(const LowMemCase& c, const std::vector<char>& old_dict,
+                                   const std::vector<char>& new_dict, const std::vector<char>& section) {
+    constexpr auto name = "search_chains.bin";
+    if (!write_dir(c.dir("old"), {{name, old_dict}}) || !write_dir(c.dir("new"), {{name, new_dict}})) return "fixture not written";
+    std::vector<char> raw(GCPATCH_MAGIC, GCPATCH_MAGIC + 8);
+    append(raw, uint32_t{GCPATCH_VERSION});
+    append(raw, uint32_t{0});
+    append_client_files(raw, {{name, new_dict.size(), nullptr}});
+    append_old_file_sizes(raw, c.dir("old"));
+    append_strings_section(raw, {}, 0, 0, std::vector<std::pair<uint32_t, uint32_t>>{});
+    append(raw, uint32_t(PatchFileId::SEARCH_CHAINS));
+    append(raw, CHAIN_DELTA_STRIDE);
+    append(raw, uint64_t(old_dict.size()));
+    append(raw, uint64_t(new_dict.size()));
+    raw.insert(raw.end(), section.begin(), section.end());
+    append(raw, SECTION_END_MARKER);
+    return write_patch(c, c.patch(), raw) ? "" : "patch not written";
+}
+
+TEST(patch_heap_stays_flat_as_sampled_chain_tuple_offsets_grow) {
+    CHECK(heap_flat([](const LowMemCase& c, uint32_t n) {
+        std::vector<char> section;
+        for (uint32_t v : {n, n, 0u, 0u, uint32_t(CHAIN_COPY), n, 0u, n}) write_varint(section, v);
+        const std::vector<char> dict(n, 0);
+        return chain_heap_case(c, dict, dict, section);
+    }, 500000).empty());
+}
+
+TEST(patch_heap_stays_flat_as_chain_recipes_and_retired_slots_grow) {
+    CHECK(heap_flat([](const LowMemCase& c, uint32_t n) {
+        std::vector<char> before, after, section;
+        for (uint32_t v : {n, n, n}) write_varint(section, v);
+        for (uint32_t i = 0; i < n; ++i) write_varint(section, i);
+        write_varint(section, n);
+        for (uint32_t i = 0; i < n; ++i) {
+            for (uint32_t v : {1u, 0u, n + i}) write_varint(section, v);
+            write_varint(before, 1);
+            write_varint(before, i);
+            write_varint(after, 1);
+            write_varint(after, n + i);
+        }
+        for (uint32_t i = 0; i < n; ++i)
+            for (uint32_t v : {CHAIN_FIRST_RECIPE + i, 1u, 0u}) write_varint(section, v);
+        write_varint(section, n);
+        return chain_heap_case(c, before, after, section);
+    }, 5000).empty());
+}
+
+TEST(patch_heap_stays_flat_as_one_chain_tuple_and_its_additions_grow) {
+    CHECK(heap_flat([](const LowMemCase& c, uint32_t n) {
+        std::vector<char> before, after, section;
+        write_varint(before, n);
+        write_varint(after, 2 * n);
+        for (uint32_t v : {1u, 1u, 0u, 1u, n}) write_varint(section, v);
+        for (uint32_t i = 0; i < n; ++i) {
+            write_varint(before, i);
+            write_varint(after, n + i);
+            write_varint(after, i);
+            write_varint(section, 2 * i);
+            write_varint(section, n + i);
+        }
+        for (uint32_t v : {uint32_t(CHAIN_FIRST_RECIPE), 1u, 0u, 1u}) write_varint(section, v);
+        return chain_heap_case(c, before, after, section);
+    }, 20000).empty());
+}
+
+TEST(patch_heap_stays_flat_as_one_replaced_geometry_grows) {
+    CHECK(heap_flat([](const LowMemCase& c, uint32_t bytes) {
+        std::mt19937 rng(20261203);
+        auto geometry = arc_geometry(rng, 2, 1, bytes);
+        BuildDir before, after;
+        put_arc_geometry(before, geometry);
+        geometry.arcs.front() = random_bytes(rng, bytes);
+        put_arc_geometry(after, geometry);
+        return prepare(c, before, after);
+    }, 256 << 10).empty());
 }
