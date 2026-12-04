@@ -283,12 +283,20 @@ finish the last frame and close the raw file before opening dataset outputs.
   for that range. Explicit string pairs still take precedence.
 - **Old files and strings.** Old records and their geometry advance in
   bounded windows. Long unchanged spans use `copy_file_range` where
-  supported. FCC2 has independent table, body and lookahead positions so
-  peeking at the following bucket preserves the current bucket. Only
-  bounded strings and buckets are decoded. The new FCC2 table is written
-  to scratch and appended after the body. On Linux, the writer starts
-  asynchronous writeback of completed 512 KiB regions as it emits later
-  buckets. This limits stalls on dirty output pages at 32 MiB.
+  supported, then start writeback of the range they copied. Without it,
+  the chain dictionary's copies at 32 MiB left enough dirty pages that
+  later writes waited in dirty page throttling. FCC2 has independent
+  table, body and lookahead positions so peeking at the following bucket
+  preserves the current bucket. Only bounded strings and buckets are
+  decoded. The new FCC2 table is written to scratch and appended after the
+  body. On Linux, the writer starts asynchronous writeback of completed
+  512 KiB regions as it emits later buckets. This limits stalls on dirty
+  output pages at 32 MiB.
+- **POI replay.** The positional readers hash old record and vertex bytes
+  once per read. Peeking at a block header and copying its payload use
+  the same window. Point rows go straight to the row encoder. The records
+  and vertices writers submit completed 512 KiB regions for writeback as
+  each file advances.
 - **Remaps and search chains.** String and record remap runs spill in 64 KiB
   batches and are searched with cached positional reads. Chain replay also
   spills one old byte offset per 128 tuples and one patch offset per recipe.
