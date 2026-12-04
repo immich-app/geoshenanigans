@@ -25,7 +25,7 @@ REGION = "test"
 PRESETS = {"cities", "standard", "streets", "addresses"}
 SEED_SEARCH_FORMAT = 2
 SORT_MEMORY_MIB = 32
-CORE_BUILD_METRICS = {"chain_s", "emit_s", "fst_s", "merge_s", "prefix_s", "sort_s", "vm_hwm_kb", "wall_s"}
+CORE_BUILD_METRICS = {"chain_s", "emit_s", "fst_s", "members_s", "merge_s", "prefix_s", "sort_s", "vm_hwm_kb", "wall_s"}
 
 
 def run(*command, **options):
