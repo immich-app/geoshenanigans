@@ -1,5 +1,5 @@
 use super::write::TableWriter;
-use crate::constants::AREA_DETAIL_BYTES;
+use crate::constants::{AREA_DETAIL_BYTES, DEVICE_LABEL_SHIFT, DEVICE_POINT_FLAG};
 use crate::{index::invalid, sort::ExternalSort, varint};
 use std::{
     fs::File,
@@ -75,8 +75,17 @@ pub(super) fn write(
     let mut next = rows.next(&mut key)?;
     let mut table = TableWriter::new(out, name, tmp)?;
     let mut bytes = Vec::new();
-    let mut labels = match details {
-        AreaDetails::Device(geo) => Some(super::sources::device_labels(geo).into_iter().peekable()),
+    let read_slot = |reader: &mut BufReader<File>| -> io::Result<u32> {
+        let mut id = [0; size_of::<u32>()];
+        reader.read_exact(&mut id)?;
+        Ok(u32::from_le_bytes(id))
+    };
+    let mut device = match details {
+        AreaDetails::Device(geo) => {
+            let mut centres = BufReader::new(File::open(tmp.join("area-centres"))?);
+            let first = read_slot(&mut centres)?;
+            Some((super::sources::device_labels(geo).into_iter().peekable(), centres, first))
+        }
         _ => None,
     };
     let mut bounds = match details {
@@ -97,11 +106,19 @@ pub(super) fn write(
             }
         }
         table.begin(&fields)?;
-        if let Some(labels) = &mut labels {
+        if let Some((labels, centres, next_centre)) = &mut device {
             let label = labels.next_if(|&(s, _)| s == slot).map_or(0, |(_, label)| label);
-            if label != 0 || next.is_some_and(|row| row[0] == slot) {
+            let has_point = *next_centre == slot;
+            if label != 0 || has_point || next.is_some_and(|row| row[0] == slot) {
                 bytes.clear();
-                varint::put(&mut bytes, u64::from(label));
+                let point_flag = if has_point { DEVICE_POINT_FLAG } else { 0 };
+                varint::put(&mut bytes, (u64::from(label) << DEVICE_LABEL_SHIFT) | u64::from(point_flag));
+                if has_point {
+                    let mut point = [0; size_of::<[f64; 2]>()];
+                    centres.read_exact(&mut point)?;
+                    bytes.extend_from_slice(&point);
+                    *next_centre = read_slot(centres)?;
+                }
                 table.append(&bytes)?;
             }
         }

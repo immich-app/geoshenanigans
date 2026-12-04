@@ -136,3 +136,43 @@ TEST(gcs_poi_round_trip_through_interrupted_and_short_positional_io) {
     CHECK(interrupted > 0);
     CHECK(cut > 0);
 }
+
+TEST(gcs_sequential_read_observer_sees_each_file_byte_once_despite_lookahead_and_short_reads) {
+    ScratchDir dir("read-observer");
+    const std::string path = dir.path() + "/input";
+    const std::vector<char> bytes{'a', 'b', 'c', 'd', 'e', 'f', 'g'};
+    REQUIRE(write_file(path, bytes));
+    Reader reader(path, 3);
+    std::vector<char> seen;
+    reader.on_read = [&](const uint8_t* p, size_t n) { seen.insert(seen.end(), p, p + n); };
+    Armed fail_short;
+    CHECK_EQ(*reader.take(2), 'a');
+    CHECK_EQ(*reader.need(3), 'c');
+    CHECK_EQ(*reader.take(3), 'c');
+    CHECK_EQ(reader.need(3, true)[2], 0);
+    CHECK_EQ(*reader.take(2), 'f');
+    CHECK(seen == bytes);
+}
+
+TEST(gcs_writeback_stays_behind_the_writer_when_it_overwrites_a_spilled_region) {
+    ScratchDir dir("writeback");
+    const std::string path = dir.path() + "/output";
+    const size_t region = Writeback::REGION;
+    const std::vector<char> chunk(region, 'x');
+    Writer out(path, region);
+    out.start_writeback = true;
+    out.put(chunk.data(), region);
+    out.flush();
+    CHECK_EQ(out.writeback.submitted, 0u);
+    std::vector<char> later(2 * region, 'y');
+    out.put(later.data(), later.size());
+    CHECK_EQ(out.writeback.submitted, 2 * region);
+    out.skip_to(0);
+    out.u8('z');
+    out.finish();
+    CHECK_EQ(out.writeback.submitted, 2 * region);
+    std::vector<char> want(chunk);
+    want[0] = 'z';
+    want.insert(want.end(), later.begin(), later.end());
+    CHECK(read_file(path) == want);
+}

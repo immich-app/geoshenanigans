@@ -1,7 +1,7 @@
 //! The point projection of the full index's category postings.
 use super::{entities::BBox, invalid, map, number, BlobTable};
 use crate::constants::{
-    CATEGORY_BAND_SCALE, CATEGORY_BLOCK_ROWS, CATEGORY_DIRECTORY, CATEGORY_DIRECTORY_ROW, CATEGORY_POINTS,
+    CATEGORY_BAND_SCALE, CATEGORY_BLOCK_ROWS, CATEGORY_DIRECTORY, CATEGORY_DIRECTORY_ROW, CATEGORY_POINTS, COORDINATE_SIGN_BIT,
 };
 use crate::varint;
 use std::{io, path::Path};
@@ -12,20 +12,18 @@ pub(crate) fn band(lat: f32) -> i32 {
 
 pub(crate) fn ordered_float(value: f32) -> u32 {
     let bits = value.to_bits();
-    let sign = 1 << (u32::BITS - 1);
-    if bits & sign == 0 {
-        bits ^ sign
+    if bits & COORDINATE_SIGN_BIT == 0 {
+        bits ^ COORDINATE_SIGN_BIT
     } else {
         !bits
     }
 }
 
 pub(crate) fn float_bits(ordered: u32) -> u32 {
-    let sign = 1 << (u32::BITS - 1);
-    if ordered & sign == 0 {
+    if ordered & COORDINATE_SIGN_BIT == 0 {
         !ordered
     } else {
-        ordered ^ sign
+        ordered ^ COORDINATE_SIGN_BIT
     }
 }
 
@@ -245,7 +243,7 @@ mod tests {
             .collect();
         points.extend((0..60).map(|i| (i, 0.1 + i as f32 * 0.001, [-0.0, 0.0, 0.0001, -0.0001][i as usize % 4])));
         points.sort_by_key(|&(id, lat, lon)| {
-            ((band(lat) as u32) ^ (1 << 31), ordered_float(lon), ordered_float(lat), id)
+            ((band(lat) as u32) ^ COORDINATE_SIGN_BIT, ordered_float(lon), ordered_float(lat), id)
         });
         let mut writer = PointWriter::default();
         for &(id, lat, lon) in &points {

@@ -21,6 +21,7 @@ pub struct Dictionary {
     entities: u32,
     sub: Sub,
     head_rows: usize,
+    shared_names: bool,
 }
 impl Dictionary {
     pub(crate) fn open(dir: &Path, entities: u32, profile: Profile) -> io::Result<Self> {
@@ -30,6 +31,7 @@ impl Dictionary {
         let policy = profile.policy();
         Ok(Self {
             head_rows: policy.posting_head,
+            shared_names: profile == Profile::Immich,
             sub,
             fst: Keys::new(map_paged(&dir.join(format!("{}.fst", sub.as_str())), policy.paging)?).map_err(invalid)?,
             post: map_paged(&dir.join(format!("{}.post", sub.as_str())), policy.paging)?,
@@ -93,14 +95,33 @@ impl Dictionary {
         }
         Some(Term { kind, token: token.into(), word, lookup_word: lookup, count, addr_count, info, postings })
     }
+    fn route_kind(&self, kind: TermKind) -> u8 {
+        if self.shared_names && kind == TermKind::Partial { TermKind::Word as u8 } else { kind as u8 }
+    }
+
+    fn visit_kind<A: Automaton>(&self, kind: TermKind, aut: A, anchor: &[u8], mut visit: impl FnMut(&[u8], u64) -> bool) -> bool {
+        if !self.shared_names || !matches!(kind, TermKind::Word | TermKind::Partial) {
+            return self.visit(aut, anchor, visit);
+        }
+        let mut logical = Vec::new();
+        self.visit(aut, anchor, |key, offset| {
+            if TermKind::stored(key, self.shared_names) != Some(kind) { return true; }
+            if kind == TermKind::Word { return visit(key, offset); }
+            logical.clear();
+            logical.push(kind as u8);
+            logical.extend_from_slice(&key[1..]);
+            visit(&logical, offset)
+        })
+    }
+
     /// A complete, bounded set of possible matches for a candidate's last word.
     /// Every W spelling contributes a w key for its first word. Absence from a
     /// complete w union therefore rules out both matches without reading names.
     pub(crate) fn prefix_members(&self, prefix: &str, max_keys: usize, max_rows: usize) -> Option<Vec<u32>> {
-        let start = format!("{}{prefix}", TermKind::Partial as u8 as char);
+        let start = format!("{}{prefix}", self.route_kind(TermKind::Partial) as char);
         let mut lists = Vec::new();
         let mut rows = 0;
-        let complete = self.visit(Prefix(start.as_bytes()), start.as_bytes(), |_, offset| {
+        let complete = self.visit_kind(TermKind::Partial, Prefix(start.as_bytes()), start.as_bytes(), |_, offset| {
             if lists.len() >= max_keys {
                 return false;
             }
@@ -128,55 +149,65 @@ impl Dictionary {
         Some(ids)
     }
 
-    fn common<A: Automaton>(&self, aut: A, anchor: &[u8], max: usize, scan_limit: usize) -> Vec<Term> {
-        self.common_by(aut, anchor, max, scan_limit, |count, _| count)
+    fn common<A: Automaton>(&self, kind: TermKind, aut: A, anchor: &[u8], max: usize, scan_limit: usize) -> Vec<Term> {
+        self.common_by(kind, aut, anchor, max, scan_limit, |count, _| count)
     }
 
     /// The `max` terms of the first `scan_limit` keys `aut` accepts that weigh most by `weight`
     /// of their counts (count, addr_count).
     fn common_by<A: Automaton>(
         &self,
+        kind: TermKind,
         aut: A,
         anchor: &[u8],
         max: usize,
         scan_limit: usize,
         weight: impl Fn(u32, u32) -> u32,
     ) -> Vec<Term> {
-        use std::{cmp::Reverse, collections::BinaryHeap};
-        if max == 0 {
-            return Vec::new();
-        }
-        // The stream is lexical. At equal weight an earlier key wins the last seat.
-        let mut best = BinaryHeap::<(Reverse<u32>, Vec<u8>, u64, u32, u32)>::new();
+        if max == 0 { return Vec::new(); }
+        let mut best = BestTerms::default();
         let mut scanned = 0;
-        self.visit(aut, anchor, |key, value| {
+        self.visit_kind(kind, aut, anchor, |key, value| {
             scanned += 1;
             if let Some(list) = self.posting(PostingRef { sub: self.sub, offset: value }) {
-                let w = weight(list.count, list.addr_count);
-                if best.len() < max || best.peek().is_some_and(|(Reverse(heaviest), ..)| w > *heaviest) {
-                    if best.len() == max {
-                        best.pop();
-                    }
-                    best.push((Reverse(w), key.to_vec(), value, list.count, list.addr_count));
-                }
+                best.keep(max, key, kind, value, list, weight(list.count, list.addr_count));
             }
             scanned < scan_limit
         });
-        let mut kept = best.into_vec();
-        kept.sort_unstable_by(|a, b| a.1.cmp(&b.1));
-        kept.into_iter()
-            .filter_map(|(_, key, offset, count, addr_count)| {
-                Self::term(&key, count, addr_count, vec![PostingRef { sub: self.sub, offset }])
-            })
-            .collect()
+        best.finish(self.sub)
     }
 
     pub(super) fn fuzzy_words(&self, kind: TermKind, words: &[&FuzzyWord], max: usize) -> Vec<Term> {
-        let mut anchor = vec![kind as u8];
+        let mut anchor = vec![self.route_kind(kind)];
         if let Some(first) = words.first() {
             anchor.extend_from_slice(&first.anchor);
         }
-        self.common(Fuzzy { kind: kind as u8, words }, &anchor, max, usize::MAX)
+        self.common(kind, Fuzzy { kind: self.route_kind(kind), words }, &anchor, max, usize::MAX)
+    }
+
+    pub(crate) fn fuzzy_name_terms(&self, word: &FuzzyWord, max: usize) -> Vec<Term> {
+        if !self.shared_names {
+            let mut names = self.fuzzy_words(TermKind::Word, &[word], max);
+            names.extend(self.fuzzy_words(TermKind::Partial, &[word], max));
+            return names;
+        }
+        if max == 0 { return Vec::new(); }
+        let mut anchor = vec![TermKind::Word as u8];
+        anchor.extend_from_slice(&word.anchor);
+        let words = [word];
+        let mut names = BestTerms::default();
+        let mut partials = BestTerms::default();
+        self.visit(Fuzzy { kind: TermKind::Word as u8, words: &words }, &anchor, |key, offset| {
+            let Some(kind) = TermKind::stored(key, self.shared_names) else { return true };
+            if let Some(list) = self.posting(PostingRef { sub: self.sub, offset }) {
+                let best = if kind == TermKind::Partial { &mut partials } else { &mut names };
+                best.keep(max, key, kind, offset, list, list.count);
+            }
+            true
+        });
+        let mut out = names.finish(self.sub);
+        out.extend(partials.finish(self.sub));
+        out
     }
 
     fn visit<A: Automaton>(&self, aut: A, anchor: &[u8], mut visit: impl FnMut(&[u8], u64) -> bool) -> bool {
@@ -231,6 +262,30 @@ impl Dictionary {
         } else {
             Some(block.checked_sub(value >> 1)? << 1)
         }
+    }
+}
+
+/// Each name kind has its own quota. At equal weight the earlier key wins.
+#[derive(Default)]
+struct BestTerms(std::collections::BinaryHeap<(std::cmp::Reverse<u32>, Vec<u8>, u64, u32, u32)>);
+impl BestTerms {
+    fn keep(&mut self, max: usize, key: &[u8], kind: TermKind, offset: u64, list: PostingList, weight: u32) {
+        use std::cmp::Reverse;
+        if self.0.len() == max {
+            if self.0.peek().is_some_and(|(Reverse(cut), ..)| weight <= *cut) { return; }
+            self.0.pop();
+        }
+        let mut logical = key.to_vec();
+        logical[0] = kind as u8;
+        self.0.push((Reverse(weight), logical, offset, list.count, list.addr_count));
+    }
+
+    fn finish(self, sub: Sub) -> Vec<Term> {
+        let mut kept = self.0.into_vec();
+        kept.sort_unstable_by(|a, b| a.1.cmp(&b.1));
+        kept.into_iter().filter_map(|(_, key, offset, count, addr_count)| {
+            Dictionary::term(&key, count, addr_count, vec![PostingRef { sub, offset }])
+        }).collect()
     }
 }
 
@@ -363,9 +418,9 @@ impl TermSource for Dictionary {
         if token.contains('\0') {
             return Vec::new();
         }
-        let key = format!("{}{token}\0", kind as u8 as char);
+        let key = format!("{}{token}\0", self.route_kind(kind) as char);
         let mut terms = Vec::new();
-        self.visit(Prefix(key.as_bytes()), key.as_bytes(), |key, value| {
+        self.visit_kind(kind, Prefix(key.as_bytes()), key.as_bytes(), |key, value| {
             terms.extend(self.decode(key, value));
             true
         });
@@ -375,17 +430,17 @@ impl TermSource for Dictionary {
         if prefix.contains('\0') {
             return Vec::new();
         }
-        let key = format!("{}{prefix}", kind as u8 as char);
-        self.common(Prefix(key.as_bytes()), key.as_bytes(), max, crate::constants::PREFIX_SCAN_KEYS)
+        let key = format!("{}{prefix}", self.route_kind(kind) as char);
+        self.common(kind, Prefix(key.as_bytes()), key.as_bytes(), max, crate::constants::PREFIX_SCAN_KEYS)
     }
     fn prefix_range(&self, kind: TermKind, prefix: &str, max: usize) -> Vec<Term> {
         if prefix.contains('\0') {
             return Vec::new();
         }
         // The word only restricts: as a name or as an address word, as often as either.
-        let key = format!("{}{prefix}", kind as u8 as char);
+        let key = format!("{}{prefix}", self.route_kind(kind) as char);
         let range = crate::constants::PREFIX_RANGE_SCAN_KEYS;
-        self.common_by(Prefix(key.as_bytes()), key.as_bytes(), max, range, |count, addr| count.max(addr))
+        self.common_by(kind, Prefix(key.as_bytes()), key.as_bytes(), max, range, |count, addr| count.max(addr))
     }
     fn fuzzy_compiled(&self, kind: TermKind, word: &FuzzyWord, max: usize) -> Vec<Term> {
         self.fuzzy_words(kind, &[word], max)

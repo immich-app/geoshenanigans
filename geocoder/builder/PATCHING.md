@@ -109,9 +109,10 @@ sparse delta did. A dir without centroids carries the empty merge section,
 
 The nightly's way on planet-b and planet-c (2026-12-03): what each preset
 downloads, holds on disk and patches in a day. A download counts the
-published core of addresses and max (667.8 MiB). On disk counts that core
-(1,420.7 MiB) or the format 2 index the device builds: 57.9 MiB for cities,
-169.0 for standard and 170.0 for streets. A day's patch sums the patches of
+published core of addresses and max at the time of this replay (667.8 MiB).
+The disk figures include that core (1,420.7 MiB) or the format 2 index
+the device builds (57.9 MiB for cities, 169.0 for standard and 170.0 for
+streets). A day's patch sums the patches of
 every dir the preset takes a file of, its island and Antarctic dirs among
 them. Every variant dir's patch verified (324 of 324).
 
@@ -247,10 +248,9 @@ geocoder-patch old/ patch.gcpatch → new/  (must be byte-identical to fresh bui
   `cmake -DGEOCODER_PATCH_LIBZSTD=OFF` builds it on the `zstd` command on PATH instead, for a host
   without libzstd. Nightly verification runs `--measure-scratch NEW_DIR` against the fresh
   variant. For every passing directory, `configurations.json` records `patch_scratch_sizes`
-  in bytes by patch path. This includes the decompressed patch and its initial reservation,
-  live remap and block tables, unshipped outputs and any output bytes beyond the final file
-  sizes. The planner takes the largest selected value across the hops. `patch_raw_sizes`
-  records just the uncompressed delta.
+  in bytes by patch path. This includes the decompressed patch, live remap and block tables,
+  unshipped outputs and any output bytes beyond the final file sizes. The planner takes the
+  largest selected value across the hops. `patch_raw_sizes` records just the uncompressed delta.
 - **patch_format.h** (`tools/patch_format.h`): Shared format definitions + rebuild functions
 - **gcs_\*.h** (`tools/gcs_patch.h`, `gcs_codec.h`, `gcs_io.h`, `gcs_async.h`): geocoder-patch's
   in-process codecs. The POI files are decoded and their new ones encoded in every dir (one record
@@ -269,41 +269,114 @@ geocoder-patch old/ patch.gcpatch → new/  (must be byte-identical to fresh bui
 
 ### Patcher memory and speed
 
-geocoder-patch's own memory doesn't grow with the data or the patch. Three rules keep it so:
+The default patcher decompresses the transport with `ZSTD_decompressStream`. It
+reads compressed bytes with `pread` and writes the raw patch with `pwrite`, in
+pieces of at most 64 KiB. The zstd history window is capped at 8 MiB. Its
+workspace is released before replay. The external-zstd build enforces the
+same window limit and feeds the command through a socket pair. Both paths
+finish the last frame and close the raw file before opening dataset outputs.
 
-- **Lists are ascending and read in place.** Every list in a patch that grows with the data is
-  read where it sits in the decompressed patch, which the patcher maps, and none is copied whole:
-  the cell changes, each string tier's edit, the moved-string pairs, the parent-id legs, the
-  secondary remap pairs, the cell list and geo entry deltas, the sparse and parallel deltas'
-  changes, and the offset and string fixups. Each is ascending, by the key the format below
-  gives it, and the patcher refuses one that steps back. The lists it looks keys up in (the
-  moved-string pairs, the parent-id legs, the secondary remap) are searched where they sit
-  (`SortedTable`: a binary search narrowed by a directory of at most 4096 sampled keys,
-  TABLE_DIRECTORY_KEYS, itself cut into at most 4096 key-range buckets, TABLE_BUCKETS, so a
-  lookup in any key order searches one bucket; and a 4 KiB key filter); the others are read
-  once, front to back, as the
-  walk or replay they serve reaches them.
-- **Remap runs spill.** The string and record remap runs the patcher derives (from each string
-  tier's walk and each file's replay) go through a 64 KiB buffer (SCRATCH_TABLE_BUF) to files in
-  its scratch dir, 12 bytes a run, which it maps and searches like the lists above. One day of
-  planet/full writes 0.44 MiB of them, the transition of planet/poi/all (below) 13.8 MiB. The
-  scratch dir is under `$TMPDIR`, beside the decompressed patch: point `$TMPDIR` at disk, since
-  a RAM-backed one (tmpfs) counts against the memory limit.
-- **No count is used without a cap.** A count read from the patch either sizes a read of the
-  patch, which the patcher checks against the bytes left in its section first (`SectionReader`),
-  or has a cap it refuses past: 65,536 moved-string pairs (STRING_PAIRS_MAX), 1024 client files
-  (MAX_CLIENT_FILES) of names at most 255 bytes, a record stride of at most 0xF9
-  (MAX_RECORD_STRIDE), 0xFFFFFFFE records in a merged file (FILE_RECORDS_MAX), secondary remap
-  pairs for the five remapped record files only, 0xFFFF ids in the lost and in the gained runs
-  over a cell of a cell list delta (v15: 8 bytes an id, so 512 KiB each, however many runs),
-  a child stream at most 4 MiB ahead of its parent (MAX_DECODER_SKEW), and, on the `zstd`
-  command, an 8 MiB zstd window (PATCH_ZSTD_WINDOW_LOG). The encoders take what they're given
-  in pieces of at most 64 KiB (ENCODER_PIECE).
+- **Patch sections.** Each cursor holds a checked byte offset. A raw patch
+  reader caches up to six 8 KiB windows for fixed fields, varints and
+  lookups. Long literals go through a 64 KiB positional reader. Ascending
+  lists are validated as they are read. Key lookups use a directory of at
+  most 4,096 sampled keys, at most 4,096 buckets and a 4 KiB key filter.
+  A single 512 KiB cache retains complete lookup tables that fit. Once
+  that budget is used, further tables use the positional windows. Each
+  string field remembers its current range of old offsets and the shift
+  for that range. Explicit string pairs still take precedence.
+- **Old files and strings.** Old records and their geometry advance in
+  bounded windows. Long unchanged spans use `copy_file_range` where
+  supported, then start writeback of the range they copied. Without it,
+  the chain dictionary's copies at 32 MiB left enough dirty pages that
+  later writes waited in dirty page throttling. FCC2 has independent
+  table, body and lookahead positions so peeking at the following bucket
+  preserves the current bucket. Only bounded strings and buckets are
+  decoded. The new FCC2 table is written to scratch and appended after the
+  body. On Linux, the writer starts asynchronous writeback of completed
+  512 KiB regions as it emits later buckets. This limits stalls on dirty
+  output pages at 32 MiB.
+- **POI replay.** The positional readers hash old record and vertex bytes
+  once per read. Peeking at a block header and copying its payload use
+  the same window. Point rows go straight to the row encoder. The records
+  and vertices writers submit completed 512 KiB regions for writeback as
+  each file advances.
+- **Remaps and search chains.** String and record remap runs spill in 64 KiB
+  batches and are searched with cached positional reads. Chain replay also
+  spills one old byte offset per 128 tuples and one patch offset per recipe.
+  Retired slots are bits in a sparse file with one writable page and bounded
+  read windows. A recipe counts the surviving old slots, then streams them
+  with its additions directly to the output. Literal tuples retain their
+  original bytes. The number of tuples, recipes, retired slots and slots in
+  one tuple can all grow independently of the replay heap.
+- **Scratch and limits.** Place `$TMPDIR` on disk. The raw patch, tables and
+  indexes grow on disk, and tmpfs pages count toward a device memory limit.
+  Every counted read is checked against the bytes remaining in its section
+  before it narrows to the host's address size. Record and file counts also
+  have format limits. Encoder pieces are at most 64 KiB, with 1 MiB encoder
+  skew and 4 MiB decoder skew between coupled streams.
 
-The heap tests in `tests/test_patch_lowmem.cpp` hold the patcher to these rules: each grows one
-structure tenfold, applies the patch with the codecs in the patcher's thread and with
-`--threads`, and fails when the output differs or the heap peak grows by more than 256 KiB
-(HEAP_GROWTH_SLACK).
+The tenfold-growth tests in `tests/test_patch_lowmem.cpp` compare output
+bytes in serial and threaded replay and allow at most 256 KiB of heap
+growth. The heap shim records decompression and replay peaks separately.
+On the b→c acceptance build, the four new fixtures measured the following
+serial replay peaks. Both modes passed the same growth bound.
+
+| Structure scaled | Small input | Large input | Small peak (bytes) | Large peak (bytes) |
+|---|---:|---:|---:|---:|
+| Old tuples indexed every 128 rows | 500,000 | 5,000,000 | 737,064 | 737,080 |
+| Recipes and retired slots | 5,000 | 50,000 | 741,944 | 782,960 |
+| Slots in one old tuple and additions in its recipe | 20,000 each | 200,000 each | 778,440 | 778,440 |
+| One replaced arc | 256 KiB | 2.5 MiB | 773,664 | 773,664 |
+
+The largest decoder peak across these cases was 9,030,144 bytes, including
+the zstd workspace and input window.
+
+#### GCPATCH v32 on the archived b and c days
+
+The Oceania build produced 291 variant directories with 2,065 client files.
+The planet build produced 351 directories with 2,473 files. Every patched
+directory matched fresh c by file set, byte length and SHA-256, and passed
+`verify_patch.sh`. All 351 compressed planet patch sizes matched the
+archived run. The format and producer command were the same for both
+patcher binaries.
+
+Untimed `strace -f -yy -e trace=mmap` runs covered full, no-addresses,
+poi/all, quality/simplified, full/names-all and chains/simplified/all on
+each dataset. Each trace contained 17 file-backed loader mappings and zero
+patch, dataset or scratch mappings. On Oceania/full, tracing the external
+zstd child and tracing threaded replay also found zero mappings of those
+files. Both traces recorded `pread64`, `pwrite64` and `copy_file_range`.
+
+The device runs compared this patcher with the mapped one it replaced, on
+the same planet patches. Each run used one core and `$TMPDIR` on the same
+disk, after evicting the old directory and the patch from the page cache.
+Swap was disabled. The 32 MiB runs had an unthrottled disk. The 1 GiB
+runs held the disk to 100 MB/s and 150 operations a second, each for
+reads and writes. Each case ran three alternating pairs. Every run
+matched fresh c and recorded zero OOM events. Wall time is the median of
+three runs. Peak RSS is the largest of three.
+
+| planet | Limit | Wall, mapped | Wall, streamed | Ratio | Peak RSS, mapped | Peak RSS, streamed |
+|---|---|---:|---:|---:|---:|---:|
+| full | 32 MiB | 140.77 s | 149.04 s | 1.06 | 13,824 KiB | 11,264 KiB |
+| | 1 GiB | 646.66 s | 635.62 s | 0.98 | 13,824 KiB | 11,264 KiB |
+| no-addresses | 32 MiB | 61.23 s | 66.99 s | 1.09 | 9,216 KiB | 7,680 KiB |
+| | 1 GiB | 243.29 s | 240.57 s | 0.99 | 9,216 KiB | 7,680 KiB |
+| poi/all | 32 MiB | 10.83 s | 9.57 s | 0.88 | 8,076 KiB | 6,504 KiB |
+| | 1 GiB | 104.64 s | 74.90 s | 0.72 | 8,008 KiB | 6,504 KiB |
+| quality/simplified | 32 MiB | 1.16 s | 0.73 s | 0.63 | 5,120 KiB | 5,632 KiB |
+| | 1 GiB | 7.48 s | 7.48 s | 1.00 | 5,120 KiB | 5,632 KiB |
+| full/names-all | 32 MiB | 1.18 s | 0.86 s | 0.73 | 5,600 KiB | 5,484 KiB |
+| | 1 GiB | 14.13 s | 10.10 s | 0.71 | 5,612 KiB | 5,480 KiB |
+| chains/simplified/all | 32 MiB | 1.78 s | 1.28 s | 0.72 | 18,432 KiB | 5,632 KiB |
+| | 1 GiB | 4.32 s | 4.32 s | 1.00 | 18,432 KiB | 5,632 KiB |
+
+The slowest single pair was no-addresses in 1 GiB at 1.12 times the
+mapped wall time. The highest single RSS ratio was quality/simplified in
+32 MiB, 5,632 KiB against 4,608 KiB.
+
+#### Historical measurements
 
 Measured on planet from 2026-10-18 to 10-19 with GCPATCH v17 (2026-11-15), where the street,
 interpolation and address files are the packed ones and the patcher has one mode: over every
@@ -344,14 +417,13 @@ runs):
 ¹ planet/full and the quality dirs hold no POI names: the transition sends them the normal day's
 patch, byte for byte.
 
-These are the default build's figures: it decompresses the patch with libzstd into a file it
-maps, with no window buffer. One built with `-DGEOCODER_PATCH_LIBZSTD=OFF` runs the `zstd`
-command for it, a child that allocates 11.3 MiB beside the tool (its 8 MiB window among it,
-which the diff pins and the command is held to).
+The v12 default build used its mapped output as zstd history. The v12 build
+with `-DGEOCODER_PATCH_LIBZSTD=OFF` ran a child that allocated 11.3 MiB,
+including its 8 MiB history window.
 
-In a 32 MiB memory limit (page cache included, no swap) an update gets slower, not bigger: the
-mapped inputs drop out of the page cache and are read again. The same runs, and europe/full, in
-32 MiB:
+The following v12 runs used a 32 MiB memory limit including page cache, with
+swap disabled. Under pressure the kernel evicted mapped input pages, which
+the patcher then read again.
 
 | Variant | Day | Mode | No limit | 32 MiB | Read in 32 MiB | Major faults |
 |---|---|---|---|---|---|---|
@@ -639,9 +711,10 @@ components' raw and wire bytes.
 
 Each engine ships only where it is used. A mode dir beside every POI (full,
 no-addresses or admin with POI all) searches with the immich-profile core,
-format 6 (`core.ent`, `core.chn`, `core.area`, `core.fst`, `core.post`,
-`core.pfx.fst`, `core.pfx`, `core.bounds` and `search_meta.json`), and takes
-the chain and importance files its device build reads. The selections in
+format 14. Its eleven files are `core.ent`, `core.chn`, `core.area`,
+`core.fst`, `core.post`, `core.pfx.fst`, `core.pfx`, `core.bounds`,
+`core.members`, `core.member_ids` and `search_meta.json`. These modes also
+take the chain and importance files the device build reads. The selections in
 `search_index.shipped` (the full mode beside every POI: addresses and max)
 also download the core; the others build it on the device, and again after
 each patch, as the shipped ones do. Every other selection (cities, standard,
@@ -649,10 +722,24 @@ streets) builds the format 2 index described below on the device and takes no
 chain files. The binding (`openPlaceSearch`) searches a dataset holding
 `search_chains.bin` with the core, and any other with the format 2 index.
 
-On planet-b admin with all POIs, cold one-core device builds under 32 MiB
-with swap disabled took 17m 08.31s before the settlement changes and
-19m 46.28s after (+15.4%). User and system CPU together rose from 526.09s
-to 539.04s. A separate build timed the label pass in place, from the scan
+On planet-b, the eleven format 14 files for Addresses (full mode, all
+POIs) total 680.20 MiB to download with zstd 1.5.7 at level 18 and
+1,477.81 MiB on disk. The two polygon membership files account for
+12.68 MiB of the download and 36.42 MiB on disk.
+
+The format 14 device build took 24m 57.37s and 25m 34.05s on
+planet-b admin with all POIs, and 27m 54.18s on full with all POIs.
+Each used one thread on core 43, a 16 MiB sorter setting, a 32 MiB
+cgroup, and no swap. All ten binary payloads matched their host builds.
+
+The core build reports chain construction in `search_meta.json` under
+`core.chain_s`. It merges the names before building the polygon membership
+files and records that final pass in `core.members_s`.
+
+With an earlier core format, cold one-core builds of planet-b admin with
+all POIs under 32 MiB and no swap took 17m 08.31s before the settlement
+changes and 19m 46.28s after (+15.4%). User and system CPU together rose
+from 526.09s to 539.04s. A separate build timed the label pass in place, from the scan
 of hidden nodes through sorting and deduplication. It took 77.97s for
 447,364 labelled polygons, about half the 157.97s wall-time difference.
 The measurements do not isolate the remaining difference.
@@ -1522,7 +1609,7 @@ variant dirs (126 then) in about 6 minutes on the same box (see `OPTIMIZATION_LO
 
 ### Nice to Have (Performance)
 - ~~Parallel merge building~~ — **DONE** (geocoder-diff builds each file family on its own thread)
-- ~~Streaming patch application~~ — **DONE** (the decompressed patch is mmapped from scratch; records, cell indexes, remaps and deltas stream)
+- ~~Streaming patch application~~ — **DONE** (patch, dataset and scratch reads use bounded positional windows)
 - ~~Code cleanup~~ — **DONE** (legacy patch paths and prototype tools removed)
 
 ### Future Consideration (Format Changes)

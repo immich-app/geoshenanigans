@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -114,6 +115,7 @@ struct Reader {
     uint64_t end = 0, fpos = 0;  // fpos: file offset of buf[0]
     std::vector<uint8_t> buf;
     size_t len = 0, cur = 0, cap;
+    std::function<void(const uint8_t*, size_t)> on_read;
 
     explicit Reader(const std::string& p, size_t cap_ = READ_BUF, uint64_t start = 0, uint64_t stop = ~0ull) : path(p), cap(cap_) {
         fd = open(p.c_str(), O_RDONLY | O_CLOEXEC);
@@ -177,6 +179,7 @@ struct Reader {
                 die("read %s: %s", path.c_str(), strerror(errno));
             }
             if (r == 0) break;
+            if (on_read) on_read(&buf[len], size_t(r));
             len += size_t(r);
         }
         if (len < n) {
@@ -232,9 +235,28 @@ struct Reader {
     }
 };
 
+// Leave one region behind the writer while submitting completed pages.
+struct Writeback {
+    static constexpr uint64_t REGION = 512 << 10;
+    uint64_t submitted = 0;
+    void through(int fd, uint64_t end) {
+        if (end < submitted || end - submitted < 2 * REGION) return;
+        const uint64_t bytes = ((end - submitted) / REGION - 1) * REGION;
+#ifdef __linux__
+        if (fd >= 0 && sync_file_range(fd, submitted, bytes, SYNC_FILE_RANGE_WRITE) < 0) {
+            const int error = errno;
+            if (error == EIO || error == ENOSPC || error == EDQUOT)
+                die("writeback: %s", strerror(error));
+        }
+#endif
+        submitted += bytes;
+    }
+};
+
 struct Writer {
     int fd = -1;
-    bool own = true;
+    bool own = true, start_writeback = false;
+    Writeback writeback;
     std::string path;
     uint64_t base = 0, written = 0;
     std::vector<uint8_t> buf;
@@ -269,6 +291,7 @@ struct Writer {
     void flush() {
         pwrite_all(fd, buf.data(), len, base + written, path);
         written += len;
+        if (start_writeback) writeback.through(fd, base + written);
         len = 0;
     }
     // Writes the buffered bytes and closes the file (a region writer leaves the shared fd open).
@@ -286,6 +309,7 @@ struct Writer {
             if (n > cap) {  // larger than the buffer: straight through
                 pwrite_all(fd, p, n, base + written, path);
                 written += n;
+                if (start_writeback) writeback.through(fd, base + written);
                 return;
             }
         }

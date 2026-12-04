@@ -19,7 +19,6 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
-#include <sys/mman.h>
 #include <sys/stat.h>
 #include <tuple>
 #include <type_traits>
@@ -31,47 +30,9 @@
 #include "cell_pairs.h"
 #include "checked_size.h"
 #include "coord_keys.h"
-#include "sequential_file_reader.h"
+#include "patch_bytes.h"
+#include "gcs_io.h"
 #include "string_files.h"
-
-// --- Memory-mapped file helpers ---
-
-struct MappedFile { const char* data; size_t size; };
-
-// mmap a file read-only (PROT_READ, MAP_PRIVATE). Pages paged in on demand.
-inline MappedFile mmap_file(const std::string& path) {
-    int fd = open(path.c_str(), O_RDONLY);
-    if (fd < 0) return {nullptr, 0};
-    struct stat st; fstat(fd, &st);
-    size_t sz = st.st_size;
-    if (sz == 0) { close(fd); return {nullptr, 0}; }
-    void* p = mmap(nullptr, sz, PROT_READ, MAP_PRIVATE, fd, 0);
-    close(fd);
-    if (p == MAP_FAILED) return {nullptr, 0};
-    return {static_cast<const char*>(p), sz};
-}
-
-// mmap a file with copy-on-write (PROT_READ|PROT_WRITE, MAP_PRIVATE).
-// Writes create private copies of modified pages; unmodified pages share physical memory.
-struct MappedFileRW { char* data; size_t size; };
-inline MappedFileRW mmap_file_rw(const std::string& path) {
-    int fd = open(path.c_str(), O_RDONLY);
-    if (fd < 0) return {nullptr, 0};
-    struct stat st; fstat(fd, &st);
-    size_t sz = st.st_size;
-    if (sz == 0) { close(fd); return {nullptr, 0}; }
-    void* p = mmap(nullptr, sz, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
-    close(fd);
-    if (p == MAP_FAILED) return {nullptr, 0};
-    return {static_cast<char*>(p), sz};
-}
-
-inline void unmap_file(MappedFile& f) {
-    if (f.data) { munmap(const_cast<char*>(f.data), f.size); f.data = nullptr; f.size = 0; }
-}
-inline void unmap_file(MappedFileRW& f) {
-    if (f.data) { munmap(f.data, f.size); f.data = nullptr; f.size = 0; }
-}
 
 // --- Binary record layouts (must match types.h and server) ---
 
@@ -966,7 +927,7 @@ enum class PastEnd {
 // size) into one the part has.
 class SectionReader {
 public:
-    SectionReader(const char* data, size_t size, size_t& pos, const char* name, PastEnd past_end = PastEnd::TRUNCATED)
+    SectionReader(PatchBytes data, size_t size, size_t& pos, const char* name, PastEnd past_end = PastEnd::TRUNCATED)
         : data_(data), size_(size), pos_(pos), name_(name), past_end_(past_end) {}
 
     // Refuses unless the next n bytes are there.
@@ -974,14 +935,14 @@ public:
         if (pos_ > size_ || n > size_ - pos_) refuse_past_end(name_, past_end_, n, what, pos_, size_);
     }
     // The next n bytes, where they sit.
-    const char* take(uint64_t n, const char* what = "bytes") {
+    PatchBytes take(uint64_t n, const char* what = "bytes") {
         require(n, what);
-        const char* p = data_ + pos_;
+        PatchBytes p = data_ + pos_;
         pos_ += static_cast<size_t>(n);
         return p;
     }
     // The next count items of item bytes each, where they sit.
-    const char* take_items(uint32_t count, size_t item, const char* what = "items") {
+    PatchBytes take_items(uint32_t count, size_t item, const char* what = "items") {
         return take(uint64_t{count} * item, what);
     }
     uint8_t u8() { return value<uint8_t>("u8"); }
@@ -1014,14 +975,19 @@ public:
         }
         malformed();
     }
-    // A NUL-terminated string, where it sits.
-    const char* cstring() {
-        const void* nul = pos_ < size_ ? memchr(data_ + pos_, '\0', size_ - pos_) : nullptr;
-        if (!nul) refuse_past_end(name_, past_end_, uint64_t{left()} + 1, "string", pos_, size_);
-        const char* s = data_ + pos_;
-        pos_ = static_cast<size_t>(static_cast<const char*>(nul) - data_) + 1;
-        return s;
+    // One encodable FCC2 string. Keep its extent in the patch.
+    size_t cstring() {
+        const size_t limit = std::min(left(), string_files::MAX_STRING + 1);
+        const size_t n = (data_ + pos_).string_length(limit);
+        if (n == limit) {
+            if (limit < left()) malformed();
+            refuse_past_end(name_, past_end_, uint64_t{left()} + 1, "string", pos_, size_);
+        }
+        pos_ += n + 1;
+        return n;
     }
+    size_t position() const { return pos_; }
+    SectionReader cursor(size_t& at) const { return SectionReader(data_, size_, at, name_, past_end_); }
     size_t left() const { return pos_ < size_ ? size_ - pos_ : 0; }
     bool at_end() const { return pos_ == size_; }
     [[noreturn]] void malformed() const { refuse_malformed(name_); }
@@ -1030,7 +996,7 @@ private:
     template <typename T>
     T value(const char* what) {
         T v;
-        memcpy(&v, take(sizeof v, what), sizeof v);
+        take(sizeof v, what).read(&v, sizeof v);
         return v;
     }
     // The refusals are out of line and given the reader's fields rather than
@@ -1049,7 +1015,7 @@ private:
         throw std::runtime_error(refusal);
     }
 
-    const char* data_;
+    PatchBytes data_;
     size_t size_;
     size_t& pos_;
     const char* name_;
@@ -1075,7 +1041,7 @@ static constexpr size_t MAX_CLIENT_FILE_NAME = 255;
 struct ClientFile {
     std::string name;
     uint64_t size = 0;
-    const char* bytes = nullptr;  // an inline file's contents: its size bytes, where they sit
+    PatchBytes bytes;  // an inline file's contents: its size bytes, where they sit
 };
 
 inline bool has_suffix(const std::string& s, const char* suffix) {
@@ -1113,13 +1079,13 @@ inline void append_client_files(std::vector<char>& out, const std::vector<Client
         uint16_t len = static_cast<uint16_t>(f.name.size());
         uint8_t is_inline = is_inline_client_file(f.name) ? 1 : 0;
         put(&len, 2); put(f.name.data(), len); put(&f.size, 8); put(&is_inline, 1);
-        if (is_inline) put(f.bytes, f.size);
+        if (is_inline) f.bytes.stream(f.size, put);
     }
 }
 
 // Parses the section at data[pos, size) and advances pos past it. The names come sorted, each
 // once; an inline file's bytes stay where they sit.
-inline std::vector<ClientFile> parse_client_files(const char* data, size_t size, size_t& pos) {
+inline std::vector<ClientFile> parse_client_files(PatchBytes data, size_t size, size_t& pos) {
     SectionReader in(data, size, pos, "client file list");
     if (in.u32() != CLIENT_FILES_MARKER) throw std::runtime_error("Patch has no client file list");
     const uint32_t n = in.u32();
@@ -1130,7 +1096,7 @@ inline std::vector<ClientFile> parse_client_files(const char* data, size_t size,
         ClientFile& f = files[i];
         const uint16_t len = in.u16();
         if (len > MAX_CLIENT_FILE_NAME) throw std::runtime_error("Client file name too long: " + std::to_string(len) + " bytes");
-        f.name.assign(in.take(len), len);
+        f.name.assign(in.take(len).view(len), len);
         if (!is_client_file(f.name)) throw std::runtime_error("Bad client file name: " + f.name);
         if (i > 0 && !(files[i - 1].name < f.name)) throw std::runtime_error("Client file listed out of order or twice: " + f.name);
         f.size = in.u64();
@@ -1170,7 +1136,7 @@ inline void append_old_file_sizes(std::vector<char>& out, const std::string& old
 
 // Reads the sizes at data[pos, size), advances pos past them and checks each
 // against cur_dir (require_old_file_size).
-inline void check_old_file_sizes(const char* data, size_t size, size_t& pos, const std::string& cur_dir) {
+inline void check_old_file_sizes(PatchBytes data, size_t size, size_t& pos, const std::string& cur_dir) {
     SectionReader in(data, size, pos, "old file sizes");
     const uint32_t n = in.u32();
     for (uint32_t i = 0; i < n; i++) {
@@ -1183,7 +1149,7 @@ inline void check_old_file_sizes(const char* data, size_t size, size_t& pos, con
 
 // --- Patch sections read in place ---
 
-// Where a section's bytes sit in the mapped patch.
+// Offset and extent of a deferred patch section.
 struct PatchRef {
     size_t pos, size;
 };
@@ -1226,9 +1192,9 @@ private:
 class AscendingIds {
 public:
     AscendingIds() = default;  // none
-    AscendingIds(const char* data, size_t count, const char* what) : data_(data), count_(count), what_(what) { load(); }
+    AscendingIds(PatchBytes data, size_t count, const char* what) : data_(data), count_(count), what_(what) { load(); }
 
-    const char* data() const { return data_; }
+    PatchBytes data() const { return data_; }
     size_t bytes() const { return count_ * sizeof(uint64_t); }
     bool done() const { return at_ == count_; }
     // The id at the cursor, while not done().
@@ -1251,12 +1217,12 @@ private:
     void load() {
         if (done()) return;
         uint64_t id;
-        memcpy(&id, data_ + at_ * sizeof id, sizeof id);
+        (data_ + at_ * sizeof id).read(&id, sizeof id);
         if (at_ > 0 && id < id_) throw std::runtime_error(std::string("Malformed ") + what_);
         id_ = id;
     }
 
-    const char* data_ = nullptr;
+    PatchBytes data_;
     size_t count_ = 0, at_ = 0;
     uint64_t id_ = 0;
     const char* what_ = "";
@@ -1292,6 +1258,25 @@ static constexpr size_t STRING_WALK_PIECE = 64 << 10;
 // which the replays read in record order.
 static constexpr uint32_t STRING_PAIRS_MAX = 65536;
 
+// The cell walk and record replay can look up the same few run tables millions
+// of times in arbitrary order. Keep whole tables that fit in one shared budget.
+// A larger table uses its directory and positional windows as usual.
+constexpr size_t TABLE_CACHE_BYTES = 512 << 10;
+class TableCache {
+public:
+    const char* keep(PatchBytes data, size_t count, size_t stride) {
+        if (!count || count > (TABLE_CACHE_BYTES - used_) / stride) return nullptr;
+        char* dst = bytes_.get() + used_;
+        const size_t n = count * stride;
+        data.read_into(dst, n);
+        used_ += n;
+        return dst;
+    }
+private:
+    std::unique_ptr<char[]> bytes_{new char[TABLE_CACHE_BYTES]};
+    size_t used_ = 0;
+};
+
 // n fixed-width records read where they sit, sorted strictly ascending by
 // the u32 each starts with. The constructor checks the order in one sweep,
 // refusing a step back or a repeated key as a malformed `what`, sets each
@@ -1308,13 +1293,17 @@ class SortedTable {
 
 public:
     SortedTable() = default;  // none
-    SortedTable(const char* data, size_t count, const char* what) : data_(data), count_(count) {
+    SortedTable(PatchBytes data, size_t count, const char* what, TableCache* cache = nullptr)
+        : data_(data), count_(count), local_(data.resident()) {
+        if (!local_ && cache) local_ = cache->keep(data, count, sizeof(Rec));
         step_ = std::max<size_t>(1, (count + TABLE_DIRECTORY_KEYS - 1) / TABLE_DIRECTORY_KEYS);
         directory_.reserve((count + step_ - 1) / step_);
         if (count > 0) filter_.assign((size_t{1} << TABLE_FILTER_BITS_LOG2) / 64, 0);
+        uint32_t previous = 0;
         for (size_t i = 0; i < count; i++) {
             const uint32_t key = key_at(i);
-            if (i > 0 && key <= key_at(i - 1)) throw std::runtime_error(std::string("Malformed ") + what);
+            if (i > 0 && key <= previous) throw std::runtime_error(std::string("Malformed ") + what);
+            previous = key;
             if (i % step_ == 0) directory_.push_back(key);
             const uint32_t bit = filter_bit(key);
             filter_[bit / 64] |= uint64_t{1} << (bit % 64);
@@ -1330,12 +1319,13 @@ public:
         for (size_t b = 1; b < buckets_.size(); b++) buckets_[b] += buckets_[b - 1];
     }
 
-    const char* data() const { return data_; }
+    PatchBytes data() const { return data_; }
     size_t size() const { return count_; }
     bool empty() const { return count_ == 0; }
     Rec operator[](size_t i) const {
         Rec r;
-        memcpy(&r, data_ + i * sizeof(Rec), sizeof(Rec));
+        if (local_) memcpy(&r, local_ + i * sizeof(Rec), sizeof r);
+        else (data_ + i * sizeof(Rec)).read(&r, sizeof r);
         return r;
     }
     template <typename OnRecord>
@@ -1408,13 +1398,15 @@ private:
     }
     uint32_t key_at(size_t i) const {
         uint32_t key;
-        memcpy(&key, data_ + i * sizeof(Rec), sizeof key);
+        if (local_) memcpy(&key, local_ + i * sizeof(Rec), sizeof key);
+        else (data_ + i * sizeof(Rec)).read(&key, sizeof key);
         return key;
     }
     size_t bucket_of(uint32_t key) const { return static_cast<size_t>(uint64_t{key} >> bucket_shift_); }
 
-    const char* data_ = nullptr;
+    PatchBytes data_;
     size_t count_ = 0, step_ = 1;
+    const char* local_ = nullptr;
     std::vector<uint32_t> directory_;  // the key of every step_-th record
     std::vector<uint64_t> filter_;     // a bit per filter_bit, none when empty
     // buckets_[b]: how many directory keys lie in buckets below b, for b up
@@ -1430,102 +1422,80 @@ inline int (*&scratch_table_close())(int) {
     return f;
 }
 
-// A SortedTable made record by record: records appended in strictly
-// ascending key order go through a SCRATCH_TABLE_BUF buffer to an unnamed
-// file in dir (the patcher's scratch dir), and finish() maps the file
-// read-only as the table, so the heap holds the buffer while the table
-// fills and only the directory and filter after. A key at or below the
-// last one is refused as a malformed `what`, and a file that fails to close
-// as one it cannot write.
+// Fixed-width records appended in bounded pieces and indexed by position.
 template <typename Rec>
-class ScratchTable {
+class SpillArray {
 public:
-    ScratchTable() = default;  // none: appending throws
-    ScratchTable(std::string dir, const char* what) : dir_(std::move(dir)), what_(what) {}
-    ScratchTable(ScratchTable&& o) noexcept { swap(o); }
-    ScratchTable& operator=(ScratchTable&& o) noexcept {
+    SpillArray() = default;  // none: appending throws
+    SpillArray(std::string dir, const char* what) : dir_(std::move(dir)), what_(what) {}
+    SpillArray(SpillArray&& o) noexcept { swap(o); }
+    SpillArray& operator=(SpillArray&& o) noexcept {
         swap(o);
         return *this;
     }
-    ~ScratchTable() {
+    ~SpillArray() {
         if (!measured_path_.empty()) {
             sample_patch_scratch();
             unlink(measured_path_.c_str());
         }
         if (fd_ >= 0) close(fd_);
-        if (map_) munmap(map_, map_size_);
     }
 
     void append(const Rec& rec) {
-        uint32_t key;
-        memcpy(&key, &rec, sizeof key);
-        if (count_ > 0 && key <= last_key_) throw std::runtime_error(std::string("Malformed ") + what_);
         if (buf_.empty()) buf_.reserve(SCRATCH_TABLE_BUF / sizeof(Rec));
         buf_.push_back(rec);
         if (buf_.size() == buf_.capacity()) write_buffer();
-        last_key_ = key;
         count_++;
     }
     // The records appended so far.
     size_t size() const { return count_; }
-    // Ends the appends: maps what the file holds, the table from here on.
-    const SortedTable<Rec>& finish() {
+    PatchBytes finish() {
         write_buffer();
         std::vector<Rec>().swap(buf_);
-        if (fd_ < 0) return table_;
-        const std::optional<size_t> size = checked_size(0, count_, sizeof(Rec), UINT64_MAX);
-        void* p = size ? mmap(nullptr, *size, PROT_READ, MAP_PRIVATE, fd_, 0) : MAP_FAILED;
-        // A filesystem that flushes late may report a failed write only now.
+        if (fd_ < 0) return file_ ? PatchBytes(*file_) : PatchBytes{};
+        const int reader = dup(fd_);
+        if (reader < 0) cannot_write(errno);
+        file_ = std::make_unique<PatchFile>(reader, written_, what_);
         const int closed = scratch_table_close()(fd_), close_err = errno;
         fd_ = -1;
-        if (closed != 0) {
-            if (p != MAP_FAILED) munmap(p, *size);
-            cannot_write(close_err);
-        }
-        if (p == MAP_FAILED)
-            throw std::runtime_error(std::string("Cannot map ") + what_ + ": " + std::to_string(count_) + " records");
-        map_ = p;
-        map_size_ = *size;
-        table_ = SortedTable<Rec>(static_cast<const char*>(map_), count_, what_);
-        return table_;
+        if (closed != 0) cannot_write(close_err);
+        return PatchBytes(*file_);
     }
-    // The table finish() mapped; empty before.
-    const SortedTable<Rec>& table() const { return table_; }
+    Rec operator[](size_t i) const {
+        if (i >= count_) throw std::out_of_range(what_);
+        Rec value;
+        (PatchBytes(*file_) + i * sizeof(Rec)).read(&value, sizeof value);
+        return value;
+    }
 
 private:
-    void swap(ScratchTable& o) noexcept {
+    void swap(SpillArray& o) noexcept {
         std::swap(measured_path_, o.measured_path_);
         std::swap(dir_, o.dir_);
         std::swap(what_, o.what_);
         std::swap(buf_, o.buf_);
         std::swap(fd_, o.fd_);
         std::swap(count_, o.count_);
-        std::swap(last_key_, o.last_key_);
-        std::swap(map_, o.map_);
-        std::swap(map_size_, o.map_size_);
-        std::swap(table_, o.table_);
+        std::swap(file_, o.file_);
+        std::swap(written_, o.written_);
     }
     void write_buffer() {
         if (buf_.empty()) return;
         if (fd_ < 0) open_file();
-        const char* p = reinterpret_cast<const char*>(buf_.data());
-        for (size_t left = buf_.size() * sizeof(Rec); left > 0;) {
-            const ssize_t n = write(fd_, p, left);
-            if (n < 0 && errno == EINTR) continue;
-            if (n <= 0) cannot_write(n < 0 ? errno : EIO);
-            p += n;
-            left -= static_cast<size_t>(n);
-        }
+        const size_t bytes = buf_.size() * sizeof(Rec);
+        if (bytes > SIZE_MAX - written_) cannot_write(EFBIG);
+        gcs::pwrite_all(fd_, buf_.data(), bytes, written_, what_);
+        written_ += bytes;
         buf_.clear();
     }
     // An unnamed file: unlinked at once, it lives as long as the descriptor
-    // and then the mapping.
+    // owned by the reader.
     void open_file() {
         if (dir_.empty()) throw std::runtime_error(std::string("No scratch dir for ") + what_);
         std::string path = dir_ + "/table-XXXXXX";
         fd_ = mkstemp(path.data());
         if (fd_ < 0) cannot_write(errno);
-        // The verifier needs to see these bytes after the mapped descriptor closes.
+        // The verifier needs to see these bytes until the reader's descriptor closes.
         if (patch_scratch_observer) measured_path_ = std::move(path);
         else unlink(path.c_str());
     }
@@ -1539,9 +1509,35 @@ private:
     std::vector<Rec> buf_;  // the records not yet written
     int fd_ = -1;
     size_t count_ = 0;
+    std::unique_ptr<PatchFile> file_;
+    size_t written_ = 0;
+};
+
+template <typename Rec>
+class ScratchTable {
+public:
+    ScratchTable() = default;
+    ScratchTable(const std::string& dir, const char* what, TableCache* cache = nullptr)
+        : rows_(dir, what), what_(what), cache_(cache) {}
+    void append(const Rec& rec) {
+        uint32_t key;
+        memcpy(&key, &rec, sizeof key);
+        if (rows_.size() && key <= last_key_) throw std::runtime_error(std::string("Malformed ") + what_);
+        rows_.append(rec);
+        last_key_ = key;
+    }
+    size_t size() const { return rows_.size(); }
+    const SortedTable<Rec>& finish() {
+        table_ = SortedTable<Rec>(rows_.finish(), rows_.size(), what_, cache_);
+        return table_;
+    }
+    const SortedTable<Rec>& table() const { return table_; }
+
+private:
+    SpillArray<Rec> rows_;
+    const char* what_ = "scratch table";
+    TableCache* cache_ = nullptr;
     uint32_t last_key_ = 0;
-    void* map_ = nullptr;
-    size_t map_size_ = 0;
     SortedTable<Rec> table_;
 };
 
@@ -1554,10 +1550,10 @@ struct RemapPair {
 // The parent-id remap after its marker (POI_PARENT_REMAP_MARKER), where it
 // sits: the street leg. Reads the section at data[pos, size) and advances pos
 // past it.
-inline SortedTable<RemapPair> parse_parent_id_remap(const char* data, size_t size, size_t& pos) {
+inline SortedTable<RemapPair> parse_parent_id_remap(PatchBytes data, size_t size, size_t& pos, TableCache* cache = nullptr) {
     SectionReader in(data, size, pos, "POI parent-id remap");
     const uint32_t n = in.u32();
-    return SortedTable<RemapPair>(in.take_items(n, sizeof(RemapPair)), n, "POI parent-id remap");
+    return SortedTable<RemapPair>(in.take_items(n, sizeof(RemapPair)), n, "POI parent-id remap", cache);
 }
 
 // --- Varint encoding for delta-compressed fixup tables, string runs and cell list deltas ---
@@ -1796,7 +1792,7 @@ struct CellListDeltaParts {
 };
 
 // Reads the delta's counts and passes over its items, refusing one that runs past the end or bytes after the last.
-inline CellListDeltaParts cell_list_delta_parts(const char* delta, size_t size) {
+inline CellListDeltaParts cell_list_delta_parts(PatchBytes delta, size_t size) {
     size_t pos = 0;
     SectionReader in(delta, size, pos, "cell list delta", PastEnd::MALFORMED);
     CellListDeltaParts p{};
@@ -1828,7 +1824,7 @@ inline CellListDeltaParts cell_list_delta_parts(const char* delta, size_t size) 
 class CellGaps {
 public:
     static constexpr uint64_t NONE = ~0ull;
-    CellGaps(const char* data, size_t size, size_t at, uint64_t n)
+    CellGaps(PatchBytes data, size_t size, size_t at, uint64_t n)
         : pos_(at), in_(data, size, pos_, "cell list delta", PastEnd::MALFORMED), left_(n) {}
     CellGaps(const CellGaps&) = delete;
     CellGaps& operator=(const CellGaps&) = delete;
@@ -1854,7 +1850,7 @@ private:
 // sum wraps 64 bits. The bounds are computed in 64 bits whatever size_t is.
 class CellRunReader {
 public:
-    CellRunReader(const char* data, size_t size, size_t at, uint64_t n)
+    CellRunReader(PatchBytes data, size_t size, size_t at, uint64_t n)
         : data_(data), size_(size), pos_(at), in_(data, size, pos_, "cell list delta", PastEnd::MALFORMED), left_(n) {
         load();
     }
@@ -1899,7 +1895,7 @@ private:
         id_ = id;
     }
 
-    const char* data_;
+    PatchBytes data_;
     size_t size_;
     size_t pos_;
     SectionReader in_;
@@ -1967,7 +1963,7 @@ struct CellIndexWritten {
 // cell).
 template <typename Cells, typename Entries, typename Remap, typename OutCells, typename OutEntries>
 CellIndexWritten stream_cell_index(Cells&& cells, Entries&& entries, cell_pairs::Format format, AscendingIds added,
-                                   AscendingIds removed, Remap remap, const char* delta, size_t delta_size,
+                                   AscendingIds removed, Remap remap, PatchBytes delta, size_t delta_size,
                                    OutCells out_cells, OutEntries out_entries) {
     auto bad_index = [] { throw std::runtime_error("Malformed cell index"); };
     constexpr uint64_t NONE = CellGaps::NONE;
@@ -2119,7 +2115,7 @@ inline void append_geo_list_delta(std::vector<char>& out, uint64_t cell_id,
 // They stay there: a GeoListDeltaCursor reads each one as the entry walk
 // reaches its cell (held as vectors they cost the patcher ~7 MiB of heap on
 // planet).
-inline PatchRef scan_geo_list_deltas(const char* data, size_t size, size_t& pos, uint32_t count) {
+inline PatchRef scan_geo_list_deltas(PatchBytes data, size_t size, size_t& pos, uint32_t count) {
     const size_t start = pos;
     SectionReader in(data, size, pos, "geo entry delta", PastEnd::MALFORMED);
     uint64_t prev = 0;
@@ -2141,7 +2137,7 @@ inline PatchRef scan_geo_list_deltas(const char* data, size_t size, size_t& pos,
 class GeoListDeltaCursor {
 public:
     GeoListDeltaCursor() = default;  // no corrections
-    GeoListDeltaCursor(const char* data, PatchRef ref) : data_(data), pos_(ref.pos), end_(ref.pos + ref.size) { load(); }
+    GeoListDeltaCursor(PatchBytes data, PatchRef ref) : data_(data), pos_(ref.pos), end_(ref.pos + ref.size) { load(); }
 
     // The cursor holds cell c's correction.
     bool at(uint64_t c) {
@@ -2154,10 +2150,10 @@ public:
     // the geo index, so its loop stays as small as without one.
     [[gnu::noinline]] void apply(std::vector<uint32_t>& ids, std::vector<uint32_t>& scratch) {
         gained_ids_.resize(ng_);
-        if (ng_) memcpy(gained_ids_.data(), data_ + gained_, (size_t)ng_ * 4);
+        if (ng_) (data_ + gained_).read(gained_ids_.data(), (size_t)ng_ * 4);
         if (replace_) { ids = gained_ids_; return; }
         lost_ids_.resize(nl_);
-        if (nl_) memcpy(lost_ids_.data(), data_ + lost_, (size_t)nl_ * 4);
+        if (nl_) (data_ + lost_).read(lost_ids_.data(), (size_t)nl_ * 4);
         scratch.clear();
         std::set_difference(ids.begin(), ids.end(), lost_ids_.begin(), lost_ids_.end(), std::back_inserter(scratch));
         ids.clear();
@@ -2167,7 +2163,7 @@ public:
 private:
     void load() {
         if (pos_ == end_) { have_ = false; return; }
-        memcpy(&cid_, data_ + pos_, 8); memcpy(&nl_, data_ + pos_ + 8, 2); memcpy(&ng_, data_ + pos_ + 10, 2);
+        (data_ + pos_).read(&cid_, 8); (data_ + pos_ + 8).read(&nl_, 2); (data_ + pos_ + 10).read(&ng_, 2);
         replace_ = nl_ == GEO_LIST_REPLACE;
         if (replace_) nl_ = 0;
         lost_ = pos_ + 12;
@@ -2176,7 +2172,7 @@ private:
         have_ = true;
     }
 
-    const char* data_ = nullptr;
+    PatchBytes data_;
     size_t pos_ = 0, end_ = 0, lost_ = 0, gained_ = 0;
     bool have_ = false, replace_ = false;
     uint64_t cid_ = 0;
@@ -2216,13 +2212,14 @@ inline void skip_chain_tuple(SectionReader& in) {
 // random from the entry pipeline, page-cache thrash on a 1 GiB client. The
 // runs spill to a ScratchTable as the replay makes them, and the pairs are
 // read where they sit in the patch, so a reorder day's many cost the heap
-// nothing; lookups start once finish_runs() has mapped the runs.
+// nothing; lookups start once finish_runs() has indexed the runs.
 class RecordRemap {
 public:
     static constexpr uint32_t NONE = 0xFFFFFFFFu;
 
     RecordRemap() = default;  // maps nothing
-    RecordRemap(uint32_t n_old, const std::string& scratch_dir) : n_old_(n_old), runs_(scratch_dir, "record runs") {}
+    RecordRemap(uint32_t n_old, const std::string& scratch_dir, TableCache* cache = nullptr)
+        : n_old_(n_old), runs_(scratch_dir, "record runs", cache) {}
 
     // `count` old records from old_start were kept as new_start onwards.
     // The run stays open while the next match extends it.
@@ -2237,7 +2234,7 @@ public:
         if (open_.count > 0) runs_.append(open_);
         open_ = {old_start, new_start, count};
     }
-    // The replay is over: maps its runs for lookups.
+    // Index the completed runs for lookups.
     void finish_runs() {
         if (open_.count > 0) runs_.append(open_);
         open_ = {};
@@ -2469,19 +2466,19 @@ inline void append_string_tier_diff(std::vector<char>& out, const StringTierDiff
 struct StringTierEdit {
     uint64_t old_hash = 0, new_hash = 0;
     bool sorted = false;
-    const char* added = nullptr;
+    PatchBytes added;
     uint32_t n_added = 0;
-    const char* added_at = nullptr;
-    const char* deleted = nullptr;
+    PatchBytes added_at;
+    PatchBytes deleted;
     uint32_t n_deleted = 0;
     // Past the edit's last byte (the deleted list ends it).
-    const char* end() const { return deleted + size_t{n_deleted} * 4; }
+    PatchBytes end() const { return deleted + size_t{n_deleted} * 4; }
 };
 
 // Index i of a list of u32 string indices where it sits.
-inline uint32_t string_index_at(const char* list, uint32_t i) {
+inline uint32_t string_index_at(PatchBytes list, uint32_t i) {
     uint32_t v;
-    memcpy(&v, list + size_t{i} * 4, 4);
+    (list + size_t{i} * 4).read(&v, 4);
     return v;
 }
 
@@ -2489,7 +2486,7 @@ inline uint32_t string_index_at(const char* list, uint32_t i) {
 // past it, and checks it in one sweep: every added string ends in the
 // section, a sorted tier's sort strictly, and both index lists ascend
 // strictly.
-inline StringTierEdit parse_string_tier_edit(const char* data, size_t size, size_t& pos) {
+inline StringTierEdit parse_string_tier_edit(PatchBytes data, size_t size, size_t& pos) {
     SectionReader in(data, size, pos, "strings section");
     StringTierEdit e;
     e.old_hash = in.u64();
@@ -2500,14 +2497,19 @@ inline StringTierEdit parse_string_tier_edit(const char* data, size_t size, size
     if (order != STRING_TIER_SORTED && order != STRING_TIER_INDEXED) in.malformed();
     e.sorted = order == STRING_TIER_SORTED;
     e.added = data + pos;
-    const char* prev = nullptr;
+    std::string previous, current;
     for (uint32_t i = 0; i < e.n_added; i++) {
-        const char* added = in.cstring();
-        if (e.sorted && prev && strcmp(prev, added) >= 0) in.malformed();
-        prev = added;
+        const PatchBytes start = data + pos;
+        const size_t length = in.cstring();
+        if (e.sorted) {
+            current.resize(length);
+            start.read(current.data(), length);
+            if (i && previous >= current) in.malformed();
+            previous.swap(current);
+        }
     }
     auto ascending = [&](uint32_t n) {
-        const char* list = in.take_items(n, 4);
+        PatchBytes list = in.take_items(n, 4);
         for (uint32_t i = 1; i < n; i++)
             if (string_index_at(list, i) <= string_index_at(list, i - 1)) in.malformed();
         return list;
@@ -2573,7 +2575,7 @@ inline int compare_strings(const char* a, size_t alen, const char* b, size_t ble
 // daily. Surviving strings the edits don't keep (they changed tier, or the
 // POI tier's order moved them) are explicit pairs, read where the patch holds
 // them. The runs spill to a ScratchTable as they are made, tier by tier in
-// offset order, and finish() maps them with the pairs for lookups.
+// offset order. Lookups use bounded windows over both the runs and pairs.
 //
 // Pairs are looked up first, but the order doesn't matter: a pair's old
 // offset starts a string its old tier's edit doesn't keep, runs cover only
@@ -2582,7 +2584,7 @@ inline int compare_strings(const char* a, size_t alen, const char* b, size_t ble
 class StringRemap {
 public:
     StringRemap() = default;  // maps every offset to itself
-    explicit StringRemap(const std::string& scratch_dir) : runs_(scratch_dir, "string runs") {}
+    explicit StringRemap(const std::string& scratch_dir, TableCache* cache = nullptr) : runs_(scratch_dir, "string runs", cache) {}
 
     // Adds a run of a shipped tier's kept strings that moved, as its rebuild
     // (rebuild_string_tier) derives them. Lookups don't read the old pool.
@@ -2590,7 +2592,7 @@ public:
     // Decodes the runs encode_string_tier_runs wrote for the tier at old
     // offsets [tier_start, tier_end). Tiers are added in offset order: the
     // table refuses a run that steps back.
-    void add_sent_tier(const char* data, size_t size, uint32_t n_runs, uint32_t tier_start, uint32_t tier_end) {
+    void add_sent_tier(PatchBytes data, size_t size, uint32_t n_runs, uint32_t tier_start, uint32_t tier_end) {
         size_t pos = 0;
         SectionReader in(data, size, pos, "string runs", PastEnd::MALFORMED);
         if (n_runs > size / 3) in.malformed();  // a run is at least 3 bytes
@@ -2606,11 +2608,12 @@ public:
         }
         if (!in.at_end()) in.malformed();
     }
-    // Every tier is in: maps the runs for lookups, with the moved strings'
-    // pairs (the strings section's, where it sits).
+    // Build the lookup directory once all tiers have supplied their runs.
     void finish(SortedTable<RemapPair> pairs = {}) {
         runs_.finish();
         pairs_ = std::move(pairs);
+        const auto missing = pairs_.find(UINT32_MAX);
+        missing_ = missing ? missing->to : UINT32_MAX;
     }
     bool empty() const { return runs_.size() == 0 && pairs_.empty(); }
     size_t run_count() const { return runs_.size(); }
@@ -2619,15 +2622,40 @@ public:
         if (const std::optional<RemapPair> p = pairs_.find(off)) return p->to;
         return through_run(off, runs_.table().floor(off));
     }
-    // lookup with a run hint, for offsets that mostly ascend (a record
-    // file's names in record order, as the POI tier is).
-    uint32_t lookup(uint32_t off, size_t& hint) const {
+    struct Hint {
+        size_t index = 0;
+        uint32_t start = 0, end = 0, shift = 0;
+    };
+    // A field often stays in the same run or gap for many records. A
+    // missing street or postcode needn't change that field's hint.
+    uint32_t lookup(uint32_t off, Hint& hint) const {
+        if (off == UINT32_MAX) return missing_;
         if (const std::optional<RemapPair> p = pairs_.find(off)) return p->to;
-        return through_run(off, runs_.table().floor(off, hint));
+        if (off >= hint.start && off < hint.end) return off + hint.shift;
+        return update_hint(off, hint);
     }
 
 private:
     struct Run { uint32_t start, end, shift; };
+    [[gnu::noinline]] uint32_t update_hint(uint32_t off, Hint& hint) const {
+        const auto& table = runs_.table();
+        const size_t at = table.floor(off, hint.index);
+        const size_t next = at == table.size() ? 0 : at + 1;
+        hint.end = next < table.size() ? table[next].start : UINT32_MAX;
+        hint.start = 0;
+        hint.shift = 0;
+        if (at != table.size()) {
+            const Run r = table[at];
+            if (off < r.end) {
+                hint.start = r.start;
+                hint.end = std::min(hint.end, r.end);
+                hint.shift = r.shift;
+            } else {
+                hint.start = r.end;
+            }
+        }
+        return off + hint.shift;
+    }
     // off shifted by the run at `at`, its floor (the table's size for none).
     uint32_t through_run(uint32_t off, size_t at) const {
         const SortedTable<Run>& t = runs_.table();
@@ -2638,6 +2666,7 @@ private:
 
     ScratchTable<Run> runs_;
     SortedTable<RemapPair> pairs_;
+    uint32_t missing_ = UINT32_MAX;
 };
 
 // The string tiers that the given fields of a record file reference, as a
@@ -2812,7 +2841,7 @@ StringsSectionStats append_strings_section(std::vector<char>& out,
 
 // A sent tier's runs (encode_string_tier_runs), pointing into the patch.
 struct SentStringRuns {
-    const char* data = nullptr;
+    PatchBytes data;
     uint32_t size = 0, n_runs = 0;
 };
 
@@ -2864,7 +2893,7 @@ struct StringsSection {
 };
 
 // Parses the section at data[pos, size) and advances pos past it.
-inline StringsSection parse_strings_section(const char* data, size_t size, size_t& pos) {
+inline StringsSection parse_strings_section(PatchBytes data, size_t size, size_t& pos, TableCache* cache = nullptr) {
     SectionReader in(data, size, pos, "strings section");
     if (in.u32() != STRINGS_TIERED_MARKER) throw std::runtime_error("Patch has no strings section");
     StringsSection s;
@@ -2893,7 +2922,7 @@ inline StringsSection parse_strings_section(const char* data, size_t size, size_
     }
     const uint32_t n_pairs = in.u32();
     if (n_pairs > STRING_PAIRS_MAX) in.malformed();
-    s.pairs = SortedTable<RemapPair>(in.take_items(n_pairs, sizeof(RemapPair)), n_pairs, "strings section");
+    s.pairs = SortedTable<RemapPair>(in.take_items(n_pairs, sizeof(RemapPair)), n_pairs, "strings section", cache);
     return s;
 }
 
@@ -2946,26 +2975,36 @@ StringTierRebuild rebuild_string_tier(string_files::Decoder& old, const StringTi
     // added string, and the added one's bytes.
     uint64_t oi = 0, ni = 0;
     uint32_t d = 0, a = 0;
-    const char* added = edit.added;
-    size_t added_len = edit.n_added ? strlen(added) : 0;
+    PatchBytes cursor = edit.added;
+    std::string added;
+    auto read_added = [&] {
+        const size_t n = cursor.string_length(string_files::MAX_STRING + 1);
+        if (n > string_files::MAX_STRING) throw std::runtime_error("Malformed strings section");
+        added.resize(n);
+        cursor.read(added.data(), n);
+        cursor += n + 1;
+    };
+    if (edit.n_added) read_added();
     constexpr uint64_t NONE = UINT64_MAX;
     auto next_deleted = [&]() -> uint64_t { return d < edit.n_deleted ? string_index_at(edit.deleted, d) : NONE; };
     auto next_added_at = [&]() -> uint64_t { return a < edit.n_added ? string_index_at(edit.added_at, a) : NONE; };
+    uint64_t deleted_index = next_deleted();
+    uint64_t added_index = edit.sorted ? NONE : next_added_at();
     auto put_added = [&] {
-        out.put(added, added_len);
-        r.new_size += added_len + 1;
-        new_start += static_cast<uint32_t>(added_len + 1);
+        out.put(added.data(), added.size());
+        r.new_size += added.size() + 1;
+        new_start += static_cast<uint32_t>(added.size() + 1);
         ni++;
-        added += added_len + 1;
-        added_len = ++a < edit.n_added ? strlen(added) : 0;
+        if (++a < edit.n_added) read_added();
+        if (!edit.sorted) added_index = next_added_at();
     };
     // The added strings that go before the kept old string s (len bytes): an
     // indexed edit's at the walk's new index, a sorted one's that sort before s.
     auto put_added_before = [&](const char* s, size_t len) {
         if (edit.sorted)
-            while (a < edit.n_added && compare_strings(added, added_len, s, len) < 0) put_added();
+            while (a < edit.n_added && compare_strings(added.data(), added.size(), s, len) < 0) put_added();
         else
-            while (next_added_at() == ni) put_added();
+            while (added_index == ni) put_added();
     };
     uint64_t passed = 0;
     auto passed_bucket = [&] {
@@ -2978,9 +3017,9 @@ StringTierRebuild rebuild_string_tier(string_files::Decoder& old, const StringTi
     while (old.peek(e)) {
         old_hash.bucket(e.coded, e.size, e.span);
         // Its strings count only while an edit's index lies ahead.
-        const bool counting = next_deleted() != NONE || (!edit.sorted && a < edit.n_added);
+        const bool counting = deleted_index != NONE || (!edit.sorted && a < edit.n_added);
         const uint64_t n = counting ? old.count_of(e) : 0;
-        if (next_deleted() != oi) {
+        if (deleted_index != oi) {
             const char* first;
             size_t first_len;
             old.first_of(e, first, first_len);
@@ -2988,15 +3027,15 @@ StringTierRebuild rebuild_string_tier(string_files::Decoder& old, const StringTi
             // Whole: no deleted string in it or right after it, and no added
             // one among or right after its strings (a sorted edit's next one
             // sorts at or past the next bucket's first string).
-            bool whole = next_deleted() == NONE || next_deleted() > oi + n;
+            bool whole = deleted_index == NONE || deleted_index > oi + n;
             if (whole && a < edit.n_added) {
                 if (!edit.sorted) {
-                    whole = next_added_at() > ni + n;
+                    whole = added_index > ni + n;
                 } else if (old.peek_after(e, after)) {
                     const char* next_first;
                     size_t next_len;
                     old.first_of(after, next_first, next_len);
-                    whole = compare_strings(added, added_len, next_first, next_len) >= 0;
+                    whole = compare_strings(added.data(), added.size(), next_first, next_len) >= 0;
                 } else {
                     whole = false;
                 }
@@ -3020,8 +3059,9 @@ StringTierRebuild rebuild_string_tier(string_files::Decoder& old, const StringTi
         const char* p = old.data();
         for (size_t o = 0; o < old.size();) {
             const size_t len = strlen(p + o);
-            if (next_deleted() == oi) {
+            if (deleted_index == oi) {
                 d++;
+                deleted_index = next_deleted();
             } else {
                 put_added_before(p + o, len);
                 out.put(p + o, len);
@@ -3040,7 +3080,7 @@ StringTierRebuild rebuild_string_tier(string_files::Decoder& old, const StringTi
     if (edit.sorted)
         while (a < edit.n_added) put_added();
     else
-        while (next_added_at() == ni) put_added();
+        while (added_index == ni) put_added();
     joiner.finish();
     r.placed = a == edit.n_added && d == edit.n_deleted;
     r.old_hash = old_hash.finish(old.buckets(), old.raw_size());
@@ -3184,8 +3224,8 @@ OffsetFixups encode_offset_fixups(const std::vector<uint32_t>& old_offsets, Fixe
 // replay leaves such records out of apply (reach), once per MATCH run.
 class OffsetFixupReader {
 public:
-    OffsetFixupReader(const char* runs, size_t runs_size, uint32_t n_runs,
-                      const char* values, size_t values_size, uint32_t n_values)
+    OffsetFixupReader(PatchBytes runs, size_t runs_size, uint32_t n_runs,
+                      PatchBytes values, size_t values_size, uint32_t n_values)
         : runs_(runs), runs_size_(runs_size), runs_left_(n_runs),
           values_(values), values_size_(values_size), values_left_(n_values) {
         next_run();
@@ -3255,10 +3295,10 @@ private:
         value_ = in.varint();
     }
 
-    const char* runs_;
+    PatchBytes runs_;
     size_t runs_size_, runs_pos_ = 0;
     uint32_t runs_left_, run_start_ = 0, run_end_ = 0, shift_ = 0;
-    const char* values_;
+    PatchBytes values_;
     size_t values_size_, values_pos_ = 0;
     uint32_t values_left_, value_idx_ = END, value_ = 0;
 };
@@ -3331,7 +3371,7 @@ private:
 // record's), one left at the end, and bytes past the last are malformed.
 class StringFixupReader {
 public:
-    StringFixupReader(const char* data, size_t size, uint32_t n) : data_(data), size_(size), left_(n) { next(); }
+    StringFixupReader(PatchBytes data, size_t size, uint32_t n) : data_(data), size_(size), left_(n) { next(); }
 
     bool fixes(uint64_t slot) {
         if (slot_ > slot) return false;
@@ -3364,7 +3404,7 @@ private:
         value_ += unzigzag32(in.varint());
     }
 
-    const char* data_;
+    PatchBytes data_;
     size_t size_, pos_ = 0;
     uint32_t left_, value_ = 0;
     uint64_t slot_ = END, from_ = 0;

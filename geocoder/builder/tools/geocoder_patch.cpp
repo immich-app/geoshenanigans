@@ -1,7 +1,7 @@
 // geocoder-patch: Low-memory streaming patch application.
 //
 // Key design: old files stream front to back through pread (SequentialFileReader);
-// the string tiers and the decompressed patch, read at random, stay mmapped.
+// the string tiers and patch sections have bounded positional read windows.
 // Long unchanged runs and unchanged files are copied in the kernel
 // (copy_file_range). Output streams via fwrite (never accumulate), the entry
 // pipeline goes cell-by-cell. Target: <1 GiB peak RSS for planet.
@@ -70,17 +70,20 @@
 #include "gcs_patch.h"
 #include "patch_decompress.h"
 #include "patch_scratch_meter.h"
+#include "string_tier_spill.h"
 #include "poi_replay.h"
 #include "way_replay.h"
 
+
+// The test heap shim measures decompression and replay independently.
+extern "C" void geocoder_heap_peak_begin_replay() __attribute__((weak));
 
 // --- Helpers ---
 static double now_ms() {
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
     return ts.tv_sec * 1000.0 + ts.tv_nsec / 1e6;
 }
-// Anonymous resident memory (heap, buffers). Unlike statm's RSS it leaves
-// out the page cache of mapped old files, which the kernel reclaims freely.
+// Anonymous resident memory of the heap and buffers.
 static size_t get_rss_anon_mb() {
     FILE* f = fopen("/proc/self/status", "r");
     if (!f) return 0;
@@ -164,7 +167,7 @@ struct JointChild {
     Kind kind = MERGE;
     uint32_t fid = 0, stride = 1;
     uint64_t old_size = 0, new_size = 0;
-    const char* P = nullptr;
+    PatchBytes P = nullptr;
     size_t q = 0, seq = 0, seq_end = 0, section_end = 0, data = 0;
     std::unique_ptr<SequentialFileReader> old;
     FILE* out = nullptr;
@@ -176,7 +179,7 @@ struct JointChild {
     size_t scan_q = 0;    // hint(): the sequence position past the next MATCH op found
     uint64_t scan_t = 0;  // and that op's old offset
 
-    void parse(const char* p, size_t size, size_t at, uint32_t want_fid, uint32_t file_records_max) {
+    void parse(PatchBytes p, size_t size, size_t at, uint32_t want_fid, uint32_t file_records_max) {
         P = p;
         SectionReader in(P, size, at, "patch: child section");
         fid = in.u32();
@@ -223,7 +226,7 @@ struct JointChild {
             if (q >= seq_end) return false;
             if (q + 5 > seq_end) throw std::runtime_error("Malformed merge sequence: " + name);
             const uint8_t o = (uint8_t)P[q++];
-            uint32_t count; memcpy(&count, P + q, 4); q += 4;
+            uint32_t count; (P + q).read(&count, 4); q += 4;
             const uint64_t bytes = (uint64_t)count * stride;
             if (o == OP_DELETE_RUN) { old_bytes += bytes; continue; }
             if (bytes == 0) continue;
@@ -267,7 +270,7 @@ struct JointChild {
                 append_old_range(*old, out, old_bytes, k, name.c_str());
                 old_bytes += k;
             } else {
-                fwrite(P + data, 1, k, out);
+                (P + data).write(out, k);
                 data += k;
                 if (op == OP_REPLACE_RUN) old_bytes += k;
             }
@@ -294,7 +297,7 @@ struct JointChild {
             while (s < seq_end) {
                 if (s + 5 > seq_end) throw std::runtime_error("Malformed merge sequence: " + name);
                 const uint8_t o = (uint8_t)P[s];
-                uint32_t count; memcpy(&count, P + s + 1, 4);
+                uint32_t count; (P + s + 1).read(&count, 4);
                 s += 5;
                 const uint64_t bytes = (uint64_t)count * stride;
                 if (o == OP_MATCH_RUN) {
@@ -358,45 +361,6 @@ struct CellChanges {
     AscendingIds added, removed;
 };
 
-static uintptr_t page_size() {
-    static const uintptr_t page = static_cast<uintptr_t>(sysconf(_SC_PAGESIZE));
-    return page;
-}
-
-// madvise over the pages that hold [p, p + n).
-static void advise_pages(const char* p, size_t n, int advice) {
-    if (!n) return;
-    const uintptr_t start = reinterpret_cast<uintptr_t>(p) & ~(page_size() - 1);
-    madvise(reinterpret_cast<void*>(start), reinterpret_cast<uintptr_t>(p) + n - start, advice);
-}
-
-// Readahead over bytes of the patch a walk is about to read front to back:
-// the patch is mapped MADV_RANDOM, which faults it in a page at a time.
-static void advise_sequential(const char* p, size_t n) { advise_pages(p, n, MADV_SEQUENTIAL); }
-static void advise_sequential(const CellChanges& c) {
-    advise_sequential(c.added.data(), c.added.bytes());
-    advise_sequential(c.removed.data(), c.removed.bytes());
-}
-
-// A file mapping read front to back, whose whole pages behind the reader go
-// back (MADV_DONTNEED) as it passes them. File mappings only: on anonymous
-// memory MADV_DONTNEED drops the bytes.
-class PagesBehind {
-public:
-    explicit PagesBehind(const char* base) : base_(base) {}
-    // The reader reads nothing before base + off again.
-    void passed(size_t off) {
-        const size_t to = off & ~(page_size() - 1);
-        if (to <= dropped_) return;
-        madvise(const_cast<char*>(base_) + dropped_, to - dropped_, MADV_DONTNEED);
-        dropped_ = to;
-    }
-
-private:
-    const char* base_;
-    size_t dropped_ = 0;  // a page multiple
-};
-
 // The old dir's `file` read front to back through a window and held to `hash`, the one the
 // patch gives for it. For old files no replay hashes as it passes them: those of a family
 // copied as its files sit, and those the codecs replay, since a decoder takes a damaged
@@ -420,10 +384,10 @@ static void require_old_file_hash(const std::string& cur_dir, PatchFileId file, 
 // hash to hashes. Out of run() and never inlined into it: run()'s own record loops keep the code
 // they had. Writes its log line and the codecs' reports.
 [[gnu::noinline]] static poi_replay::Result replay_poi_section(
-    const char* P, size_t patch_size, size_t seq_at, size_t seq_end, const std::string& cur_dir, const std::string& to,
+    PatchBytes P, size_t patch_size, size_t seq_at, size_t seq_end, const std::string& cur_dir, const std::string& to,
     uint64_t old_size, uint64_t new_size, uint32_t file_records_max, const poi_replay::Hashes& hashes, bool has_fixups,
     size_t fixup_off, OffsetFixupReader& fixups, StringFixupReader& string_fixups, const StringRemap& str_remap,
-    const std::vector<size_t>& remap_offs, std::vector<size_t>& remap_hints, RecordRemap* remap) {
+    const std::vector<size_t>& remap_offs, std::vector<StringRemap::Hint>& remap_hints, RecordRemap* remap) {
     auto fix = [&](uint8_t* rec, uint64_t old_index, uint32_t k, uint64_t run_first, uint32_t run_count) {
         if (has_fixups && k < OffsetFixupReader::reach(run_first, run_count)) {
             uint32_t old_off;
@@ -462,11 +426,11 @@ static void require_old_file_hash(const std::string& cur_dir, PatchFileId file, 
 // section reads or writes the pair. Out of run() and never inlined into it, as replay_poi_section
 // is. Writes its log line and the codecs' reports.
 [[gnu::noinline]] static way_replay::Result replay_way_section(
-    const way_files::Kind& kind, const char* seq, size_t seq_size, const char* P, size_t patch_size, size_t child_at,
+    const way_files::Kind& kind, PatchBytes seq, size_t seq_size, PatchBytes P, size_t patch_size, size_t child_at,
     const std::string& cur_dir, const std::string& to, uint64_t old_size, uint64_t new_size, uint32_t file_records_max,
     const std::map<uint32_t, uint64_t>& old_file_hashes, bool has_fixups, OffsetFixupReader& fixups,
     StringFixupReader& string_fixups, const StringRemap& str_remap, const std::vector<size_t>& remap_offs,
-    std::vector<size_t>& remap_hints, RecordRemap* remap) {
+    std::vector<StringRemap::Hint>& remap_hints, RecordRemap* remap) {
     auto hash_of = [&](PatchFileId file) {
         const auto hash = old_file_hashes.find(static_cast<uint32_t>(file));
         if (hash == old_file_hashes.end())
@@ -517,7 +481,7 @@ static void require_old_file_hash(const std::string& cur_dir, PatchFileId file, 
 // is. Writes its log line and the codecs' reports.
 template <typename Fix>
 [[gnu::noinline]] static addr_replay::Result replay_addr_section(
-    const char* seq, size_t seq_size, const char* P, size_t patch_size, size_t child_at, const std::string& cur_dir,
+    PatchBytes seq, size_t seq_size, PatchBytes P, size_t patch_size, size_t child_at, const std::string& cur_dir,
     const std::string& to, uint64_t old_size, uint64_t new_size, uint32_t file_records_max, const addr_replay::Hashes& hashes, Fix fix,
     RecordRemap* remap) {
     const addr_replay::Result r = addr_replay::replay(
@@ -680,16 +644,14 @@ static int run(int argc, char* argv[]) {
     if (!measure_against.empty()) meter.emplace(tmpdir, out_dir, measure_against);
     double t_start = now_ms();
 
-    // --- Phase 1: Decompress + mmap patch ---
+    // --- Phase 1: Decompress into scratch ---
     std::string raw_path = tmpdir + "/patch.raw";
     if (!decompress_to_file(patch_path, raw_path)) { std::cerr << "Failed to decompress" << std::endl; return 1; }
-    MappedFile patch_map = mmap_file(raw_path);
-    if (!patch_map.data) { std::cerr << "Failed to mmap patch" << std::endl; return 1; }
-    // Don't remove temp file yet (mmap needs backing file for page eviction under memory pressure)
-    // madvise random — we access sections non-sequentially but release pages after each section
-    madvise(const_cast<char*>(patch_map.data), patch_map.size, MADV_RANDOM);
-    const char* P = patch_map.data;
-    size_t patch_size = patch_map.size;
+    if (geocoder_heap_peak_begin_replay) geocoder_heap_peak_begin_replay();
+    PatchFile raw(raw_path);
+    if (!raw.is_open()) throw std::runtime_error("Cannot open decompressed patch");
+    const PatchBytes P(raw);
+    const size_t patch_size = raw.size();
     std::cerr << "Patch: " << patch_size << " bytes" << std::endl;
     log_phase("Decompress", t_start);
 
@@ -697,7 +659,7 @@ static int run(int argc, char* argv[]) {
     SectionReader patch(P, patch_size, pos, "patch", PastEnd::TRUNCATED_AT);
 
     // Header
-    if (memcmp(patch.take(8, "magic"), GCPATCH_MAGIC, 8) != 0) { std::cerr << "Bad magic" << std::endl; return 1; }
+    if (memcmp(patch.take(8, "magic").view(8), GCPATCH_MAGIC, 8) != 0) { std::cerr << "Bad magic" << std::endl; return 1; }
     uint32_t ver = patch.u32(); if (ver != GCPATCH_VERSION) { std::cerr << "Bad version" << std::endl; return 1; }
     patch.u32(); // flags
 
@@ -711,9 +673,13 @@ static int run(int argc, char* argv[]) {
         gcs::store().expect_out[f.name] = f.size;
     }
     gcs::store().plan_outputs();
-    for (const auto& f : client_files)
-        if (is_inline_client_file(f.name) && !write_file(out_dir + "/" + f.name, f.bytes, f.size))
-            throw std::runtime_error("Cannot write " + f.name);
+    for (const auto& f : client_files) {
+        if (!is_inline_client_file(f.name)) continue;
+        FILE* out = fopen((out_dir + "/" + f.name).c_str(), "wb");
+        if (!out) throw std::runtime_error("Cannot write " + f.name);
+        f.bytes.write(out, f.size);
+        close_patch_outputs({{out, f.name.c_str()}});
+    }
     auto out_path = [&](const std::string& name) {
         return (listed.count(name) ? out_dir : tmpdir) + "/" + name;
     };
@@ -734,15 +700,13 @@ static int run(int argc, char* argv[]) {
     // tiers it ships from its own old ones and derives their runs; the diff
     // sends the runs of the tiers it doesn't ship but references. The runs
     // spill to the scratch dir.
-    StringRemap str_remap(tmpdir);
+    TableCache tables;
+    StringRemap str_remap(tmpdir, &tables);
     std::array<StringTierPlace, STRING_TIER_COUNT> side_tiers{};
     {
         // The section is read front to back, by its parse and then by the
         // tiers' walks, each of which reads its old pool once.
-        const size_t strings_at = pos;
-        advise_pages(P + strings_at, patch_size - strings_at, MADV_SEQUENTIAL);
-        PagesBehind patch_behind(P);
-        const StringsSection strings = parse_strings_section(P, patch_size, pos);
+        const StringsSection strings = parse_strings_section(P, patch_size, pos, &tables);
         require_shipped_tiers_listed(strings.shipped, listed);
         for (int t = 0; t < STRING_TIER_COUNT; ++t) side_tiers[t] = strings.place(t);
         uint32_t total_added = 0, total_deleted = 0;
@@ -756,57 +720,55 @@ static int run(int argc, char* argv[]) {
             // buckets the edit leaves whole and decodes the others, and the
             // new pool is encoded as it is written, its bucket table put aside
             // in the scratch dir. Both files hash as the walk passes them.
-            struct stat st;
-            if (stat((cur_dir + "/" + name).c_str(), &st) != 0)
+            const std::string path = cur_dir + "/" + name;
+            SequentialFileReader body(SequentialFileReader::RAW, path), table(SequentialFileReader::RAW, path),
+                                 ahead(SequentialFileReader::RAW, path);
+            if (!body.is_open() || !table.is_open() || !ahead.is_open())
                 throw std::runtime_error(std::string("Old ") + name + " is not the one the patch was made from (missing)");
-            MappedFile old_file = mmap_file(cur_dir + "/" + name);
-            string_files::Decoder old_pool(reinterpret_cast<const uint8_t*>(old_file.data), old_file.size,
-                                           std::string("old ") + name);
+            using Part = string_files::Decoder::Part;
+            auto* current = &body;
+            auto* following = &ahead;
+            string_files::Decoder old_pool([&](Part part, uint64_t off, size_t n) {
+                auto* input = current;
+                if (part == Part::TABLE) input = &table;
+                else if (current->buffered_from(off) < n) {
+                    // A peek must preserve the current bucket. Reuse the
+                    // prefetched window once the walk reaches that bucket.
+                    if (part == Part::LOOKAHEAD) input = following;
+                    else if (following->buffered_from(off) >= n) {
+                        std::swap(current, following);
+                        input = current;
+                    }
+                }
+                return reinterpret_cast<const uint8_t*>(input->at(off, n));
+            }, body.size(), std::string("old ") + name);
             if (old_pool.raw_size() != strings.old_size(t))
                 throw std::runtime_error(std::string("Old ") + name + " is not the one the patch was made from (a pool of " +
                                          std::to_string(old_pool.raw_size()) + " bytes, the patch expects " +
                                          std::to_string(strings.old_size(t)) + ")");
-            advise_pages(old_file.data, old_file.size, MADV_SEQUENTIAL);
-            // The body's pages and the bucket table's (after the body) go back
-            // as the walk passes them; the table's from the page it starts in.
-            PagesBehind old_behind(old_file.data);
-            const size_t table_at = static_cast<size_t>(old_pool.table_offset());
-            const size_t table_page = table_at & ~(page_size() - 1);
-            PagesBehind table_behind(old_file.data + table_page);
             FILE* fp = open_out(name);
             StringTierHasher new_hash(strings.new_size(t));
             string_files::SpillWriter out(fp, tmpdir + "/" + name + ".table",
                                           [&](const uint8_t* c, size_t n, uint32_t span) { new_hash.bucket(c, n, span); });
             StringTierRebuild rebuilt = rebuild_string_tier(old_pool, edit, strings.place(t), str_remap, out.encoder(),
-                                                            [&](size_t coded, size_t table) {
-                                                                old_behind.passed(coded);
-                                                                table_behind.passed(table_at - table_page + table);
-                                                            });
+                                                            [](size_t, size_t) {});
             out.finish();
             rebuilt.new_hash = new_hash.finish(out.buckets(), out.raw_size());
             close_patch_outputs({{fp, name}});
             buckets_copied += rebuilt.copied;
             buckets_decoded += rebuilt.decoded;
             require_string_tier_rebuilt(rebuilt, edit, strings.place(t), name);
-            unmap_file(old_file);
-            patch_behind.passed(static_cast<size_t>(edit.end() - P));
         });
         gcs::trim_heap();
         std::cerr << "  Strings: +" << total_added << " -" << total_deleted << ", old buckets " << buckets_copied
                   << " copied, " << buckets_decoded << " decoded, " << str_remap.run_count() << " remap runs, "
                   << strings.pairs.size() << " moved-string pairs" << std::endl;
-        // The moved strings' pairs, at the section's end, are looked up at
-        // random from here on.
-        advise_pages(P + strings_at, patch_size - strings_at, MADV_RANDOM);
     }
-    // Release patch pages read so far (string section)
-    madvise(const_cast<char*>(patch_map.data), pos, MADV_DONTNEED);
     log_phase("Strings", t_start);
 
     auto str_remap_lookup = [&](uint32_t old_off) { return str_remap.lookup(old_off); };
 
     // --- Phase 3: Merge replays (streaming output) ---
-    // ID remaps: file_id → vector<uint32_t> where remap[old_idx] = new_idx
     // Old → new record ids of the replayed files the entry pipeline remaps by.
     std::unordered_map<uint32_t, RecordRemap> record_remaps;
     // The rebuilds' cell changes and per-cell corrections, read in place
@@ -920,7 +882,7 @@ static int run(int argc, char* argv[]) {
     // writes the family's files itself, so they count as opened and the patch lists the index, as
     // for a family copied (Store::copied_files). The patch position moves past the footprints'
     // section.
-    auto replay_addresses = [&](const char* seq, size_t seq_size, size_t child_at, uint64_t old_size, uint64_t new_size, auto fix,
+    auto replay_addresses = [&](PatchBytes seq, size_t seq_size, size_t child_at, uint64_t old_size, uint64_t new_size, auto fix,
                                 RecordRemap* remap) {
         const addr_replay::Hashes hashes{old_hash_of(PatchFileId::ADDR_POINTS, "address points"),
                                          old_hash_of(PatchFileId::ADDR_VERTICES, "address points")};
@@ -931,7 +893,6 @@ static int run(int argc, char* argv[]) {
         if (r.child.kind == ChildOps::MERGE)
             merge_seqs[(uint32_t)PatchFileId::ADDR_VERTICES] = {r.child.seq, r.child.seq_end - r.child.seq, r.child.stride};
         pos = r.child.section_end;
-        madvise(const_cast<char*>(patch_map.data), pos, MADV_DONTNEED);
         gcs::trim_heap();
         return r;
     };
@@ -971,7 +932,7 @@ static int run(int argc, char* argv[]) {
             uint32_t nf = patch.u32();
             for (uint32_t f = 0; f < nf; f++) {
                 uint32_t fid = patch.u32(), np = patch.u32();
-                SortedTable<RemapPair> pairs(patch.take_items(np, sizeof(RemapPair), "secondary remap"), np, "secondary remap");
+                SortedTable<RemapPair> pairs(patch.take_items(np, sizeof(RemapPair), "secondary remap"), np, "secondary remap", &tables);
                 if (np > 0) {
                     if (!is_remapped_record_file(fid))
                         throw std::runtime_error("Malformed secondary remap: pairs for " +
@@ -991,7 +952,7 @@ static int run(int argc, char* argv[]) {
         if (file_id == POI_PARENT_REMAP_MARKER) {
             if (saw_parent_remap) throw std::runtime_error("Malformed POI parent-id remap: a second one");
             saw_parent_remap = true;
-            poi_street_remap = parse_parent_id_remap(P, patch_size, pos);
+            poi_street_remap = parse_parent_id_remap(P, patch_size, pos, &tables);
             if (!poi_street_remap.empty()) take_street_pairs("POI parent-id remap");
             std::cerr << "  POI parent-id remap: street_pairs=" << poi_street_remap.size() << std::endl;
             continue;
@@ -1035,11 +996,10 @@ static int run(int argc, char* argv[]) {
                 throw std::runtime_error(std::string("Malformed record stride: ") + fname);
             FILE* out = open_out(fname);
             if (dict) {
-                auto old = mmap_file(cur_dir + "/" + fname);
-                if (old.size != old_size) throw std::runtime_error("Cannot read old chain dictionary");
+                PatchFile old(cur_dir + "/" + fname);
+                if (old.size() != old_size) throw std::runtime_error("Cannot read old chain dictionary");
                 // Request the physical prefixes together. Otherwise footer and block reads
                 // split a small chain directory into many tiny I/Os on a cold device.
-                if (old.size) advise_pages(old.data, std::min(old.size, CHAIN_READ_AHEAD_BYTES), MADV_WILLNEED);
                 for (const auto col : CHAIN_COLUMNS) {
                     const char* name = patch_file_names[static_cast<uint32_t>(col)];
                     if (!listed.count(name)) continue;
@@ -1050,8 +1010,7 @@ static int run(int argc, char* argv[]) {
 #endif
                     close(fd);
                 }
-                chain_replay::dictionary(patch, old, new_size, out, tmpdir, chain_remap, file_records_max);
-                unmap_file(old);
+                chain_replay::dictionary(patch, old, new_size, out, tmpdir, chain_remap, file_records_max, &tables);
             } else {
                 SequentialFileReader old(cur_dir + "/" + fname);
                 chain_replay::column(patch, old, new_size, out, chain_remap, file_records_max);
@@ -1060,16 +1019,14 @@ static int run(int argc, char* argv[]) {
             continue;
         }
         if (stride == 0) {
-            // Full replacement — write directly from patch mmap
+            // Full replacement
             uint32_t nf = patch.u32(); (void)nf; uint64_t ds = patch.u64();
-            const char* data = patch.take(ds, "full replacement");
+            PatchBytes data = patch.take(ds, "full replacement");
             if (gcs::store().is_encoded(fname) && joint_child_of(file_id) != UINT32_MAX)
                 throw std::runtime_error(std::string("Encoded family: a full replacement of ") + fname + " is not replayed with its child yet");
-            if (gcs::store().is_encoded(fname)) {
-                FILE* f = open_out(fname);
-                fwrite(data, 1, ds, f);
-                close_patch_outputs({{f, fname}});
-            } else if (!write_file(out_path(fname), data, ds)) throw std::runtime_error(std::string("Cannot write ") + fname);
+            FILE* f = open_out(fname);
+            data.write(f, ds);
+            close_patch_outputs({{f, fname}});
             std::cerr << "  " << fname << ": full replace " << ds << " bytes" << std::endl;
             continue;
         }
@@ -1106,7 +1063,7 @@ static int run(int argc, char* argv[]) {
                 memcpy(every_way + 1, &ways, 4);
                 OffsetFixupReader no_fixups(nullptr, 0, 0, nullptr, 0, 0);
                 StringFixupReader no_string_fixups(nullptr, 0, 0);
-                std::vector<size_t> no_hints;
+                std::vector<StringRemap::Hint> no_hints;
                 const way_replay::Result r =
                     replay_way_section(*kind, every_way, sizeof every_way, P, patch_size, pos, cur_dir, listed.count(fname) ? out_dir : tmpdir,
                                        old_size, new_size, file_records_max, old_file_hashes, false, no_fixups, no_string_fixups,
@@ -1114,7 +1071,6 @@ static int run(int argc, char* argv[]) {
                 if (r.child.kind == ChildOps::MERGE) merge_seqs[r.child.fid] = {r.child.seq, r.child.seq_end - r.child.seq, r.child.stride};
                 pos = r.child.section_end;
                 std::cerr << "  " << fname << ": unchanged (copied " << r.ways_bytes << " bytes from old)" << section_io() << std::endl;
-                madvise(const_cast<char*>(patch_map.data), pos, MADV_DONTNEED);
                 gcs::trim_heap();
                 continue;
             }
@@ -1178,7 +1134,7 @@ static int run(int argc, char* argv[]) {
             check_parallel_delta_header(file_id, parent_fid, value_stride, remap_kind);
             const bool detached = stride == DETACHED_PARALLEL_STRIDE;
             uint32_t n_runs = 0;
-            const char* runs = nullptr;
+            PatchBytes runs = nullptr;
             if (detached) {
                 if (file_id != static_cast<uint32_t>(PatchFileId::PLACE_TAGS) && file_id != static_cast<uint32_t>(PatchFileId::POI_TAGS))
                     throw std::runtime_error("Detached parallel delta requires a place or POI tag column");
@@ -1186,9 +1142,9 @@ static int run(int argc, char* argv[]) {
                 runs = patch.take_items(n_runs, DETACHED_RUN_BYTES, "detached parallel runs");
             }
             uint32_t n_ins = patch.u32();
-            const char* ins = patch.take_items(n_ins, 4, "parallel values");
+            PatchBytes ins = patch.take_items(n_ins, 4, "parallel values");
             uint32_t n_changes = patch.u32();
-            const char* changes = patch.take_items(n_changes, 8, "parallel changes");
+            PatchBytes changes = patch.take_items(n_changes, 8, "parallel changes");
             constexpr uint32_t NO_DATA_VAL = 0xFFFFFFFFu;
             auto remap_value = [&](uint32_t v) -> uint32_t {
                 return remap_side_value(static_cast<PatchFileId>(file_id), v, remap_kind, side_tiers, str_remap_lookup);
@@ -1200,13 +1156,13 @@ static int run(int argc, char* argv[]) {
             uint64_t ni = 0, oi = 0;
             uint32_t ci = 0, ii = 0;
             uint32_t next_change = n_changes ? 0 : NO_DATA_VAL;
-            if (n_changes) memcpy(&next_change, changes, 4);
+            if (n_changes) changes.read(&next_change, 4);
             auto put = [&](uint32_t v) {
                 if (ni == next_change && ci < n_changes) {
-                    memcpy(&v, changes + (size_t)ci * 8 + 4, 4);
+                    (changes + (size_t)ci * 8 + 4).read(&v, 4);
                     ci++;
                     next_change = NO_DATA_VAL;
-                    if (ci < n_changes) memcpy(&next_change, changes + (size_t)ci * 8, 4);
+                    if (ci < n_changes) (changes + (size_t)ci * 8).read(&next_change, 4);
                 }
                 buf.push_back(v);
                 ni++;
@@ -1222,7 +1178,7 @@ static int run(int argc, char* argv[]) {
                     oi += count;
                 } else if (op == OP_INSERT_RUN) {
                     if ((uint64_t)ii + count > n_ins) throw std::runtime_error("Malformed parallel delta");
-                    for (uint32_t k = 0; k < count; k++) { uint32_t v; memcpy(&v, ins + (size_t)(ii + k) * 4, 4); put(v); }
+                    for (uint32_t k = 0; k < count; k++) { uint32_t v; (ins + (size_t)(ii + k) * 4).read(&v, 4); put(v); }
                     ii += count;
                 } else if (op == OP_DELETE_RUN) {
                     oi += count;
@@ -1235,7 +1191,7 @@ static int run(int argc, char* argv[]) {
                 for (uint32_t i = 0; i < n_runs; ++i, runs += DETACHED_RUN_BYTES) {
                     const uint8_t op = static_cast<uint8_t>(runs[0]);
                     uint32_t count;
-                    memcpy(&count, runs + 1, sizeof(count));
+                    (runs + 1).read(&count, sizeof(count));
                     if (!count || (op != OP_MATCH_RUN && op != OP_INSERT_RUN && op != OP_DELETE_RUN) ||
                         (op != OP_INSERT_RUN && oi + count > old_size / value_stride) ||
                         (op != OP_DELETE_RUN && ni + count > new_size / value_stride))
@@ -1250,7 +1206,7 @@ static int run(int argc, char* argv[]) {
                 size_t q = sit->second.start, qend = q + sit->second.size;
                 while (q < qend) {
                     uint8_t op = P[q++];
-                    uint32_t count; memcpy(&count, P + q, 4); q += 4;
+                    uint32_t count; (P + q).read(&count, 4); q += 4;
                     if (op == OP_INSERT_RUN || op == OP_REPLACE_RUN) q += (size_t)count * sit->second.stride;
                     walk(op, count);
                 }
@@ -1276,7 +1232,7 @@ static int run(int argc, char* argv[]) {
             // a part record would write past the file.
             if (new_size % value_stride) throw std::runtime_error("Malformed sparse delta");
             const size_t change_size = 4 + value_stride;
-            const char* changes = patch.take_items(n_changes, change_size, "sparse changes");
+            PatchBytes changes = patch.take_items(n_changes, change_size, "sparse changes");
 
             // OLD bytes with the same remap the diff applied before computing
             // the delta, then each (pos, value) pair overwritten, give NEW.
@@ -1307,12 +1263,12 @@ static int run(int argc, char* argv[]) {
                     }
                 }
                 for (; ci < n_changes; ci++) {
-                    uint32_t arr_pos; memcpy(&arr_pos, changes + (size_t)ci * change_size, 4);
+                    uint32_t arr_pos; (changes + (size_t)ci * change_size).read(&arr_pos, 4);
                     if (ci > 0 && arr_pos <= prev_pos) throw std::runtime_error("Malformed sparse delta");
                     size_t byte_off = (size_t)arr_pos * value_stride;
                     if (byte_off >= at + n) break;
                     prev_pos = arr_pos;
-                    memcpy(buf.data() + (byte_off - at), changes + (size_t)ci * change_size + 4, value_stride);
+                    (changes + (size_t)ci * change_size + 4).read(buf.data() + (byte_off - at), value_stride);
                 }
                 fwrite(buf.data(), 1, n, out);
             }
@@ -1354,8 +1310,8 @@ static int run(int argc, char* argv[]) {
         // Offset fixups, decoded lazily during merge replay (zero allocation).
         uint32_t n_fixup_runs = patch.u32(), n_fixup_values = patch.u32();
         uint32_t fixup_runs_size = patch.u32(), fixup_values_size = patch.u32();
-        const char* fixup_runs = patch.take(fixup_runs_size, "fixup runs");
-        const char* fixup_values = patch.take(fixup_values_size, "fixup values");
+        PatchBytes fixup_runs = patch.take(fixup_runs_size, "fixup runs");
+        PatchBytes fixup_values = patch.take(fixup_values_size, "fixup values");
         OffsetFixupReader fixups(fixup_runs, fixup_runs_size, n_fixup_runs,
                                  fixup_values, fixup_values_size, n_fixup_values);
         const bool has_fixups = n_fixup_runs > 0 || n_fixup_values > 0;
@@ -1375,7 +1331,7 @@ static int run(int argc, char* argv[]) {
         if (!str_remap.empty() || n_string_fixups > 0) remap_offs = string_fields;
         // A run hint per field: a field whose offsets ascend in record order
         // (POI names, the POI tier's order) mostly skips the run search.
-        std::vector<size_t> remap_hints(remap_offs.size(), 0);
+        std::vector<StringRemap::Hint> remap_hints(remap_offs.size());
 
         // A way pair's records and their nodes replay on the pair's files as they sit
         // (way_replay.h): a group of ways whose nodes the day leaves whole is copied, the rest
@@ -1387,7 +1343,7 @@ static int run(int argc, char* argv[]) {
             merge_seqs[file_id] = {seq_at, (size_t)seq_size, actual_stride};
             const uint64_t n_old_records = old_size / actual_stride;
             const bool track = is_remapped_record_file(file_id);
-            RecordRemap remap(track ? static_cast<uint32_t>(n_old_records) : 0, tmpdir);
+            RecordRemap remap(track ? static_cast<uint32_t>(n_old_records) : 0, tmpdir, &tables);
             const way_replay::Result r =
                 replay_way_section(*kind, P + seq_at, (size_t)seq_size, P, patch_size, seq_at + (size_t)seq_size, cur_dir,
                                    listed.count(fname) ? out_dir : tmpdir, old_size, new_size, file_records_max, old_file_hashes,
@@ -1405,7 +1361,6 @@ static int run(int argc, char* argv[]) {
             std::cerr << "  " << fname << ": " << r.ways_bytes << " bytes (remap of " << n_old_records << " records, "
                       << remap.run_count() << " runs" << fixed_strings << ")" << section_io() << std::endl;
             if (track) record_remaps[file_id] = std::move(remap);
-            madvise(const_cast<char*>(patch_map.data), pos, MADV_DONTNEED);
             gcs::trim_heap();
             continue;
         }
@@ -1417,7 +1372,7 @@ static int run(int argc, char* argv[]) {
             patch.require(seq_size, "merge sequence");
             merge_seqs[file_id] = {pos, (size_t)seq_size, actual_stride};
             const uint64_t n_old_records = old_size / actual_stride;
-            RecordRemap remap(static_cast<uint32_t>(n_old_records), tmpdir);
+            RecordRemap remap(static_cast<uint32_t>(n_old_records), tmpdir, &tables);
             // v8: parent_way_id moves by the street replay's remap (MATCH / REPLACE runs plus the
             // parent-id remap's moved pairs).
             const auto street = record_remaps.find((uint32_t)PatchFileId::STREET_WAYS);
@@ -1448,7 +1403,7 @@ static int run(int argc, char* argv[]) {
             merge_seqs[file_id] = {seq_at, (size_t)seq_size, actual_stride};
             const uint64_t n_old_records = old_size / actual_stride;
             const bool track = is_remapped_record_file(file_id);
-            RecordRemap remap(track ? static_cast<uint32_t>(n_old_records) : 0, tmpdir);
+            RecordRemap remap(track ? static_cast<uint32_t>(n_old_records) : 0, tmpdir, &tables);
             const poi_replay::Result r = replay_poi_section(
                 P, patch_size, seq_at, seq_end, cur_dir, listed.count(fname) ? out_dir : tmpdir, old_size, new_size,
                 file_records_max, hashes, has_fixups, fixup_off, fixups, string_fixups, str_remap, remap_offs,
@@ -1464,7 +1419,6 @@ static int run(int argc, char* argv[]) {
             std::cerr << "  " << fname << ": " << r.records_bytes << " bytes (remap of " << n_old_records << " records, "
                       << remap.run_count() << " runs" << fixed_strings << ")" << section_io() << std::endl;
             if (track) record_remaps[file_id] = std::move(remap);
-            madvise(const_cast<char*>(patch_map.data), pos, MADV_DONTNEED);
             gcs::trim_heap();
             continue;
         }
@@ -1483,15 +1437,17 @@ static int run(int argc, char* argv[]) {
         std::unique_ptr<JointChild> jc;
         if (joint) jc = open_joint_child(file_id, outf, seq_end);
         auto child_bytes = [&](const char* rec) { return child_bytes_of(file_id, rec, *jc); };
-        auto write_literal_run = [&](const char* data, uint32_t count) {
+        auto write_literal_run = [&](PatchBytes data, uint32_t count) {
             if (!jc) {
-                fwrite(data, actual_stride, count, outf);
+                data.write(outf, size_t(count) * actual_stride);
                 return;
             }
             const auto unit = file_id == uint32_t(PatchFileId::POI_RECORDS)
                               ? poi_files::patch_vertex_unit(jc->old_size, jc->new_size) : 1;
             for (uint32_t k = 0; k < count; ++k) {
-                const char* rec = data + size_t(k) * actual_stride;
+                std::array<char, MAX_RECORD_STRIDE> literal;
+                (data + size_t(k) * actual_stride).read(literal.data(), actual_stride);
+                const char* rec = literal.data();
                 uint8_t bytes[poi_files::LOGICAL_STRIDE];
                 if (unit != 1) {
                     memcpy(bytes, rec, sizeof(bytes));
@@ -1508,7 +1464,7 @@ static int run(int argc, char* argv[]) {
         // Record the old → new record ids of the files whose remap the entry
         // pipeline reads back (geo and POI indexes).
         const bool track = is_remapped_record_file(file_id);
-        RecordRemap remap(track ? static_cast<uint32_t>(n_old_records) : 0, tmpdir);
+        RecordRemap remap(track ? static_cast<uint32_t>(n_old_records) : 0, tmpdir, &tables);
         // v8: addresses' parent_way_id moves by the street replay's remap
         // (MATCH / REPLACE runs plus the parent-id remap's moved pairs).
         const RecordRemap* street_rm = nullptr;
@@ -1547,7 +1503,7 @@ static int run(int argc, char* argv[]) {
         while (pos < seq_end) {
             if (pos + 5 > seq_end) throw std::runtime_error(std::string("Malformed merge sequence: ") + fname);
             uint8_t op = P[pos++];
-            uint32_t count; memcpy(&count, P+pos, 4); pos += 4;
+            uint32_t count; (P + pos).read(&count, 4); pos += 4;
             if (op == OP_MATCH_RUN) {
                 // Fast path: files with no per-record transform (the
                 // *_vertices byte streams, street_nodes / interp_nodes)
@@ -1677,16 +1633,13 @@ static int run(int argc, char* argv[]) {
         } else {
             std::cerr << "  " << fname << ": " << written << " bytes" << fixed_strings << section_io() << std::endl;
         }
-        // Release patch pages used by this section
-        madvise(const_cast<char*>(patch_map.data), pos, MADV_DONTNEED);
         gcs::trim_heap();
     }
     if (!saw_end) throw std::runtime_error("Truncated patch: no end marker");
     log_phase("Merge replays", t_start);
 
-    // Free string remap + release all processed patch pages
+    // The cell rebuild needs only the record remaps.
     str_remap = StringRemap();
-    madvise(const_cast<char*>(patch_map.data), pos, MADV_DONTNEED);
     gcs::trim_heap();
 
     // --- Phase 4: Streaming entry pipeline ---
@@ -1722,11 +1675,9 @@ static int run(int argc, char* argv[]) {
         // cell id order like the walk, read where they sit through forward
         // cursors: a hash lookup plus three binary searches per cell cost
         // ~17 s of client CPU on planet's ~380M cells.
-        advise_sequential(geo_cells);
         auto cursor_of = [&](PatchFileId fid) {
             const PatchRef* ref = geo_deltas.find(fid);
             if (!ref) return GeoListDeltaCursor();
-            advise_sequential(P + ref->pos, ref->size);
             return GeoListDeltaCursor(P, *ref);
         };
         std::array<GeoListDeltaCursor, geo_index::TABLES> deltas = {
@@ -1754,8 +1705,6 @@ static int run(int argc, char* argv[]) {
             const std::string cells_name = prefix + "_cells.bin", entries_name = prefix + "_entries.bin";
             struct stat st;
             if (const PatchRef* delta = cell_index_deltas.find(entries_fid)) {
-                advise_sequential(changes);
-                advise_sequential(P + delta->pos, delta->size);
                 SequentialFileReader old_c(cur_dir + "/" + cells_name);
                 SequentialFileReader old_e(cur_dir + "/" + entries_name);
                 FILE* fc = open_out(cells_name);
@@ -1782,7 +1731,6 @@ static int run(int argc, char* argv[]) {
                            [&rm = remap_of(PatchFileId::POI_RECORDS)](uint32_t id) { uint32_t v = rm[id]; return v == 0xFFFFFFFFu ? id : v; });
     }
 
-    unmap_file(patch_map);
 
     for (const auto& f : client_files) {
         std::string p = out_dir + "/" + f.name;

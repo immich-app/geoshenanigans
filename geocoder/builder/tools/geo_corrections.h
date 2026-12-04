@@ -14,6 +14,7 @@
 #include <string>
 #include <vector>
 
+#include "diff_mapped_file.h"
 #include "cell_id_diff.h"
 #include "geo_index.h"
 #include "parallel.h"

@@ -34,6 +34,17 @@ impl TermKind {
         TermKind::AddressWord,
     ];
 
+    /// The device routes both name kinds under W. A full name always has its
+    /// source ordering tag after the token. A partial has no source field.
+    pub(crate) fn stored(key: &[u8], shared_names: bool) -> Option<Self> {
+        let kind = Self::from_byte(*key.first()?)?;
+        if shared_names && kind == Self::Word {
+            let end = key.iter().position(|&b| b == 0)?;
+            if key.get(end + 1).is_none_or(|&next| next == 0) { return Some(Self::Partial); }
+        }
+        Some(kind)
+    }
+
     /// Nominatim's letter for it, ours for `A`.
     pub fn letter(self) -> char {
         match self {
@@ -164,6 +175,9 @@ pub trait TermSource {
     /// Complete names with one independently anchored edit budget per word.
     fn fuzzy_phrase(&self, words: &[&FuzzyWord], max: usize) -> Vec<Term>;
     fn fuzzy_compiled(&self, kind: TermKind, word: &FuzzyWord, max: usize) -> Vec<Term>;
+    fn fuzzy_name_terms(&self, word: &FuzzyWord, max: usize) -> (Vec<Term>, Vec<Term>) {
+        (self.fuzzy_compiled(TermKind::Word, word, max), self.fuzzy_compiled(TermKind::Partial, word, max))
+    }
     /// The terms of `kind` whose token is within `fuzz` of `word`.
     fn fuzzy(&self, kind: TermKind, word: &str, fuzz: Fuzz, max: usize) -> Vec<Term> {
         if max == 0 {

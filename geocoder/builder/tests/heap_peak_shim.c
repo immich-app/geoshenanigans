@@ -28,7 +28,13 @@ extern void* __libc_realloc(void*, size_t);
 extern void* __libc_memalign(size_t, size_t);
 extern void __libc_free(void*);
 
-static long live, peak;
+static long live, peak, decode_peak;
+
+// Called before any codec workers start. A fixed zstd workspace can exceed
+// the entire replay peak, so keep both measurements.
+void geocoder_heap_peak_begin_replay(void) {
+    decode_peak = __atomic_exchange_n(&peak, __atomic_load_n(&live, __ATOMIC_RELAXED), __ATOMIC_RELAXED);
+}
 
 static void add(long bytes) {
     const long now = __atomic_add_fetch(&live, bytes, __ATOMIC_RELAXED);
@@ -271,8 +277,10 @@ __attribute__((constructor)) static void take_environment(void) {
 
 __attribute__((destructor)) static void write_peak(void) {
     if (!peak_out[0]) return;
-    char line[32];
-    const int n = snprintf(line, sizeof line, "%ld\n", __atomic_load_n(&peak, __ATOMIC_RELAXED));
+    char line[64];
+    const long last = __atomic_load_n(&peak, __ATOMIC_RELAXED);
+    const int n = decode_peak ? snprintf(line, sizeof line, "%ld %ld\n", decode_peak, last)
+                              : snprintf(line, sizeof line, "%ld\n", last);
     const int fd = open(peak_out, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
     if (fd < 0) return;
     if (write(fd, line, (size_t)n) != n) {}

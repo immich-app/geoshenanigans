@@ -24,7 +24,7 @@ struct ChildOps {
     std::string name;
     uint32_t stride;
     Kind kind = MERGE;
-    const char* P = nullptr;
+    PatchBytes P = nullptr;
     uint64_t old_size = 0, new_size = 0;
     // seq, seq_end: a merge's sequence in the patch. section_end: where the next section starts.
     size_t q = 0, seq = 0, seq_end = 0, section_end = 0, data = 0;
@@ -37,7 +37,7 @@ struct ChildOps {
 
     // Reads the section at p[at, size): refused unless it is the child's, a merge at its stride
     // without fixups, a copy of the old stream as the new one or a full replacement.
-    void parse(const char* p, size_t size, size_t at, uint32_t file_records_max) {
+    void parse(PatchBytes p, size_t size, size_t at, uint32_t file_records_max) {
         P = p;
         SectionReader in(P, size, at, "patch: child section");
         if (in.u32() != fid) throw std::runtime_error("Encoded family: " + name + " does not follow its parent in the patch");
@@ -83,7 +83,7 @@ struct ChildOps {
             if (q + 5 > seq_end) throw std::runtime_error("Malformed merge sequence: " + name);
             const uint8_t o = uint8_t(P[q++]);
             uint32_t count;
-            memcpy(&count, P + q, 4);
+            (P + q).read(&count, 4);
             q += 4;
             const uint64_t bytes = uint64_t(count) * stride;
             if (o == OP_DELETE_RUN) {

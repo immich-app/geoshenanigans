@@ -57,7 +57,7 @@ fn core_membership_counts_and_names_follow_the_dataset() {
         let opts = BuildOpts { threads, ..BuildOpts::new(out.join("tmp")) };
         build_core(&geo, &stamps, &set, &out, Profile::Immich, &opts).unwrap();
         let bytes: Vec<_> = crate::constants::CORE_FILES.iter().copied()
-            .chain([crate::constants::POINT_BOUNDS_FILE])
+            .chain(crate::constants::DEVICE_CORE_FILES)
             .map(|name| fs::read(out.join(name)).unwrap()).collect();
         if files.is_empty() {
             files = bytes
@@ -131,7 +131,7 @@ fn core_membership_counts_and_names_follow_the_dataset() {
         assert_eq!(core.terms.fuzzy(TermKind::Word, "ftuo", Fuzz { edits: 1, anchor: 1 }, 1)[0].token, "futo");
         assert_eq!(core.terms.exact(TermKind::Country, "us")[0].info, TermInfo::Country(*b"us"));
         let meta: serde_json::Value = serde_json::from_slice(&fs::read(out.join("search_meta.json")).unwrap()).unwrap();
-        assert_eq!(meta["format"], 6);
+        assert_eq!(meta["format"], crate::constants::INDEX_FORMAT);
         assert!(meta["core"]["dataset"]["poi_tags.bin"].is_string());
     }
 }
@@ -316,7 +316,7 @@ fn earlier_core_formats_are_rebuilt_on_open_for_each_profile() {
         assert_eq!(open(), Origin::Built);
         let file = out.join(crate::constants::META_FILE);
         let mut meta: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-        for format in [3, 4, 5] {
+        for format in 3..crate::constants::INDEX_FORMAT {
             meta["format"] = format.into();
             fs::write(&file, serde_json::to_vec(&meta).unwrap()).unwrap();
             assert_eq!(open(), Origin::Built, "format {format}");
@@ -885,7 +885,7 @@ fn core_stats_account_for_the_term_build() {
     build_core(&geo, &stamps, &set, &tmp.0, Profile::Immich, &BuildOpts::new(tmp.0.join("tmp"))).unwrap();
     let meta: serde_json::Value = serde_json::from_slice(&fs::read(tmp.0.join("search_meta.json")).unwrap()).unwrap();
     let stats = &meta["core"];
-    for field in ["emit_s", "sort_s", "merge_s", "fst_s", "prefix_s"] {
+    for field in ["chain_s", "members_s", "emit_s", "sort_s", "merge_s", "fst_s", "prefix_s"] {
         assert!(stats[field].as_f64().is_some_and(|seconds| seconds > 0.), "{field}");
     }
     assert_eq!(stats["sort_runs"], 1);
@@ -974,7 +974,8 @@ fn sparse_dictionary_blocks_preserve_order_across_variant_sources() {
     use fst::Streamer;
     let mut stream = fst.stream();
     let mut blocks = 0;
-    while stream.next().is_some() {
+    while let Some((route, _)) = stream.next() {
+        assert_ne!(route.first(), Some(&(TermKind::Partial as u8)), "a second spelling tree");
         blocks += 1;
     }
     assert!(blocks < 100, "{blocks} entries for two families of 200 adjacent terms");
@@ -982,6 +983,34 @@ fn sparse_dictionary_blocks_preserve_order_across_variant_sources() {
     assert_eq!(core.terms.exact(TermKind::Word, "aprt099")[0].word, "aprt099");
     assert!(core.terms.exact(TermKind::Word, "aprt09").is_empty());
     assert_eq!(core.terms.fuzzy(TermKind::Word, "aprt099", Fuzz { edits: 1, anchor: 4 }, 2).len(), 2);
+    let word = crate::index::terms::FuzzyWord::new("aprt099", Fuzz { edits: 1, anchor: 4 }).unwrap();
+    let reads = &crate::index::BLOCK_READS;
+    reads.with(|n| n.set(0));
+    let expected = (core.terms.fuzzy_compiled(TermKind::Word, &word, 2),
+                    core.terms.fuzzy_compiled(TermKind::Partial, &word, 2));
+    let separate = reads.with(|n| n.replace(0));
+    let search = crate::query::exec::CoreSearch::new(&core, &geo, &set).unwrap();
+    assert_eq!(search.fuzzy_name_terms(&word, 2), expected);
+    assert!(reads.with(|n| n.get()) < separate, "the fuzzy lookups read the same blocks twice");
+
+}
+
+#[test]
+fn full_dictionary_returns_both_fuzzy_name_families() {
+    let tmp = TempDir::new("two-name-families");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    f.poi("Cedar", 0., 0., 0);
+    f.poi("Cedar Grove", 0., 0., 0);
+    let geo = f.load(&set);
+    build_core(&geo, &crate::dataset::core_stamps(&set).unwrap(), &set, &tmp.0,
+        Profile::Full, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    let core = CoreIndex::open(&tmp.0).unwrap();
+    let word = crate::index::terms::FuzzyWord::new("cedar", Fuzz { edits: 1, anchor: 1 }).unwrap();
+    let names = core.terms.fuzzy_compiled(TermKind::Word, &word, 1);
+    let partials = core.terms.fuzzy_compiled(TermKind::Partial, &word, 1);
+    assert_eq!((names.len(), partials.len()), (1, 1));
+    assert_eq!(core.terms.fuzzy_name_terms(&word, 1), [names, partials].concat());
 }
 
 #[test]
@@ -1801,4 +1830,67 @@ fn a_geographic_walk_finds_each_chain_end_moving_forward() {
     assert_eq!(core.geographic_entities(list).collect::<Vec<_>>(), places);
     let probes = super::chains::CHAIN_PROBES.with(|n| n.get());
     assert!(probes <= 3 * chains, "read {probes} chain boundaries for {chains} chains");
+}
+
+#[test]
+fn a_device_area_displays_the_exact_point_sampled_for_its_chain() {
+    use crate::index::{entities::EntityRef, AREA_CENTRES};
+    let tmp = TempDir::new("indexed-area-centres");
+    let mut f = Geo::default();
+    let a = f.boundary("First", 6, [0., 0., 0.6, 0.7]);
+    f.boundary("Postal", 13, [1., 1., 2., 2.]);
+    let b = f.boundary("Second", 8, [-1., -1., 1., 1.]);
+    let geo = f.load(&tmp.0);
+    let out = tmp.0.join("index");
+    let stamps = crate::dataset::core_stamps(&tmp.0).unwrap();
+    build_core(&geo, &stamps, &tmp.0, &out, Profile::Immich, &BuildOpts::new(out.join("tmp"))).unwrap();
+    let core = CoreIndex::open(&out).unwrap();
+    let records = CoreRecords::for_index(&geo, &tmp.0, &core).unwrap();
+    AREA_CENTRES.with(|n| n.set(0));
+    for slot in [a, b] {
+        let id = (0..core.entities.len()).find(|&id| core.entities.get(id) == EntityRef::new(EntityKind::Area, slot)).unwrap();
+        let p = core.record(id, &records).unwrap().point;
+        assert_eq!(Some(p), geo.area_centre(&geo.admin_polygon(slot).unwrap()));
+    }
+    assert_eq!(AREA_CENTRES.with(|n| n.get()), 0);
+}
+
+#[test]
+fn stored_description_memberships_include_unranked_and_postal_polygons_in_cell_order() {
+    let tmp = TempDir::new("description-memberships");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    let a = f.boundary("First", 8, [0., 0., 2., 2.]);
+    let b = f.boundary("Peer", 8, [1., 1., 3., 3.]);
+    let postal = f.boundary("1234", 13, [1., 1., 2., 2.]);
+    let unranked = f.boundary("Country way", 2, [-2., -2., 3., 3.]);
+    f.country(unranked, *b"XY");
+    f.area_rank(unranked, 0);
+    let shop = f.poi("Market", 1.5, 1.5, 1);
+    f.place("Vertex", 1, 1., 1.);
+    f.poi("Outside", -5., -6., 1);
+    let geo = f.load(&set);
+    let out = tmp.0.join("index");
+    build_core(&geo, &crate::dataset::core_stamps(&set).unwrap(), &set, &out, Profile::Immich,
+        &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    let core = CoreIndex::open(&out).unwrap();
+    let records = CoreRecords::for_index(&geo, &set, &core).unwrap();
+    for id in 0..core.entities.len() {
+        let e = core.entities.get(id).unwrap();
+        let (lat, lng) = core.record(id, &records).unwrap().point;
+        let p = query_server::AdminPoint::new(lat, lng);
+        let (y, x) = p.degrees();
+        let raw = geo.admin_index.ids(query_server::cell_id_at_level(y, x, geo.admin_cell_level));
+        let expected: Vec<_> = raw.into_iter().filter_map(|entry| {
+            let slot = entry & query_server::ID_MASK;
+            let poly = geo.admin_polygon(slot)?;
+            (entry & query_server::INTERIOR_FLAG != 0 || geo.admin_geometry.contains_once(&poly, p)).then_some(slot)
+        }).collect();
+        let node_point = (e.kind() != EntityKind::Area).then_some((lat, lng));
+        assert_eq!(records.description_members(id, e, node_point, (lat, lng)), Some(expected.clone()));
+        assert_eq!(records.description_members(id, e, node_point, (lat + 1., lng)), None);
+        if e.kind() == EntityKind::Poi && e.record() == shop {
+            for slot in [a, b, postal, unranked] { assert!(expected.contains(&slot)); }
+        }
+    }
 }

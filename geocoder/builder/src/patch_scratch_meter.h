@@ -1,6 +1,6 @@
 // Verification measures simultaneous logical bytes beyond the final client files.
 // Scratch grows between file removals and truncations. Observe immediately before
-// each decrease, including the decoder's reservation and the last live remap runs.
+// each decrease, including the last live remap runs.
 #pragma once
 #include <algorithm>
 #include <cstdint>

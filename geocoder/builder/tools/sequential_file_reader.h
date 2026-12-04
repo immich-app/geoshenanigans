@@ -54,6 +54,29 @@ inline bool is_copy_unsupported(int err) {
     return std::find(std::begin(unsupported), std::end(unsupported), err) != std::end(unsupported);
 }
 
+// Asks write_back(off, n) (sync_file_range semantics) to start writing
+// [off, off + n) to the disk without waiting. A kernel copy dirties pages
+// faster than a small memory limit's flusher cleans them, and every later
+// write then stalls until it catches up. An output that can't take the
+// hint (a pipe, a sandbox) is left alone; errors that lose written bytes
+// are not.
+template <typename WriteBack>
+void request_writeback(uint64_t off, uint64_t n, WriteBack write_back, const char* name) {
+    if (!n || write_back(off, n) == 0) return;
+    const int err = errno;
+    if (err == EIO || err == ENOSPC || err == EDQUOT) throw std::runtime_error(std::string("Cannot write ") + name + ": " + std::strerror(err));
+}
+
+inline void start_writeback(int fd, uint64_t off, uint64_t n, const char* name) {
+#ifdef __linux__
+    request_writeback(off, n, [fd](uint64_t at, uint64_t k) {
+        return sync_file_range(fd, static_cast<off_t>(at), static_cast<off_t>(k), SYNC_FILE_RANGE_WRITE);
+    }, name);
+#else
+    (void)fd, (void)off, (void)n, (void)name;
+#endif
+}
+
 struct KernelCopy {
     uint64_t copied = 0;
     // The copy can't be done in the kernel; don't try again.
@@ -139,6 +162,9 @@ public:
         : path_(path), capacity_(std::max<size_t>(capacity, 1)) {
         open_file();
     }
+    // Takes ownership of an open descriptor, including an unlinked spill.
+    SequentialFileReader(int fd, size_t size, const std::string& name)
+        : path_(name), fd_(fd), size_(size), capacity_(SEQUENTIAL_READ_BUFFER_BYTES) {}
     ~SequentialFileReader() {
         // The window is an anonymous mapping, not the heap: glibc moves its
         // mmap and trim thresholds after large frees, which changes how the
@@ -344,7 +370,10 @@ inline void append_old_range(SequentialFileReader& old, FILE* out, uint64_t off,
         // buffer. A failed flush drops the buffered bytes, and the copy
         // would land where they belonged.
         if (fflush(out) != 0) throw std::runtime_error(std::string("Cannot write ") + out_name);
-        const uint64_t copied = old.copy_range(off, n, fileno(out));
+        const int fd = fileno(out);
+        const off_t at = lseek(fd, 0, SEEK_CUR);
+        const uint64_t copied = old.copy_range(off, n, fd);
+        if (at >= 0) start_writeback(fd, static_cast<uint64_t>(at), copied, out_name);
         off += copied;
         n -= copied;
     }

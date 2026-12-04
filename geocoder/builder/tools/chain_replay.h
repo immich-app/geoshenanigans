@@ -1,4 +1,5 @@
 #pragma once
+#include <climits>
 #include "merge_sequence.h"
 #include "patch_format.h"
 
@@ -21,68 +22,119 @@ void runs(SectionReader& patch, uint32_t old_count, uint32_t new_count, Apply ap
 // The dictionary can move a whole sorted block when a polygon disappears.
 // Sample its tuple boundaries so a moved block can be read in one span.
 class TupleOffsets {
-    MappedFile file_;
+    PatchFile& file_;
     uint32_t count_;
-    std::vector<size_t> offsets_;
+    SpillArray<size_t> offsets_;
 public:
-    TupleOffsets(MappedFile file, uint32_t count) : file_(file), count_(count) {
+    TupleOffsets(PatchFile& file, uint32_t count, const std::string& scratch)
+        : file_(file), count_(count), offsets_(scratch, "chain tuple offsets") {
         size_t at = 0;
-        SectionReader in(file.data, file.size, at, "old chain dictionary");
+        SectionReader in(PatchBytes(file), file.size(), at, "old chain dictionary");
         for (uint32_t i = 0; i < count; ++i) {
-            if (i % CHAIN_SEEK_ROWS == 0) offsets_.push_back(at);
+            if (i % CHAIN_SEEK_ROWS == 0) offsets_.append(at);
             skip_chain_tuple(in);
         }
         if (!in.at_end()) in.malformed();
+        offsets_.finish();
     }
     size_t at(uint32_t row) const {
-        if (row == count_) return file_.size;
-        size_t offset = offsets_.at(row / CHAIN_SEEK_ROWS);
-        SectionReader in(file_.data, file_.size, offset, "old chain dictionary");
+        if (row == count_) return file_.size();
+        size_t offset = offsets_[row / CHAIN_SEEK_ROWS];
+        SectionReader in(PatchBytes(file_), file_.size(), offset, "old chain dictionary");
         for (size_t j = 0; j < row % CHAIN_SEEK_ROWS; ++j) skip_chain_tuple(in);
         return offset;
     }
 };
 
-inline void dictionary(SectionReader& patch, MappedFile old, uint64_t new_size, FILE* out, const std::string& scratch,
-                       std::optional<RecordRemap>& remap, uint32_t max_rows) {
+// A sparse bitmap accepts repeated and unordered slots. The sole dirty page
+// also coalesces the producer's sorted retirements into sequential writes.
+class RetiredSlots {
+public:
+    RetiredSlots(SectionReader& patch, const std::string& scratch) {
+        const uint32_t count = patch.varint();
+        patch.require(count);
+        if (!count) return;
+        const std::string path = scratch + "/retired";
+        std::unique_ptr<FILE, int (*)(FILE*)> out(fopen(path.c_str(), "w+b"), fclose);
+        if (!out) throw std::runtime_error("Cannot create retired slot bitmap");
+        std::array<unsigned char, PATCH_CACHE_BYTES> page;
+        uint32_t start = UINT32_MAX;
+        size_t end = 0;
+        auto flush = [&] {
+            if (start == UINT32_MAX) return;
+            gcs::pwrite_all(fileno(out.get()), page.data(), page.size(), start, path);
+            end = std::max(end, start + page.size());
+        };
+        for (uint32_t i = 0; i < count; ++i) {
+            const uint32_t slot = patch.varint(), byte = slot / CHAR_BIT;
+            const uint32_t base = byte - byte % page.size();
+            if (start != base) {
+                flush();
+                if (base < end) gcs::pread_all(fileno(out.get()), page.data(), page.size(), base, path);
+                else page.fill(0);
+                start = base;
+            }
+            page[byte - base] |= 1u << (slot % CHAR_BIT);
+        }
+        flush();
+        if (fclose(out.release()) != 0) throw std::runtime_error("Cannot write retired slot bitmap");
+        bits_.emplace(path);
+        if (!bits_->is_open()) throw std::runtime_error("Cannot read retired slot bitmap");
+    }
+    bool any() const { return bits_.has_value(); }
+    bool contains(uint32_t slot) {
+        const auto byte = slot / CHAR_BIT;
+        return bits_ && byte < bits_->size() && (static_cast<uint8_t>(*bits_->view(byte, 1)) >> (slot % CHAR_BIT) & 1);
+    }
+private:
+    std::optional<PatchFile> bits_;
+};
+
+inline void dictionary(SectionReader& patch, PatchFile& old, uint64_t new_size, FILE* out, const std::string& scratch,
+                       std::optional<RecordRemap>& remap, uint32_t max_rows, TableCache* cache = nullptr) {
     const uint32_t nold = patch.varint(), nnew = patch.varint();
-    if (nold > old.size || nnew > new_size || nold > max_rows || nnew > max_rows || remap) patch.malformed();
-    const TupleOffsets offsets(old, nold);
-    std::unordered_set<uint32_t> retired;
-    const uint32_t nslots = patch.varint();
-    patch.require(nslots);
-    for (uint32_t j = 0; j < nslots; ++j) retired.insert(patch.varint());
-    std::vector<ChainAdditions> recipes;
+    if (nold > old.size() || nnew > new_size || nold > max_rows || nnew > max_rows || remap) patch.malformed();
+    const TupleOffsets offsets(old, nold, scratch);
+    RetiredSlots retired(patch, scratch);
+    SpillArray<size_t> recipes(scratch, "chain recipe offsets");
     const uint32_t nrecipes = patch.varint();
     if (nrecipes > nnew) patch.malformed();
     for (uint32_t j = 0; j < nrecipes; ++j) {
-        auto& additions = recipes.emplace_back();
+        recipes.append(patch.position());
         const uint32_t count = patch.varint();
         patch.require(uint64_t{count} * 2);
+        uint32_t previous = 0;
         for (uint32_t k = 0; k < count; ++k) {
-            const uint32_t pos = patch.varint(), slot = patch.varint();
-            if (!additions.empty() && additions.back().first >= pos) patch.malformed();
-            additions.emplace_back(pos, slot);
+            const uint32_t pos = patch.varint();
+            patch.varint();
+            if (k && previous >= pos) patch.malformed();
+            previous = pos;
         }
     }
+    recipes.finish();
     uint64_t bytes = 0;
-    auto write = [&](const char* start, size_t length) {
-        if (length > new_size - bytes) patch.malformed();
-        if (fwrite(start, 1, length, out) != length) throw std::runtime_error("Cannot write chain dictionary");
-        bytes += length;
+    auto account = [&](size_t n) {
+        if (n > new_size - bytes) patch.malformed();
+        bytes += n;
     };
-    std::vector<uint32_t> slots;
-    std::vector<char> encoded;
+    auto emit = [&](uint32_t value) {
+        uint8_t buf[(sizeof(value) * CHAR_BIT + 6) / 7];
+        const size_t n = string_files::put_varint(buf, value);
+        account(n);
+        if (fwrite(buf, 1, n, out) != n) throw std::runtime_error("Cannot write chain dictionary");
+    };
     uint32_t previous_end = 0;
     for (uint32_t i = 0; i < nnew;) {
         const uint32_t kind = patch.varint(), count = patch.varint();
         if (!count || count > nnew - i) patch.malformed();
         i += count;
         if (kind == CHAIN_LITERAL) {
-            const char* start = patch.take(0);
-            const size_t left = patch.left();
+            const PatchBytes start = patch.take(0);
+            const size_t before = patch.position();
             for (uint32_t j = 0; j < count; ++j) skip_chain_tuple(patch);
-            write(start, left - patch.left());
+            const size_t length = patch.position() - before;
+            account(length);
+            start.write(out, length);
             continue;
         }
         const uint32_t from = previous_end + unzigzag32(patch.varint());
@@ -90,29 +142,52 @@ inline void dictionary(SectionReader& patch, MappedFile old, uint64_t new_size, 
         previous_end = from + count;
         size_t at = offsets.at(from);
         if (kind == CHAIN_COPY) {
-            write(old.data + at, offsets.at(previous_end) - at);
+            const size_t length = offsets.at(previous_end) - at;
+            account(length);
+            old.append(out, at, length);
             continue;
         }
-        if (kind - CHAIN_FIRST_RECIPE >= recipes.size()) patch.malformed();
-        const auto& additions = recipes[kind - CHAIN_FIRST_RECIPE];
-        SectionReader source(old.data, old.size, at, "old chain dictionary");
+        if (kind - CHAIN_FIRST_RECIPE >= nrecipes) patch.malformed();
+        const size_t recipe = recipes[kind - CHAIN_FIRST_RECIPE];
+        SectionReader source(PatchBytes(old), old.size(), at, "old chain dictionary");
         for (uint32_t j = 0; j < count; ++j) {
-            read_chain_tuple(source, slots);
-            slots.erase(std::remove_if(slots.begin(), slots.end(), [&](uint32_t s) { return retired.count(s); }), slots.end());
-            const uint64_t length = uint64_t{slots.size()} + additions.size();
-            if (length > UINT32_MAX || (!additions.empty() && additions.back().first >= length)) patch.malformed();
-            encoded.clear();
-            write_varint(encoded, length);
-            size_t kept = 0, added = 0;
-            for (uint32_t pos = 0; pos < length; ++pos) {
-                if (added < additions.size() && additions[added].first == pos) write_varint(encoded, additions[added++].second);
-                else write_varint(encoded, slots[kept++]);
+            size_t add_at = recipe;
+            auto additions = patch.cursor(add_at);
+            const uint32_t nadd = additions.varint(), slots = source.varint();
+            source.require(slots);
+            // The length precedes the slots. Count survivors with a second
+            // cursor, then merge them with additions directly into the file.
+            size_t scan_at = at;
+            auto scan = source.cursor(scan_at);
+            uint64_t length = uint64_t{slots} + nadd;
+            if (retired.any()) {
+                for (uint32_t k = 0; k < slots; ++k) length -= retired.contains(scan.varint());
             }
-            write(encoded.data(), encoded.size());
+            if (length > UINT32_MAX) patch.malformed();
+            emit(static_cast<uint32_t>(length));
+            uint32_t left = nadd;
+            uint32_t next = left ? additions.varint() : UINT32_MAX;
+            uint32_t pos = 0;
+            auto insert = [&] {
+                while (left && next == pos) {
+                    emit(additions.varint());
+                    ++pos;
+                    next = --left ? additions.varint() : UINT32_MAX;
+                }
+            };
+            for (uint32_t k = 0; k < slots; ++k) {
+                const uint32_t slot = source.varint();
+                if (retired.contains(slot)) continue;
+                insert();
+                emit(slot);
+                ++pos;
+            }
+            insert();
+            if (left || pos != length) patch.malformed();
         }
     }
     if (bytes != new_size) patch.malformed();
-    remap.emplace(nold, scratch);
+    remap.emplace(nold, scratch, cache);
     previous_end = 0;
     for (uint32_t i = 0; i < nold;) {
         const uint32_t skipped = patch.varint();

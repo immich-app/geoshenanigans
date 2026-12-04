@@ -277,6 +277,54 @@ TEST(append_old_range_throws_when_the_flush_before_a_copy_fails) {
     std::fclose(out);
 }
 
+TEST(append_old_range_streams_into_an_output_without_a_descriptor) {
+    ByteFile file(1 << 20);
+    SequentialFileReader old(file.path, 4096);
+    std::vector<char> got;
+    cookie_io_functions_t io{};
+    io.write = [](void* sink, const char* p, size_t n) -> ssize_t {
+        static_cast<std::vector<char>*>(sink)->insert(static_cast<std::vector<char>*>(sink)->end(), p, p + n);
+        return static_cast<ssize_t>(n);
+    };
+    FILE* out = fopencookie(&got, "w", io);
+    REQUIRE(out != nullptr);
+    append_old_range(old, out, 100, 3 * COPY_RANGE_MIN_BYTES, "sink");
+    std::fclose(out);
+    REQUIRE(got.size() == 3 * COPY_RANGE_MIN_BYTES);
+    CHECK(file.same(got.data(), 100, got.size()));
+}
+
+TEST(request_writeback_ignores_outputs_that_refuse_the_hint_and_throws_on_lost_bytes) {
+    struct Case { int err; bool throws; };
+    const std::vector<Case> cases = {
+        {ESPIPE, false}, {EINVAL, false}, {ENOSYS, false}, {EPERM, false}, {EBADF, false},
+        {EIO, true}, {ENOSPC, true}, {EDQUOT, true},
+    };
+    for (const auto& c : cases) {
+        auto refuse = [&](uint64_t, uint64_t) { errno = c.err; return -1; };
+        const std::string got = refusal_of([&] { request_writeback(0, 8, refuse, "out.bin"); });
+        CHECK_EQ(got, c.throws ? "Cannot write out.bin: " + std::string(std::strerror(c.err)) : std::string());
+    }
+    std::vector<std::pair<uint64_t, uint64_t>> asked;
+    auto record = [&](uint64_t off, uint64_t n) { asked.emplace_back(off, n); return 0; };
+    request_writeback(5, 0, record, "out.bin");
+    request_writeback(5, 9, record, "out.bin");
+    CHECK(asked == (std::vector<std::pair<uint64_t, uint64_t>>{{5, 9}}));
+}
+
+TEST(start_writeback_accepts_written_files_and_pipes) {
+    ByteFile file(1 << 16);
+    const int fd = ::open(file.path.c_str(), O_RDWR);
+    REQUIRE(fd >= 0);
+    CHECK_EQ(refusal_of([&] { start_writeback(fd, 0, file.bytes.size(), "data.bin"); }), std::string());
+    ::close(fd);
+    int fds[2];
+    REQUIRE(::pipe(fds) == 0);
+    CHECK_EQ(refusal_of([&] { start_writeback(fds[1], 0, 1, "pipe"); }), std::string());
+    ::close(fds[0]);
+    ::close(fds[1]);
+}
+
 TEST(read_fully_retries_short_reads_and_interrupts) {
     const std::string src = "abcdefgh";
     struct Case { const char* name; std::vector<ssize_t> script; };

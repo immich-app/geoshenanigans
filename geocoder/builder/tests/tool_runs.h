@@ -208,7 +208,8 @@ struct HeapRun {
 
 // Runs the words as run() does, the first word's process under the heap
 // shim when the build has one.
-inline HeapRun run_with_heap_peak(const std::vector<std::string>& words, const std::string& log) {
+inline HeapRun run_with_heap_peak(const std::vector<std::string>& words, const std::string& log,
+                                  std::optional<uint64_t>* decode_peak = nullptr) {
     if (!heap_peak_shim()) return {run(words, log), std::nullopt};
     const std::string peak_out = log + ".heap-peak";
     std::filesystem::remove(peak_out);
@@ -217,9 +218,23 @@ inline HeapRun run_with_heap_peak(const std::vector<std::string>& words, const s
     HeapRun r{run(shimmed, log), std::nullopt};
     const std::vector<char> text = read_file(peak_out);
     const std::string line(text.begin(), text.end());
-    // One line of digits: a second process under the shim would add a line.
-    if (line.size() > 1 && line.find_first_not_of("0123456789") == line.size() - 1 && line.back() == '\n')
-        r.heap_peak = std::stoull(line);
+    // One process writes one line. A patch run reports the decoder and
+    // replay separately so the decoder workspace cannot mask replay growth.
+    if (!line.empty() && line.find('\n') == line.size() - 1) {
+        const auto fields = line.substr(0, line.size() - 1);
+        const auto space = fields.find(' ');
+        const auto last = fields.substr(space == std::string::npos ? 0 : space + 1);
+        if (!last.empty() && last.find_first_not_of("0123456789") == std::string::npos) {
+            r.heap_peak = std::stoull(last);
+            if (space != std::string::npos) {
+                const auto first = fields.substr(0, space);
+                if (first.empty() || first.find_first_not_of("0123456789") != std::string::npos) return {r.ok, std::nullopt};
+                const uint64_t decoded = std::stoull(first);
+                if (decode_peak) *decode_peak = decoded;
+                else r.heap_peak = std::max(decoded, *r.heap_peak);
+            }
+        }
+    }
     return r;
 }
 
