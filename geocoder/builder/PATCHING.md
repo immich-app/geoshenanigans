@@ -344,6 +344,34 @@ patch, dataset or scratch mappings. On Oceania/full, tracing the external
 zstd child and tracing threaded replay also found zero mappings of those
 files. Both traces recorded `pread64`, `pwrite64` and `copy_file_range`.
 
+The device runs compared this patcher with the mapped one it replaced, on
+the same planet patches. Each run used one core and `$TMPDIR` on the same
+disk, after evicting the old directory and the patch from the page cache.
+Swap was disabled. The 32 MiB runs had an unthrottled disk. The 1 GiB
+runs held the disk to 100 MB/s and 150 operations a second, each for
+reads and writes. Each case ran three alternating pairs. Every run
+matched fresh c and recorded zero OOM events. Wall time is the median of
+three runs. Peak RSS is the largest of three.
+
+| planet | Limit | Wall, mapped | Wall, streamed | Ratio | Peak RSS, mapped | Peak RSS, streamed |
+|---|---|---:|---:|---:|---:|---:|
+| full | 32 MiB | 140.77 s | 149.04 s | 1.06 | 13,824 KiB | 11,264 KiB |
+| | 1 GiB | 646.66 s | 635.62 s | 0.98 | 13,824 KiB | 11,264 KiB |
+| no-addresses | 32 MiB | 61.23 s | 66.99 s | 1.09 | 9,216 KiB | 7,680 KiB |
+| | 1 GiB | 243.29 s | 240.57 s | 0.99 | 9,216 KiB | 7,680 KiB |
+| poi/all | 32 MiB | 10.83 s | 9.57 s | 0.88 | 8,076 KiB | 6,504 KiB |
+| | 1 GiB | 104.64 s | 74.90 s | 0.72 | 8,008 KiB | 6,504 KiB |
+| quality/simplified | 32 MiB | 1.16 s | 0.73 s | 0.63 | 5,120 KiB | 5,632 KiB |
+| | 1 GiB | 7.48 s | 7.48 s | 1.00 | 5,120 KiB | 5,632 KiB |
+| full/names-all | 32 MiB | 1.18 s | 0.86 s | 0.73 | 5,600 KiB | 5,484 KiB |
+| | 1 GiB | 14.13 s | 10.10 s | 0.71 | 5,612 KiB | 5,480 KiB |
+| chains/simplified/all | 32 MiB | 1.78 s | 1.28 s | 0.72 | 18,432 KiB | 5,632 KiB |
+| | 1 GiB | 4.32 s | 4.32 s | 1.00 | 18,432 KiB | 5,632 KiB |
+
+The slowest single pair was no-addresses in 1 GiB at 1.12 times the
+mapped wall time. The highest single RSS ratio was quality/simplified in
+32 MiB, 5,632 KiB against 4,608 KiB.
+
 #### Historical measurements
 
 Measured on planet from 2026-10-18 to 10-19 with GCPATCH v17 (2026-11-15), where the street,
