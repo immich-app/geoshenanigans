@@ -1,6 +1,6 @@
 case	latitude	longitude	country_code	cities_address
 IMG_2682.heic	41.2203	-96.071625	US	{"town":"Ralston","state":"Nebraska","country":"United States","country_code":"US"}
-thompson-springs.jpg	39.115	-108.4009683	US	{"town":"Palisade","state":"Colorado","postcode":"81526","country":"United States","country_code":"US"}
+thompson-springs.jpg	39.115	-108.4009683	US	{"town":"Palisade","state":"Colorado","country":"United States","country_code":"US"}
 datetimeoriginal-gps.jpg	39	-108	US	{"village":"Fixture Crossing","state":"Colorado","country":"United States","country_code":"US"}
 gps-datetime.jpg	37.7749	-122.4194	US	{"city":"San Francisco","state":"California","country":"United States","country_code":"US"}
 Ricoh_GR3-450.DNG	36.61324	-121.89785	US	{"city":"Monterey","state":"California","country":"United States","country_code":"US"}

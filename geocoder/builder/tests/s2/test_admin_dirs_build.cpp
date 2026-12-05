@@ -2298,7 +2298,7 @@ TEST(postcode_centroids_keep_no_slots_and_a_region_of_no_valid_postcode_has_no_f
     }
 }
 
-TEST(a_build_writes_the_postcode_grid_of_its_us_addresses_in_every_mode_dir_and_the_server_answers_from_it) {
+TEST(a_build_writes_the_postcode_grid_of_its_us_addresses_in_the_postcode_mode_dirs_and_the_server_answers_from_it) {
     // Testland as the United States: 19026's houses along 47.05 N from 8.02
     // to 8.12 E, 19018's from 8.135 to 8.15. At 8.121 E the nearest centroid
     // is 19018's (8.1425, 1.6 km) rather than 19026's (8.07, 3.9 km); the
@@ -2319,17 +2319,19 @@ TEST(a_build_writes_the_postcode_grid_of_its_us_addresses_in_every_mode_dir_and_
     REQUIRE(gctest::run({GEOCODER_BUILD_INDEX_BIN, out, pbf, "--continents", "--multi-output", "--multi-quality"}, log));
     const auto files = tree(out);
 
-    // Every mode dir of the planet and of Europe holds it, the same bytes;
-    // no other region does.
+    // Every mode dir of the planet and of Europe holds it, the same bytes,
+    // but admin-minimal's, which holds no postcodes; no other region does.
     const std::string name = postcode_grid::FILE_NAME;
     REQUIRE(files.count("planet/admin/" + name));
     const std::vector<char>& grid = files.at("planet/admin/" + name);
-    for (const char* region : {"planet", "europe"})
-        for (const char* mode : {"admin", "no-addresses", "full", "admin-minimal"}) {
+    for (const char* region : {"planet", "europe"}) {
+        for (const char* mode : {"admin", "no-addresses", "full"}) {
             const std::string at = std::string(region) + "/" + mode + "/" + name;
             REQUIRE(files.count(at));
             CHECK(files.at(at) == grid);
         }
+        CHECK(!files.count(std::string(region) + "/admin-minimal/" + name));
+    }
     for (const std::string& file : names_of(files))
         if (fs::path(file).filename() == name) CHECK(file.rfind("planet/", 0) == 0 || file.rfind("europe/", 0) == 0);
 
@@ -2357,19 +2359,21 @@ TEST(a_build_writes_the_postcode_grid_of_its_us_addresses_in_every_mode_dir_and_
     for (const Postcoded& h : houses)
         if (h.lat == 470500000) CHECK_EQ(grid_at(h.lat * 1e-7, h.lon * 1e-7), std::string(h.postcode).substr(0, 5));
 
-    // The server, from the dir of an admin preset and from admin-minimal,
-    // answers each point from the grid: 19026 beside its last house, where
-    // the nearest centroid is 19018's.
+    // The server, from the dir of an admin preset, answers each point from
+    // the grid: 19026 beside its last house, where the nearest centroid is
+    // 19018's; from admin-minimal with no postcode.
     const std::vector<std::pair<double, double>> points = {{47.0503, 8.121}, {47.0497, 8.14}, {47.0502, 8.03}};
     const std::vector<std::string> want = {"19026", "19018", "19026"};
     for (const std::string& dir : {admin_preset_dir(out, "planet", root.path() + "/preset"), out + "/planet/admin-minimal"}) {
+        const bool minimal = dir.find("admin-minimal") != std::string::npos;
         const std::vector<std::string> answers = server_answers(dir, points, root.path() + "/q", log);
         REQUIRE(answers.size() == points.size());
         for (size_t i = 0; i < points.size(); i++) {
             CHECK(says(answers[i], "Testland"));
             const std::optional<std::string> postcode = answer_string(answers[i], {"address", "postcode"});
-            CHECK(postcode == want[i]);
-            if (postcode != want[i]) std::printf("    %s: %s\n", dir.c_str(), answers[i].c_str());
+            CHECK(postcode == (minimal ? std::nullopt : std::optional<std::string>(want[i])));
+            if (postcode != (minimal ? std::nullopt : std::optional<std::string>(want[i])))
+                std::printf("    %s: %s\n", dir.c_str(), answers[i].c_str());
         }
     }
 }
@@ -2461,17 +2465,19 @@ TEST(a_build_writes_the_postal_cities_of_its_us_zips_in_every_mode_dir_and_a_cha
     const std::string out = build("out", {"--dump-postal-votes", dump});
     const auto files = tree(out);
 
-    // Every mode dir of the planet and of Europe holds it, the same bytes;
-    // no other region does.
+    // Every mode dir of the planet and of Europe holds it, the same bytes,
+    // but admin-minimal's, which holds no postcodes; no other region does.
     const std::string name = postal_cities::FILE_NAME;
     REQUIRE(files.count("planet/admin/" + name));
     const std::vector<char>& table = files.at("planet/admin/" + name);
-    for (const char* region : {"planet", "europe"})
-        for (const char* mode : {"admin", "no-addresses", "full", "admin-minimal"}) {
+    for (const char* region : {"planet", "europe"}) {
+        for (const char* mode : {"admin", "no-addresses", "full"}) {
             const std::string at = std::string(region) + "/" + mode + "/" + name;
             REQUIRE(files.count(at));
             CHECK(files.at(at) == table);
         }
+        CHECK(!files.count(std::string(region) + "/admin-minimal/" + name));
+    }
     for (const std::string& file : names_of(files))
         if (fs::path(file).filename() == name) CHECK(file.rfind("planet/", 0) == 0 || file.rfind("europe/", 0) == 0);
     // The cities reach no other file but addr_cities.bin, the houses' own
@@ -2528,14 +2534,23 @@ TEST(a_build_writes_the_postal_cities_of_its_us_zips_in_every_mode_dir_and_a_cha
     CHECK(text.find("19600") == std::string::npos);
     CHECK(text.find("US\t19000\tPostalton\t\tgeonames\tPostalton\t\t\t\t0\n") != std::string::npos);
 
-    // The server, from the dir of an admin preset and from admin-minimal,
-    // answers each point with the postal city of the grid's ZIP there,
-    // beside it: 19026 beside its last house, where the nearest centroid is
-    // 19018's, whose answer would have none.
+    // The server, from the dir of an admin preset, answers each point with
+    // the postal city of the grid's ZIP there, beside it: 19026 beside its
+    // last house, where the nearest centroid is 19018's, whose answer would
+    // have none. admin-minimal answers neither.
     const std::vector<std::pair<double, double>> points = {{47.0503, 8.121}, {47.0497, 8.14}, {47.1001, 8.032}};
     const std::vector<std::string> want_postcode = {"19026", "19018", "19050"};
     const std::vector<std::string> want_city = {"Drexel Hill", "Clifton Heights", "Lansdowne"};
-    for (const std::string& dir : {admin_preset_dir(out, "planet", root.path() + "/preset"), out + "/planet/admin-minimal"}) {
+    {
+        const std::vector<std::string> answers =
+            server_answers(out + "/planet/admin-minimal", points, root.path() + "/q", log);
+        REQUIRE(answers.size() == points.size());
+        for (const std::string& answer : answers) {
+            CHECK(!answer_string(answer, {"address", "postcode"}));
+            CHECK(!answer_string(answer, {"address", "postal_city"}));
+        }
+    }
+    for (const std::string& dir : {admin_preset_dir(out, "planet", root.path() + "/preset")}) {
         const std::vector<std::string> answers = server_answers(dir, points, root.path() + "/q", log);
         REQUIRE(answers.size() == points.size());
         for (size_t i = 0; i < points.size(); i++) {
@@ -2909,9 +2924,9 @@ TEST(each_mode_dir_credits_the_sources_of_its_data) {
 }
 
 // The postcode grid holds the ZIPs of the TIGER ranges that vote in it, so
-// every mode dir holding a grid of their votes credits TIGER, the
-// admin-minimal dir too, which holds no centroid; a grid of OSM's houses'
-// votes alone is OpenStreetMap's data. Testland is the United States, with
+// every mode dir holding a grid of their votes credits TIGER; a grid of OSM's
+// houses' votes alone is OpenStreetMap's data. The admin-minimal dir holds
+// no grid, and credits OSM alone. Testland is the United States, with
 // 19026's houses along 47.05 N, and a range of 19026 among them, whose ZIP
 // gives no centroid: OSM's houses have one of it.
 TEST(a_mode_dir_holding_a_postcode_grid_of_tiger_ranges_credits_tiger) {
@@ -2940,22 +2955,27 @@ TEST(a_mode_dir_holding_a_postcode_grid_of_tiger_ranges_credits_tiger) {
         REQUIRE(gctest::run(words, log));
         const auto files = tree(out);
         const Ids want = ranges ? Ids{"osm", "tiger"} : Ids{"osm"};
-        for (const char* region : {"planet", "europe"})
-            for (const char* mode : {"admin", "no-addresses", "full", "admin-minimal"}) {
+        for (const char* region : {"planet", "europe"}) {
+            for (const char* mode : {"admin", "no-addresses", "full"}) {
                 const std::string dir = std::string(region) + "/" + mode + "/";
                 CHECK(files.count(dir + postcode_grid::FILE_NAME));
                 if (credited(files, dir + "attribution.json") != want) std::printf("    %s\n", dir.c_str());
                 CHECK(credited(files, dir + "attribution.json") == want);
             }
+            const std::string minimal = std::string(region) + "/admin-minimal/";
+            CHECK(files.count(minimal + "attribution.json"));
+            CHECK(!files.count(minimal + postcode_grid::FILE_NAME));
+            CHECK(credited(files, minimal + "attribution.json") == Ids{"osm"});
+        }
     }
 }
 
 // The postal cities name a ZIP with GeoNames's place name where its votes
 // take it (--postal-places), so every mode dir holding them credits
-// GeoNames, the admin-minimal dir too, with the notice of how the votes
-// take its names and not that of its centroids, which no dir of the build
-// holds; a build of the votes alone, of OpenStreetMap's data, credits OSM
-// alone.
+// GeoNames, with the notice of how the votes take its names and not that of
+// its centroids, which no dir of the build holds; a build of the votes
+// alone, of OpenStreetMap's data, credits OSM alone. The admin-minimal dir
+// holds no postal cities, and credits OSM alone.
 TEST(a_mode_dir_holding_postal_cities_of_geonames_names_credits_geonames) {
     const ScratchDir root("postal-cities-credit");
     const std::string pbf = root.path() + "/fixture.osm.pbf", log = root.path() + "/build.log";
@@ -2974,8 +2994,11 @@ TEST(a_mode_dir_holding_postal_cities_of_geonames_names_credits_geonames) {
         REQUIRE(gctest::run(words, log));
         const auto files = tree(out);
         const Ids want = geonames ? Ids{"osm", "geonames"} : Ids{"osm"};
-        for (const char* region : {"planet", "europe"})
-            for (const char* mode : {"admin", "no-addresses", "full", "admin-minimal"}) {
+        for (const char* region : {"planet", "europe"}) {
+            const std::string minimal = std::string(region) + "/admin-minimal/";
+            CHECK(!files.count(minimal + postal_cities::FILE_NAME));
+            CHECK(credited(files, minimal + "attribution.json") == Ids{"osm"});
+            for (const char* mode : {"admin", "no-addresses", "full"}) {
                 const std::string dir = std::string(region) + "/" + mode + "/", at = dir + "attribution.json";
                 REQUIRE(files.count(dir + postal_cities::FILE_NAME));
                 if (credited(files, at) != want) std::printf("    %s\n", at.c_str());
@@ -2986,6 +3009,7 @@ TEST(a_mode_dir_holding_postal_cities_of_geonames_names_credits_geonames) {
                 CHECK(text.find("as their centroids") == std::string::npos);
                 CHECK(text.find("GB_full") == std::string::npos);
             }
+        }
     }
 }
 

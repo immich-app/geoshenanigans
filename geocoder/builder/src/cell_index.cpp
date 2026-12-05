@@ -1645,18 +1645,9 @@ void write_admin_minimal_dir(const ParsedData& data, const std::string& dir, con
         emit_strategy2_sidecar(dir + "/place_nodes.osm_ids", {}, ids);
     }
     write_strings_layout(dir, bases);
-    // The postcode grid and the postal cities, which name no string: the
-    // mode dirs' bytes.
-    if (!data.postcode_grid_file.empty())
-        write_binary_file(dir + "/" + postcode_grid::FILE_NAME, reinterpret_cast<const char*>(data.postcode_grid_file.data()),
-                          data.postcode_grid_file.size());
-    if (!data.postal_cities_file.empty())
-        write_binary_file(dir + "/" + postal_cities::FILE_NAME, reinterpret_cast<const char*>(data.postal_cities_file.data()),
-                          data.postal_cities_file.size());
-    // OpenStreetMap's data, and the sources of the postcode grid's votes and
-    // of the postal cities' names: admin-minimal holds no postcode centroids.
-    write_attribution(dir, ATTRIBUTION_OSM | (data.postcode_grid_file.empty() ? 0 : data.postcode_grid_sources) |
-                               (data.postal_cities_file.empty() ? 0 : data.postal_cities_sources));
+    // OpenStreetMap's data alone: admin-minimal holds no postcodes, neither
+    // centroids nor the postcode grid and its postal cities.
+    write_attribution(dir, ATTRIBUTION_OSM);
 
     size_t kept = 0;
     for (uint32_t p : records.polygon_of) kept += p != NO_DATA;

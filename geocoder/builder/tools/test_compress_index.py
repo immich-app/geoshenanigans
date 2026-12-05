@@ -1112,14 +1112,15 @@ class TemplateAttributionTest(unittest.TestCase):
         # The full place search indexes the full mode's files, and carries their sources.
         index = ["full-search.everything"]
         # Code-Point Open's GB centroids are in the dirs of postcode centroids alone; GeoNames's
-        # US place names, which name the ZIPs of the postal cities, in the admin-minimal dirs too.
+        # US place names, which name the ZIPs of the postal cities, in the same dirs.
         self.assertEqual(self.applies(self.entries[2]), index + centroids)
         postal = holding("postal_cities.bin")
-        self.assertEqual(postal, ["mode.admin", "mode.admin-minimal", "mode.full", "mode.no-addresses"])
+        self.assertEqual(postal, ["mode.admin", "mode.full", "mode.no-addresses"])
         self.assertEqual(self.applies(self.entries[1]), sorted(set(centroids) | set(postal) | set(index)))
-        # TIGER's ZIPs vote in the postcode grid, which the admin-minimal dirs hold too.
+        # TIGER's ZIPs vote in the postcode grid, which the dirs of postcode centroids hold; admin-minimal
+        # holds no postcodes.
         grids = holding("postcode_grid.bin")
-        self.assertEqual(grids, ["mode.admin", "mode.admin-minimal", "mode.full", "mode.no-addresses"])
+        self.assertEqual(grids, ["mode.admin", "mode.full", "mode.no-addresses"])
         self.assertEqual(self.applies(self.entries[3]), sorted(grids + index))
         # Wikidata's sitelinks rank the POIs of the tiers that hold any, and of the index of the everything tier.
         self.assertEqual(self.applies(self.entries[4]),
