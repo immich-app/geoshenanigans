@@ -282,7 +282,8 @@ struct Indexed {
     AdminRingCells exact, simplified, minimal;
 };
 
-Indexed indexed(const std::vector<std::pair<double, double>>& lat_lng, uint8_t level, uint8_t place_type = 0) {
+Indexed indexed(const std::vector<std::pair<double, double>>& lat_lng, uint8_t level, uint8_t place_type = 0,
+                uint8_t rank = 16) {
     Indexed out;
     std::vector<PackedLocation> ring;
     for (const auto& [lat, lng] : lat_lng) ring.push_back(point_e7(lat, lng));
@@ -291,9 +292,10 @@ Indexed indexed(const std::vector<std::pair<double, double>>& lat_lng, uint8_t l
     AdminPolygon p{};
     p.admin_level = level;
     p.place_type_override = place_type;
+    p.rank_address = rank;
     out.data.admin_polygons.push_back(p);
     const AdminExactRings& store = out.data.admin_exact_rings;
-    out.arcs = build_admin_arcs(store, {admin_minimal_keeps(level, place_type)}, "", 1);
+    out.arcs = build_admin_arcs(store, {admin_minimal_keeps(level, place_type, rank)}, "", 1);
     // Each tier's cells of its ring.
     auto cells_of = [&](size_t t) {
         std::vector<PackedLocation> stored, raw;
@@ -342,7 +344,7 @@ TEST(the_admin_index_flags_interior_only_where_every_tier_does) {
 
 TEST(the_admin_minimal_index_keeps_rank_sixteen_city_areas_on_the_minimal_tier) {
     const std::vector<std::pair<double, double>> square = {{1.0, 1.0}, {1.0, 1.2}, {1.2, 1.2}, {1.2, 1.0}};
-    REQUIRE(admin_minimal_keeps(15, uint8_t(AdminPlaceType::CITY)));
+    REQUIRE(admin_minimal_keeps(15, uint8_t(AdminPlaceType::CITY), 16));
     const Indexed city = indexed(square, 15, uint8_t(AdminPlaceType::CITY));
     REQUIRE(!city.minimal.empty());
     CHECK(indexed_cells(city.data.admin_minimal_index_cells) == city.minimal);

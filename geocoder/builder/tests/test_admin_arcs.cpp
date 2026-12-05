@@ -1750,6 +1750,55 @@ TEST(each_polygons_arc_rings_follow_it_through_the_admin_permutes) {
     CHECK(d.admin_osm_ids == osm_ids);
 }
 
+TEST(the_minimal_half_after_an_admin_permute_holds_every_polygons_rings_as_before_it) {
+    // The build sorts, links and ranks its polygons between the halves, and only then picks
+    // admin-minimal's: the minimal half runs on the permuted store, the arcs' polygon state
+    // moved with it (permute_arc_polygons), and every tier's arcs and every polygon's ring
+    // blocks come out as the halves give them unpermuted.
+    MixedStore m = mixed_store();
+    // A polygon whose hole lies outside its outer ring, which nests_exact marks.
+    m.store.append(closed({pt(200000, 0), pt(200000, 1000), pt(201000, 1000), pt(201000, 0)}),
+                   {closed({pt(203000, 0), pt(203000, 500), pt(203500, 500), pt(203500, 0)})});
+    m.in_minimal.push_back(true);
+    const size_t n = m.store.polygons.size();
+    const AdminArcBlocks before = encode_admin_arcs(build_admin_arcs(m.store, m.in_minimal, "", 1), m.store, 1);
+
+    std::vector<uint32_t> order(n);
+    for (size_t i = 0; i < n; i++) order[i] = static_cast<uint32_t>((2 * n + 3 - i) % n);  // backwards, turned
+    std::vector<bool> seen(n, false);
+    for (uint32_t p : order) seen[p] = true;
+    REQUIRE(std::count(seen.begin(), seen.end(), true) == static_cast<std::ptrdiff_t>(n));
+    AdminExactRings store = m.store;
+    AdminArcs arcs = build_full_admin_arcs(store, "", 1);
+    REQUIRE(std::count(arcs.nests_exact.begin(), arcs.nests_exact.end(), false) == 1);
+    store.polygons = gather(store.polygons, order, 1);
+    permute_arc_polygons(arcs, order);
+    CHECK(arcs.nests_exact == exact_rings_nest(store, 1));
+    std::vector<bool> in_minimal(n);
+    for (size_t i = 0; i < n; i++) in_minimal[i] = m.in_minimal[order[i]];
+    build_minimal_admin_arcs(arcs, store, in_minimal, "", 1);
+    const AdminArcBlocks after = encode_admin_arcs(arcs, store, 1);
+
+    for (size_t t = 0; t < kArcTierCount; t++)
+        CHECK(after.tiers[t].bytes == before.tiers[t].bytes && after.tiers[t].at == before.tiers[t].at);
+    REQUIRE(after.polygons.size() == n);
+    auto block = [](const AdminArcBlocks& b, size_t set, size_t p) {
+        const BlockSpan span = b.polygons[p].blocks[set];
+        const std::vector<uint8_t>& bytes = b.sets[set].ring_blocks;
+        return std::vector<uint8_t>(bytes.begin() + span.offset, bytes.begin() + span.offset + span.size);
+    };
+    for (size_t i = 0; i < n; i++)
+        for (size_t set = 0; set < 2; set++) {
+            CHECK(block(after, set, i) == block(before, set, order[i]));
+            CHECK_EQ(after.polygons[i].first_ring, before.polygons[order[i]].first_ring);
+        }
+    // Nothing is left to move once the minimal half has run; out of step is refused.
+    CHECK(refusal_of<std::logic_error>([&] { permute_arc_polygons(arcs, {1, 0}); }).empty());
+    AdminArcs full = build_full_admin_arcs(store, "", 1);
+    CHECK(refusal_of<std::logic_error>([&] { permute_arc_polygons(full, {1, 0}); }).find("out of step") !=
+          std::string::npos);
+}
+
 // --- The e7 grid ---
 
 TEST(a_polygon_kept_on_the_e7_grid_keeps_its_junctions_there_in_its_neighbours_arcs) {

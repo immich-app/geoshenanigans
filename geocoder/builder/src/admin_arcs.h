@@ -650,6 +650,12 @@ AdminArcs build_full_admin_arcs(const AdminExactRings& store, const std::string&
 void build_minimal_admin_arcs(AdminArcs& arcs, const AdminExactRings& store, const std::vector<bool>& in_minimal,
                               const std::string& prev_planet_dir, unsigned threads);
 
+// Moves the arcs' polygon order[i] to i between the halves, as
+// permute_admin_polygons moves the store's polygons: the rings keep their
+// numbers, which the arcs name them by, so only what the arcs hold by
+// polygon moves (nests_exact, which the minimal set's tiers read).
+void permute_arc_polygons(AdminArcs& arcs, const std::vector<uint32_t>& order);
+
 // Both halves of the arc stage, one after the other.
 AdminArcs build_admin_arcs(const AdminExactRings& store, const std::vector<bool>& in_minimal,
                            const std::string& prev_planet_dir, unsigned threads);

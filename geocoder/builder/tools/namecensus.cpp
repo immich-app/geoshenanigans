@@ -122,6 +122,14 @@ struct Out {
 
 template <class T> void put(std::string& s, T v) { s.append(reinterpret_cast<const char*>(&v), sizeof v); }
 
+// Whether admin-minimal keeps a boundary or place area (admin_minimal_keeps), as far as its tags
+// tell before the links and ranks: at the ranks of no country in particular, a place area's by its
+// type, a boundary unlabelled at its level's.
+bool minimal_keeps(uint8_t level, AdminPlaceType pt = AdminPlaceType::NONE) {
+    const uint8_t rank = level == 15 ? place_area_rank_address(uint8_t(pt)) : admin_rank_address(0, level);
+    return admin_minimal_keeps(level, uint8_t(pt), rank);
+}
+
 // Appends one record: its bundle, keys sorted bytewise, and the stats.
 void emit(Out& o, Cls cls, uint8_t sub, bool minimal, char otype, int64_t id, char lkind, int64_t lref, double lat,
           double lon, const char* stored, std::vector<Tag>& tags) {
@@ -322,7 +330,7 @@ int main(int argc, char** argv) try {
             if (kind == RelationKind::PLACE) {
                 const char* name = best_name(tags);
                 if (pt != AdminPlaceType::NONE && name) {
-                    emit(o, ADMIN, 15, admin_minimal_keeps(15, uint8_t(pt)), 'r', rel.id, 'w', first_way, NAN, NAN,
+                    emit(o, ADMIN, 15, minimal_keeps(15, pt), 'r', rel.id, 'w', first_way, NAN, NAN,
                          name, tags);
                     made = true;
                 }
@@ -330,7 +338,7 @@ int main(int argc, char** argv) try {
                 const uint8_t level = nominatim_admin_level(get(tags, "admin_level"));
                 const char* name = best_name(tags);
                 if (level >= 2 && level <= kMaxBoundaryLevel && name) {
-                    emit(o, ADMIN, level, admin_minimal_keeps(level, 0), 'r', rel.id, 'w', first_way, NAN, NAN, name,
+                    emit(o, ADMIN, level, minimal_keeps(level), 'r', rel.id, 'w', first_way, NAN, NAN, name,
                          tags);
                     made = true;
                 }
@@ -394,14 +402,14 @@ int main(int argc, char** argv) try {
                 if (al >= kMinBoundaryWayLevel && al <= kMaxBoundaryLevel) level = al;
                 else if (al == 2 && iso && iso[0]) level = 2;
                 if (level) {
-                    emit(o, ADMIN, level, admin_minimal_keeps(level, 0), 'w', id, 'n', r.front(), NAN, NAN, name, tags);
+                    emit(o, ADMIN, level, minimal_keeps(level), 'w', id, 'n', r.front(), NAN, NAN, name, tags);
                     made = true;
                 }
             } else if (place && name) {
                 // boundary=place closed ways and plain place=* closed ways: place areas.
                 const AdminPlaceType pt = place_override(place);
                 if (pt != AdminPlaceType::NONE && is_address_place_type(pt)) {
-                    emit(o, ADMIN, 15, admin_minimal_keeps(15, uint8_t(pt)), 'w', id, 'n', r.front(), NAN, NAN, name,
+                    emit(o, ADMIN, 15, minimal_keeps(15, pt), 'w', id, 'n', r.front(), NAN, NAN, name,
                          tags);
                     made = true;
                 }

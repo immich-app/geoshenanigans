@@ -282,21 +282,76 @@ inline PlaceRanks polygon_ranks(uint16_t cc, uint8_t admin_level, PlaceValue own
     return admin_level == 15 ? place_value_ranks(cc, own) : admin_ranks(cc, admin_level);
 }
 
-// Admin-minimal carries addresses down to rank 16, the cities, towns and
-// villages its place nodes also reach: boundaries of admin_level 2..8 and the
-// place areas (admin_level 15) of those ranks, by the type that labels them (a
-// place area linked to a town node is a town there, whatever its own place
-// tag). Singapore's city is its place=city area (R17140517), not a boundary.
-// A place=province area ranks 10 in Spain and 12 in Saudi Arabia, so it is
-// kept wherever it lies (the arcs come before the countries), as
-// is_address_place_type keeps it; the server ranks the others 0.
-inline bool admin_minimal_keeps(uint8_t admin_level, uint8_t place_type) {
-    if (admin_level >= 2 && admin_level <= 8) return true;
-    if (admin_level != 15) return false;
-    if (static_cast<AdminPlaceType>(place_type) == AdminPlaceType::PROVINCE) return true;
-    const uint8_t rank = place_area_rank_address(place_type);
+// Whether the field an admin polygon of label `label` (its
+// place_type_override) and rank_address `rank` fills in an answer lies below
+// a city: suburb, neighbourhood, quarter, borough, city_district or
+// city_block. The field is the server's polygon_field: its label's
+// (place_type_to_field), else its rank's (rank_to_field: 18-19
+// city_district, 20-21 suburb, 22-23 neighbourhood, 24-25 city_block).
+inline bool fills_sub_city_field(uint8_t label, uint8_t rank) {
+    switch (static_cast<AdminPlaceType>(label)) {
+    case AdminPlaceType::SUBURB:
+    case AdminPlaceType::NEIGHBOURHOOD:
+    case AdminPlaceType::QUARTER:
+    case AdminPlaceType::BOROUGH:
+        return true;
+    case AdminPlaceType::NONE:
+        return rank >= 18 && rank <= 25;
+    default:
+        return false;
+    }
+}
 
-    return rank > 0 && rank <= 16;
+// Whether that field is a settlement's: city, town, village or municipality
+// (rank_to_field: 14-15 municipality, 16-17 city).
+inline bool fills_settlement_field(uint8_t label, uint8_t rank) {
+    switch (static_cast<AdminPlaceType>(label)) {
+    case AdminPlaceType::CITY:
+    case AdminPlaceType::TOWN:
+    case AdminPlaceType::VILLAGE:
+    case AdminPlaceType::MUNICIPALITY:
+        return true;
+    case AdminPlaceType::NONE:
+        return rank >= 14 && rank <= 17;
+    default:
+        return false;
+    }
+}
+
+// Admin-minimal (the Cities preset) keeps the admin polygons that can be the
+// country, a state or a city of an answer, and the units between, by the
+// field each fills there once linked (place_links.h) and ranked
+// (rank_address.h), with `label` its place_type_override and `rank` its
+// rank_address:
+//   - every country (admin_level 2);
+//   - no other polygon of rank 0 or past land::kAddressAreaRankMax, which is
+//     in no answer (one of rank 25 only beside a street, and admin-minimal
+//     has none), nor one whose field lies below a city (fills_sub_city_field):
+//     the suburbs, city districts and neighbourhoods of levels 6 to 8
+//     (Moscow's districts, Seoul's dong, Turkey's mahalle);
+//   - of the rest, the boundaries of levels 3 to 8; those of levels 9 to 12
+//     that are a settlement of rank 16 or coarser (fills_settlement_field: the
+//     Dutch woonplaatsen of level 10, Driemond in Amsterdam), whose nodes they
+//     claim, so that those nodes answer here as they do in the other modes;
+//     and the place areas (admin_level 15) labelled by a type of rank 1 to 16
+//     (a place area linked to a town node is a town there, whatever its own
+//     place tag; Singapore's city is its place=city area, R17140517) or by
+//     place=province, which ranks 10 in Spain and 12 in Saudi Arabia, 0
+//     elsewhere.
+// A city, town, village, municipality or hamlet label stays at any rank: a
+// district labelled city (Shinjuku, Gongshu District) is its answers' city,
+// as Nominatim's address gives it.
+inline bool admin_minimal_keeps(uint8_t admin_level, uint8_t label, uint8_t rank) {
+    if (admin_level == 2) return true;
+    if (rank == 0 || rank > land::kAddressAreaRankMax || fills_sub_city_field(label, rank)) return false;
+    if (admin_level >= 3 && admin_level <= 8) return true;
+    if (admin_level >= 9 && admin_level <= kMaxBoundaryLevel)
+        return rank <= land::kCityRanks[0] && fills_settlement_field(label, rank);
+    if (admin_level != 15) return false;
+    if (static_cast<AdminPlaceType>(label) == AdminPlaceType::PROVINCE) return true;
+    const uint8_t label_rank = place_area_rank_address(label);
+
+    return label_rank > 0 && label_rank <= land::kCityRanks[0];
 }
 
 // Whether a mode's dir holds the visible place nodes of a type; it holds

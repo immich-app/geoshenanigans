@@ -207,7 +207,7 @@ Map random_map(std::mt19937_64& rng, const MapShape& m) {
         p.admin_level = level;
         p.country_code = country;
         out.data.admin_polygons.push_back(p);
-        out.in_minimal.push_back(admin_minimal_keeps(level, 0));
+        out.in_minimal.push_back(admin_minimal_keeps(level, 0, admin_rank_address(0, level)));
     };
     // Every cell, half of them at level 10, which admin-minimal leaves out:
     // where only those use a grid edge, the minimal set joins the arcs at

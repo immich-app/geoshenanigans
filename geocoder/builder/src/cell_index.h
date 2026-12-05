@@ -38,17 +38,18 @@ AdminTierCells admin_tier_cells(const AdminArcs& arcs, const AdminExactRings& st
 
 // Fills the admin cell indexes the reader reads (data.admin_index_cells,
 // data.admin_minimal_index_cells) from the arc stage's tiers (`arcs` of
-// data.admin_exact_rings, before any admin permute), each tier's covering
-// admin_tier_cells': the full set's gets each polygon's cells over every
-// tier of the set, interior only where interior in every one; the minimal
-// set's the cells of its tier. Each tier's interior is its exact ray cast at
+// data.admin_exact_rings, its polygons numbered as the store numbers them
+// then), each tier's covering admin_tier_cells': the full set's gets each
+// polygon's cells over every tier of the set, interior only where interior
+// in every one; the minimal set's the cells of its tier. Each tier's interior is its exact ray cast at
 // the cell centre. The admin permutes, strategy-2 and the continent split
 // carry the tables on from there. data.admin_country_cells gets the country
 // polygons' share of the exact tier's, which the builder's links read too.
 void compute_admin_index_cells(ParsedData& data, const AdminArcs& arcs, unsigned threads = 0);
 // Its two halves, as the arc stage's (build_full_admin_arcs,
 // build_minimal_admin_arcs): the full set's index and the country cells,
-// from the full set's tiers alone, then admin-minimal's.
+// from the full set's tiers alone, then admin-minimal's, which the build
+// computes once the polygons are sorted, linked and ranked.
 void compute_full_admin_index_cells(ParsedData& data, const AdminArcs& arcs, unsigned threads = 0);
 void compute_minimal_admin_index_cells(ParsedData& data, const AdminArcs& arcs, unsigned threads = 0);
 
@@ -166,13 +167,15 @@ void write_place_files(const std::string& dir, const std::vector<PlaceNode>& nod
 // its ring blocks, arc_index.bin and arc_vertices.bin) and drops:
 //   - place_nodes of other types than admin_minimal_keeps_place's (suburbs,
 //     neighbourhoods, quarters)
-//   - the admin polygons admin_minimal_keeps leaves out: L9 borough, L10
-//     quarter-area, L11 and L12, the postal areas, and L15 place areas
-//     whose label type is outside the retained set in admin_minimal_keeps.
-//   - those boundaries' claims on place nodes: a node one of them
-//     claims answers here as a place, since nothing here stands
-//     for it (an L9 or L10 boundary claims Banja Luka, Mildura and
-//     many Dutch villages).
+//   - the admin polygons admin_minimal_keeps leaves out: those of rank 0 or
+//     past land::kAddressAreaRankMax, those whose field lies below a city
+//     (suburb, neighbourhood, quarter, borough, city_district, city_block) at
+//     any level, the boundaries of levels 9 to 12 but the settlements of rank
+//     16 or coarser, the postal areas, and the place areas whose label type
+//     is outside the set admin_minimal_keeps keeps.
+//   - those polygons' claims on place nodes: a node one of them claims
+//     answers here as a place, since nothing here stands for it (a boundary
+//     of level 9 to 12 finer than rank 16 that links a town node).
 // so it needs no boundary tier. Its polygons are in its own stable slots
 // (region_prev's admin-minimal sidecar), and its core is its own, only the
 // strings its records name, in the shared core's order, with a layout of
