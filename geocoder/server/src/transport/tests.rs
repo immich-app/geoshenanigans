@@ -120,7 +120,7 @@ fn sections_of(unit: &[u8]) -> Sections {
     let columns: Vec<usize> = match head.kind {
         Kind::Places => vec![2, 9, 4],
         Kind::Pois => vec![10, 10],
-        Kind::Arcs => vec![7],
+        Kind::Arcs => vec![arcs::SLOTS.len()],
         Kind::Cols => vec![head.fields.unwrap().iter().map(|f| f.1 as usize + 1).max().unwrap()],
     };
     let mut out = Vec::new();
@@ -496,7 +496,8 @@ fn a_polygon_and_an_arc_past_chunk_bytes_each_go_alone_in_a_chunk() {
     pois[20_000].1 = Some(polygon(&mut rng, 3, 150_000, 18, true));
     let (r2, v2) = crate::poi_files::encode(&pois);
     let unit = round_trip(Kind::Pois, None, &members_of(Kind::Pois, vec![r2, v2]));
-    // 80,000 deltas: 1,285,021 bytes of columns.
+    // 80,000 deltas: 1,280,023 bytes of columns (the arc alone in its chunk, so its first vertex
+    // goes whole).
     let mut fx = ArcFixture::new();
     for i in 0..3000 {
         let n = if i == 1500 { 80_001 } else { 2 + i % 40 };
@@ -742,42 +743,151 @@ fn a_width_past_its_familys_most_or_a_value_past_its_width_is_refused() {
     assert_eq!(refusal(&polygon(3, 33)), "transport: a polygon's vertex width past its encoding's 32 bits");
 }
 
-/// An arcs unit of one chunk of these slots' vertex counts, flags, first vertices, group header
-/// bytes and deltas.
-fn arc_chunk(counts: &[u64], flags: &[u64], groups: &[u64], deltas: &[(u64, u64)], vertices: u64) -> Vec<u8> {
-    let firsts = vec![0; flags.len()];
-    let cols = [
-        raw(4, counts),
-        raw(1, flags),
-        raw(8, &firsts),
-        raw(8, &firsts),
-        raw(1, groups),
-        raw(8, &deltas.iter().map(|d| d.0).collect::<Vec<_>>()),
-        raw(8, &deltas.iter().map(|d| d.1).collect::<Vec<_>>()),
-    ];
-    // The index of the first slot's block running over every byte, the others empty after it.
-    let offsets: Vec<u32> = std::iter::once(0).chain(std::iter::repeat_n(vertices as u32, counts.len())).collect();
-    let index = crate::fixed_index::encode(&offsets).unwrap().len() as u64;
-    Stream::head(Kind::Arcs, &[("arc_index.bin", index), ("arc_vertices.bin", vertices)], None).chunk(counts.len() as u32, &cols).end(&[]).0
+/// An arcs unit of one chunk of these slots' vertex counts, the arcs' flags, first vertex refs and
+/// first vertices (zigzagged, for refs of 0), their deltas, and the chunk's header exceptions.
+struct ArcChunk<'a> {
+    counts: &'a [u64],
+    flags: &'a [u64],
+    refs: &'a [u64],
+    firsts: &'a [(u64, u64)],
+    deltas: &'a [(u64, u64)],
+    exceptions: &'a [(u64, u64)],
+}
+
+impl ArcChunk<'_> {
+    fn unit(&self, vertices: u64) -> Vec<u8> {
+        let cols = [
+            raw(4, self.counts),
+            raw(1, self.flags),
+            raw(2, self.refs),
+            raw(8, &self.firsts.iter().map(|d| d.0).collect::<Vec<_>>()),
+            raw(8, &self.firsts.iter().map(|d| d.1).collect::<Vec<_>>()),
+            raw(8, &self.deltas.iter().map(|d| d.0).collect::<Vec<_>>()),
+            raw(8, &self.deltas.iter().map(|d| d.1).collect::<Vec<_>>()),
+            raw(4, &self.exceptions.iter().map(|e| e.0).collect::<Vec<_>>()),
+            raw(1, &self.exceptions.iter().map(|e| e.1).collect::<Vec<_>>()),
+        ];
+        // The index of the first slot's block running over every byte, the others empty after it.
+        let offsets: Vec<u32> = std::iter::once(0).chain(std::iter::repeat_n(vertices as u32, self.counts.len())).collect();
+        let index = crate::fixed_index::encode(&offsets).unwrap().len() as u64;
+        Stream::head(Kind::Arcs, &[("arc_index.bin", index), ("arc_vertices.bin", vertices)], None).chunk(self.counts.len() as u32, &cols).end(&[]).0
+    }
 }
 
 #[test]
 fn an_arc_whose_groups_or_deltas_overrun_its_count_is_refused() {
-    // Three vertices at grid 0: flags, the first vertex (8 bytes), one group of two deltas at 4 bits
-    // each.
-    let ok = arc_chunk(&[3, 0], &[0], &[0x44], &[(1, 2), (3, 4)], 9 + 1 + 2);
-    let (_, m) = decoded(&ok).unwrap_or_else(|(e, _)| panic!("{e}"));
+    // Three vertices at grid 0 from (0, 0): flags, the first vertex (8 bytes), one short group of
+    // two deltas whose header the rule gives (zz deltas (1, 2) and (3, 4): widths 2 and 3, the
+    // latitude's padded to 5 for 8 bits a delta).
+    let ok = ArcChunk { counts: &[3, 0], flags: &[0], refs: &[0], firsts: &[(0, 0)], deltas: &[(1, 2), (3, 4)], exceptions: &[] };
+    let want = crate::arc_fixture::arc_block_of_deltas(0, (0, 0), &[(-1, 1), (-2, 2)]);
+    assert_eq!(want.len(), 9 + 3);
+    assert_eq!(want[9], 0x53);
+    let (_, m) = decoded(&ok.unit(12)).unwrap_or_else(|(e, _)| panic!("{e}"));
     assert_eq!(m[0].1, crate::fixed_index::encode(&[0, 12, 12]).unwrap());
+    assert_eq!(m[1].1, want);
+    assert!(refusal(&ArcChunk { deltas: &[(1, 2), (3, 4), (5, 6)], ..ok }.unit(12)).contains("the arcs' deltas: 3 values where the chunk's units have 2"));
+    assert!(refusal(&ArcChunk { counts: &[3, 2], ..ok }.unit(12)).contains("an arc's flags: 1 values where the chunk's units have 2"));
+    assert!(refusal(&ArcChunk { refs: &[0, 0], ..ok }.unit(12)).contains("an arc's first vertex ref: 2 values where the chunk's units have 1"));
+    assert!(refusal(&ArcChunk { firsts: &[], ..ok }.unit(12)).contains("an arc's first vertex: 0 values where the chunk's units have 1"));
+    // A delta past the base width's 15 bits more.
+    assert_eq!(refusal(&ArcChunk { deltas: &[(1 << 16, 2), (3, 4)], ..ok }.unit(12)), "transport: a group's delta wider than its arc's base width allows");
+    // A header exception: widths 4 and 4 where the rule gives 5 and 3, which the stream holds and
+    // decode packs; one the rule gives, one past the chunk's groups, more than its groups.
+    let wide = ArcChunk { exceptions: &[(0, 0x44)], ..ok };
+    let (_, m) = decoded(&wide.unit(12)).unwrap_or_else(|(e, _)| panic!("{e}"));
     assert_eq!(m[1].1, [crate::arc_fixture::head_bytes(0, 0, 0), vec![0x44, 0x31, 0x42]].concat());
-    assert!(refusal(&arc_chunk(&[3, 0], &[0], &[0x44, 0x44], &[(1, 2), (3, 4)], 12)).contains("the arcs' groups: 2 values where the chunk's units have 1"));
-    assert!(refusal(&arc_chunk(&[3, 0], &[0], &[0x44], &[(1, 2), (3, 4), (5, 6)], 12)).contains("the arcs' deltas: 3 values where the chunk's units have 2"));
-    assert!(refusal(&arc_chunk(&[3, 2], &[0], &[0x44], &[(1, 2), (3, 4)], 12)).contains("an arc's flags: 1 values where the chunk's units have 2"));
-    assert_eq!(refusal(&arc_chunk(&[3, 0], &[0], &[0x44], &[(16, 2), (3, 4)], 12)), "transport: a value of 16 in a field of 4 bits");
+    assert_eq!(refusal(&ArcChunk { exceptions: &[(0, 0x53)], ..ok }.unit(12)), "transport: a header exception at group 0 that the rule gives");
+    assert_eq!(refusal(&ArcChunk { exceptions: &[(5, 0x44)], ..ok }.unit(12)), "transport: header exceptions past the chunk's 1 groups");
+    assert_eq!(refusal(&ArcChunk { exceptions: &[(0, 0x44), (0, 0x44)], ..ok }.unit(12)), "transport: 2 header exceptions for 1 groups");
     // A first vertex past i32.
-    let mut far = arc_chunk(&[1], &[0], &[], &[], 9);
-    let at = far.len() - 8 - 8 - 4 - 4;
-    far[at..at + 8].copy_from_slice(&container::zigzag(1 << 31).to_le_bytes());
-    assert_eq!(refusal(&far), "transport: an arc's first vertex past 32 bits");
+    let far = ArcChunk { counts: &[1], firsts: &[(container::zigzag(1 << 31), 0)], deltas: &[], ..ok };
+    assert_eq!(refusal(&far.unit(9)), "transport: an arc's first vertex past 32 bits");
+}
+
+#[test]
+fn a_first_vertex_ref_names_an_endpoint_of_the_window_or_is_refused() {
+    // Two arcs, the second starting where the first ends (side 1, gap 1: ref 2) or starts (side
+    // 0: ref 1); the first arc ends at (-2, 2) in grid units.
+    let first = crate::arc_fixture::arc_block_of_deltas(0, (0, 0), &[(-1, 1), (-1, 1)]);
+    let from_end = crate::arc_fixture::arc_block_of_deltas(0, (-2, 2), &[(5, 5)]);
+    let from_start = crate::arc_fixture::arc_block_of_deltas(0, (0, 0), &[(5, 5)]);
+    let two = |r: u64| ArcChunk {
+        counts: &[3, 2],
+        flags: &[0, 0],
+        refs: if r == 0 { &[0, 0] } else if r == 1 { &[0, 1] } else { &[0, 2] },
+        firsts: if r == 0 { &[(0, 0), (0, 0)] } else { &[(0, 0)] },
+        deltas: &[(1, 2), (1, 2), (10, 10)],
+        exceptions: &[],
+    };
+    for (r, second) in [(1, &from_start), (2, &from_end)] {
+        let size = (first.len() + second.len()) as u64;
+        let (_, m) = decoded(&two(r).unit(size)).unwrap_or_else(|(e, _)| panic!("{e}"));
+        assert_eq!(m[1].1, [first.clone(), second.clone()].concat(), "ref {r}");
+    }
+    // The first arc of a chunk has no window; a ref two arcs back from the second, one.
+    let alone = ArcChunk { counts: &[2], flags: &[0], refs: &[1], firsts: &[], deltas: &[(10, 10)], exceptions: &[] };
+    assert_eq!(refusal(&alone.unit(11)), "transport: a first vertex's ref 1 arcs back, past the 0 of its window");
+    let back2 = ArcChunk { refs: &[0, 3], firsts: &[(0, 0)], ..two(1) };
+    assert_eq!(refusal(&back2.unit(30)), "transport: a first vertex's ref 2 arcs back, past the 1 of its window");
+    // An endpoint off the grid of the arc that names it: the first arc at grid 0 ends at (-2, 2),
+    // which a grid-1 arc (100 e7) can't start at.
+    let off = ArcChunk { flags: &[0, 1], refs: &[0, 2], ..two(2) };
+    assert_eq!(refusal(&off.unit(30)), "transport: a first vertex's ref to an endpoint off the arc's grid");
+}
+
+/// The columns of an arcs unit's chunks: arcs whose first vertex goes as a ref, arcs whose first
+/// vertex goes whole, header exceptions.
+fn arc_unit_columns(unit: &[u8]) -> (u64, u64, u64) {
+    let mut input = Input::new(unit);
+    let head = container::read_head(&mut input).unwrap();
+    assert_eq!(head.kind, Kind::Arcs);
+    let (mut refs, mut misses, mut exceptions) = (0, 0, 0);
+    let mut chunk = Chunk::default();
+    while chunk.read(&mut input, &arcs::SLOTS).unwrap().is_some() {
+        let mut c = chunk.col(arcs::REF);
+        for _ in 0..c.len() {
+            if c.next(&chunk.buf) == 0 {
+                misses += 1;
+            } else {
+                refs += 1;
+            }
+        }
+        exceptions += chunk.col(arcs::EXC_AT).len() as u64;
+    }
+    (refs, misses, exceptions)
+}
+
+#[test]
+fn arcs_that_share_their_junctions_send_refs_and_canonical_blocks_no_header_exceptions() {
+    // The lattice of the arc fixtures: 400 arcs at every grid, rings of arcs end to end.
+    let mut rng = Rng::new(20261205);
+    let mut fx = ArcFixture::new();
+    let mut at = PointE7 { lat: 470_000_000, lng: 80_000_000 };
+    for i in 0..400usize {
+        let k = (i % 4) as u8;
+        let step = crate::arc_fixture::grid_step(k);
+        let start = PointE7 { lat: at.lat / 2000 * 2000, lng: at.lng / 2000 * 2000 };
+        let mut v = vec![start];
+        for _ in 0..1 + i % 30 {
+            let p = *v.last().unwrap();
+            v.push(PointE7 { lat: p.lat + ((rng.next() % 41) as i64 - 20) * step, lng: p.lng + ((rng.next() % 41) as i64 - 20) * step });
+        }
+        // The next arc starts where this one ends, on the coarsest grid.
+        let end = PointE7 { lat: v.last().unwrap().lat / 2000 * 2000, lng: v.last().unwrap().lng / 2000 * 2000 };
+        *v.last_mut().unwrap() = end;
+        at = end;
+        fx.arc(k, &v);
+    }
+    let unit = round_trip(Kind::Arcs, None, &arc_files(&fx));
+    let (refs, misses, exceptions) = arc_unit_columns(&unit);
+    assert_eq!((refs, misses, exceptions), (399, 1, 0));
+    // Blocks of the shared vectors, canonical too.
+    let mut vectors = ArcFixture::new();
+    for r in testdata_rows("arc_blocks.tsv") {
+        vectors.arc_block(hex(&r[3]), RawBox::EMPTY);
+    }
+    assert_eq!(arc_unit_columns(&round_trip(Kind::Arcs, None, &arc_files(&vectors))).2, 0);
 }
 
 #[test]
@@ -849,7 +959,7 @@ fn files_the_stream_cant_give_back_are_refused_by_encode() {
     // The box's west side, d0 (byte 10, after the flags, the 8-byte first vertex and the width).
     vertices[10] ^= 1;
     assert!(refused(Kind::Arcs, &members_of(Kind::Arcs, vec![index.clone(), vertices])).contains("arc_vertices.bin: slot 0's block is not as decode writes it back"));
-    // An index that ends past arc_vertices.bin, and one that is no offset index.
+    // An index that ends past arc_vertices.bin, and one that is no fixed index.
     let n = fx.arc_vertices().len() as u32;
     let long = crate::fixed_index::encode(&[0, n - 9, n + 1]).unwrap();
     assert_eq!(refused(Kind::Arcs, &members_of(Kind::Arcs, vec![long, fx.arc_vertices()])), format!("transport: arc_index.bin: ends at {}, arc_vertices.bin holds {n} bytes", n + 1));
@@ -953,7 +1063,8 @@ fn decode_holds_one_chunk_however_many_polygons_the_unit_has() {
 #[test]
 fn decode_holds_a_unit_past_chunk_bytes_and_no_more() {
     let mut rng = Rng::new(4);
-    // 200,000 deltas: 3,212,521 bytes of columns.
+    // 200,000 deltas: 3,200,023 bytes of columns (the arc alone in its chunk, so its first vertex
+    // goes whole; its groups' headers are the rule's).
     let mut fx = ArcFixture::new();
     fx.arc(0, &grid_walk(&mut rng, 0, 30, 100));
     fx.arc(0, &grid_walk(&mut rng, 0, 200_001, 100));
@@ -964,7 +1075,7 @@ fn decode_holds_a_unit_past_chunk_bytes_and_no_more() {
     let (r2, v2) = crate::poi_files::encode(&pois);
     let dir = dir_of(&members_of(Kind::Pois, vec![r2, v2]));
     let polygon = unit_of(Kind::Pois, dir.path(), None);
-    for (unit, section, largest) in [(&arcs, 0, 3_212_521usize), (&polygon, 1, 2_400_023)] {
+    for (unit, section, largest) in [(&arcs, 0, 3_200_023usize), (&polygon, 1, 2_400_023)] {
         let biggest = sections_of(unit).0[section].0.iter().map(|c| c.1).max().unwrap();
         assert_eq!(biggest, largest);
         let peak = decode_peak(&unit[..]);

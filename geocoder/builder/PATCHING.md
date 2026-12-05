@@ -942,7 +942,18 @@ them, whichever way a client got them.
   end) and an arc's box (the extent of its own vertices, rounded outward by
   the format's rule). There is no second
   implementation of the builder's encoders, only of the bit layout the
-  server's readers already read.
+  server's readers already read. The arcs unit bends this in one place
+  (transport version 4): an arc group's header byte is the one the
+  builder's rule gives its deltas (`put_arc_groups`, the short group's
+  padding to 8 bits included), which the device works out itself instead of
+  reading it, and a header the rule doesn't give travels in the chunk's
+  exception list, by the group's place in the chunk. The device applies a
+  fixed rule and takes the exceptions from the host, so it still chooses
+  nothing; a canonical build sends no exception. An arc's first vertex goes
+  as a ref to an endpoint of one of the last 4,096 arcs of its chunk where
+  one is the same point (the encoder takes the least ref, a choice the
+  stream carries), else as before; the window starts empty with each chunk
+  and holds 64 KiB of decode's heap.
 - **What keeps the two in step**: the shared vectors (`geocoder/testdata`:
   `place_files.tsv`, `arc_blocks.tsv` and `poi_files.tsv`, which the builder's
   tests hold its encoders to and the transport tests its decoder), the golden
