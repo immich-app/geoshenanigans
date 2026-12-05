@@ -157,10 +157,17 @@ impl<'a> Section<'a> {
     /// Starts a unit whose values take `raw` bytes of columns: the chunk so far is written first
     /// when the unit would take it past CHUNK_BYTES. Whether the unit is its chunk's first.
     pub fn unit(&mut self, w: &mut impl Write, raw: usize) -> io::Result<bool> {
-        if raw > MAX_CHUNK_BYTES {
-            return Err(invalid(format!("a unit of {raw} bytes of columns, past the {MAX_CHUNK_BYTES} a chunk holds")));
+        self.unit_up_to(w, raw, raw)
+    }
+
+    /// Starts a unit whose values take `raw` bytes of columns now and up to `most` once `grow`
+    /// adds what its place in the chunk decides: the chunk so far is written first when `most`
+    /// would take it past CHUNK_BYTES. Whether the unit is its chunk's first.
+    pub fn unit_up_to(&mut self, w: &mut impl Write, raw: usize, most: usize) -> io::Result<bool> {
+        if most > MAX_CHUNK_BYTES {
+            return Err(invalid(format!("a unit of {most} bytes of columns, past the {MAX_CHUNK_BYTES} a chunk holds")));
         }
-        if self.units > 0 && self.raw + raw > CHUNK_BYTES {
+        if self.units > 0 && self.raw + most > CHUNK_BYTES {
             self.flush(w)?;
         }
         self.units += 1;
@@ -169,6 +176,11 @@ impl<'a> Section<'a> {
             self.starts[c].push(self.cols[c].len());
         }
         Ok(self.units == 1)
+    }
+
+    /// The unit begun last takes `extra` bytes of columns more (at most what `unit_up_to` said).
+    pub fn grow(&mut self, extra: usize) {
+        self.raw += extra;
     }
 
     #[inline(always)]
