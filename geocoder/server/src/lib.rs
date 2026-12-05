@@ -196,6 +196,15 @@ pub const POI_FLAG_UNNAMED: u8 = 0x40;
 const POI_FLAG_HOLES: u8 = 0x80;
 const POI_EVERYTHING_CELL_LEVEL: u64 = 11;
 pub const POI_EVERYTHING_TIER: u8 = 4;
+/// How near a POI point names the landmark where no landmark outline holds the query, in metres
+/// as scan_pois measures a point's distance (poi_point_distance_m): the nearest named point of a
+/// landmark class (poi_category_to_osm_class) and of POINT_LANDMARK_TIERS within it, inclusive.
+const POINT_LANDMARK_M: f64 = 25.0;
+/// The POI tiers whose points name the landmark by distance (POINT_LANDMARK_M): major (1) and
+/// notable (2), in every preset. A shop, a cafe or a small amenity of the all tier never does,
+/// nor does a record of POI_EVERYTHING_TIER, the tier the everything dir gives a record it has no
+/// shipped tier for; its records of a shipped category keep their tier (everything.cpp add).
+const POINT_LANDMARK_TIERS: std::ops::RangeInclusive<u8> = 1..=2;
 const POI_BUILDING: u8 = 163;
 const STR_TIER_POI_EVERYTHING: usize = 7;
 const _: () = assert!(POI_FLAG_BELOW_RANK30 & (POI_FLAG_WIKIDATA | POI_FLAG_HIGHWAY | POI_FLAG_SECONDARY_RING) == 0);
@@ -3311,18 +3320,22 @@ impl Index {
     /// The POIs near (lat, lng); none for a point off the globe, or NaN: S2 would wrap it onto a
     /// cell of the globe, whose interior entries hold that cell's points, not this one.
     pub fn find_pois(&self, lat: f64, lng: f64) -> Vec<PoiMatch<'_>> {
-        let ranked = self.ranked_pois(lat, lng);
+        let ranked = self.scan_pois(lat, lng).ranked;
         distinct_pois(ranked.iter().map(|p| &p.hit)).cloned().collect()
     }
 
-    fn ranked_pois(&self, lat: f64, lng: f64) -> Vec<RankedPoi<'_>> {
-        let Some(poi_index) = &self.poi_index else { return vec![] };
-        if self.poi_records.is_none() || !coords_in_range(lat, lng) { return vec![]; }
+    /// The POIs of the query's POI cell and its 8 neighbours: those near enough to list, ranked
+    /// (poi_order), and the landmark point within POINT_LANDMARK_M (PoiScan). Nothing for a point
+    /// off the globe (see find_pois).
+    fn scan_pois(&self, lat: f64, lng: f64) -> PoiScan<'_> {
+        let Some(poi_index) = &self.poi_index else { return PoiScan::default() };
+        if self.poi_records.is_none() || !coords_in_range(lat, lng) { return PoiScan::default(); }
 
         let cell = cell_id_at_level(lat, lng, poi_index.level(self.admin_cell_level));
         let neighbors = cell_neighbors_at_level(cell, poi_index.level(self.admin_cell_level));
 
         let mut results = Vec::new();
+        let mut point: Option<PointLandmark<'_>> = None;
 
         for c in std::iter::once(cell).chain(neighbors.into_iter()) {
             poi_index.for_each(c, |id| {
@@ -3359,6 +3372,8 @@ impl Index {
                 // ~0.00001 over Banks of the Seine's much larger
                 // area).
                 let mut area_sq_deg = 0.0_f64;
+                // The name, where the landmark point's test below has read it already.
+                let mut name_read = None;
 
                 if poi.is_polygon() {
                     let Some(verts) = self.poi_verts(&poi) else { return; };
@@ -3380,9 +3395,22 @@ impl Index {
                     }
                 } else {
                     contained = false;
-                    let dlat = (lat - poi.lat as f64).to_radians();
-                    let dlng = (lng - poi.lng as f64).to_radians();
-                    dist_m = (dlat * dlat + dlng * dlng * cos_lat * cos_lat).sqrt() * 6_371_000.0;
+                    dist_m = poi_point_distance_m(lat, lng, poi.lat, poi.lng);
+                    // The landmark point: before the gates below, which drop a point of a
+                    // category found only by containment (max_distance 0: a stadium node) and one
+                    // of a low score, and outside distinct_pois' first five. The name is read only
+                    // within the distance.
+                    if !line && dist_m <= POINT_LANDMARK_M && POINT_LANDMARK_TIERS.contains(&poi.tier)
+                        && poi_category_to_osm_class(poi.category).is_some() {
+                        let name = self.get_string(poi.name_id);
+                        if !name.is_empty() {
+                            let candidate = PointLandmark { name: name.clone(), category: poi.category, dist_m };
+                            if point.as_ref().is_none_or(|best| candidate.precedes(best)) {
+                                point = Some(candidate);
+                            }
+                        }
+                        name_read = Some(name);
+                    }
                 }
 
                 // Hard max distance cutoff (importance-scaled)
@@ -3420,7 +3448,7 @@ impl Index {
                 if score < 0.5 { return; }
                 // Read the name only now: none of the filters above needs it, and most
                 // candidates fail one of them.
-                let name = self.get_string(poi.name_id);
+                let name = name_read.unwrap_or_else(|| self.get_string(poi.name_id));
                 if name.is_empty() { return; }
 
                 results.push(RankedPoi {
@@ -3440,7 +3468,7 @@ impl Index {
         }
 
         results.sort_by(|a, b| poi_order(&a.hit, &b.hit));
-        results
+        PoiScan { ranked: results, point }
     }
 
     // --- Chain-based admin walk ---
@@ -3997,16 +4025,16 @@ impl Index {
     // POI's category and polygon area, plus the name-deduped list of
     // nearby POIs for the response.
     fn collect_landmark_and_places(&self, lat: f64, lng: f64) -> (Option<(Cow<'_, str>, LandmarkPoi)>, Vec<PoiDetail>) {
-        let pois = self.ranked_pois(lat, lng);
-        // The first qualifying hit is the smallest enclosing landmark.
-        let landmark = distinct_pois(pois.iter().map(|p| &p.hit)).find_map(|p| {
-            if !p.contained { return None; }
-            if poi_category_to_osm_class(p.category_id).is_some() {
-                Some((p.name.clone(), LandmarkPoi { category: p.category_id, area: p.area }))
-            } else {
-                None
-            }
-        });
+        let PoiScan { ranked: pois, point } = self.scan_pois(lat, lng);
+        // The first contained hit of a landmark class is the smallest enclosing landmark, looked
+        // for over every hit, not the deduped five of `places`: smaller outlines of no landmark
+        // class must not hide it and leave the line to a point. Without one, the landmark point
+        // within POINT_LANDMARK_M. A point has no area: the water round it never takes the line
+        // from it (WaterDetail::takes_landmark), nor does an island (finish_land).
+        let landmark = pois.iter().map(|p| &p.hit)
+            .find(|p| p.contained && poi_category_to_osm_class(p.category_id).is_some())
+            .map(|p| (p.name.clone(), LandmarkPoi { category: p.category_id, area: p.area }))
+            .or_else(|| point.map(|p| (p.name, LandmarkPoi { category: p.category, area: 0.0 })));
         let places = distinct_pois(pois.iter().filter(|p| !p.below_rank_thirty).map(|p| &p.hit))
             .map(|p| PoiDetail {
                 name: p.name.to_string(),
@@ -6810,6 +6838,44 @@ struct RankedPoi<'a> {
     below_rank_thirty: bool,
 }
 
+/// What Index::scan_pois finds round a point: the POIs near enough to list, in poi_order, and the
+/// point that names the landmark where no landmark outline holds the point.
+#[derive(Default)]
+struct PoiScan<'a> {
+    ranked: Vec<RankedPoi<'a>>,
+    point: Option<PointLandmark<'a>>,
+}
+
+/// The landmark point of a query: of the named POI points of a landmark class and of
+/// POINT_LANDMARK_TIERS within POINT_LANDMARK_M of it, the nearest (`precedes`).
+struct PointLandmark<'a> {
+    name: Cow<'a, str>,
+    category: u8,
+    dist_m: f64,
+}
+
+impl PointLandmark<'_> {
+    /// Whether this point names the landmark before `other`: the nearer, then the smaller name,
+    /// then the lower category. Never by record order, which differs between a fresh and a
+    /// chained build of the same data (poi_order).
+    fn precedes(&self, other: &Self) -> bool {
+        self.dist_m.total_cmp(&other.dist_m)
+            .then_with(|| self.name.cmp(&other.name))
+            .then_with(|| self.category.cmp(&other.category))
+            .is_lt()
+    }
+}
+
+/// The distance in metres from (lat, lng) to the POI point (poi_lat, poi_lng), as the POI scans
+/// measure a point's: planar on the sphere of 6,371 km, the difference in longitude as it is (not
+/// wrapped at the antimeridian) and scaled by the cosine of the query's latitude.
+fn poi_point_distance_m(lat: f64, lng: f64, poi_lat: f32, poi_lng: f32) -> f64 {
+    let cos_lat = lat.to_radians().cos();
+    let dlat = (lat - poi_lat as f64).to_radians();
+    let dlng = (lng - poi_lng as f64).to_radians();
+    (dlat * dlat + dlng * dlng * cos_lat * cos_lat).sqrt() * 6_371_000.0
+}
+
 const NEARBY_POI_LIMIT: usize = 5;
 
 fn distinct_pois<'a, 'b: 'a>(matches: impl Iterator<Item = &'a PoiMatch<'b>>) -> impl Iterator<Item = &'a PoiMatch<'b>> {
@@ -6824,7 +6890,8 @@ fn distinct_pois<'a, 'b: 'a>(matches: impl Iterator<Item = &'a PoiMatch<'b>>) ->
         .take(NEARBY_POI_LIMIT)
 }
 
-/// Ordering of POI matches (and so the landmark, the first contained one):
+/// Ordering of POI matches (and so the landmark, the first contained one of a landmark class;
+/// without one, the landmark point within POINT_LANDMARK_M, which PoiScan keeps apart):
 ///   1. Contained polygons first — the query is physically inside them,
 ///      so they beat any nearby point POI regardless of score.
 ///   2. Within contained, polygon area ascending — smallest = most
@@ -7493,7 +7560,10 @@ pub struct AddressDetails<'a> {
     #[serde(skip)]
     pub rows: Vec<AddressRow<'a>>,
     // Landmark field: set to the name of the smallest-area
-    // polygon POI that contains the query point. Category details
+    // polygon POI of a landmark class that contains the query point;
+    // without one, of the nearest named landmark point of the major or
+    // notable tier within 25 m (POINT_LANDMARK_M), which places[] may
+    // leave out. Category details
     // (specific type, distance, …) live in places[], so a single
     // field here is enough to let display_name lead with the
     // landmark name while clients still know the "what" via
@@ -9078,6 +9148,7 @@ mod query_path_tests {
     mod crosscheck;
     mod display_name;
     mod feature;
+    mod landmarks;
     mod postal_city;
     mod postcodes;
     mod ranks;

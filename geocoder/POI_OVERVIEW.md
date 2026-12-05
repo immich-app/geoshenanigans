@@ -56,7 +56,8 @@ rank-30 POIs are: it then gives the address its `road` (its parent street)
 and its `postcode`. Water never does, as Nominatim ranks every water kind
 below 30: lakes, ponds and other `natural=water`, wetlands, bays and
 glaciers, and reservoirs and basins mapped as areas. They still show in
-`places`, and all but bays as the `landmark`. Where no boundary or street
+`places`, and all but bays as the `landmark`, from an outline holding the
+point or a point of the major or notable tier within 25 m. Where no boundary or street
 gives the point an address, they do so where the water would have been its
 primary feature: a bay or glacier, as an island, only where no other POI is
 near. A water object that is also a POI of another main tag (a fountain, a
@@ -192,6 +193,7 @@ POI data is patched independently — each tier directory gets its own patch fil
 - Sub-millisecond query latency
 - Loads category names and scoring parameters from `poi_meta.json`; the OSM class a landmark is reported under (tourism, historic, ...) is mapped from the category number in code
 - Scoring-based POI lookup with distance decay and max distance cutoffs
+- The answer's `landmark`: the smallest POI outline of a landmark class holding the point; without one, the nearest named POI point of a landmark class of the major or notable tier within 25 m, before the max distance cutoffs (so a stadium node names it too). A shop, cafe or small amenity of the all tier names it only by its outline ([README.md](README.md))
 
 ### Files (7 per POI tier)
 

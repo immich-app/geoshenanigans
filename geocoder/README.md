@@ -530,6 +530,20 @@ the house's, the street's, a TIGER line's, a postal area's or the postcode
 grid's; in streets the street's, a postal area's or the grid's; in standard
 and cities, mostly the grid's.
 
+An answer of a dataset with POIs can carry `address.landmark`, the name of
+the POI the point is at, which leads `display_name`. It is the smallest POI
+outline of a landmark class that holds the point: every category but islands,
+bays, capes, power plants and generic features (the class it would be
+reported under, `poi_category_to_osm_class` in `server/src/lib.rs`). Without
+one, it is the nearest named POI point of a landmark class and of the major or
+notable tier within 25 m of the point, measured as the POI lookup measures a
+point's distance; equal distances go to the smaller name, then the lower
+category. Every preset applies both rules. So a shop, a cafe or a small
+amenity of the all tier (addresses and max) names the point only from its
+outline. `places` lists the POIs near the point as before, so it can leave out
+a landmark point of a category it lists only round the point, such as a
+stadium node. A point that no address anchors gets no landmark.
+
 Every preset includes the smallest named OSM island, islet or archipelago
 whose polygon contains the point. Its name uses `name:en`, then `name`.
 Where the answer has no local place and the location line names the island,
@@ -620,7 +634,8 @@ when all of these hold, the same on every water tier:
   the water and the water a lake, glacier or coastal water of 0.1 km² or more,
   or a river; or a natural feature (a beach, a glacier) whose polygon is larger
   than the water. A sea, an ocean or a wetland never displaces a park, and
-  every other landmark (a bridge, a pier, a marina, a park, a building) stays.
+  every other landmark (a bridge, a pier, a marina, a park, a building) stays,
+  as does a landmark named by its point within 25 m, which has no polygon.
 - **On the water, not at its edge**: no shore of that water within 40 m of the
   point, in the dir's own geometry, its pieces past a cut included; a cut
   between two pieces of the same water (`water_cut_arcs.bin`) is no shore, nor
@@ -642,7 +657,7 @@ The project consists of four components:
 
 - **Builder** (`builder/`, C++) - `build-index` parses OSM PBF files and creates a compact binary index using S2 geometry cells for spatial lookup. `geocoder-diff` and `geocoder-patch` make and apply the daily patches ([builder/PATCHING.md](builder/PATCHING.md)), and `pbf-apply` applies OSM replication diffs to a PBF.
 - **Server** (`server/`, Rust) - Memory-maps the index files and serves queries via HTTP/HTTPS with sub-millisecond latency. It is also the `query_server` library the binding wraps.
-- **Node binding** (`node/`) - The native module Immich uses to geocode in-process: `Geocoder.load(dir)` (the dataset and its `water/` dir), then `reverseGeocode(lat, lng)` resolves to the response JSON as a string, `water` (and its `landmark` flag) among it. `openPlaceSearch()` opens the place search index of the dataset: the immich-profile core where the dataset holds the chain files (addresses and max, which ship it), else the format 2 index, built on the device (see [builder/PATCHING.md](builder/PATCHING.md#place-search-index)); `openPlaceSearch({ profile: 'full' })` opens the full index the everything preset downloads into `full-search/`, which is never built on the device. Then `searchPlaces(query)` resolves to the results as a JSON string. `createTransportDecoder(dir, files)` decodes a downloading transport unit into the dir it is given, an existing one: the dataset dir for the units of the dataset's own dirs, `<dataset>/water/` for those of a water dir, whose files have the names of the boundary units' ([PATCHING.md](PATCHING.md#transport-units)).
+- **Node binding** (`node/`) - The native module Immich uses to geocode in-process: `Geocoder.load(dir)` (the dataset and its `water/` dir), then `reverseGeocode(lat, lng)` resolves to the response JSON as a string, `address.landmark` and `water` (and its `landmark` flag) among it. `openPlaceSearch()` opens the place search index of the dataset: the immich-profile core where the dataset holds the chain files (addresses and max, which ship it), else the format 2 index, built on the device (see [builder/PATCHING.md](builder/PATCHING.md#place-search-index)); `openPlaceSearch({ profile: 'full' })` opens the full index the everything preset downloads into `full-search/`, which is never built on the device. Then `searchPlaces(query)` resolves to the results as a JSON string. `createTransportDecoder(dir, files)` decodes a downloading transport unit into the dir it is given, an existing one: the dataset dir for the units of the dataset's own dirs, `<dataset>/water/` for those of a water dir, whose files have the names of the boundary units' ([PATCHING.md](PATCHING.md#transport-units)).
 - **Test portal** (`test-portal/`) - The map page served at `/test`, and the image and compose file of `query-portal`, which serves every dataset of the published planet build without water for the page to compare side by side.
 
 ### Index Structure

@@ -289,6 +289,8 @@ impl Geocoder {
 
     /// Lookup on the libuv worker pool — cold-cache page faults never
     /// block the event loop. Resolves to the address JSON, `{}` for a point off the globe.
+    /// `address.landmark` names the smallest POI outline of a landmark class holding the point,
+    /// else the nearest named landmark point of the major or notable tier within 25 m.
     /// The optional `water` and `island` fields name polygons containing the point.
     /// Each has a name, class and type, with `landmark: true` when the location
     /// line names it (geocoder/README.md).
