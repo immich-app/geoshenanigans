@@ -4,7 +4,8 @@
 // street and the interpolation ways, way_files.h; the address files, addr_files.h; the POI
 // files, R2 and V2: poi_files.h; the place files, place_files.h; the postcode centroid files,
 // postcode_files.h; the postcode grid, postcode_grid.h; the postal cities, postal_cities.h;
-// each side file, side_blocks.h SIDE_FILES) is encoded in every dir under
+// each side file, side_blocks.h SIDE_FILES; the admin geometry's slot files, arc_index.bin and
+// admin_polygons.bin, as they sit) is encoded in every dir under
 // today's names, the place files' logical stream as place_nodes.bin and the postcode
 // centroids' as postcode_centroids.bin. No today's-format file of an encoded family touches the
 // disk. A family a patch leaves unchanged goes through neither: the patcher copies its files
@@ -90,6 +91,16 @@ static std::vector<FamilyDesc> encoded_families() {
          [](const std::string& dir) -> Decoder* { return new postal::Dec(dir); },
          [](const std::string& dir, const ListedSizes&) -> Encoder* { return new postal::Enc(dir); },
          [](const std::string& dir, int) { return postal::decoded_size(dir); }},
+        // The admin geometry's slot files, merged by slot (ADMIN_SLOT_FAMILIES); their blocks
+        // (arc_vertices.bin, admin_rings.bin) are plain files.
+        {"arc_index", {"arc_index.bin"}, {},
+         [](const std::string& dir) -> Decoder* { return new raw::Dec(dir, "arc_index", "arc_index.bin"); },
+         [](const std::string& dir, const ListedSizes&) -> Encoder* { return new raw::Enc(dir, "arc_index", "arc_index.bin"); },
+         [](const std::string& dir, int) { return raw::decoded_size(dir, "arc_index.bin"); }},
+        {"polygons", {"admin_polygons.bin"}, {},
+         [](const std::string& dir) -> Decoder* { return new raw::Dec(dir, "polygons", "admin_polygons.bin"); },
+         [](const std::string& dir, const ListedSizes&) -> Encoder* { return new raw::Enc(dir, "polygons", "admin_polygons.bin"); },
+         [](const std::string& dir, int) { return raw::decoded_size(dir, "admin_polygons.bin"); }},
     });
     return f;
 }

@@ -5250,6 +5250,48 @@ TEST(patch_heap_stays_flat_as_rings_change) {
     }, 20000).empty());
 }
 
+// n arc slots appended, 20,000 and 200,000, after 2n: the arc index sends one
+// INSERT run of n records, which the patcher writes from the patch through
+// the arc_index family's encoder, the 2n old records read through its
+// decoder (8n bytes, past a --threads codec ring at n). The patcher's heap
+// stays flat in every mode.
+TEST(patch_heap_stays_flat_as_the_arc_index_family_takes_new_slots) {
+    CHECK(heap_flat([](const LowMemCase& c, uint32_t n) {
+        std::mt19937 rng(20261205);
+        const ArcGeometry old_g = arc_geometry(rng, 10, 2 * n, 24);
+        ArcGeometry new_g = old_g;
+        for (uint32_t i = 0; i < n; i++) new_g.arcs.push_back(random_bytes(rng, 24));
+        BuildDir old_d, new_d;
+        put_arc_geometry(old_d, old_g);
+        put_arc_geometry(new_d, new_g);
+        if (std::string e = prepare(c, old_d, new_d); !e.empty()) return e;
+        return patch_holds(c, section_head(PatchFileId::ARC_INDEX, ARC_INDEX_STRIDE, uint64_t{8} * n, uint64_t{12} * n),
+                           "merge of " + std::to_string(n) + " new arc slots");
+    }, 20000).empty());
+}
+
+// Every live polygon of 2n slots renamed, n = 20,000 and 200,000: each a
+// REPLACE of its 16-byte record, which the patcher writes from the patch
+// through the polygons family's encoder, the old records read through its
+// decoder (32n bytes, past a --threads codec ring at n); the ring blocks
+// MATCH. The patcher's heap stays flat in every mode.
+TEST(patch_heap_stays_flat_as_the_polygons_family_takes_renamed_polygons) {
+    CHECK(heap_flat([](const LowMemCase& c, uint32_t n) {
+        std::mt19937 rng(20261205);
+        const ArcGeometry old_g = arc_geometry(rng, 2 * n, 10, 24);
+        ArcGeometry new_g = old_g;
+        for (uint32_t& key : new_g.keys)
+            if (key != NO) key += 3000000;
+        BuildDir old_d, new_d;
+        put_arc_geometry(old_d, old_g);
+        put_arc_geometry(new_d, new_g);
+        if (std::string e = prepare(c, old_d, new_d); !e.empty()) return e;
+        const uint64_t records = uint64_t{2} * n * ADMIN_POLYGON_STRIDE;
+        return patch_holds(c, section_head(PatchFileId::ADMIN_POLYGONS, ADMIN_POLYGON_STRIDE, records, records),
+                           "merge of " + std::to_string(2 * n) + " polygon records");
+    }, 20000).empty());
+}
+
 // v14's parent-id remap is its street leg alone: one carrying v13's three
 // (an admin leg before the street leg, a postcode leg after it), empty or
 // with an admin pair, is refused in every mode, its stray words read as a
