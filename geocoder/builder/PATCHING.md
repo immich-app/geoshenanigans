@@ -258,9 +258,10 @@ geocoder-patch old/ patch.gcpatch → new/  (must be byte-identical to fresh bui
   (one way and its nodes in flight, 512 KiB of them at most), the address files (a block of 16
   records, an index row and one footprint in flight, 256 KiB of it at most; an escaped footprint,
   of any size, a piece at a time), the side files (a block of 64 values in flight, the new
-  file's block table in a scratch file beside it until the file is closed) and the postcode
+  file's block table in a scratch file beside it until the file is closed), the postcode
   centroid files (a block of 32 rows and a parent record of the cells index in flight, the new
-  table in a scratch file until the blocks are written). An encoded family's
+  table in a scratch file until the blocks are written) and the admin geometry's slot files
+  (`arc_index.bin` and `admin_polygons.bin`, 16 KiB in flight). An encoded family's
   records and their child stream replay together; a family whose every section a patch sends as
   unchanged goes through no codec: its files are copied from the old dir as they sit, those no
   section names with them. A way pair a patch changes replays on its two files as they sit: the
@@ -1494,6 +1495,21 @@ death's a DELETE. The patcher replays them as any merge section. A file the
 new dir lacks gets no section, so a dir without admin geometry carries none;
 an empty one (Antarctica's dirs) goes as a full replacement of nothing, as
 COPY_OLD never stands for an empty file.
+
+The two slot files, `arc_index.bin` and `admin_polygons.bin`, are encoded
+families ("arc_index" and "polygons" in `gcs_patch.h` and in the diff's
+logical families). Their logical forms are what the patch has always merged:
+a u32 offset per arc slot and a 16-byte record per polygon slot. The diff's
+group 7 reads both through `merge_path`, the old one mapped private for its
+string remap; the blocks (`arc_vertices.bin`, `admin_rings.bin`) are read
+where they sit. The patcher reads each old slot file once, front to back,
+through its family's decoder, and writes the new one through its encoder.
+The GCPATCH bytes and the patcher's memory bound do not change, so the
+on-disk forms can: the "derived section" of the disk size work (arc_index
+written while arc_vertices streams) is built this way, with no new section
+kind. A true derived section, with arc_index absent from the patch, was
+rejected: it saves only the offset fixup runs, a few KB a day, and needs a
+merge of arc_vertices structured by slot.
 
 `admin_own_names.bin` follows them the same way (v25): a record of 8 bytes
 (`types.h` AdminOwnName) for each polygon that goes by the English name of

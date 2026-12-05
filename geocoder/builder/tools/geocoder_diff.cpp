@@ -621,9 +621,10 @@ struct FileMergeResult {
 // stream as place_nodes.bin), postcode centroid files (postcode_files.h,
 // their logical stream as postcode_centroids.bin), the postcode grid
 // (postcode_grid.h, its runs as postcode_grid.bin), the postal cities
-// (postal_cities.h, their rows as postal_cities.bin) and side files
-// (side_blocks.h, each its u32 values) are decoded at the start into a
-// scratch dir of their own, which merge_path reads them from.
+// (postal_cities.h, their rows as postal_cities.bin), side files
+// (side_blocks.h, each its u32 values) and the admin geometry's slot files
+// (arc_index.bin and admin_polygons.bin, as they sit) are decoded at the
+// start into a scratch dir of their own, which merge_path reads them from.
 static std::map<std::string, std::string>& logical_dirs() {
     static std::map<std::string, std::string> dirs;
     return dirs;
@@ -928,6 +929,27 @@ static uint64_t side_logical_size(const LogicalFamily& family, const std::string
     unmap_file(m);
     return f.logical_bytes();
 }
+// Copies dir's file of a family whose logical form is the file as it sits
+// (the admin geometry's slot files, arc_index.bin and admin_polygons.bin) into
+// to; false: dir has no such file.
+static bool decode_raw_file(const LogicalFamily& family, const std::string& dir, const std::string& to) {
+    const char* name = family.files[0];
+    const std::string path = dir + "/" + name;
+    struct stat st;
+    if (stat(path.c_str(), &st) != 0) return false;
+    MappedFile m = mmap_file(path);
+    if (static_cast<uint64_t>(st.st_size) != m.size) throw std::runtime_error("Cannot read " + path);
+    logical_decode::ScratchFile o(to + "/" + name);
+    if (m.size) o.write(m.data, m.size);
+    if (m.data) unmap_file(m);
+    if (!o.flush()) throw std::runtime_error("Cannot write the decoded " + path);
+    return true;
+}
+// The bytes decode_raw_file writes for dir: the file's size; 0 without it.
+static uint64_t raw_logical_size(const LogicalFamily& family, const std::string& dir) {
+    struct stat st;
+    return stat((dir + "/" + family.files[0]).c_str(), &st) == 0 ? static_cast<uint64_t>(st.st_size) : 0;
+}
 static std::vector<LogicalFamily> encoded_logical_families() {
     std::vector<LogicalFamily> f = {
         {"streets", {"street_ways.bin", "street_nodes.bin"}, {"street_ways.bin", "street_nodes.bin"}, decode_way_files, way_logical_size},
@@ -953,6 +975,10 @@ static std::vector<LogicalFamily> encoded_logical_families() {
     };
     for (const side_blocks::SideFile& s : side_blocks::SIDE_FILES)
         f.push_back({s.family, {s.file}, {s.file}, decode_side_file, side_logical_size});
+    // The admin geometry's slot files, which group 7 merges by slot; their
+    // blocks (arc_vertices.bin, admin_rings.bin) are read where they sit.
+    f.push_back({"arc_index", {"arc_index.bin"}, {"arc_index.bin"}, decode_raw_file, raw_logical_size});
+    f.push_back({"polygons", {"admin_polygons.bin"}, {"admin_polygons.bin"}, decode_raw_file, raw_logical_size});
     return f;
 }
 static const std::vector<LogicalFamily>& logical_families() {
@@ -2327,8 +2353,10 @@ static int run(int argc, char* argv[]) {
             const std::string slots_name = patch_file_names[static_cast<uint32_t>(family.slots)];
             const std::string blocks_name = patch_file_names[static_cast<uint32_t>(family.blocks)];
             const size_t stride = family.stride;
-            auto old_r = mmap_file_rw(old_dir + "/" + slots_name);
-            auto new_r = mmap_file(new_dir + "/" + slots_name);
+            // The slot files' logical streams (logical_families), the old one
+            // mapped private for the string remap; the blocks where they sit.
+            auto old_r = mmap_file_rw(merge_path(old_dir, slots_name));
+            auto new_r = mmap_file(merge_path(new_dir, slots_name));
             auto old_b = mmap_file(old_dir + "/" + blocks_name);
             auto new_b = mmap_file(new_dir + "/" + blocks_name);
             if (old_b.data) madvise(const_cast<char*>(old_b.data), old_b.size, MADV_SEQUENTIAL);
@@ -2487,7 +2515,7 @@ static int run(int argc, char* argv[]) {
     admin_files.push_back(&res_own);  // the own names beside them, the same way
     for (FileMergeResult* r : admin_files) {
         struct stat st;
-        if (stat((new_dir + "/" + r->name).c_str(), &st) == 0) {
+        if (stat(merge_path(new_dir, r->name).c_str(), &st) == 0) {
             if (st.st_size == 0) {
                 write_full_replacement_head(patch, static_cast<uint32_t>(r->id), r->old_size, 0);
                 std::cerr << "  " << r->name << ": full replace 0 bytes" << std::endl;

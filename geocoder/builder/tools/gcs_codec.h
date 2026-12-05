@@ -1,6 +1,6 @@
 // In-process incremental codecs for the low-memory client update. The formats the builder writes
 // (src/way_files.h, addr_files.h, poi_files.h, place_files.h, postcode_files.h, postcode_grid.h,
-// postal_cities.h, side_blocks.h) byte
+// postal_cities.h, side_blocks.h; arc_index.bin and admin_polygons.bin as they sit) byte
 // for byte,
 // structured so the patcher drives them:
 //   Decoder: produces today's-format bytes on demand, one unit (way, row, record, block piece) per
@@ -1708,5 +1708,60 @@ struct Enc : Encoder {
     }
 };
 }  // namespace postal
+
+// ------------------------------------------------------------------ files as they sit (arc_index, admin_polygons)
+// A family whose one file's logical stream is its bytes: the arc index's u32 offsets
+// (arc_index.bin) and the admin polygons' 16-byte records (admin_polygons.bin). The patch merges
+// them by slot (ADMIN_SLOT_FAMILIES) as it always has; they are families so that their on-disk
+// form can change without the patch's (PATCHING.md, "Admin geometry as encoded families").
+namespace raw {
+// The codec's buffer: the file streams front to back a piece at a time.
+static const size_t BUF = size_t(16) << 10;
+
+// A dir's file's decoded size: its size, 0 without it.
+inline uint64_t decoded_size(const std::string& dir, const char* file) {
+    struct stat st;
+    return stat((dir + "/" + file).c_str(), &st) == 0 ? uint64_t(st.st_size) : 0;
+}
+
+// Port 0 = the file's bytes, BUF a step. A dir without the file decodes to none.
+struct Dec : Decoder {
+    std::unique_ptr<Reader> R;
+    uint64_t size = 0;
+    Dec(const std::string& src, const char* family, const char* file) : Decoder(family, {file}) {
+        size = raw::decoded_size(src, file);
+        if (size) R.reset(new Reader(src + "/" + file, BUF));
+    }
+    uint64_t decoded_size(int) const override { return size; }
+    bool step() override {
+        if (!R) return false;
+        const size_t n = size_t(std::min<uint64_t>(BUF, R->left()));
+        memcpy(emit_reserve(0, n), R->take(n), n);
+        if (R->eof()) R.reset();
+        return true;
+    }
+};
+
+// Port 0 = the bytes in; the file out, as they come.
+struct Enc : Encoder {
+    std::unique_ptr<Writer> W;
+    Enc(const std::string& od, const char* family, const char* file) : Encoder(family, od, 1), W(new Writer(od + "/" + file, BUF)) {}
+    size_t consume(int, const uint8_t* p, size_t n) override {
+        W->put(p, n);
+        return n;
+    }
+    void pump() override {
+        ByteQueue& q = in[0];
+        if (!q.size()) return;
+        W->put(q.data(), q.size());
+        q.pop(q.size());
+    }
+    void finish() override {
+        require_empty();
+        W->finish();
+        W.reset();
+    }
+};
+}  // namespace raw
 
 }  // namespace gcs
