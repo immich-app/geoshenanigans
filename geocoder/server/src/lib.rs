@@ -5862,13 +5862,18 @@ mod query_tests {
     }
 
     // The line the water is decided against is the one Immich shows: the first of the address's
-    // city keys and of its state keys, with its country; none of them without a country; and the
-    // landmark with its POI.
+    // city keys and of its state keys (else, where it has no state key and the state would fall
+    // back to the city key, the part of display_name past the city), with its country; none of
+    // them without a country; and the landmark with its POI.
     #[test]
     fn the_location_line_is_immichs_city_state_and_country_and_the_landmark() {
         let poi = LandmarkPoi { category: 66, area: 2.0e-6 };
-        let answer = |address: AddressDetails<'static>| Address { address, landmark_poi: Some(poi), ..Address::default() };
+        let answer = |address: AddressDetails<'static>| {
+            let display_name = format_address(&address);
+            Address { address, display_name, landmark_poi: Some(poi), ..Address::default() }
+        };
         let name = |s: &'static str| Some(Cow::Borrowed(s));
+        let row = |rank: u8, name: &'static str, label: &'static str| AddressRow { rank, name: Cow::Borrowed(name), label: Some(label) };
 
         let town = answer(AddressDetails { landmark: name("Port Hercule"), town: name("Monaco"), municipality: name("Monte Carlo"),
                                            country: name("Monaco"), ..AddressDetails::default() });
@@ -5878,8 +5883,21 @@ mod query_tests {
         let county = answer(AddressDetails { village: name("Kona"), county: name("Hawaii County"), state: None, country: name("United States"),
                                              ..AddressDetails::default() });
         assert_eq!(county.location_line().shown, [Some("Kona"), Some("Hawaii County"), Some("United States")]);
-        let city = answer(AddressDetails { city: name("Zürich"), country: name("Switzerland"), ..AddressDetails::default() });
-        assert_eq!(city.location_line().shown, [Some("Zürich"), Some("Zürich"), Some("Switzerland")]);
+        // A city-state: nothing between the city and the country, so no state.
+        let city = answer(AddressDetails { city: name("Zürich"), country: name("Switzerland"),
+                                           rows: vec![row(16, "Zürich", "city"), row(4, "Switzerland", "country")],
+                                           ..AddressDetails::default() });
+        assert_eq!(city.location_line().shown, [Some("Zürich"), None, Some("Switzerland")]);
+        // A district of a city-labelled municipality: the municipality, the next part of
+        // display_name, is the state.
+        let mut beijing = AddressDetails::default();
+        beijing.label(vec![row(12, "Dongcheng District", "city"), row(8, "Beijing", "city"), row(4, "China", "country")]);
+        assert_eq!(answer(beijing).location_line().shown, [Some("Dongcheng District"), Some("Beijing"), Some("China")]);
+        // A state key of the city's name stays.
+        let moscow = answer(AddressDetails { suburb: name("Ramenki District"), city: name("Moscow"), state: name("Moscow"),
+                                             region: name("Central Federal District"), country: name("Russia"),
+                                             ..AddressDetails::default() });
+        assert_eq!(moscow.location_line().shown, [Some("Moscow"), Some("Moscow"), Some("Russia")]);
         let at_sea = answer(AddressDetails { city: name("Nowhere"), state: name("Elsewhere"), ..AddressDetails::default() });
         assert_eq!(at_sea.location_line().shown, [None, None, None]);
         assert_eq!(Address::default().location_line().landmark, None);
@@ -7783,9 +7801,9 @@ impl Address<'_> {
     }
 
     /// What the location line shows beside the water: Immich's city, state and country of the
-    /// address (none without a country), the first of each list it has: city, town, village,
-    /// hamlet or municipality; state, province, region, county, municipality or city; and the
-    /// landmark, with its POI.
+    /// answer (client::location::Address::shown: none without a country; the finest city, and
+    /// the state, the next part of display_name coarser than the city where the answer has no
+    /// state key and the state would fall back to the city key), and the landmark, with its POI.
     fn location_line(&self) -> LocationLine<'_> {
         let a = &self.address;
         let shown = client::location::Address {
@@ -7798,9 +7816,24 @@ impl Address<'_> {
             province: a.province.as_deref(),
             region: a.region.as_deref(),
             county: a.county.as_deref(),
+            state_district: a.state_district.as_deref(),
+            district: a.district.as_deref(),
             country: a.country.as_deref(),
+            landmark: a.landmark.as_deref(),
+            road: a.road.as_deref(),
+            postcode: a.postcode.as_deref(),
+            borough: a.borough.as_deref(),
+            suburb: a.suburb.as_deref(),
+            quarter: a.quarter.as_deref(),
+            city_district: a.city_district.as_deref(),
+            neighbourhood: a.neighbourhood.as_deref(),
+            city_block: a.city_block.as_deref(),
+            locality: a.locality.as_deref(),
+            isolated_dwelling: a.isolated_dwelling.as_deref(),
+            farm: a.farm.as_deref(),
+            square: a.square.as_deref(),
             ..Default::default()
-        }.shown();
+        }.shown(self.display_name.as_deref());
         LocationLine { shown, landmark: a.landmark.as_deref().map(|name| (name, self.landmark_poi)) }
     }
 }
