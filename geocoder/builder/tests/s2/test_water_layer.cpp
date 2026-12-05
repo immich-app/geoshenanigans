@@ -190,8 +190,7 @@ TEST(each_outer_ring_is_a_record_with_its_objects_name_type_and_area_and_its_hol
     const AdminArcPolygon& lake = layer.arcs.polygons[3];
     CHECK_EQ(lake.ring_count, 2u);
     std::vector<std::vector<arc_blocks::SlotRef>> rings;
-    REQUIRE(arc_blocks::decode_rings(layer.arcs.set(ArcSet::Full).ring_blocks.data() + lake.blocks[0].offset,
-                                     lake.blocks[0].size, rings));
+    REQUIRE(arc_blocks::decode_rings(layer.arcs.ring_block(3, 0), lake.blocks[0].size, rings));
     REQUIRE(rings.size() == 2u);
     // Its outer ring is cut where its two ways meet.
     CHECK_EQ(rings[0].size(), size_t(2));
@@ -616,6 +615,10 @@ TEST(a_regions_share_holds_the_polygons_its_cells_list_whole_with_their_names) {
     CHECK(region.arcs.stage == &kWaterArcStage);
 }
 
+namespace {
+std::vector<std::vector<uint32_t>> slot_refs(const std::map<std::string, std::vector<char>>& files, const std::string& dir);
+}  // namespace
+
 TEST(the_water_dirs_hold_every_file_and_keep_each_polygons_slot_the_next_day) {
     const ScratchDir root("water-dirs");
     const Layer day1 = build(fixture());
@@ -633,12 +636,13 @@ TEST(the_water_dirs_hold_every_file_and_keep_each_polygons_slot_the_next_day) {
                               "arc_index.fallback.osm_ids"})
             CHECK(files.count(std::string(dir) + "/" + f));
     CHECK(!files.count("water/all/simplified/admin_polygons.osm_ids"));
-    // The two tiers of the all set: one set of records, rings, cells and
-    // names; their own arcs.
-    for (const char* f : {"admin_polygons.bin", "admin_rings.bin", "admin_cells.bin", "admin_entries.bin",
-                          "strings_core.bin", "strings_layout.json", "water_cut_arcs.bin", "water_meta.json",
-                          "attribution.json"})
+    // The two tiers of the all set: one set of slots, ring refs, cells and
+    // names; their own arcs, and ring blocks boxed by them.
+    for (const char* f : {"admin_cells.bin", "admin_entries.bin", "strings_core.bin", "strings_layout.json",
+                          "water_cut_arcs.bin", "water_meta.json", "attribution.json"})
         CHECK(files.at(std::string("water/all/simplified/") + f) == files.at(std::string("water/all/exact/") + f));
+    CHECK_EQ(files.at("water/all/simplified/admin_polygons.bin").size(), files.at("water/all/exact/admin_polygons.bin").size());
+    CHECK(slot_refs(files, "water/all/simplified") == slot_refs(files, "water/all/exact"));
     // The simplified tier drops the vertices along the lake's sides that the
     // exact tier keeps.
     CHECK(files.at("water/all/simplified/arc_vertices.bin").size() < files.at("water/all/exact/arc_vertices.bin").size());
@@ -947,8 +951,7 @@ TEST(marine_areas_are_objects_of_their_own_as_seas_and_oceans) {
     auto slots_of = [&](size_t p) {
         const AdminArcPolygon& poly = layer.arcs.polygons[p];
         std::vector<std::vector<arc_blocks::SlotRef>> rings;
-        REQUIRE(arc_blocks::decode_rings(layer.arcs.set(ArcSet::Full).ring_blocks.data() + poly.blocks[0].offset,
-                                         poly.blocks[0].size, rings));
+        REQUIRE(arc_blocks::decode_rings(layer.arcs.ring_block(p, 0), poly.blocks[0].size, rings));
         std::set<uint32_t> slots;
         for (const auto& ring : rings)
             for (const arc_blocks::SlotRef& r : ring) slots.insert(r.slot);

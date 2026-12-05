@@ -86,6 +86,10 @@ fn fixture_dir() -> TempDir {
         let v: Vec<PointE7> = (0..2 + i * 3).map(|k| PointE7 { lat: 1000 * i + 7 * k, lng: -500 * i + 13 * k * (k % 3) }).collect();
         fx.arc(0, &v);
     }
+    // Rings of refs to the first slots: one short, one of boxed chunks.
+    use query_server::arc_fixture::{record, Ref};
+    fx.polygon(record(1, 2, 1.0), &[vec![Ref::fwd(0), Ref::rev(1)]]);
+    fx.polygon(record(2, 4, 1.0), &[(0..20).filter(|s| s % 10 != 4).map(Ref::fwd).collect()]);
     let polygons: Vec<u8> = (0..100u32).flat_map(|i| [i * 48, i * 3, (0.25 * i as f32).to_bits(), 528 | 8 << 20].into_iter().flat_map(u32::to_le_bytes)).collect();
     for (name, bytes) in [
         ("place_cells.bin", places.cells),
@@ -95,6 +99,7 @@ fn fixture_dir() -> TempDir {
         ("poi_vertices.bin", vertices),
         ("arc_index.bin", fx.arc_index()),
         ("arc_vertices.bin", fx.arc_vertices()),
+        ("admin_rings.bin", fx.ring_blocks().concat()),
         ("admin_polygons.bin", polygons),
     ] {
         std::fs::write(d.0.join(name), bytes).unwrap();

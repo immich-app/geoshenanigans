@@ -595,13 +595,13 @@ function goldenUnits() {
   });
 }
 
-// A cols unit (server/src/transport.rs, transport version 4) of one file whose rows are fields of
+// A cols unit (server/src/transport.rs, transport version 5) of one file whose rows are fields of
 // `widths` bytes: the header, one chunk of its whole rows with each field raw (R) in a column of
 // its own, and the bytes after them as the tail.
 function colsUnit(name, bytes, widths) {
   const stride = widths.reduce((a, w) => a + w, 0);
   const rows = Math.floor(bytes.length / stride);
-  const head = Buffer.concat([Buffer.from('GTT1'), u32(4), Buffer.from([4, 1, name.length]), Buffer.from(name), u64(bytes.length),
+  const head = Buffer.concat([Buffer.from('GTT1'), u32(5), Buffer.from([4, 1, name.length]), Buffer.from(name), u64(bytes.length),
     u16(widths.length), ...widths.map((w, c) => Buffer.concat([Buffer.from([w]), u16(c)]))]);
   let at = 0;
   const cols = widths.map((w) => {
@@ -927,7 +927,7 @@ test('a resolved fresh install verifies, smoke tests and publishes before servin
         file.size_raw = file.size_zst = bytes;
         const unit = region + '/admin/large.tt.zst';
         file.unit = unit;
-        large.units = { [unit]: { transport_version: 4, size: bytes, files: [paths[0]] } };
+        large.units = { [unit]: { transport_version: 5, size: bytes, files: [paths[0]] } };
         const picked = api.resolveFiles(large, selection, false);
         assert.equal(Object.values(picked.files).find((f) => f.source === paths[0]).size, bytes);
         assert.equal(picked.objects.find((o) => o.files.includes(paths[0])).bytes, bytes);

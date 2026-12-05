@@ -126,9 +126,9 @@ arc_blocks::DecodedArc block_of(const AdminArcBlocks& blocks, size_t t, uint32_t
 // starts.
 std::vector<Ring> decoded_rings(const AdminArcBlocks& blocks, ArcSet set, size_t t, uint32_t p, bool& chained) {
     const ArcSetBlocks& s = blocks.set(set);
-    const BlockSpan span = blocks.polygons[p].blocks[static_cast<size_t>(set)];
+    const BlockSpan span = blocks.polygons[p].blocks[t];
     std::vector<std::vector<arc_blocks::SlotRef>> refs;
-    REQUIRE(arc_blocks::decode_rings(s.ring_blocks.data() + span.offset, span.size, refs));
+    REQUIRE(arc_blocks::decode_rings(blocks.ring_block(p, t), span.size, refs));
     const std::vector<uint32_t> arc_of = arc_at_slot(s);
     std::vector<Ring> rings;
     for (const auto& ring : refs) {

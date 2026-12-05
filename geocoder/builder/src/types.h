@@ -573,27 +573,21 @@ static_assert(kWaterArcTierCount <= kArcTierCount, "the encoded arcs hold kArcTi
 // vertices or more carries its box.
 static constexpr uint32_t kArcBboxMinVertices = 16;
 // A ring of more refs than kChunkBoxMinRefs is cut into chunks of refs, each
-// with the box of its arcs' raw vertices: after a ref whose planet slot's
-// mix64 has kRefChunkCutMask's bits all set once the chunk holds
-// kRefChunkMin refs, after kRefChunkMax refs, and at the ring's end.
+// with the box of its arcs' vertices as its tier stores them: after a ref
+// whose planet slot's mix64 has kRefChunkCutMask's bits all set once the
+// chunk holds kRefChunkMin refs, after kRefChunkMax refs, and at the ring's
+// end.
 static constexpr uint32_t kChunkBoxMinRefs = 8;
 static constexpr uint32_t kRefChunkMin = 4;
 static constexpr uint32_t kRefChunkMax = 16;
 static constexpr uint64_t kRefChunkCutMask = 7;
-// How far, per axis in e7 units, a stored vertex may lie from its raw one:
-// a chunk's raw box widened by this holds every vertex any tier stores of
-// its arcs (half the 1e-4 degree grid, the coarsest a tier may take).
-static constexpr int32_t kChunkBoxSlackE7 = 500;
-constexpr bool every_tier_snaps_within_the_chunk_slack() {
+constexpr bool every_fine_grid_is_its_tiers_or_finer() {
     for (const ArcStage* stage : {&kAdminArcStage, &kWaterArcStage, &land::kStage, &land::kOutlineStage})
-        for (size_t t = 0; t < stage->tier_count; t++) {
-            const ArcTier& tier = stage->tiers[t];
-            if (tier.grid_e7 / 2 > kChunkBoxSlackE7 || tier.fine_grid_e7 > tier.grid_e7) return false;
-        }
+        for (size_t t = 0; t < stage->tier_count; t++)
+            if (stage->tiers[t].fine_grid_e7 > stage->tiers[t].grid_e7) return false;
     return true;
 }
-static_assert(every_tier_snaps_within_the_chunk_slack(),
-              "a tier's grid snaps a vertex past the chunk slack, or its fine grid is coarser than its grid");
+static_assert(every_fine_grid_is_its_tiers_or_finer(), "a tier's fine grid is coarser than its grid");
 
 // --- Index mode ---
 

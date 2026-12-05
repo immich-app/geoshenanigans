@@ -1,7 +1,7 @@
 use super::container::{self, col, unit_col, Chunk, ColSpec, Input, B, D, P, R, RAW_D, RAW_P, RAW_S, S};
 use super::*;
 use crate::arc_blocks::{arc_vertices, ArcFiles};
-use crate::arc_fixture::{arc_block_of_deltas, ArcFixture, RawBox};
+use crate::arc_fixture::{arc_block_of_deltas, ArcFixture};
 use crate::exact_pip::tests::testdata_rows;
 use crate::poi_files::{PoiPolygon, PoiRecords};
 use crate::scratch_dir::ScratchDir;
@@ -106,7 +106,7 @@ fn members_of(kind: Kind, bytes: Vec<Vec<u8>>) -> Files {
 }
 
 fn arc_files(fx: &ArcFixture) -> Files {
-    members_of(Kind::Arcs, vec![fx.arc_index(), fx.arc_vertices()])
+    members_of(Kind::Arcs, vec![fx.arc_index(), fx.arc_vertices(), fx.ring_blocks().concat()])
 }
 
 /// A unit's sections: each one's chunks, as the units they hold and the bytes their columns take
@@ -120,7 +120,7 @@ fn sections_of(unit: &[u8]) -> Sections {
     let columns: Vec<usize> = match head.kind {
         Kind::Places => vec![2, 9, 4],
         Kind::Pois => vec![10, 10],
-        Kind::Arcs => vec![arcs::SLOTS.len()],
+        Kind::Arcs => vec![arcs::SLOTS.len(), arcs::RINGS.len()],
         Kind::Cols => vec![head.fields.unwrap().iter().map(|f| f.1 as usize + 1).max().unwrap()],
     };
     let mut out = Vec::new();
@@ -270,12 +270,12 @@ fn arc_blocks_of_the_shared_vectors_come_back_byte_for_byte() {
     for (i, r) in rows.iter().enumerate() {
         let block = hex(&r[3]);
         let mut one = ArcFixture::new();
-        one.arc_block(block.clone(), RawBox::EMPTY);
+        one.arc_block(block.clone());
         round_trip(Kind::Arcs, None, &arc_files(&one));
         if i % 7 == 3 {
             fx.dead_arc();
         }
-        fx.arc_block(block.clone(), RawBox::EMPTY);
+        fx.arc_block(block.clone());
         let k: u8 = r[0].parse().unwrap();
         let v: Vec<(i64, i64)> = r[2].split(';').map(|p| p.split_once(',').unwrap()).map(|(a, b)| (a.parse().unwrap(), b.parse().unwrap())).collect();
         let second = block[0] & crate::arc_blocks::SECOND_ORDER != 0;
@@ -295,7 +295,7 @@ fn a_45_bit_delta_comes_back() {
     let block = arc_block_of_deltas(0, (5, -5), &[(big, 3), (-big, -3), (1, 1)]);
     assert_eq!((block[0] >> 3 & 15, block[9] >> 4), (15, 15));
     let mut fx = ArcFixture::new();
-    fx.arc_block(block, RawBox::EMPTY);
+    fx.arc_block(block);
     fx.arc(0, &[PointE7 { lat: 7, lng: 8 }, PointE7 { lat: 9, lng: 10 }]);
     round_trip(Kind::Arcs, None, &arc_files(&fx));
 }
@@ -480,7 +480,7 @@ fn empty_members_of_every_kind_come_back() {
     round_trip(Kind::Places, None, &members_of(Kind::Places, vec![places.cells, places.nodes, places.hidden]));
     let (r2, v2) = crate::poi_files::encode(&[]);
     round_trip(Kind::Pois, None, &members_of(Kind::Pois, vec![r2, v2]));
-    round_trip(Kind::Arcs, None, &members_of(Kind::Arcs, vec![crate::fixed_index::encode(&[0]).unwrap(), Vec::new()]));
+    round_trip(Kind::Arcs, None, &members_of(Kind::Arcs, vec![crate::fixed_index::encode(&[0]).unwrap(), Vec::new(), Vec::new()]));
     for f in COLS_FILES {
         round_trip(Kind::Cols, Some(f), &[(f, Vec::new())]);
     }
@@ -544,6 +544,11 @@ fn golden_sets() -> Vec<(&'static str, Kind, Option<&'static str>, Files)> {
     let line: Vec<PointE7> = (0..17).map(|i| PointE7 { lat: 450_000_000 + 300 * i, lng: 80_000_000 - 500 * i + 100 * (i % 3) }).collect();
     fx.arc(1, &line);
     fx.arc(2, &[PointE7 { lat: -1000, lng: 2000 }]);
+    // A ring of nine refs (one boxed chunk) and one of two (no box).
+    use crate::arc_fixture::{record, Ref};
+    fx.polygon(record(1, 2, 1.0), &[[0, 2, 3, 0, 2, 3, 0, 2, 3].map(Ref::fwd).to_vec()]);
+    fx.tombstone();
+    fx.polygon(record(2, 4, 1.0), &[vec![Ref::rev(3), Ref::fwd(0)]]);
     let mut polygons = Vec::new();
     for (ring_offset, name_id, area, country_code, admin_level) in [(0, 7, 0.5f32, 528u16, 2u8), (96, 11, 0.0625, 528, 8), (160, 12, 3.25, 36, 4)] {
         let p = AdminPolygon {
@@ -556,7 +561,7 @@ fn golden_sets() -> Vec<(&'static str, Kind, Option<&'static str>, Files)> {
     vec![
         ("two cells, a label and a hidden node", Kind::Places, None, members_of(Kind::Places, vec![hex(&place[2]), hex(&place[3]), hex(&place[4])])),
         ("the widths' and varints' edges", Kind::Pois, None, members_of(Kind::Pois, vec![hex(&pois[3]), hex(&pois[4])])),
-        ("three arcs, a dead slot, a box", Kind::Arcs, None, arc_files(&fx)),
+        ("three arcs, a dead slot, a box and two rings", Kind::Arcs, None, arc_files(&fx)),
         ("three polygons and part of a row", Kind::Cols, Some("admin_polygons.bin"), vec![("admin_polygons.bin", polygons)]),
     ]
 }
@@ -770,7 +775,11 @@ impl ArcChunk<'_> {
         // The index of the first slot's block running over every byte, the others empty after it.
         let offsets: Vec<u32> = std::iter::once(0).chain(std::iter::repeat_n(vertices as u32, self.counts.len())).collect();
         let index = crate::fixed_index::encode(&offsets).unwrap().len() as u64;
-        Stream::head(Kind::Arcs, &[("arc_index.bin", index), ("arc_vertices.bin", vertices)], None).chunk(self.counts.len() as u32, &cols).end(&[]).0
+        Stream::head(Kind::Arcs, &[("arc_index.bin", index), ("arc_vertices.bin", vertices), ("admin_rings.bin", 0)], None)
+            .chunk(self.counts.len() as u32, &cols)
+            .end(&[])
+            .end(&[])
+            .0
     }
 }
 
@@ -885,9 +894,117 @@ fn arcs_that_share_their_junctions_send_refs_and_canonical_blocks_no_header_exce
     // Blocks of the shared vectors, canonical too.
     let mut vectors = ArcFixture::new();
     for r in testdata_rows("arc_blocks.tsv") {
-        vectors.arc_block(hex(&r[3]), RawBox::EMPTY);
+        vectors.arc_block(hex(&r[3]));
     }
     assert_eq!(arc_unit_columns(&round_trip(Kind::Arcs, None, &arc_files(&vectors))).2, 0);
+}
+
+/// A fixture of `arcs` arcs of one vertex each (some dead) and `polygons` polygons, each a ring of
+/// 1 to 40 refs to random live slots (some reversed), with tombstones among them.
+fn ring_fixture(rng: &mut Rng, arcs: u32, polygons: u32) -> ArcFixture {
+    use crate::arc_fixture::{record, Ref};
+    let mut fx = ArcFixture::new();
+    let mut live = Vec::new();
+    for i in 0..arcs {
+        if i % 13 == 7 {
+            fx.dead_arc();
+            continue;
+        }
+        let p = PointE7 { lat: (rng.next() % 1_000_000) as i64 - 500_000, lng: (rng.next() % 2_000_000) as i64 - 1_000_000 };
+        live.push(fx.arc(0, &[p, PointE7 { lat: p.lat + 7, lng: p.lng - 3 }]));
+    }
+    for i in 0..polygons {
+        if i % 11 == 4 {
+            fx.tombstone();
+            continue;
+        }
+        let n = 1 + (rng.next() % 40) as usize;
+        let ring: Vec<Ref> = (0..n).map(|_| Ref { slot: live[(rng.next() % live.len() as u64) as usize], reversed: rng.next() % 3 == 0 }).collect();
+        fx.polygon(record(i, 8, 1.0), &[ring]);
+    }
+    fx
+}
+
+#[test]
+fn ring_chunks_come_back_boxed_by_their_arcs_over_chunks_and_pages() {
+    let mut rng = Rng::new(20261206);
+    // Few: one transport chunk. Many: 40,000 slots over many pages of extents, and rings enough
+    // for several transport chunks, each starting its first refs from 0 again.
+    for (arcs, polygons) in [(30, 20), (40_000, 25_000)] {
+        let fx = ring_fixture(&mut rng, arcs, polygons);
+        let files = arc_files(&fx);
+        assert!(files[2].1.len() > 100);
+        let unit = round_trip(Kind::Arcs, None, &files);
+        let chunks = sections_of(&unit).0[1].0.len();
+        assert!(if arcs > 1000 { chunks >= 3 } else { chunks == 1 }, "{chunks} chunks of rings");
+        // The readers take the rings as before.
+        let (_, back) = decoded(&unit).unwrap_or_else(|(e, _)| panic!("{e}"));
+        assert!(back[2].1 == files[2].1);
+    }
+}
+
+#[test]
+fn rings_whose_boxes_or_lengths_are_not_their_arcs_are_refused_by_encode() {
+    use crate::arc_fixture::{record, Ref};
+    let refused = |files: &[(&str, Vec<u8>)]| {
+        let dir = dir_of(files);
+        encode(Kind::Arcs, dir.path(), None, io::sink()).err().unwrap_or_else(|| panic!("encoded")).to_string()
+    };
+    let mut fx = ArcFixture::new();
+    for i in 0..12 {
+        fx.arc(1, &[PointE7 { lat: 100 * i, lng: -200 * i }, PointE7 { lat: 100 * i + 300, lng: 0 }]);
+    }
+    fx.polygon(record(1, 2, 1.0), &[(0..12).map(Ref::fwd).collect()]);
+    let files = arc_files(&fx);
+    round_trip(Kind::Arcs, None, &files);
+    let rings = files[2].1.clone();
+    // The first chunk is boxed: its head, then its box (bytes 1 to 12), its body length.
+    assert_eq!(rings[0] & 2, 2);
+    let with = |rings: Vec<u8>| members_of(Kind::Arcs, vec![files[0].1.clone(), files[1].1.clone(), rings]);
+    let widened = {
+        let mut r = rings.clone();
+        r[1] = r[1].wrapping_sub(1);
+        r
+    };
+    assert!(refused(&with(widened)).contains("admin_rings.bin: the chunk at byte 0: not as decode writes it back"));
+    let mut long = rings.clone();
+    long[13] += 1;
+    assert!(refused(&with(long)).starts_with("transport: admin_rings.bin: the chunk at byte 0: "));
+    // A ref past the slots, a chunk of no refs, one cut short.
+    let mut past = Vec::new();
+    crate::arc_fixture::put_varint(1 << 2 | 1, &mut past);
+    crate::arc_fixture::put_varint(crate::arc_fixture::zigzag(12) << 1, &mut past);
+    assert_eq!(refused(&with(past)), "transport: admin_rings.bin: the chunk at byte 0: a ref to slot 12, past the 12 arc slots");
+    assert_eq!(refused(&with(vec![1])), "transport: admin_rings.bin: the chunk at byte 0: 0 refs");
+    assert_eq!(refused(&with(vec![2 << 2 | 1, 0])), "transport: admin_rings.bin: the chunk at byte 0: a ref cut short or past 64 bits");
+}
+
+#[test]
+fn a_ring_chunk_of_no_refs_or_a_ref_past_the_slots_is_refused_by_decode() {
+    // One live slot (an arc of one vertex at grid 0, 9 bytes), then the rings section.
+    let block = crate::arc_fixture::arc_block_of_deltas(0, (0, 0), &[]);
+    let index = crate::fixed_index::encode(&[0, 9]).unwrap();
+    let arcs = [raw(4, &[1]), raw(1, &[u64::from(block[0])]), raw(2, &[0]), raw(8, &[0]), raw(8, &[0]), raw(8, &[]), raw(8, &[]), raw(4, &[]), raw(1, &[])];
+    let unit = |rings: u64, heads: &[u64], firsts: &[u64], rest: &[u64]| {
+        let cols = [raw(1, heads), raw(8, firsts), raw(8, rest)];
+        Stream::head(Kind::Arcs, &[("arc_index.bin", index.len() as u64), ("arc_vertices.bin", 9), ("admin_rings.bin", rings)], None)
+            .chunk(1, &arcs)
+            .end(&[])
+            .chunk(heads.len() as u32, &cols)
+            .end(&[])
+            .0
+    };
+    // A chunk of one ref to slot 0, reversed: two bytes.
+    let (_, m) = decoded(&unit(2, &[1 << 2 | 1], &[1], &[])).unwrap_or_else(|(e, _)| panic!("{e}"));
+    assert_eq!(m[2].1, [5, 1]);
+    // Boxed: the head, the arc's extent, a body of one byte, the ref.
+    let (_, m) = decoded(&unit(15, &[1 << 2 | 3], &[0], &[])).unwrap_or_else(|(e, _)| panic!("{e}"));
+    assert_eq!(m[2].1, [vec![7], 0i32.to_le_bytes().to_vec(), 0i32.to_le_bytes().to_vec(), 0i32.to_le_bytes().to_vec(), vec![1, 0]].concat());
+    assert_eq!(refusal(&unit(2, &[1], &[0], &[])), "transport: a ring chunk of 0 refs");
+    assert_eq!(refusal(&unit(2, &[17 << 2 | 1], &[0], &[0; 16])), "transport: a ring chunk of 17 refs");
+    assert_eq!(refusal(&unit(2, &[1 << 2 | 1], &[4], &[])), "transport: a ring ref to slot 1, past the unit's 1 arc slots");
+    assert_eq!(refusal(&unit(2, &[2 << 2 | 1], &[0], &[])), "transport: a ring chunk's refs: 0 values where the chunk's units have 1");
+    assert_eq!(refusal(&unit(2, &[1 << 2 | 1], &[3], &[])), "transport: a ring ref to a slot outside u32");
 }
 
 #[test]
@@ -958,14 +1075,14 @@ fn files_the_stream_cant_give_back_are_refused_by_encode() {
     let [index, mut vertices] = [fx.arc_index(), fx.arc_vertices()];
     // The box's west side, d0 (byte 10, after the flags, the 8-byte first vertex and the width).
     vertices[10] ^= 1;
-    assert!(refused(Kind::Arcs, &members_of(Kind::Arcs, vec![index.clone(), vertices])).contains("arc_vertices.bin: slot 0's block is not as decode writes it back"));
+    assert!(refused(Kind::Arcs, &members_of(Kind::Arcs, vec![index.clone(), vertices, Vec::new()])).contains("arc_vertices.bin: slot 0's block is not as decode writes it back"));
     // An index that ends past arc_vertices.bin, and one that is no fixed index.
     let n = fx.arc_vertices().len() as u32;
     let long = crate::fixed_index::encode(&[0, n - 9, n + 1]).unwrap();
-    assert_eq!(refused(Kind::Arcs, &members_of(Kind::Arcs, vec![long, fx.arc_vertices()])), format!("transport: arc_index.bin: ends at {}, arc_vertices.bin holds {n} bytes", n + 1));
+    assert_eq!(refused(Kind::Arcs, &members_of(Kind::Arcs, vec![long, fx.arc_vertices(), Vec::new()])), format!("transport: arc_index.bin: ends at {}, arc_vertices.bin holds {n} bytes", n + 1));
     let mut torn = index.clone();
     torn.pop();
-    assert_eq!(refused(Kind::Arcs, &members_of(Kind::Arcs, vec![torn, fx.arc_vertices()])), "transport: arc_index.bin: no OFX2 in its footer");
+    assert_eq!(refused(Kind::Arcs, &members_of(Kind::Arcs, vec![torn, fx.arc_vertices(), Vec::new()])), "transport: arc_index.bin: no OFX2 in its footer");
     // A V2 block's m in two bytes where one does.
     let row = testdata_rows("poi_files.tsv").into_iter().find(|r| r[0] == "the widths' and varints' edges").unwrap();
     let mut v2 = hex(&row[4]);
@@ -976,7 +1093,7 @@ fn files_the_stream_cant_give_back_are_refused_by_encode() {
     // bits: refused before they are unpacked.
     let none = [&hex("00 ffffffff0f 00 00 00 00".replace(' ', "").as_str())[..], &[0; 8]].concat();
     assert_eq!(refused(Kind::Pois, &members_of(Kind::Pois, vec![hex(&row[3]), none])), "transport: poi_vertices.bin: the block at 0: more vertices than a chunk holds");
-    let groups = members_of(Kind::Arcs, vec![crate::fixed_index::encode(&[0, 9 + 300_000]).unwrap(), vec![0; 9 + 300_000]]);
+    let groups = members_of(Kind::Arcs, vec![crate::fixed_index::encode(&[0, 9 + 300_000]).unwrap(), vec![0; 9 + 300_000], Vec::new()]);
     assert_eq!(refused(Kind::Arcs, &groups), "transport: arc_vertices.bin: slot 0's block: more deltas than a chunk holds");
     // A kind given a file, cols given none or one that is no cols file: the packed postcode
     // centroids are none, and go as their .zst.

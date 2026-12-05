@@ -20,9 +20,10 @@ uint64_t AdminArcBlocks::bytes() const {
     auto held = [](const auto& v) { return uint64_t(v.size()) * sizeof(v[0]); };
     uint64_t total = held(polygons);
     for (const ArcSetBlocks& s : sets)
-        total += held(s.boxes) + held(s.keys) + held(s.fallback_keys) + held(s.planet_slots) + held(s.slots) + held(s.sidecar) +
-                 held(s.ring_refs) + held(s.refs) + held(s.ring_blocks);
+        total += held(s.keys) + held(s.fallback_keys) + held(s.planet_slots) + held(s.slots) + held(s.sidecar) +
+                 held(s.ring_refs) + held(s.refs);
     for (const ArcBlocks& t : tiers) total += held(t.bytes) + held(t.at);
+    for (const std::vector<uint8_t>& r : rings) total += held(r);
     return total;
 }
 
@@ -85,8 +86,7 @@ struct EncodeScratch {
 // Tier t's arc blocks, each on its own grid (arc_grid_exponent) and checked:
 // it decodes to the vertices the tier stores, and those are raw vertices of
 // the arc, ascending from its first, each snapped to its own grid
-// (vertex_grid_e7, no finer than the block's), within kChunkBoxSlackE7 of
-// them, ending where the arc does.
+// (vertex_grid_e7, no finer than the block's), ending where the arc does.
 ArcBlocks encode_tier(const AdminArcs& arcs, const AdminExactRings& store, size_t t, unsigned threads) {
     const ArcTier& tier = arcs.stage->tiers[t];
     const ArcTierState& state = arcs.tiers[t];
@@ -126,9 +126,6 @@ ArcBlocks encode_tier(const AdminArcs& arcs, const AdminExactRings& store, size_
                 const PackedLocation raw = s.raw[v.raw];
                 const int32_t step = vertex_grid_e7(tier, grid, v.raw, raw_count);
                 if (step < block_grid || v.at != snapped(raw, step)) fail("stores a vertex no raw one snaps to");
-                if (std::abs(int64_t(v.at.lat_e7) - raw.lat_e7) > kChunkBoxSlackE7 ||
-                    std::abs(int64_t(v.at.lon_e7) - raw.lon_e7) > kChunkBoxSlackE7)
-                    fail("stores a vertex past the chunk slack from its raw one");
             }
             if (s.stored.back().at != snapped(s.raw.back(), vertex_grid_e7(tier, grid, raw_count - 1, raw_count)))
                 fail("doesn't end where its raw vertices do");
@@ -274,6 +271,20 @@ std::vector<uint32_t> arc_at_slot(const ArcSetBlocks& set) {
     return out;
 }
 
+std::vector<ArcBox> arc_extents(const ArcBlocks& tier, unsigned threads) {
+    if (threads == 0) threads = parallel_threads();
+    std::vector<ArcBox> out(tier.size());
+    std::vector<DecodedArc> decoded(threads);
+    parallel_for_dynamic(tier.size(), 256, [&](size_t begin, size_t end, unsigned worker) {
+        for (size_t a = begin; a < end; a++) {
+            if (!arc_blocks::decode_arc(tier.data(a), tier.bytes_of(a), decoded[worker]))
+                check_failed("arc " + std::to_string(a) + "'s block doesn't decode");
+            for (const PackedLocation& v : decoded[worker].vertices) out[a].add(v);
+        }
+    }, threads);
+    return out;
+}
+
 void encode_ring_blocks(AdminArcBlocks& blocks, ArcSet set, unsigned threads) {
     if (threads == 0) threads = parallel_threads();
     ArcSetBlocks& s = blocks.set(set);
@@ -287,13 +298,6 @@ void encode_ring_blocks(AdminArcBlocks& blocks, ArcSet set, unsigned threads) {
     }
     for (const ArcRef& ref : s.refs)
         if (ref.arc >= s.arcs()) check_failed(std::string(set_name(set)) + " ref past the arcs");
-    auto ring_size = [&](uint32_t r, uint8_t* out) {
-        const uint32_t first = s.ring_refs[r];
-        return arc_blocks::encode_ring(s.ring_refs[r + 1] - first, [&](size_t i) {
-            const ArcRef ref = s.refs[first + i];
-            return arc_blocks::RingRef{s.slots[ref.arc], ref.reversed, s.planet_slots[ref.arc], s.boxes[ref.arc]};
-        }, out);
-    };
     // A polygon's rings are all in the set or none is.
     auto in_set = [&](const AdminArcPolygon& p) {
         if (p.ring_count == 0 || !s.has_ring(p.first_ring)) return false;
@@ -301,26 +305,104 @@ void encode_ring_blocks(AdminArcBlocks& blocks, ArcSet set, unsigned threads) {
             if (!s.has_ring(p.first_ring + k)) throw std::logic_error("a polygon partly in an arc set");
         return true;
     };
-    std::vector<uint32_t> at;
-    lay_out_blocks(blocks.polygons.size(), s.ring_blocks, at,
-        [&](size_t p, unsigned) {
-            const AdminArcPolygon& poly = blocks.polygons[p];
-            size_t bytes = 0;
-            if (in_set(poly))
-                for (uint32_t k = 0; k < poly.ring_count; k++) bytes += ring_size(poly.first_ring + k, nullptr);
-            return bytes;
-        },
-        [&](size_t p, uint8_t* out, unsigned) {
-            const AdminArcPolygon& poly = blocks.polygons[p];
-            size_t bytes = 0;
-            if (in_set(poly))
-                for (uint32_t k = 0; k < poly.ring_count; k++) bytes += ring_size(poly.first_ring + k, out + bytes);
-            return bytes;
-        },
-        std::string(set_name(set)) + " admin_rings", threads);
-    for (size_t p = 0; p < blocks.polygons.size(); p++) {
-        const uint32_t size = at[p + 1] - at[p];
-        blocks.polygons[p].blocks[set_index(set)] = size ? BlockSpan{at[p], size} : BlockSpan{};
+    const ArcStage& stage = *blocks.stage;
+    for (size_t t = 0; t < stage.tier_count; t++) {
+        if (stage.tiers[t].set != set) continue;
+        std::vector<uint8_t>& rings = blocks.rings[t];
+        rings.clear();
+        for (AdminArcPolygon& p : blocks.polygons) p.blocks[t] = {};
+        // A tier the subset left without its arc blocks.
+        if (blocks.tiers[t].size() != s.arcs()) continue;
+        const std::vector<ArcBox> extents = arc_extents(blocks.tiers[t], threads);
+        auto ring_size = [&](uint32_t r, uint8_t* out) {
+            const uint32_t first = s.ring_refs[r];
+            return arc_blocks::encode_ring(s.ring_refs[r + 1] - first, [&](size_t i) {
+                const ArcRef ref = s.refs[first + i];
+                return arc_blocks::RingRef{s.slots[ref.arc], ref.reversed, s.planet_slots[ref.arc], extents[ref.arc]};
+            }, out);
+        };
+        std::vector<uint32_t> at;
+        lay_out_blocks(blocks.polygons.size(), rings, at,
+            [&](size_t p, unsigned) {
+                const AdminArcPolygon& poly = blocks.polygons[p];
+                size_t bytes = 0;
+                if (in_set(poly))
+                    for (uint32_t k = 0; k < poly.ring_count; k++) bytes += ring_size(poly.first_ring + k, nullptr);
+                return bytes;
+            },
+            [&](size_t p, uint8_t* out, unsigned) {
+                const AdminArcPolygon& poly = blocks.polygons[p];
+                size_t bytes = 0;
+                if (in_set(poly))
+                    for (uint32_t k = 0; k < poly.ring_count; k++) bytes += ring_size(poly.first_ring + k, out + bytes);
+                return bytes;
+            },
+            std::string(stage.tiers[t].dir) + " admin_rings", threads);
+        for (size_t p = 0; p < blocks.polygons.size(); p++) {
+            const uint32_t size = at[p + 1] - at[p];
+            blocks.polygons[p].blocks[t] = size ? BlockSpan{at[p], size} : BlockSpan{};
+        }
+    }
+}
+
+namespace {
+
+// The first tier of set `set` whose ring blocks are encoded (its arc blocks
+// held); the stage's tier count when none is.
+size_t first_ring_tier(const AdminArcBlocks& blocks, ArcSet set) {
+    const ArcStage& stage = *blocks.stage;
+    for (size_t t = 0; t < stage.tier_count; t++)
+        if (stage.tiers[t].set == set && blocks.tiers[t].size() == blocks.set(set).arcs()) return t;
+    return stage.tier_count;
+}
+
+}  // namespace
+
+void check_ring_blocks(const AdminArcBlocks& blocks, unsigned threads) {
+    if (threads == 0) threads = parallel_threads();
+    const ArcStage& stage = *blocks.stage;
+    for (ArcSet set : stage_sets(stage)) {
+        const ArcSetBlocks& s = blocks.set(set);
+        const size_t first = first_ring_tier(blocks, set);
+        const std::vector<uint32_t> arc_of = arc_at_slot(s);
+        for (size_t t = first; t < stage.tier_count; t++) {
+            if (stage.tiers[t].set != set || blocks.tiers[t].size() != s.arcs()) continue;
+            const std::vector<ArcBox> extents = arc_extents(blocks.tiers[t], threads);
+            struct Scratch {
+                std::vector<arc_blocks::RingChunk> chunks, like;
+            };
+            std::vector<Scratch> scratch(threads);
+            parallel_for_dynamic(blocks.polygons.size(), 64, [&](size_t begin, size_t end, unsigned worker) {
+                Scratch& w = scratch[worker];
+                for (size_t p = begin; p < end; p++) {
+                    const BlockSpan span = blocks.polygons[p].blocks[t], like = blocks.polygons[p].blocks[first];
+                    auto fail = [&](const std::string& what) {
+                        check_failed("polygon " + std::to_string(p) + "'s ring block in " + stage.tiers[t].dir + " " + what);
+                    };
+                    if ((span.size == 0) != (like.size == 0)) fail("is in another set than its tier " + std::string(stage.tiers[first].dir) + "'s");
+                    if (span.size == 0) continue;
+                    if (!arc_blocks::decode_ring_block(blocks.ring_block(p, t), span.size, w.chunks)) fail("doesn't decode");
+                    if (t != first) {
+                        if (!arc_blocks::decode_ring_block(blocks.ring_block(p, first), like.size, w.like)) fail("has a first tier's block that doesn't decode");
+                        bool same = w.chunks.size() == w.like.size();
+                        for (size_t c = 0; same && c < w.chunks.size(); c++)
+                            same = w.chunks[c].refs == w.like[c].refs && w.chunks[c].has_box == w.like[c].has_box &&
+                                   w.chunks[c].last_in_ring == w.like[c].last_in_ring;
+                        if (!same) fail("holds other chunks of refs than in " + std::string(stage.tiers[first].dir));
+                    }
+                    for (const arc_blocks::RingChunk& c : w.chunks) {
+                        if (!c.has_box) continue;
+                        ArcBox box;
+                        for (const arc_blocks::SlotRef& r : c.refs) {
+                            if (r.slot >= arc_of.size() || arc_of[r.slot] == UINT32_MAX)
+                                fail("refers to slot " + std::to_string(r.slot) + ", which holds no arc");
+                            box.add(extents[arc_of[r.slot]]);
+                        }
+                        if (!(c.box == box)) fail("boxes a chunk other than by its arcs' extent");
+                    }
+                }
+            }, threads);
+        }
     }
 }
 
@@ -376,6 +458,8 @@ void check_lossless(const AdminArcs& arcs, const AdminArcBlocks& blocks, const A
     }, threads);
     for (ArcSet set : stage_sets(*blocks.stage)) {
         const ArcSetBlocks& s = blocks.set(set);
+        const size_t tier = first_ring_tier(blocks, set);
+        if (tier == blocks.stage->tier_count) throw std::logic_error("check_lossless without a set's ring blocks");
         const std::vector<uint32_t> arc_of = arc_at_slot(s);
         std::vector<Scratch> scratch(threads);
         parallel_for_dynamic(by_cost.size(), 16, [&](size_t begin, size_t end, unsigned worker) {
@@ -383,7 +467,7 @@ void check_lossless(const AdminArcs& arcs, const AdminArcBlocks& blocks, const A
             for (size_t k = begin; k < end; k++) {
                 const uint32_t p = by_cost[k];
                 const AdminArcPolygon& poly = blocks.polygons[p];
-                const BlockSpan span = poly.blocks[set_index(set)];
+                const BlockSpan span = poly.blocks[tier];
                 auto fail = [&](const std::string& what) {
                     check_failed("polygon " + std::to_string(p) + " in the " + set_word(*blocks.stage, set) + " set " +
                                  what);
@@ -394,7 +478,7 @@ void check_lossless(const AdminArcs& arcs, const AdminArcBlocks& blocks, const A
                     if (set == ArcSet::Full && poly.ring_count > 0) fail("has no ring block");
                     continue;
                 }
-                if (!arc_blocks::decode_rings(s.ring_blocks.data() + span.offset, span.size, w.rings) ||
+                if (!arc_blocks::decode_rings(blocks.ring_block(p, tier), span.size, w.rings) ||
                     w.rings.size() != poly.ring_count)
                     fail("has a ring block of other than its " + std::to_string(poly.ring_count) + " rings");
                 for (uint32_t r = 0; r < poly.ring_count; r++) {
@@ -442,7 +526,6 @@ AdminArcBlocks encode_admin_arcs(const AdminArcs& arcs, const AdminExactRings& s
 
     ArcSetBlocks& full = out.set(ArcSet::Full);
     for (const Arc& a : arcs.arcs) {
-        full.boxes.push_back(a.box);
         full.keys.push_back(a.key);
         full.fallback_keys.push_back(a.fallback);
         full.planet_slots.push_back(a.planet_slot);
@@ -453,7 +536,6 @@ AdminArcBlocks encode_admin_arcs(const AdminArcs& arcs, const AdminExactRings& s
     full.refs = arcs.refs;
     ArcSetBlocks& minimal = out.set(ArcSet::Minimal);
     for (const MinimalArc& a : arcs.minimal.arcs) {
-        minimal.boxes.push_back(a.box);
         minimal.keys.push_back(a.key);
         minimal.fallback_keys.push_back(a.fallback);
         minimal.planet_slots.push_back(a.planet_slot);
@@ -474,14 +556,16 @@ AdminArcBlocks encode_admin_arcs(const AdminArcs& arcs, const AdminExactRings& s
     }
     for (ArcSet set : stage_sets(stage)) encode_ring_blocks(out, set, threads);
     log_phase((arcs_name + "ring blocks").c_str(), t, cpu);
+    check_ring_blocks(out, threads);
+    log_phase((arcs_name + "ring boxes").c_str(), t, cpu);
     check_lossless(arcs, out, store, threads);
     log_phase((arcs_name + "lossless").c_str(), t, cpu);
 
     // The counts, as ARC_CHECK lines (tools/o11y_report.py).
     size_t polygons = 0, minimal_polygons = 0;
-    for (const AdminArcPolygon& p : out.polygons) {
-        polygons += p.blocks[0].size > 0;
-        minimal_polygons += p.blocks[1].size > 0;
+    for (size_t p = 0; p < out.polygons.size(); p++) {
+        polygons += out.holds(p, ArcSet::Full);
+        minimal_polygons += out.holds(p, ArcSet::Minimal);
     }
     const AdminArcCounts& c = arcs.counts;
     const MinimalArcCounts& m = arcs.minimal.counts;
@@ -493,19 +577,19 @@ AdminArcBlocks encode_admin_arcs(const AdminArcs& arcs, const AdminExactRings& s
          << " shared_ends=" << c.shared_ends;
     if (stage.cuts == ArcCuts::JunctionsAndWayEnds) line << " way_ends=" << c.way_ends;
     line << " rings_nest_raw=" << arcs.rings_nest_raw
-         << " slots=" << full.sidecar.size() << " ring_block_bytes=" << full.ring_blocks.size() << "\n";
+         << " slots=" << full.sidecar.size() << " ring_block_bytes=" << out.rings[first_ring_tier(out, ArcSet::Full)].size() << "\n";
     if (stage.has_minimal())
         line << "ARC_CHECK set=minimal arcs=" << m.arcs << " closed_arcs=" << m.closed_arcs << " refs=" << m.refs
              << " rings=" << m.rings << " polygons=" << minimal_polygons << " joined_junctions=" << m.joined_junctions
              << " turnback_junctions=" << m.turnback_junctions << " duplicate_keys=" << m.duplicate_keys
              << " shared_way_sets=" << m.shared_way_sets << " shared_ends=" << m.shared_ends
-             << " slots=" << minimal.sidecar.size() << " ring_block_bytes=" << minimal.ring_blocks.size() << "\n";
+             << " slots=" << minimal.sidecar.size() << " ring_block_bytes=" << out.rings[first_ring_tier(out, ArcSet::Minimal)].size() << "\n";
     for (size_t k = 0; k < stage.tier_count; k++) {
         const ArcTier& tier = stage.tiers[k];
         const ArcTierCounts& tc = arcs.tiers[k].counts;
         line << "ARC_CHECK tier=" << tier.dir << " set=" << set_word(stage, tier.set)
              << " stored_vertices=" << tc.stored_vertices << " single_point_arcs=" << tc.single_point_arcs
-             << " block_bytes=" << out.tiers[k].bytes.size();
+             << " block_bytes=" << out.tiers[k].bytes.size() << " ring_bytes=" << out.rings[k].size();
         if (tier.simplifies())
             line << " kept_vertices=" << tc.kept_vertices << " validity_rounds=" << tc.validity_rounds
                  << " validity_restored=" << tc.validity_restored << " degenerate_rings=" << tc.degenerate_rings
@@ -557,7 +641,6 @@ AdminArcBlocks subset_admin_arcs(const AdminArcBlocks& planet, const std::vector
         std::vector<uint32_t>& arcs = kept_arcs[set_index(set)];
         arcs = kept.ones(threads);
         for (uint32_t a : arcs) {
-            to.boxes.push_back(from.boxes[a]);
             to.keys.push_back(from.keys[a]);
             to.fallback_keys.push_back(from.fallback_keys[a]);
             to.planet_slots.push_back(from.planet_slots[a]);
@@ -651,12 +734,12 @@ void write_arc_files(const std::string& dir, const ArcSetBlocks& set, const ArcB
     write_binary_file(dir + "/arc_index.bin", reinterpret_cast<const char*>(fix.data()), fix.size());
 }
 
-size_t write_ring_files(const std::vector<std::string>& dirs, const AdminArcBlocks& blocks, ArcSet set,
+size_t write_ring_files(const std::string& dir, const AdminArcBlocks& blocks, size_t tier,
                         const std::vector<AdminPolygon>& records, const std::vector<uint32_t>& polygon_of) {
     if (records.size() != polygon_of.size()) throw std::logic_error("admin records out of step with their polygons");
-    const ArcSetBlocks& s = blocks.set(set);
-    std::vector<std::ofstream> files;
-    for (const std::string& dir : dirs) files.emplace_back(dir + "/admin_rings.bin", std::ios::binary);
+    if (tier >= blocks.stage->tier_count) throw std::logic_error("ring files of a tier past the stage's");
+    const std::string path = dir + "/admin_rings.bin";
+    std::ofstream f(path, std::ios::binary);
     // Every record at the running offset, a tombstone's included (its block is
     // empty): a ring block runs to the next record's offset.
     std::vector<AdminPolygonRecord> out(records.size());
@@ -664,26 +747,23 @@ size_t write_ring_files(const std::vector<std::string>& dirs, const AdminArcBloc
     for (size_t slot = 0; slot < records.size(); slot++) {
         out[slot] = admin_polygon_record(records[slot], static_cast<uint32_t>(at));
         if (polygon_of[slot] == NO_DATA) continue;
-        const AdminArcPolygon& p = blocks.polygons[polygon_of[slot]];
-        const BlockSpan span = p.blocks[set_index(set)];
-        for (std::ofstream& f : files) f.write(reinterpret_cast<const char*>(s.ring_blocks.data() + span.offset), span.size);
+        const BlockSpan span = blocks.polygons[polygon_of[slot]].blocks[tier];
+        f.write(reinterpret_cast<const char*>(blocks.ring_block(polygon_of[slot], tier)), span.size);
         at += span.size;
         if (at > UINT32_MAX) throw std::length_error("admin_rings.bin past 4 GiB: admin_polygons.bin holds 32-bit offsets");
     }
+    f.flush();
+    if (!f) throw std::runtime_error("failed to write " + path);
+    write_binary_file(dir + "/admin_polygons.bin", reinterpret_cast<const char*>(out.data()),
+                      out.size() * sizeof(AdminPolygonRecord));
     // The own names beside them (types.h AdminOwnName), a tombstone of none;
     // the water layer's polygons (water_layer.h) go by their own names alone.
-    const bool own_names = blocks.stage == &kAdminArcStage;
-    std::vector<AdminOwnName> own;
-    for (size_t slot = 0; own_names && slot < records.size(); slot++)
-        if (records[slot].own_name_id != NO_DATA) own.push_back({static_cast<uint32_t>(slot), records[slot].own_name_id});
-    for (size_t d = 0; d < dirs.size(); d++) {
-        files[d].flush();
-        if (!files[d]) throw std::runtime_error("failed to write " + dirs[d] + "/admin_rings.bin");
-        write_binary_file(dirs[d] + "/admin_polygons.bin", reinterpret_cast<const char*>(out.data()),
-                          out.size() * sizeof(AdminPolygonRecord));
-        if (own_names)
-            write_binary_file(dirs[d] + "/" + kAdminOwnNamesFile, reinterpret_cast<const char*>(own.data()),
-                              own.size() * sizeof(AdminOwnName));
+    if (blocks.stage == &kAdminArcStage) {
+        std::vector<AdminOwnName> own;
+        for (size_t slot = 0; slot < records.size(); slot++)
+            if (records[slot].own_name_id != NO_DATA) own.push_back({static_cast<uint32_t>(slot), records[slot].own_name_id});
+        write_binary_file(dir + "/" + kAdminOwnNamesFile, reinterpret_cast<const char*>(own.data()),
+                          own.size() * sizeof(AdminOwnName));
     }
     return at;
 }

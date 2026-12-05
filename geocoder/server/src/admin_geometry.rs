@@ -5,7 +5,7 @@
 
 use crate::arc_blocks::{
     arc_box, arc_chunk_box, arc_vertices, ring_block_contains, walk_rings, ArcFiles, ArcMemo, ArcRef, ChunkBox,
-    RingVisitor, CHUNK_BOX_SLACK_E7,
+    RingVisitor,
 };
 use crate::exact_pip::{edge_crosses, on_edge, to_e7, PointE7};
 use crate::fixed_index::FixedIndex;
@@ -263,9 +263,7 @@ impl AdminGeometry {
         }
         impl RingVisitor for Rays<'_> {
             fn wants_chunk(&mut self, b: &ChunkBox) -> bool {
-                self.points[0].lng < i64::from(b.max_lng) + CHUNK_BOX_SLACK_E7
-                    && self.points.last().unwrap().lng >= i64::from(b.min_lng) - CHUNK_BOX_SLACK_E7
-                    && self.south < i64::from(b.max_lat) + CHUNK_BOX_SLACK_E7
+                self.points[0].lng < i64::from(b.max_lng) && self.points.last().unwrap().lng >= i64::from(b.min_lng) && self.south < i64::from(b.max_lat)
             }
             fn arc(&mut self, r: ArcRef) -> Option<()> {
                 let block = self.arcs.block(r.slot)?;
@@ -701,7 +699,7 @@ struct NearCentre<'a, 'e> {
 
 impl RingVisitor for NearCentre<'_, '_> {
     fn wants_chunk(&mut self, bbox: &ChunkBox) -> bool {
-        deg(bbox.max_lat as i64 + CHUNK_BOX_SLACK_E7) > self.lo
+        deg(bbox.max_lat as i64) > self.lo
     }
 
     fn arc(&mut self, r: ArcRef) -> Option<()> {
@@ -1080,8 +1078,7 @@ struct WithinWalk<'a> {
 
 impl RingVisitor for WithinWalk<'_> {
     fn wants_chunk(&mut self, bbox: &ChunkBox) -> bool {
-        let slack = CHUNK_BOX_SLACK_E7;
-        !self.held.keeps_off(bbox.min_lng as i64 - slack, bbox.max_lng as i64 + slack, bbox.max_lat as i64 + slack)
+        !self.held.keeps_off(bbox.min_lng as i64, bbox.max_lng as i64, bbox.max_lat as i64)
     }
 
     fn arc(&mut self, r: ArcRef) -> Option<()> {

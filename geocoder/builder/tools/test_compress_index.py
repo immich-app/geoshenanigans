@@ -84,7 +84,7 @@ sys.exit(sut.main())
 FAKE_TRANSPORT = r'''#!{python}
 import json, os, subprocess, sys, tempfile
 MEMBERS = {{"places": ["place_cells.bin", "place_nodes.bin", "place_hidden.bin"],
-           "pois": ["poi_records.bin", "poi_vertices.bin"], "arcs": ["arc_index.bin", "arc_vertices.bin"]}}
+           "pois": ["poi_records.bin", "poi_vertices.bin"], "arcs": ["arc_index.bin", "arc_vertices.bin", "admin_rings.bin"]}}
 with open(os.environ["FAKE_TRANSPORT_LOG"], "a") as f:
     f.write(" ".join(sys.argv[1:]) + "\n")
 verb, _, end = os.environ.get("FAKE_TRANSPORT_STALL", "").partition(":")
@@ -191,8 +191,10 @@ class OutputTest(unittest.TestCase):
             "planet/quality/exact/admin_polygons.bin": content(7, 1600),
             "planet/quality/simplified/arc_index.bin": content(8, 400),
             "planet/quality/simplified/arc_vertices.bin": content(9),
+            "planet/quality/simplified/admin_rings.bin": content(18),
             "planet/quality/exact/arc_index.bin": content(13, 400),
             "planet/quality/exact/arc_vertices.bin": content(14),
+            "planet/quality/exact/admin_rings.bin": content(19),
             "planet/poi/major/poi_records.bin": content(15),
             "planet/poi/major/poi_vertices.bin": content(16),
             "planet/poi/major/poi_meta.json": b'{"categories": []}',
@@ -212,9 +214,11 @@ class OutputTest(unittest.TestCase):
             "planet/quality/simplified/admin_polygons.tt.zst": ("cols", ["planet/quality/simplified/admin_polygons.bin"]),
             "planet/quality/exact/admin_polygons.tt.zst": ("cols", ["planet/quality/exact/admin_polygons.bin"]),
             "planet/quality/simplified/arcs.tt.zst": ("arcs", ["planet/quality/simplified/arc_index.bin",
-                                                               "planet/quality/simplified/arc_vertices.bin"]),
+                                                               "planet/quality/simplified/arc_vertices.bin",
+                                                               "planet/quality/simplified/admin_rings.bin"]),
             "planet/quality/exact/arcs.tt.zst": ("arcs", ["planet/quality/exact/arc_index.bin",
-                                                          "planet/quality/exact/arc_vertices.bin"]),
+                                                          "planet/quality/exact/arc_vertices.bin",
+                                                          "planet/quality/exact/admin_rings.bin"]),
             "planet/poi/major/pois.tt.zst": ("pois", ["planet/poi/major/poi_records.bin", "planet/poi/major/poi_vertices.bin"]),
         }
         self.members = {m: u for u, (_, members) in self.units.items() for m in members}
@@ -870,8 +874,9 @@ class ComponentSizesTest(OutputTest):
             "wire": files["planet/full/geo_cells.bin"]["size_zst"] + files["planet/full/strings_layout.json"]["size_zst"]
             + files["planet/full/interp_postcodes.bin"]["size_zst"]
             + units["planet/full/street_ways.tt.zst"]["size"] + units["planet/full/places.tt.zst"]["size"]})
-        # The files the build has (no admin_rings.bin here), the arcs unit once for its two files.
-        simplified = [f"planet/quality/simplified/{n}" for n in ("admin_polygons.bin", "arc_index.bin", "arc_vertices.bin")]
+        # The files the build has, the arcs unit once for its three files.
+        simplified = [f"planet/quality/simplified/{n}" for n in ("admin_polygons.bin", "admin_rings.bin", "arc_index.bin",
+                                                                 "arc_vertices.bin")]
         self.assertEqual(sizes["quality.simplified"], {
             "raw": sum(files[f]["size_raw"] for f in simplified),
             "wire": units["planet/quality/simplified/admin_polygons.tt.zst"]["size"]
@@ -880,7 +885,8 @@ class ComponentSizesTest(OutputTest):
         arcs = units["planet/quality/exact/arcs.tt.zst"]
         index = files["planet/quality/exact/arc_index.bin"]["size_raw"]
         vertices = files["planet/quality/exact/arc_vertices.bin"]["size_raw"]
-        self.assertEqual(sizes["half"], {"raw": index, "wire": round(arcs["size"] * index / (index + vertices))})
+        rings = files["planet/quality/exact/admin_rings.bin"]["size_raw"]
+        self.assertEqual(sizes["half"], {"raw": index, "wire": round(arcs["size"] * index / (index + vertices + rings))})
         # None for a component of no files, or of none the region has.
         self.assertEqual(sorted(sizes), ["half", "mode.full", "quality.simplified"])
         self.assertNotIn("europe", cfg["component_sizes"])
@@ -894,7 +900,8 @@ class ComponentSizesTest(OutputTest):
         self.assertEqual(cfg["component_sizes"]["planet"]["quality.simplified"]["wire"],
                          cfg["units"]["planet/quality/simplified/admin_polygons.tt.zst"]["size"]
                          + files["planet/quality/simplified/arc_index.bin"]["size_zst"]
-                         + files["planet/quality/simplified/arc_vertices.bin"]["size_zst"])
+                         + files["planet/quality/simplified/arc_vertices.bin"]["size_zst"]
+                         + files["planet/quality/simplified/admin_rings.bin"]["size_zst"])
 
 
 # The zstd command line before the shared thread budget: level 18 and a thread per 256 MiB, at least one and at most

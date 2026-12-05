@@ -22,8 +22,7 @@ builds/
                        + poi_meta.json(.zst) + poi_attribution.json(.zst) + patch.gcpatch
                        (Cities' landmarks, in admin-minimal's strings)
       quality/
-        simplified/    admin_rings.bin.zst + arcs.tt.zst + admin_polygons.tt.zst
-                       + patch.gcpatch
+        simplified/    arcs.tt.zst + admin_polygons.tt.zst + patch.gcpatch
         exact/         ...
       poi/
         major/         poi_cells.bin.zst + poi_entries.bin.zst + strings_poi.bin.zst
@@ -34,7 +33,7 @@ builds/
         all/           ...
       water/
         all/
-          simplified/  admin_rings.bin.zst + admin_cells.bin.zst + admin_entries.bin.zst
+          simplified/  admin_cells.bin.zst + admin_entries.bin.zst
                        + strings_core.bin.zst + water_cut_arcs.bin.zst + arcs.tt.zst
                        + admin_polygons.tt.zst + strings_layout.json(.zst)
                        + water_meta.json(.zst) + attribution.json(.zst) + patch.gcpatch
@@ -98,10 +97,12 @@ the tier's `poi_attribution.json` beside it where the build has one.
 | `quality/exact/` | 5 files | Every OSM point of every admin boundary, with nothing simplified, snapped or capped |
 
 Both hold the admin polygons (postcode areas among them, at level 13) as
-`admin_polygons.bin` and their rings as `admin_rings.bin`: the same bytes in
-both. Each ring is a list of refs to the arcs of `arc_index.bin` and
+`admin_polygons.bin` and their rings as `admin_rings.bin`, in the same slots.
+Each ring is a list of refs to the arcs of `arc_index.bin` and
 `arc_vertices.bin`, the borders the polygons on either side of them share, each
-stored once; those two files are what the tiers differ in.
+stored once; those two files are what the tiers differ in, and the boxes in
+`admin_rings.bin` (each chunk of refs is boxed by its arcs' vertices as the
+tier stores them), so each tier's rings and ring offsets are its own.
 `admin_own_names.bin` beside them (and in the admin-minimal dir) holds the
 own name of each polygon that goes by the English name of the place node it
 links, which the addr:city crosscheck and place search read too.
@@ -241,7 +242,7 @@ has the format). Every dir holding all of a unit's files publishes the unit as
 |------|-------|------|
 | `places.tt.zst` | `place_cells.bin`, `place_nodes.bin`, `place_hidden.bin` | `full/`, `no-addresses/`, `admin/`, `admin-minimal/` |
 | `pois.tt.zst` | `poi_records.bin`, `poi_vertices.bin` | `poi/*/`, `admin-minimal/poi/` |
-| `arcs.tt.zst` | `arc_index.bin`, `arc_vertices.bin` | `quality/*/`, `admin-minimal/`, `water/*/*/` |
+| `arcs.tt.zst` | `arc_index.bin`, `arc_vertices.bin`, `admin_rings.bin` | `quality/*/`, `admin-minimal/`, `water/*/*/`, `islands/*/`, `antarctic-land/*/` |
 | `admin_polygons.tt.zst` | `admin_polygons.bin` | `quality/*/`, `admin-minimal/`, `water/*/*/` |
 | `street_ways.tt.zst` | `street_ways.bin` | `full/`, `no-addresses/` |
 | `interp_ways.tt.zst` | `interp_ways.bin` | `full/` |

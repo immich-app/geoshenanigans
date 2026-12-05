@@ -27,6 +27,7 @@ extern "C" size_t __sanitizer_get_current_allocated_bytes();
 #include <malloc.h>
 #endif
 
+#include "captured_stderr.h"
 #include "fixed_index.h"
 #include "parsed_data.h"
 #include "reorder.h"
@@ -207,9 +208,9 @@ std::vector<uint64_t> keys_of(const AdminArcs& arcs) {
 // as its ref says, a junction once.
 std::vector<Ring> decoded_rings(const AdminArcBlocks& arcs, ArcSet set, size_t t, const AdminArcPolygon& p) {
     const ArcSetBlocks& s = arcs.set(set);
-    const BlockSpan span = p.blocks[static_cast<size_t>(set)];
+    const BlockSpan span = p.blocks[t];
     std::vector<std::vector<arc_blocks::SlotRef>> refs;
-    if (!arc_blocks::decode_rings(s.ring_blocks.data() + span.offset, span.size, refs)) return {};
+    if (!arc_blocks::decode_rings(arcs.rings[t].data() + span.offset, span.size, refs)) return {};
     const std::vector<uint32_t> arc_of = arc_at_slot(s);
     std::vector<Ring> rings;
     for (const auto& ring : refs) {
@@ -841,7 +842,7 @@ TEST(a_junction_two_minimal_spurs_end_at_stays_one_as_each_ring_turns_back_there
     CHECK(every_minimal_ring_rebuilds(staged, store, in_minimal));
     const AdminArcBlocks blocks = encode_admin_arcs(staged, store, 2);
     CHECK_EQ(blocks.polygons.size(), size_t(3));
-    for (size_t p = 0; p < 2; p++) CHECK(blocks.polygons[p].blocks[static_cast<size_t>(ArcSet::Minimal)].size > 0);
+    for (size_t p = 0; p < 2; p++) CHECK(blocks.holds(p, ArcSet::Minimal));
 }
 
 TEST(the_minimal_set_is_the_topology_of_the_minimal_polygons_alone) {
@@ -1321,7 +1322,7 @@ TEST(every_tier_is_the_same_whatever_the_threads) {
         // And their blocks.
         const AdminArcBlocks a = encode_admin_arcs(one, store, 1), b = encode_admin_arcs(again, store, threads);
         for (size_t t = 0; t < kArcTierCount; t++) CHECK(a.tiers[t].bytes == b.tiers[t].bytes && a.tiers[t].at == b.tiers[t].at);
-        for (size_t set = 0; set < 2; set++) CHECK(a.sets[set].ring_blocks == b.sets[set].ring_blocks);
+        for (size_t t = 0; t < kArcTierCount; t++) CHECK(a.rings[t] == b.rings[t]);
         CHECK(a.polygons == b.polygons);
     }
     CHECK(one.minimal.counts.arcs > 0);
@@ -1409,19 +1410,28 @@ std::vector<char> read_bytes(const std::string& path) {
     return std::vector<char>(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
 }
 
-Ring exact_arc(const AdminArcBlocks& blocks, size_t a) {
-    const ArcBlocks& exact = blocks.tiers[1];
+// Arc a's vertices as tier t's block stores them.
+Ring block_vertices(const AdminArcBlocks& blocks, size_t t, size_t a) {
+    const ArcBlocks& tier = blocks.tiers[t];
     arc_blocks::DecodedArc d;
-    REQUIRE(arc_blocks::decode_arc(exact.data(a), exact.bytes_of(a), d));
+    REQUIRE(arc_blocks::decode_arc(tier.data(a), tier.bytes_of(a), d));
     return d.vertices;
 }
+
+Ring exact_arc(const AdminArcBlocks& blocks, size_t a) { return block_vertices(blocks, 1, a); }
 
 }  // namespace
 
 TEST(every_polygons_rings_come_back_from_its_ring_block_and_each_tiers_arc_blocks) {
     const MixedStore m = mixed_store();
     const AdminArcs arcs = build_admin_arcs(m.store, m.in_minimal, "", 2);
-    const AdminArcBlocks blocks = encode_admin_arcs(arcs, m.store, 2);
+    std::string log;
+    AdminArcBlocks blocks;
+    {
+        const gctest::CapturedStderr captured;
+        blocks = encode_admin_arcs(arcs, m.store, 2);
+        log = captured.str();
+    }
     REQUIRE(blocks.polygons.size() == m.store.polygons.size());
     CHECK(blocks.set(ArcSet::Full).slots.size() == arcs.arcs.size());
     for (size_t a = 0; a < arcs.arcs.size(); a++) CHECK_EQ(blocks.set(ArcSet::Full).slots[a], arcs.arcs[a].planet_slot);
@@ -1441,7 +1451,8 @@ TEST(every_polygons_rings_come_back_from_its_ring_block_and_each_tiers_arc_block
         const std::vector<Ring> simplified = decoded_rings(blocks, ArcSet::Full, 0, poly);
         REQUIRE(simplified.size() == raw.ring_count);
         for (uint32_t k = 0; k < raw.ring_count; k++) CHECK(simplified[k] == stored_ring(arcs, m.store, 0, raw.first_ring + k));
-        CHECK_EQ(poly.blocks[1].size > 0, bool(m.in_minimal[p]));
+        CHECK_EQ(poly.blocks[2].size > 0, bool(m.in_minimal[p]));
+        CHECK_EQ(blocks.holds(p, ArcSet::Minimal), bool(m.in_minimal[p]));
         if (!m.in_minimal[p]) continue;
         minimal++;
         const std::vector<Ring> small = decoded_rings(blocks, ArcSet::Minimal, 2, poly);
@@ -1450,6 +1461,10 @@ TEST(every_polygons_rings_come_back_from_its_ring_block_and_each_tiers_arc_block
     }
     CHECK_EQ(minimal, size_t(10));
     CHECK(blocks.bytes() > blocks.tiers[1].bytes.size());
+    // The ARC_CHECK lines count each set's polygons: the minimal one only those it holds.
+    CHECK(log.find(" polygons=" + std::to_string(m.store.polygons.size()) + " hash_collisions=") != std::string::npos);
+    CHECK(log.find("ARC_CHECK set=minimal ") != std::string::npos);
+    CHECK(log.find(" polygons=10 joined_junctions=") != std::string::npos);
 }
 
 TEST(the_losslessness_check_passes_holes_spikes_and_shared_arcs_and_aborts_on_one_exact_vertex_dropped_or_moved) {
@@ -1477,9 +1492,9 @@ TEST(the_losslessness_check_passes_holes_spikes_and_shared_arcs_and_aborts_on_on
     // A minimal ring's first ref naming the arc of the next slot: the
     // spike's ring, one chunk of 3 refs, no box.
     AdminArcBlocks other = blocks;
-    const BlockSpan spike = other.polygons[18].blocks[1];
+    const BlockSpan spike = other.polygons[18].blocks[2];
     REQUIRE(spike.size >= 2);
-    other.set(ArcSet::Minimal).ring_blocks[spike.offset + 1] ^= 4;  // the lowest bit of its slot
+    other.rings[2][spike.offset + 1] ^= 4;  // the lowest bit of its slot
     CHECK(refusal_of([&] { check_lossless(arcs, other, m.store, 2); }).find("polygon 18 in the minimal set") !=
           std::string::npos);
 }
@@ -1575,7 +1590,7 @@ TEST(a_continents_arc_and_ring_blocks_are_the_planets_in_its_own_slots) {
         for (uint32_t i = 0; i < cs.arcs(); i++) {
             CHECK_EQ(planet_arc.at(cs.keys[i]), used[i]);
             CHECK_EQ(cs.slots[i], i);
-            CHECK(cs.boxes[i] == ps.boxes[used[i]] && cs.planet_slots[i] == ps.planet_slots[used[i]]);
+            CHECK_EQ(cs.planet_slots[i], ps.planet_slots[used[i]]);
         }
         // Its arc blocks are the planet's, byte for byte.
         for (size_t t = 0; t < kArcTierCount; t++) {
@@ -1584,25 +1599,30 @@ TEST(a_continents_arc_and_ring_blocks_are_the_planets_in_its_own_slots) {
                 CHECK(std::equal(c.tiers[t].data(i), c.tiers[t].data(i) + c.tiers[t].bytes_of(i), planet.tiers[t].data(used[i]),
                                  planet.tiers[t].data(used[i]) + planet.tiers[t].bytes_of(used[i])));
         }
-        // Its ring blocks cut where the planet's do, with its slots.
+        // Its ring blocks in each tier cut where the planet's do, with its
+        // slots, each chunk boxed as in the planet's tier.
         const std::vector<uint32_t> planet_of = arc_at_slot(ps), continent_of = arc_at_slot(cs);
-        for (size_t k = 0; k < polygons.size(); k++) {
-            const BlockSpan a = planet.polygons[polygons[k]].blocks[size_t(set)], b = c.polygons[k].blocks[size_t(set)];
-            CHECK_EQ(a.size > 0, b.size > 0);
-            std::vector<arc_blocks::RingChunk> x, y;
-            REQUIRE(arc_blocks::decode_ring_block(ps.ring_blocks.data() + a.offset, a.size, x));
-            REQUIRE(arc_blocks::decode_ring_block(cs.ring_blocks.data() + b.offset, b.size, y));
-            if (polygons[k] == 64) CHECK(x.size() >= 3);
-            REQUIRE(x.size() == y.size());
-            for (size_t j = 0; j < x.size(); j++) {
-                CHECK(x[j].has_box == y[j].has_box && x[j].box == y[j].box && x[j].last_in_ring == y[j].last_in_ring);
-                REQUIRE(x[j].refs.size() == y[j].refs.size());
-                for (size_t i = 0; i < x[j].refs.size(); i++) {
-                    CHECK_EQ(x[j].refs[i].reversed, y[j].refs[i].reversed);
-                    CHECK_EQ(ps.keys[planet_of[x[j].refs[i].slot]], cs.keys[continent_of[y[j].refs[i].slot]]);
+        for (size_t t = 0; t < kArcTierCount; t++) {
+            if (kArcTiers[t].set != set) continue;
+            for (size_t k = 0; k < polygons.size(); k++) {
+                const BlockSpan a = planet.polygons[polygons[k]].blocks[t], b = c.polygons[k].blocks[t];
+                CHECK_EQ(a.size > 0, b.size > 0);
+                std::vector<arc_blocks::RingChunk> x, y;
+                REQUIRE(arc_blocks::decode_ring_block(planet.ring_block(polygons[k], t), a.size, x));
+                REQUIRE(arc_blocks::decode_ring_block(c.ring_block(k, t), b.size, y));
+                if (polygons[k] == 64) CHECK(x.size() >= 3);
+                REQUIRE(x.size() == y.size());
+                for (size_t j = 0; j < x.size(); j++) {
+                    CHECK(x[j].has_box == y[j].has_box && x[j].box == y[j].box && x[j].last_in_ring == y[j].last_in_ring);
+                    REQUIRE(x[j].refs.size() == y[j].refs.size());
+                    for (size_t i = 0; i < x[j].refs.size(); i++) {
+                        CHECK_EQ(x[j].refs[i].reversed, y[j].refs[i].reversed);
+                        CHECK_EQ(ps.keys[planet_of[x[j].refs[i].slot]], cs.keys[continent_of[y[j].refs[i].slot]]);
+                    }
                 }
             }
         }
+        CHECK_EQ(refusal_of([&] { check_ring_blocks(c, 2); }), std::string());
     }
     // Chained, without the whole: every arc it keeps keeps its slot, those
     // of the upper half's rim become tombstones.
@@ -1622,6 +1642,51 @@ TEST(a_continents_arc_and_ring_blocks_are_the_planets_in_its_own_slots) {
         CHECK(two.slot_counts.tombstones > 0);
         CHECK_EQ(two.sidecar.size(), one.sidecar.size());
     }
+}
+
+TEST(each_tiers_ring_blocks_box_each_chunk_by_its_arcs_as_the_tier_stores_them) {
+    const MixedStore m = cells_and_whole(false);
+    const AdminArcs arcs = build_admin_arcs(m.store, m.in_minimal, "", 2);
+    const AdminArcBlocks blocks = encode_admin_arcs(arcs, m.store, 2);
+    size_t boxed = 0;
+    for (size_t t = 0; t < kArcTierCount; t++) {
+        const ArcSetBlocks& s = blocks.set(kArcTiers[t].set);
+        const std::vector<ArcBox> extents = arc_extents(blocks.tiers[t], 2);
+        const std::vector<uint32_t> arc_of = arc_at_slot(s);
+        // Each arc's extent is that of its vertices as the tier stores them.
+        for (uint32_t a = 0; a < s.arcs(); a++) {
+            ArcBox want;
+            for (const PackedLocation& v : block_vertices(blocks, t, a)) want.add(v);
+            CHECK(extents[a] == want);
+        }
+        // The whole lattice's ring (polygon 64) is cut into chunks, each boxed by its arcs.
+        std::vector<arc_blocks::RingChunk> chunks;
+        REQUIRE(arc_blocks::decode_ring_block(blocks.ring_block(64, t), blocks.polygons[64].blocks[t].size, chunks));
+        CHECK(chunks.size() >= 3);
+        for (const arc_blocks::RingChunk& c : chunks) {
+            REQUIRE(c.has_box);
+            ArcBox want;
+            for (const arc_blocks::SlotRef& r : c.refs) want.add(extents[arc_of.at(r.slot)]);
+            CHECK(c.box == want);
+            boxed++;
+        }
+    }
+    CHECK(boxed >= 9);
+    // A box one unit wider, and refs other than the first tier's, abort the check.
+    AdminArcBlocks wide = blocks;
+    const BlockSpan whole = wide.polygons[64].blocks[0];
+    REQUIRE(wide.rings[0][whole.offset] < 0x80);  // a one-byte head, then the box's min longitude
+    int32_t west;
+    std::memcpy(&west, wide.rings[0].data() + whole.offset + 1, 4);
+    west -= 1;
+    std::memcpy(wide.rings[0].data() + whole.offset + 1, &west, 4);
+    CHECK(refusal_of([&] { check_ring_blocks(wide, 2); }).find("polygon 64's ring block in quality/simplified boxes a chunk other than by its arcs' extent") !=
+          std::string::npos);
+    AdminArcBlocks flipped = blocks;
+    const BlockSpan exact = flipped.polygons[64].blocks[1];
+    flipped.rings[1][exact.offset + 14] ^= 1;  // the first ref's reversed bit, after the head, the box and the body length
+    CHECK(refusal_of([&] { check_ring_blocks(flipped, 2); }).find("polygon 64's ring block in quality/exact holds other chunks of refs than in quality/simplified") !=
+          std::string::npos);
 }
 
 TEST(a_dirs_arc_and_ring_files_lay_the_blocks_out_in_slot_order) {
@@ -1656,30 +1721,29 @@ TEST(a_dirs_arc_and_ring_files_lay_the_blocks_out_in_slot_order) {
         REQUIRE(end - at[slot] == blocks.tiers[1].bytes_of(a));
         CHECK(std::memcmp(vertices.data() + at[slot], blocks.tiers[1].data(a), end - at[slot]) == 0);
     }
-    // Records: polygon 5 then a tombstone then polygon 0 (its hole), the
-    // same bytes in each dir.
+    // Records: polygon 5 then a tombstone then polygon 0 (its hole), each
+    // tier's dir with its own ring blocks.
     AdminPolygon five{}, zero{};
     five.name_id = 55;
     zero.name_id = 11;
-    const std::string twin = dir.path() + "/twin";
-    std::filesystem::create_directories(twin);
-    const size_t ring_bytes = write_ring_files({dir.path(), twin}, blocks, ArcSet::Full,
-                                               {five, admin_polygon_tombstone(), zero}, {5, NO_DATA, 0});
-    const std::vector<char> records = read_bytes(dir.path() + "/admin_polygons.bin"),
-                            rings = read_bytes(dir.path() + "/admin_rings.bin");
-    CHECK(read_bytes(twin + "/admin_polygons.bin") == records);
-    CHECK(read_bytes(twin + "/admin_rings.bin") == rings);
-    REQUIRE(records.size() == 3 * sizeof(AdminPolygonRecord));
-    AdminPolygonRecord got[3];
-    std::memcpy(got, records.data(), records.size());
-    const BlockSpan b5 = blocks.polygons[5].blocks[0], b0 = blocks.polygons[0].blocks[0];
-    // Each block runs to the next record's offset, the tombstone's empty.
-    CHECK(got[0].ring_offset == 0 && got[0].name_id == 55);
-    CHECK(got[1].ring_offset == b5.size && got[1].name_id == NO_DATA);
-    CHECK(got[2].ring_offset == b5.size && got[2].name_id == 11);
-    REQUIRE(rings.size() == ring_bytes && ring_bytes == size_t(b5.size) + b0.size);
-    CHECK(std::memcmp(rings.data(), full.ring_blocks.data() + b5.offset, b5.size) == 0);
-    CHECK(std::memcmp(rings.data() + b5.size, full.ring_blocks.data() + b0.offset, b0.size) == 0);
+    for (size_t t : {size_t(1), size_t(0)}) {
+        const std::string at_dir = dir.path() + "/tier" + std::to_string(t);
+        std::filesystem::create_directories(at_dir);
+        const size_t ring_bytes = write_ring_files(at_dir, blocks, t, {five, admin_polygon_tombstone(), zero}, {5, NO_DATA, 0});
+        const std::vector<char> records = read_bytes(at_dir + "/admin_polygons.bin"),
+                                rings = read_bytes(at_dir + "/admin_rings.bin");
+        REQUIRE(records.size() == 3 * sizeof(AdminPolygonRecord));
+        AdminPolygonRecord got[3];
+        std::memcpy(got, records.data(), records.size());
+        const BlockSpan b5 = blocks.polygons[5].blocks[t], b0 = blocks.polygons[0].blocks[t];
+        // Each block runs to the next record's offset, the tombstone's empty.
+        CHECK(got[0].ring_offset == 0 && got[0].name_id == 55);
+        CHECK(got[1].ring_offset == b5.size && got[1].name_id == NO_DATA);
+        CHECK(got[2].ring_offset == b5.size && got[2].name_id == 11);
+        REQUIRE(rings.size() == ring_bytes && ring_bytes == size_t(b5.size) + b0.size);
+        CHECK(std::memcmp(rings.data(), blocks.ring_block(5, t), b5.size) == 0);
+        CHECK(std::memcmp(rings.data() + b5.size, blocks.ring_block(0, t), b0.size) == 0);
+    }
 }
 
 // --- The stage's dirs ---
@@ -1785,16 +1849,15 @@ TEST(the_minimal_half_after_an_admin_permute_holds_every_polygons_rings_as_befor
     for (size_t t = 0; t < kArcTierCount; t++)
         CHECK(after.tiers[t].bytes == before.tiers[t].bytes && after.tiers[t].at == before.tiers[t].at);
     REQUIRE(after.polygons.size() == n);
-    auto block = [](const AdminArcBlocks& b, size_t set, size_t p) {
-        const BlockSpan span = b.polygons[p].blocks[set];
-        const std::vector<uint8_t>& bytes = b.sets[set].ring_blocks;
+    auto block = [](const AdminArcBlocks& b, size_t t, size_t p) {
+        const BlockSpan span = b.polygons[p].blocks[t];
+        const std::vector<uint8_t>& bytes = b.rings[t];
         return std::vector<uint8_t>(bytes.begin() + span.offset, bytes.begin() + span.offset + span.size);
     };
-    for (size_t i = 0; i < n; i++)
-        for (size_t set = 0; set < 2; set++) {
-            CHECK(block(after, set, i) == block(before, set, order[i]));
-            CHECK_EQ(after.polygons[i].first_ring, before.polygons[order[i]].first_ring);
-        }
+    for (size_t i = 0; i < n; i++) {
+        for (size_t t = 0; t < kArcTierCount; t++) CHECK(block(after, t, i) == block(before, t, order[i]));
+        CHECK_EQ(after.polygons[i].first_ring, before.polygons[order[i]].first_ring);
+    }
     // Nothing is left to move once the minimal half has run; out of step is refused.
     CHECK(refusal_of<std::logic_error>([&] { permute_arc_polygons(arcs, {1, 0}); }).empty());
     AdminArcs full = build_full_admin_arcs(store, "", 1);

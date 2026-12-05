@@ -1422,8 +1422,7 @@ struct SlotRecords {
 std::vector<uint32_t> polygons_holding(const ParsedData& data, ArcSet set) {
     std::vector<uint32_t> ids;
     for (size_t i = 0; i < data.admin_polygons.size(); i++)
-        if (data.admin_polygons[i].ring_offset != NO_DATA &&
-            data.admin_arcs.polygons[i].blocks[static_cast<size_t>(set)].size > 0)
+        if (data.admin_polygons[i].ring_offset != NO_DATA && data.admin_arcs.holds(i, set))
             ids.push_back(static_cast<uint32_t>(i));
     return ids;
 }
@@ -1610,7 +1609,7 @@ std::array<uint32_t, STR_TIER_COUNT + 1> write_admin_minimal_dir(const ParsedDat
     const AdminArcBlocks& arcs = data.admin_arcs;
     const size_t t = minimal_tier();
     const SlotRecords records = records_at(data, slots, [&](uint32_t name) { return strings.name(name); });
-    const size_t ring_bytes = write_ring_files({dir}, arcs, ArcSet::Minimal, records.at_slot, records.polygon_of);
+    const size_t ring_bytes = write_ring_files(dir, arcs, t, records.at_slot, records.polygon_of);
     write_arc_files(dir, arcs.set(ArcSet::Minimal), arcs.tiers[t]);
 
     // Parents in this dir's slots (NO_DATA when the parent polygon isn't
@@ -1707,24 +1706,23 @@ void write_admin_minimal(const ParsedData& data, const std::string& region_dir, 
 void write_admin_tiers(const ParsedData& data, const std::string& region_dir) {
     require_arcs_in_step(data);
     const AdminArcBlocks& arcs = data.admin_arcs;
-    std::vector<std::string> dirs;
-    for (const ArcTier& tier : kArcTiers)
-        if (tier.set == ArcSet::Full) dirs.push_back(region_dir + "/" + tier.dir);
-    for (const std::string& dir : dirs) ensure_dir(dir);
     std::ostringstream summary;
     // The records in the shared slots, a copy of every polygon, gone once
-    // the tiers' records and rings are written.
+    // the tiers' records and rings are written. Each tier's ring blocks box
+    // its own vertices, so each dir has its own rings and ring offsets.
     {
         const SlotRecords shared =
             records_at(data, shared_admin_minimal_slots(data, polygons_holding(data, ArcSet::Full)), shared_name);
-        const size_t ring_bytes = write_ring_files(dirs, arcs, ArcSet::Full, shared.at_slot, shared.polygon_of);
-        summary << "  Boundary tiers of " << region_dir << ": " << shared.at_slot.size() << " slots, " << ring_bytes
-                << " ring bytes;";
-    }
-    for (size_t t = 0; t < kArcTierCount; t++) {
-        if (kArcTiers[t].set != ArcSet::Full) continue;
-        write_arc_files(region_dir + "/" + kArcTiers[t].dir, arcs.set(ArcSet::Full), arcs.tiers[t]);
-        summary << " " << kArcTiers[t].dir << " " << arcs.tiers[t].bytes.size() << " arc bytes;";
+        summary << "  Boundary tiers of " << region_dir << ": " << shared.at_slot.size() << " slots;";
+        for (size_t t = 0; t < kArcTierCount; t++) {
+            if (kArcTiers[t].set != ArcSet::Full) continue;
+            const std::string dir = region_dir + "/" + kArcTiers[t].dir;
+            ensure_dir(dir);
+            const size_t ring_bytes = write_ring_files(dir, arcs, t, shared.at_slot, shared.polygon_of);
+            write_arc_files(dir, arcs.set(ArcSet::Full), arcs.tiers[t]);
+            summary << " " << kArcTiers[t].dir << " " << ring_bytes << " ring bytes, " << arcs.tiers[t].bytes.size()
+                    << " arc bytes;";
+        }
     }
 
     // The next build's slots (apply_strategy2_admins, the arc stage) beside
@@ -1756,7 +1754,7 @@ void write_exact_admin_geometry(const ParsedData& data, const std::string& dir) 
     // The records in the shared slots, as write_admin_tiers lays them out.
     const SlotRecords shared =
         records_at(data, shared_admin_minimal_slots(data, polygons_holding(data, ArcSet::Full)), shared_name);
-    const size_t ring_bytes = write_ring_files({dir}, arcs, ArcSet::Full, shared.at_slot, shared.polygon_of);
+    const size_t ring_bytes = write_ring_files(dir, arcs, t, shared.at_slot, shared.polygon_of);
     write_arc_files(dir, arcs.set(ArcSet::Full), arcs.tiers[t]);
     std::cerr << "  Exact admin geometry in " << dir << ": " << shared.at_slot.size() << " slots, " << ring_bytes
               << " ring bytes, " << arcs.tiers[t].bytes.size() << " arc bytes" << std::endl;

@@ -1,6 +1,6 @@
 use super::*;
 use crate::arc_fixture::{
-    arc_block_of_deltas, box_bytes, encode_arc, encode_ring, grid_step, head_bytes, mix64, put_varint, zigzag, ArcFixture, RawBox, Ref, CHUNK_BOX_MIN_REFS,
+    arc_block_of_deltas, box_bytes, encode_arc, encode_ring, grid_step, head_bytes, mix64, put_varint, zigzag, ArcFixture, ArcExtent, Ref, CHUNK_BOX_MIN_REFS,
     REF_CHUNK_MIN,
 };
 use crate::test_rng::Rng;
@@ -321,9 +321,9 @@ fn arc_refs(refs: &[Ref]) -> Vec<ArcRef> {
     refs.iter().map(|r| ArcRef { slot: r.slot, reversed: r.reversed }).collect()
 }
 
-fn slot_box(slot: u32) -> RawBox {
+fn slot_box(slot: u32) -> ArcExtent {
     let c = slot as i32 * 100;
-    RawBox { min_lng: c - 10, max_lng: c + 10, max_lat: c }
+    ArcExtent { min_lng: c - 10, max_lng: c + 10, max_lat: c }
 }
 
 #[test]
@@ -354,7 +354,7 @@ fn a_longer_ring_is_cut_into_boxed_chunks_where_its_slots_say() {
             let cut = |s: u32| mix64(s as u64) & 7 == 7;
             assert!(last || chunk.len() == 16 || (chunk.len() >= REF_CHUNK_MIN && cut(chunk.last().unwrap().slot)), "{n} refs chunk {i}");
             assert!(chunk[..chunk.len() - 1].iter().enumerate().all(|(j, r)| j + 1 < REF_CHUNK_MIN || !cut(r.slot)));
-            let mut want = RawBox::EMPTY;
+            let mut want = ArcExtent::EMPTY;
             chunk.iter().for_each(|r| want.add(slot_box(r.slot)));
             assert_eq!(*bbox, Some(ChunkBox { min_lng: want.min_lng, max_lng: want.max_lng, max_lat: want.max_lat }));
         }
@@ -454,7 +454,7 @@ fn reversed_refs_cross_as_their_arcs_do() {
     let mut rng = Rng::new(11);
     let mut fx = ArcFixture::new();
     let (r, ring) = square_of_arcs(&mut fx, 0, 1_000_000, 15, 5);
-    let block = encode_ring(&r, |s| RawBox::of(&ring[s as usize * 4..s as usize * 4 + 5]));
+    let block = encode_ring(&r, |s| ArcExtent::of(&ring[s as usize * 4..s as usize * 4 + 5]));
     let (index, vertices) = (fx.arc_index(), fx.arc_vertices());
     let arcs = ArcFiles::new(&index, &vertices);
     assert!(r.iter().any(|r| r.reversed));
@@ -464,27 +464,29 @@ fn reversed_refs_cross_as_their_arcs_do() {
 }
 
 #[test]
-fn a_point_outside_a_chunks_box_and_slack_reads_none_of_its_arcs() {
+fn a_point_outside_a_chunks_box_reads_none_of_its_arcs() {
     let mut fx = ArcFixture::new();
     // 60 arcs of five vertices: below kArcBboxMinVertices, so every arc of a chunk read is read.
     let (r, ring) = square_of_arcs(&mut fx, 0, 1_000_000, 15, 5);
-    let raw = |s: u32| RawBox::of(&ring[s as usize * 4..s as usize * 4 + 5]);
-    let block = encode_ring(&r, raw);
+    let block = encode_ring(&r, |s| fx.extent(s));
     let (index, vertices) = (fx.arc_index(), fx.arc_vertices());
     let arcs = ArcFiles::new(&index, &vertices);
     let w = Walk::of(&block).unwrap();
     assert!(w.chunks.len() > 4);
-    let h = CHUNK_BOX_SLACK_E7;
-    let mut skipped = 0;
+    let (mut skipped, mut flat) = (0, 0);
     for (bbox, chunk) in &w.chunks {
         let b = bbox.unwrap();
-        let (west, east, top) = (b.min_lng as i64 - h, b.max_lng as i64 + h, b.max_lat as i64 + h);
+        let (west, east, top) = (b.min_lng as i64, b.max_lng as i64, b.max_lat as i64);
         let mid_lng = (b.min_lng as i64 + b.max_lng as i64) / 2;
+        // A chunk along a meridian (the square's sides of one longitude) is of no width: no edge
+        // of it straddles any longitude, so every point is west of it or at or past its east side.
+        let zero_width = west == east;
+        flat += usize::from(zero_width);
         // (point, whether the chunk's box rules it out)
         for (p, out) in [
-            (PointE7 { lat: -5, lng: west - 1 }, true), (PointE7 { lat: -5, lng: west }, false),
-            (PointE7 { lat: -5, lng: east }, true), (PointE7 { lat: -5, lng: east - 1 }, false),
-            (PointE7 { lat: top, lng: mid_lng }, true), (PointE7 { lat: top - 1, lng: mid_lng }, false),
+            (PointE7 { lat: -5, lng: west - 1 }, true), (PointE7 { lat: -5, lng: west }, zero_width),
+            (PointE7 { lat: -5, lng: east }, true), (PointE7 { lat: -5, lng: east - 1 }, zero_width),
+            (PointE7 { lat: top, lng: mid_lng }, true), (PointE7 { lat: top - 1, lng: mid_lng }, zero_width),
         ] {
             let mut memo = ArcMemo::default();
             assert_eq!(ring_block_contains(&block, arcs, p, Some(&mut memo)), Some(odd_crossings(&ring, p)), "{p:?}");
@@ -495,28 +497,37 @@ fn a_point_outside_a_chunks_box_and_slack_reads_none_of_its_arcs() {
             skipped += out as usize;
         }
     }
-    assert_eq!(skipped, 3 * w.chunks.len());
+    assert!(flat > 0 && flat < w.chunks.len());
+    assert_eq!(skipped, 3 * w.chunks.len() + 3 * flat);
 }
 
 #[test]
-fn the_slack_covers_stored_vertices_off_their_raw_box() {
-    // The builder stores a vertex up to 500 e7 units off the raw one its chunk's box spans (half
-    // the coarsest grid a tier may take, 1e-4 degrees): answers at the box's sides are still the
-    // stored arcs'.
-    const BUILDER_SLACK_E7: i32 = 500;
-    let mut rng = Rng::new(5);
-    let mut fx = ArcFixture::new();
-    let (r, ring) = square_of_arcs(&mut fx, 1, 1_000_000, 15, 5);
-    let h = BUILDER_SLACK_E7;
-    let shrunk = |s: u32| {
-        let b = RawBox::of(&ring[s as usize * 4..s as usize * 4 + 5]);
-        RawBox { min_lng: b.min_lng + h, max_lng: b.max_lng - h, max_lat: b.max_lat - h }
-    };
-    let block = encode_ring(&r, shrunk);
-    let (index, vertices) = (fx.arc_index(), fx.arc_vertices());
-    let arcs = ArcFiles::new(&index, &vertices);
-    for p in probes(&mut rng, &ring, 2000) {
-        assert_eq!(ring_block_contains(&block, arcs, p, None), Some(odd_crossings(&ring, p)), "{p:?}");
+fn points_on_and_beside_a_chunks_box_answer_as_its_arcs_do() {
+    // A chunk's box is its arcs' stored extent, read with no slack: their vertices lie on its
+    // sides, and points on those vertices and a unit off them either way get the stored arcs'
+    // answers, on each grid.
+    for k in 0..4u8 {
+        let mut fx = ArcFixture::new();
+        let (r, ring) = square_of_arcs(&mut fx, k, 1_000_000, 15, 5);
+        let block = encode_ring(&r, |s| fx.extent(s));
+        let (index, vertices) = (fx.arc_index(), fx.arc_vertices());
+        let arcs = ArcFiles::new(&index, &vertices);
+        let w = Walk::of(&block).unwrap();
+        let mut on_sides = 0;
+        for (bbox, chunk) in &w.chunks {
+            let b = bbox.unwrap();
+            for a in chunk {
+                let s = a.slot as usize;
+                for v in &ring[s * 4..s * 4 + 5] {
+                    on_sides += usize::from(v.lng == b.min_lng as i64 || v.lng == b.max_lng as i64 || v.lat == b.max_lat as i64);
+                    for (dl, dg) in [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 0), (0, 1), (1, -1), (1, 0), (1, 1)] {
+                        let p = PointE7 { lat: v.lat + dl, lng: v.lng + dg };
+                        assert_eq!(ring_block_contains(&block, arcs, p, None), Some(odd_crossings(&ring, p)), "k {k} {p:?}");
+                    }
+                }
+            }
+        }
+        assert!(on_sides >= w.chunks.len(), "k {k}: {on_sides} vertices on box sides");
     }
 }
 

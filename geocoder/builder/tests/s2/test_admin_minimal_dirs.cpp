@@ -336,10 +336,16 @@ TEST(the_minimal_set_is_written_once_in_its_own_dir_with_its_own_arcs) {
         CHECK(std::filesystem::exists(r.own_dir + sidecar));
 }
 
-TEST(the_boundary_tiers_share_their_records_and_rings_and_postcode_areas_are_records_there) {
+TEST(the_boundary_tiers_share_their_records_and_postcode_areas_are_records_there) {
     const Region r;
-    for (const char* file : {"/admin_polygons.bin", "/admin_rings.bin"})
-        CHECK(file_bytes(r.simplified_dir + file) == file_bytes(r.exact_dir + file));
+    // One record a slot in each, but for the ring offsets: each tier's ring
+    // blocks box its own vertices.
+    auto but_offsets = [](std::vector<char> records) {
+        for (size_t at = 0; at + sizeof(AdminPolygonRecord) <= records.size(); at += sizeof(AdminPolygonRecord))
+            std::fill_n(records.begin() + at, sizeof(uint32_t), 0);
+        return records;
+    };
+    CHECK(but_offsets(file_bytes(r.simplified_dir + "/admin_polygons.bin")) == but_offsets(file_bytes(r.exact_dir + "/admin_polygons.bin")));
     // Their arcs differ: every raw vertex in exact, fewer in simplified.
     CHECK(file_bytes(r.exact_dir + "/arc_vertices.bin").size() > file_bytes(r.simplified_dir + "/arc_vertices.bin").size());
     // Every live polygon at its own slot, its area that of its exact rings.

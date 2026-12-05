@@ -1085,7 +1085,7 @@ fn malformed_blocks_answer_false_and_no_rings() {
     let dead = s.fx.dead_arc();
     let to_dead = s.polygon(8, &[vec![Ref::fwd(dead)]], vec![box_deg(0.0, 0.0, 1.0, 1.0)]);
     let to_none = s.polygon(8, &[vec![Ref::fwd(1000)]], vec![box_deg(0.0, 0.0, 1.0, 1.0)]);
-    let torn = s.fx.arc_block(vec![0, 1, 2], crate::arc_fixture::RawBox::EMPTY);
+    let torn = s.fx.arc_block(vec![0, 1, 2]);
     let to_torn = s.polygon(8, &[vec![Ref::fwd(torn)]], vec![box_deg(0.0, 0.0, 1.0, 1.0)]);
     let (geom, polys) = s.geometry();
     let p = AdminPoint::new(0.5, 0.5);

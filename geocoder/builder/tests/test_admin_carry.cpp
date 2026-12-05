@@ -93,7 +93,7 @@ void write_previous(const std::string& dir, const std::vector<Polygon>& polygons
         polygon_of.push_back(static_cast<uint32_t>(p));
         slots.push_back({static_cast<uint8_t>(polygons[p].id >> 56), 0, 0, 0, polygons[p].id & 0x00FFFFFFFFFFFFFFull});
     }
-    write_ring_files({exact}, blocks, ArcSet::Full, records, polygon_of);
+    write_ring_files(exact, blocks, tier, records, polygon_of);
     gc::id_alloc::IdAllocator::write_sidecar(exact + "/admin_polygons.osm_ids", slots);
     if (record) write_record(dir + "/" + kRecordFile, *record);
 }

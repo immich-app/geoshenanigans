@@ -20,8 +20,9 @@
 //! `admin_rings.bin` holds one ring block per polygon slot: its rings, the outer ring first, each
 //! one or more chunks of refs to arc slots. A chunk is a head varint (refs << 2 | has_box << 1 |
 //! last_in_ring); with a box, the i32 min longitude, max longitude and max latitude in e7 units
-//! of its arcs' raw vertices and a varint of the bytes of refs that follow; then each ref as
-//! varint(zz(slot - the slot before it in the chunk, 0 for the first) << 1 | reversed).
+//! of its arcs' vertices as the dir's arc blocks store them (their exact extent) and a varint of
+//! the bytes of refs that follow; then each ref as varint(zz(slot - the slot before it in the
+//! chunk, 0 for the first) << 1 | reversed).
 //!
 //! Every read here is bounds-checked: a truncated or overlong varint, an offset past the end of
 //! a file, a malformed head or a coordinate past i32 in e7 units (which the builder's decoder
@@ -30,9 +31,6 @@
 use crate::exact_pip::{edge_crosses, PointE7};
 use crate::fixed_index::FixedIndex;
 
-/// How far, per axis in e7 units, a vertex an arc block stores may lie from the raw vertex a
-/// chunk's box spans: half the coarsest grid a tier may store (builder kChunkBoxSlackE7).
-pub(crate) const CHUNK_BOX_SLACK_E7: i64 = 500;
 /// The most refs a chunk holds (builder kRefChunkMax).
 pub(crate) const REF_CHUNK_MAX: u64 = 16;
 /// An arc block's flags: the grid exponent k, second-order deltas, the base width b / 2 (bits
@@ -108,8 +106,8 @@ fn i32_at(bytes: &[u8], at: &mut usize) -> Option<i32> {
     Some(i32::from_le_bytes([b[0], b[1], b[2], b[3]]))
 }
 
-/// A chunk's box: the extent in e7 units of its arcs' raw vertices along the three sides a north
-/// ray's skip reads.
+/// A chunk's box: the extent in e7 units of its arcs' vertices, as the dir's arc blocks store
+/// them, along the three sides a north ray's skip reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ChunkBox {
     pub min_lng: i32,
@@ -119,13 +117,11 @@ pub(crate) struct ChunkBox {
 
 impl ChunkBox {
     /// Whether no edge of the chunk's arcs can cross the ray from `p` towards +lat: every stored
-    /// vertex lies within CHUNK_BOX_SLACK_E7 of the box, so past the box and its slack in
-    /// longitude no edge straddles p, and north of it none passes north of p.
+    /// vertex lies in the box, so west of it or at or east of its east side no edge straddles p,
+    /// and at or north of its north side none passes north of p (arc_crossings_in's own box test).
     #[inline]
     pub fn excludes(&self, p: PointE7) -> bool {
-        p.lng < self.min_lng as i64 - CHUNK_BOX_SLACK_E7
-            || p.lng >= self.max_lng as i64 + CHUNK_BOX_SLACK_E7
-            || p.lat >= self.max_lat as i64 + CHUNK_BOX_SLACK_E7
+        p.lng < self.min_lng as i64 || p.lng >= self.max_lng as i64 || p.lat >= self.max_lat as i64
     }
 
     /// Whether, besides `excludes`, `p` is on no edge of the chunk's arcs.
@@ -135,12 +131,10 @@ impl ChunkBox {
     }
 
     /// Whether no edge of the chunk's arcs comes within `lat` e7 units of latitude and `lng` of
-    /// longitude of `p`: the box, with its slack, widened by those, misses `p`.
+    /// longitude of `p`: the box, widened by those, misses `p`.
     #[inline]
     pub fn excludes_within(&self, p: PointE7, lat: i64, lng: i64) -> bool {
-        p.lng < self.min_lng as i64 - CHUNK_BOX_SLACK_E7 - lng
-            || p.lng > self.max_lng as i64 + CHUNK_BOX_SLACK_E7 + lng
-            || p.lat > self.max_lat as i64 + CHUNK_BOX_SLACK_E7 + lat
+        p.lng < self.min_lng as i64 - lng || p.lng > self.max_lng as i64 + lng || p.lat > self.max_lat as i64 + lat
     }
 }
 
