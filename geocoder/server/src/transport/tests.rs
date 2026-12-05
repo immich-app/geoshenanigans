@@ -451,7 +451,7 @@ fn fixture_datasets_come_back_and_the_readers_read_them_as_before() {
     fx.tombstone();
     let unit = round_trip(Kind::Arcs, None, &arc_files(&fx));
     let (_, back) = decoded(&unit).unwrap_or_else(|(e, _)| panic!("{e}"));
-    let files = ArcFiles { index: &back[0].1, vertices: &back[1].1 };
+    let files = ArcFiles::new(&back[0].1, &back[1].1);
     for (slot, want) in arcs.iter().enumerate() {
         let got = files.block(slot as u32).map(|b| {
             let mut v = Vec::new();
@@ -480,7 +480,7 @@ fn empty_members_of_every_kind_come_back() {
     round_trip(Kind::Places, None, &members_of(Kind::Places, vec![places.cells, places.nodes, places.hidden]));
     let (r2, v2) = crate::poi_files::encode(&[]);
     round_trip(Kind::Pois, None, &members_of(Kind::Pois, vec![r2, v2]));
-    round_trip(Kind::Arcs, None, &members_of(Kind::Arcs, vec![Vec::new(), Vec::new()]));
+    round_trip(Kind::Arcs, None, &members_of(Kind::Arcs, vec![crate::fixed_index::encode(&[0]).unwrap(), Vec::new()]));
     for f in COLS_FILES {
         round_trip(Kind::Cols, Some(f), &[(f, Vec::new())]);
     }
@@ -755,7 +755,10 @@ fn arc_chunk(counts: &[u64], flags: &[u64], groups: &[u64], deltas: &[(u64, u64)
         raw(8, &deltas.iter().map(|d| d.0).collect::<Vec<_>>()),
         raw(8, &deltas.iter().map(|d| d.1).collect::<Vec<_>>()),
     ];
-    Stream::head(Kind::Arcs, &[("arc_index.bin", 4 * counts.len() as u64), ("arc_vertices.bin", vertices)], None).chunk(counts.len() as u32, &cols).end(&[]).0
+    // The index of the first slot's block running over every byte, the others empty after it.
+    let offsets: Vec<u32> = std::iter::once(0).chain(std::iter::repeat_n(vertices as u32, counts.len())).collect();
+    let index = crate::fixed_index::encode(&offsets).unwrap().len() as u64;
+    Stream::head(Kind::Arcs, &[("arc_index.bin", index), ("arc_vertices.bin", vertices)], None).chunk(counts.len() as u32, &cols).end(&[]).0
 }
 
 #[test]
@@ -764,7 +767,7 @@ fn an_arc_whose_groups_or_deltas_overrun_its_count_is_refused() {
     // each.
     let ok = arc_chunk(&[3, 0], &[0], &[0x44], &[(1, 2), (3, 4)], 9 + 1 + 2);
     let (_, m) = decoded(&ok).unwrap_or_else(|(e, _)| panic!("{e}"));
-    assert_eq!(m[0].1, [0u32.to_le_bytes(), 12u32.to_le_bytes()].concat());
+    assert_eq!(m[0].1, crate::fixed_index::encode(&[0, 12, 12]).unwrap());
     assert_eq!(m[1].1, [crate::arc_fixture::head_bytes(0, 0, 0), vec![0x44, 0x31, 0x42]].concat());
     assert!(refusal(&arc_chunk(&[3, 0], &[0], &[0x44, 0x44], &[(1, 2), (3, 4)], 12)).contains("the arcs' groups: 2 values where the chunk's units have 1"));
     assert!(refusal(&arc_chunk(&[3, 0], &[0], &[0x44], &[(1, 2), (3, 4), (5, 6)], 12)).contains("the arcs' deltas: 3 values where the chunk's units have 2"));
@@ -846,8 +849,13 @@ fn files_the_stream_cant_give_back_are_refused_by_encode() {
     // The box's west side, d0 (byte 10, after the flags, the 8-byte first vertex and the width).
     vertices[10] ^= 1;
     assert!(refused(Kind::Arcs, &members_of(Kind::Arcs, vec![index.clone(), vertices])).contains("arc_vertices.bin: slot 0's block is not as decode writes it back"));
-    let swapped = [&index[4..8], &index[0..4]].concat();
-    assert_eq!(refused(Kind::Arcs, &members_of(Kind::Arcs, vec![swapped, fx.arc_vertices()])), "transport: arc_index.bin: slot 0's offset is not where the blocks before it end");
+    // An index that ends past arc_vertices.bin, and one that is no offset index.
+    let n = fx.arc_vertices().len() as u32;
+    let long = crate::fixed_index::encode(&[0, n - 9, n + 1]).unwrap();
+    assert_eq!(refused(Kind::Arcs, &members_of(Kind::Arcs, vec![long, fx.arc_vertices()])), format!("transport: arc_index.bin: ends at {}, arc_vertices.bin holds {n} bytes", n + 1));
+    let mut torn = index.clone();
+    torn.pop();
+    assert_eq!(refused(Kind::Arcs, &members_of(Kind::Arcs, vec![torn, fx.arc_vertices()])), "transport: arc_index.bin: no OFX2 in its footer");
     // A V2 block's m in two bytes where one does.
     let row = testdata_rows("poi_files.tsv").into_iter().find(|r| r[0] == "the widths' and varints' edges").unwrap();
     let mut v2 = hex(&row[4]);
@@ -858,7 +866,7 @@ fn files_the_stream_cant_give_back_are_refused_by_encode() {
     // bits: refused before they are unpacked.
     let none = [&hex("00 ffffffff0f 00 00 00 00".replace(' ', "").as_str())[..], &[0; 8]].concat();
     assert_eq!(refused(Kind::Pois, &members_of(Kind::Pois, vec![hex(&row[3]), none])), "transport: poi_vertices.bin: the block at 0: more vertices than a chunk holds");
-    let groups = members_of(Kind::Arcs, vec![vec![0; 4], vec![0; 9 + 300_000]]);
+    let groups = members_of(Kind::Arcs, vec![crate::fixed_index::encode(&[0, 9 + 300_000]).unwrap(), vec![0; 9 + 300_000]]);
     assert_eq!(refused(Kind::Arcs, &groups), "transport: arc_vertices.bin: slot 0's block: more deltas than a chunk holds");
     // A kind given a file, cols given none or one that is no cols file: the packed postcode
     // centroids are none, and go as their .zst.

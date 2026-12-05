@@ -8,6 +8,7 @@ use crate::arc_blocks::{
     RingVisitor, CHUNK_BOX_SLACK_E7,
 };
 use crate::exact_pip::{edge_crosses, on_edge, to_e7, PointE7};
+use crate::fixed_index::FixedIndex;
 use crate::{mmap_file, AdminPolygon, FileBytes, METRES_PER_DEGREE};
 use std::sync::Mutex;
 
@@ -117,6 +118,8 @@ impl BlockMemo {
 pub struct AdminGeometry {
     rings: FileBytes,
     arc_index: FileBytes,
+    /// arc_index.bin parsed (FixedIndex::parts); (0, 0), no slot, for a file that is no index.
+    arc_index_parts: (usize, usize),
     arc_vertices: FileBytes,
     surfaces: Mutex<SurfaceMemo>,
     insides: Mutex<InsideMemo>,
@@ -187,8 +190,9 @@ pub const ADMIN_GEOMETRY_FILES: [&str; 3] = ["admin_rings.bin", "arc_index.bin",
 
 impl AdminGeometry {
     pub fn new(rings: FileBytes, arc_index: FileBytes, arc_vertices: FileBytes) -> Self {
+        let arc_index_parts = FixedIndex::parse(arc_index.as_slice()).map_or((0, 0), |ix| ix.parts());
         AdminGeometry {
-            rings, arc_index, arc_vertices, surfaces: Mutex::default(), insides: Mutex::default(), withins: Mutex::default(),
+            rings, arc_index, arc_index_parts, arc_vertices, surfaces: Mutex::default(), insides: Mutex::default(), withins: Mutex::default(),
         }
     }
 
@@ -204,7 +208,7 @@ impl AdminGeometry {
     }
 
     fn arcs(&self) -> ArcFiles<'_> {
-        ArcFiles { index: self.arc_index.as_slice(), vertices: self.arc_vertices.as_slice() }
+        ArcFiles::from_parts(self.arc_index.as_slice(), self.arc_index_parts, self.arc_vertices.as_slice())
     }
 
     /// The arc slots arc_index.bin holds, dead ones included.

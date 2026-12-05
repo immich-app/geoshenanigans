@@ -171,7 +171,8 @@ fn decoder_refuses_what_the_encoder_never_writes() {
 
 /// The microbench of `get` and `pair` against a plain u32 array (arc_index.bin before the offset
 /// index), warm and cold, over the u32 offsets of OFFSET_INDEX_BENCH_SRC (an arc_index.bin of
-/// today's form). Run by hand on a quiet core:
+/// today's form: a fixed index, fixed_index.rs, whose values it decodes). Run by hand on a quiet
+/// core:
 ///   OFFSET_INDEX_BENCH_SRC=.../arc_index.bin cargo test --release offset_index::tests::bench -- --ignored --nocapture
 /// Warm: every page of both files resident, 2M random slots, best of 5 rounds, ns a lookup.
 /// Cold: both files evicted from the page cache (posix_fadvise DONTNEED), 20k random slots in
@@ -185,8 +186,10 @@ fn bench_against_a_u32_array() {
         eprintln!("OFFSET_INDEX_BENCH_SRC not set");
         return;
     };
-    let raw = std::fs::read(&src).unwrap();
-    let offsets: Vec<u32> = raw.chunks_exact(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+    // Each slot's offset and the end, and the plain u32 array of them.
+    let mut offsets: Vec<u32> = Vec::new();
+    crate::fixed_index::decode(&std::fs::read(&src).unwrap(), |v| offsets.push(v)).unwrap();
+    let raw: Vec<u8> = offsets.iter().flat_map(|o| o.to_le_bytes()).collect();
     let n = offsets.len();
     let dir = std::env::var("TMPDIR").unwrap_or_else(|_| ".".into());
     let ef_path = format!("{dir}/offset_index_bench.oix");

@@ -1,9 +1,9 @@
 //! The blocks of the arc files, as the builder writes them (builder/src/arc_blocks.h).
 //! Integers are little-endian, varints LEB128, and signed values go through zigzag.
 //!
-//! `arc_vertices.bin` holds one arc block per arc slot, at the u32 offset `arc_index.bin` gives
-//! the slot; a block runs to the next slot's offset, the last to the end of the file, and a dead
-//! slot's is empty. An arc block is a flags byte (bits 0-1 k, the index of its grid step in
+//! `arc_vertices.bin` holds one arc block per arc slot, at the offset `arc_index.bin` gives the
+//! slot (a fixed index, fixed_index.rs, of each slot's offset and then the end of the file);
+//! a block runs to the next slot's offset, and a dead slot's is empty. An arc block is a flags byte (bits 0-1 k, the index of its grid step in
 //! GRID_STEPS: coordinates are in units of 1, 100, 1000 or 2000 e7; bit 2 second-order deltas;
 //! bits 3-6 the base width b / 2; bit 7 a box follows), the first vertex, the box of its vertices
 //! when bit 7 says so, then its deltas in bit-packed groups of up to ARC_GROUP vertices. The first
@@ -28,6 +28,7 @@
 //! rejects too) reads as None, never a panic.
 
 use crate::exact_pip::{edge_crosses, PointE7};
+use crate::fixed_index::FixedIndex;
 
 /// How far, per axis in e7 units, a vertex an arc block stores may lie from the raw vertex a
 /// chunk's box spans: half the coarsest grid a tier may store (builder kChunkBoxSlackE7).
@@ -214,31 +215,34 @@ fn read_refs(bytes: &[u8], at: &mut usize, refs: u64, v: &mut impl RingVisitor) 
 /// The arc files a set of ring blocks refers to.
 #[derive(Clone, Copy)]
 pub(crate) struct ArcFiles<'a> {
-    /// arc_index.bin: a u32 offset into `vertices` per arc slot.
-    pub index: &'a [u8],
+    /// arc_index.bin: each arc slot's offset into `vertices`, then the end of the last block.
+    pub index: FixedIndex<'a>,
     /// arc_vertices.bin: the arc blocks.
     pub vertices: &'a [u8],
 }
 
 impl<'a> ArcFiles<'a> {
+    /// The arc files of these bytes: an arc_index.bin that is no fixed index holds no slot.
+    #[cfg(test)]
+    pub fn new(index: &'a [u8], vertices: &'a [u8]) -> Self {
+        ArcFiles { index: FixedIndex::parse(index).unwrap_or(FixedIndex::EMPTY), vertices }
+    }
+
+    /// The arc files of an index parsed once (`FixedIndex::parts`).
+    pub fn from_parts(index: &'a [u8], parts: (usize, usize), vertices: &'a [u8]) -> Self {
+        ArcFiles { index: FixedIndex::from_parts(index, parts), vertices }
+    }
+
     pub fn slots(&self) -> usize {
-        self.index.len() / 4
+        self.index.len().saturating_sub(1)
     }
 
-    fn offset(&self, slot: usize) -> Option<usize> {
-        let at = slot.checked_mul(4)?;
-        let b = self.index.get(at..at.checked_add(4)?)?;
-        usize::try_from(u32::from_le_bytes([b[0], b[1], b[2], b[3]])).ok()
-    }
-
-    /// Where arc slot `slot`'s block lies in `vertices`, from its offset to the next slot's (to
-    /// the end of the file for the last slot); None for a slot past the index, and a block empty
-    /// or past the end of the file.
+    /// Where arc slot `slot`'s block lies in `vertices`, from its offset to the next one; None
+    /// for a slot past the index, and a block empty or past the end of the file.
     #[inline]
     fn span(&self, slot: u32) -> Option<(usize, usize)> {
-        let slot = usize::try_from(slot).ok()?;
-        let start = self.offset(slot)?;
-        let end = if slot + 1 < self.slots() { self.offset(slot + 1)? } else { self.vertices.len() };
+        let (start, end) = self.index.pair(usize::try_from(slot).ok()?)?;
+        let (start, end) = (start as usize, end as usize);
         (start < end && end <= self.vertices.len()).then_some((start, end))
     }
 
@@ -580,7 +584,8 @@ impl Default for ArcMemo {
 }
 
 impl ArcMemo {
-    /// Marks a free entry; no ring's ref names it (it would need a 16 GiB arc_index.bin).
+    /// Marks a free entry; no ring's ref names it (arc_index.bin's u32 count holds the slots and
+    /// the end, so a slot is at most 2^32 - 3).
     const FREE: u32 = u32::MAX;
 
     /// How many arcs and vertices were read at this point.

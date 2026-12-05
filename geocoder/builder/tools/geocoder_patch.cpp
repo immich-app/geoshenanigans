@@ -1038,7 +1038,8 @@ static int run(int argc, char* argv[]) {
             // An encoded family is unchanged when this section is all of it (a side file, the place
             // files), or its parent's with the child's, the next one, COPY_OLD too.
             if (const gcs::FamilyDesc* family = gcs::store().family_of(fname)) {
-                bool unchanged = family->today.size() == 1;
+                // A family whose files hold more than its logical stream is encoded again.
+                bool unchanged = family->today.size() == 1 && family->copies;
                 size_t family_end = pos;
                 if (const uint32_t child_fid = joint_child_of(file_id); child_fid != UINT32_MAX) {
                     ChildOps child(static_cast<PatchFileId>(child_fid), joint_child_stride(child_fid));

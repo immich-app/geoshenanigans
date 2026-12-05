@@ -148,6 +148,26 @@ function arcOf(degrees) {
   return Buffer.concat([Buffer.from([(b / 2) << 3]), head, ...groups]);
 }
 
+// arc_index.bin as the builder writes it (builder/src/fixed_index.h) of up to 256 values, each arc
+// slot's offset and then the end: one block of residuals from its line
+// (line_k = (k s 257) >> 16 for its span s; r_k = v_k - v_0 - line_k - lo, lo the least, at the
+// bits of the largest, LSB first), its directory entry (origin v_0 + lo, s, offset 0, the width)
+// and the footer (count, OFX2).
+function fixedIndex(values) {
+  const v0 = values[0], s = values[values.length - 1] - v0;
+  const line = (k) => Number((BigInt(k) * BigInt(s) * 257n) >> 16n);
+  const d = values.map((v, k) => v - v0 - line(k));
+  const lo = Math.min(0, ...d);
+  const r = d.map((x) => x - lo);
+  const top = Math.max(...r);
+  const w = top ? 32 - Math.clz32(top) : 0;
+  let bits = 0n;
+  r.forEach((x, k) => { bits |= BigInt(x) << BigInt(k * w); });
+  const body = Buffer.alloc(Math.ceil((values.length * w) / 8));
+  for (let i = 0; i < body.length; i++) body[i] = Number((bits >> BigInt(8 * i)) & 0xffn);
+  return Buffer.concat([body, u32((v0 + lo) >>> 0), u32(s), u32(0), Buffer.from([w]), u32(values.length), Buffer.from('OFX2')]);
+}
+
 // A string pool's strings, each placed at its offset: [strings, offset of each, the pool's size].
 function pool(names) {
   let size = 0;
@@ -205,7 +225,7 @@ function writeDataset(dir, names, ring = COUNTRY) {
   const files = {
     'admin_polygons.bin': polygons,
     'admin_rings.bin': rings,
-    'arc_index.bin': u32(0),
+    'arc_index.bin': fixedIndex([0, arc.length]),
     'arc_vertices.bin': arc,
     // One cell listing the country (slot 0), not interior, so a lookup there tests the point
     // against the country's arc.
@@ -238,11 +258,12 @@ function writeWater(dir) {
   mkdirSync(dir, { recursive: true });
   const [strings, [lake], size] = pool(['Testsee']);
   const [cells, entries] = adminIndex(COUNTRY_CELL, 0);
+  const arc = arcOf([[10.49, 20.49], [10.49, 20.51], [10.51, 20.51], [10.51, 20.49], [10.49, 20.49]]);
   writeFiles(dir, {
     'admin_polygons.bin': Buffer.concat([u32(0), u32(lake), f32(0.0004), u16(2), Buffer.from([0, 0])]),
     'admin_rings.bin': Buffer.from([(1 << 2) | 1, 0]),
-    'arc_index.bin': u32(0),
-    'arc_vertices.bin': arcOf([[10.49, 20.49], [10.49, 20.51], [10.51, 20.51], [10.51, 20.49], [10.49, 20.49]]),
+    'arc_index.bin': fixedIndex([0, arc.length]),
+    'arc_vertices.bin': arc,
     'admin_cells.bin': cells,
     'admin_entries.bin': entries,
     'strings_core.bin': fcc2(strings),

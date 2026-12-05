@@ -853,8 +853,8 @@ std::string assign_full_set_slots(AdminArcBlocks& blocks, const std::string& pre
                                   const std::string& labels, unsigned threads);
 
 // A tier dir's arc files: arc_index.bin (each slot's block offset in
-// arc_vertices.bin, a u32) and arc_vertices.bin (the blocks in slot order, a
-// tombstone's empty).
+// arc_vertices.bin, then the file's size, as a fixed index: fixed_index.h)
+// and arc_vertices.bin (the blocks in slot order, a tombstone's empty).
 void write_arc_files(const std::string& dir, const ArcSetBlocks& set, const ArcBlocks& tier);
 
 // The admin_polygons.bin and admin_rings.bin of `dirs`, the same bytes in

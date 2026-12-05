@@ -25,6 +25,7 @@ mod exact_pip;
 pub use exact_pip::{edge_crosses, on_edge, to_e7, PointE7};
 mod file_stamp;
 pub use file_stamp::{stamps_of, FileStamp, Stamps, DATASET_FILES};
+mod fixed_index;
 mod hex;
 pub use hex::lower_hex;
 // No dataset file is an offset index yet.

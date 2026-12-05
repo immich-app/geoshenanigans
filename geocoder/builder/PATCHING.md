@@ -1419,7 +1419,7 @@ own names beside the admin polygons.
 | 22 | `way_postcodes.bin` | parallel delta along street_ways, remap kind 2 |
 | 23 | `postcode_centroids.bin` | merge of the postcode centroid files' logical rows (`builder/src/postcode_files.h`, decoded) at stride 20 (v19; was a sparse delta, remap kind 3), string field `postcode_id`; the patcher encodes `postcode_centroids.bin` and `postcode_centroid_cells.bin` from them, whose sizes the client list gives |
 | 24, 25 | none (v19; were `postcode_centroid_cells.bin` and `postcode_centroid_entries.bin`, a cell list delta) | never: a section naming either is refused ("Unknown file 24") |
-| 26 | `arc_index.bin` | merge by slot at stride 4, the record its block's offset (v14; v13: `postal_polygons.bin`) |
+| 26 | `arc_index.bin` | merge by slot at stride 4, the record its block's offset (v14; v13: `postal_polygons.bin`), of the file's logical form: the file is a fixed index of the offsets and the end (build 33, `builder/src/fixed_index.h`), which the patcher decodes and encodes ("arc_index" family) and whose size and hash the client list gives |
 | 27 | `arc_vertices.bin` | child stream of arc_index, at stride 1 (v14; v13: `postal_vertices.bin`) |
 | 28 | `addr_vertices.bin` | child stream of addr_points, of the footprints' logical stream, at stride 2 (v18; was 1); whole in a dir whose address family has no record on either day |
 | 29-33 | `strings_core.bin` … `strings_poi.bin` | the strings section, of the decoded pools; a tier the old dir lacks, whole (its FCC2 file) |
@@ -1507,7 +1507,21 @@ COPY_OLD never stands for an empty file.
 The two slot files, `arc_index.bin` and `admin_polygons.bin`, are encoded
 families ("arc_index" and "polygons" in `gcs_patch.h` and in the diff's
 logical families). Their logical forms are what the patch has always merged:
-a u32 offset per arc slot and a 16-byte record per polygon slot. The diff's
+a u32 offset per arc slot and a 16-byte record per polygon slot. On disk
+`arc_index.bin` is a fixed index (build 33, `builder/src/fixed_index.h`:
+blocks of 256 values, each value's residual from its block's line at a fixed
+width, the blocks' origins, spans, offsets and widths in a directory; the
+Elias-Fano offset index, `offset_index.h`, is a third smaller but its
+lookups slowed an admin lookup, which reads an arc's span per ref, past its
+budget, and its bits pack no tighter to a general-purpose compressor): the
+offsets and then the end,
+arc_vertices.bin's size, which the decoder holds to the old dir's file and
+the encoder takes from the client list; the encoder spills the index's
+directory to a scratch file and appends it after the last block. The file
+holds more than the logical stream: a day that changes only the last arc's
+block keeps every slot's offset, so arc_index goes as COPY_OLD while its end
+moves. The patcher therefore never copies the family as its file sits; it
+decodes the offsets and encodes them again with the new end. The diff's
 group 7 reads both through `merge_path`, the old one mapped private for its
 string remap; the blocks (`arc_vertices.bin`, `admin_rings.bin`) are read
 where they sit. The patcher reads each old slot file once, front to back,

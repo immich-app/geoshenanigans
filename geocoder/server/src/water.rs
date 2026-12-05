@@ -904,7 +904,7 @@ pub(crate) mod fixture {
             let (cells, entries) = cell_pairs::write(&listed.into_iter().collect::<Vec<_>>(), cell_pairs::ADMIN);
             let end = pool.len();
             let tiers: Vec<String> = (0..STR_TIER_COUNT).map(|t| format!("{{\"start\": {}, \"end\": {end}}}", if t == 0 { 0 } else { end })).collect();
-            let mut words = vec![0u32; (arcs.arc_index().len() / 4).div_ceil(32)];
+            let mut words = vec![0u32; arcs.arc_slots().div_ceil(32)];
             for slot in cut {
                 words[slot as usize / 32] |= 1 << (slot % 32);
             }

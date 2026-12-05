@@ -6,6 +6,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <future>
 #include <iostream>
@@ -185,66 +186,151 @@ std::vector<char> file_bytes(const std::string& path) {
     return v;
 }
 
+void write_bytes(const std::string& path, const std::vector<char>& bytes) {
+    std::FILE* out = std::fopen(path.c_str(), "wb");
+    if (!out) return;
+    if (!bytes.empty()) std::fwrite(bytes.data(), 1, bytes.size(), out);
+    std::fclose(out);
+}
+
+// Port 0 of a one-port decoder read in odd pieces to its end.
+std::vector<char> read_all(gcs::Decoder& dec, std::mt19937& rng) {
+    dec.state[0] = 1;
+    std::vector<char> out, piece(6000);
+    for (size_t k; (k = dec.read(0, piece.data(), 1 + rng() % piece.size())) > 0;) out.insert(out.end(), piece.data(), piece.data() + k);
+    return out;
+}
+
+// bytes written to port 0 of a one-port encoder in odd pieces, then closed and finished.
+void write_all(gcs::Encoder& enc, const std::vector<char>& bytes, std::mt19937& rng) {
+    enc.state[0] = 1;
+    for (size_t at = 0; at < bytes.size();) {
+        const size_t k = std::min<size_t>(bytes.size() - at, 1 + rng() % 7000);
+        enc.write(0, bytes.data() + at, k);
+        at += k;
+    }
+    enc.state[0] = 2;
+    enc.pump();
+    enc.finish();
+}
+
+// The entries of dir other than `file`.
+size_t entries_besides(const std::string& dir, const std::string& file) {
+    size_t n = 0;
+    for (const auto& e : std::filesystem::directory_iterator(dir)) n += e.path().filename() != file;
+    return n;
+}
+
 }  // namespace
 
-// The admin geometry's slot files are encoded families whose logical stream is
-// the file as it sits: for each, a file of 0, 1, a piece less one, a piece, a
-// piece and one and 200,000 bytes is decoded by the family's decoder to its
-// bytes (its decoded size the file's, from the dir alone and from the
-// decoder), and those bytes written to its encoder in odd pieces give the file
-// back byte for byte, with nothing else in the dir. A dir without the file
-// decodes to none.
-TEST(gcs_admin_slot_families_decode_and_encode_their_files_as_they_sit) {
+// admin_polygons.bin is an encoded family whose logical stream is the file as
+// it sits: a file of 0, 1, a piece less one, a piece, a piece and one and
+// 200,000 bytes is decoded by the family's decoder to its bytes (its decoded
+// size the file's, from the dir alone and from the decoder), and those bytes
+// written to its encoder in odd pieces give the file back byte for byte, with
+// nothing else in the dir. A dir without the file decodes to none.
+TEST(gcs_polygons_family_decodes_and_encodes_its_file_as_it_sits) {
     std::mt19937 rng(20261205);
-    for (const auto& [family, file] : {std::pair<std::string, std::string>{"arc_index", "arc_index.bin"}, {"polygons", "admin_polygons.bin"}}) {
-        const gcs::FamilyDesc* f = family_named(family);
-        REQUIRE(f != nullptr);
-        REQUIRE(f->today.size() == 1);
-        CHECK_EQ(std::string(f->today[0]), file);
-        CHECK(f->beside.empty());
-        for (const size_t n : {size_t(0), size_t(1), gcs::raw::BUF - 1, gcs::raw::BUF, gcs::raw::BUF + 1, size_t(200000)}) {
-            ScratchDir old_dir("gcs-raw-old"), new_dir("gcs-raw-new");
-            std::vector<char> bytes(n);
-            for (char& c : bytes) c = static_cast<char>(rng());
-            {
-                std::FILE* out = std::fopen((old_dir.path() + "/" + file).c_str(), "wb");
-                REQUIRE(out != nullptr);
-                if (n) std::fwrite(bytes.data(), 1, n, out);
-                std::fclose(out);
-            }
-            CHECK_EQ(f->decoded_size(old_dir.path(), 0), uint64_t(n));
-            std::unique_ptr<gcs::Decoder> dec(f->decoder(old_dir.path()));
-            CHECK_EQ(dec->decoded_size(0), uint64_t(n));
-            dec->state[0] = 1;
-            std::vector<char> decoded(n + 1);
-            size_t got = 0;
-            for (size_t k; got <= n && (k = dec->read(0, decoded.data() + got, std::min<size_t>(1 + rng() % 5000, n + 1 - got))) > 0;)
-                got += k;
-            CHECK_EQ(got, n);
-            decoded.resize(got);
-            CHECK(decoded == bytes);
-
-            std::unique_ptr<gcs::Encoder> enc(f->encoder(new_dir.path(), {{file, n}}));
-            enc->state[0] = 1;
-            for (size_t at = 0; at < n;) {
-                const size_t k = std::min<size_t>(n - at, 1 + rng() % 7000);
-                enc->write(0, decoded.data() + at, k);
-                at += k;
-            }
-            enc->state[0] = 2;
-            enc->pump();
-            enc->finish();
-            CHECK(file_bytes(new_dir.path() + "/" + file) == bytes);
-            size_t entries = 0;
-            for (const auto& e : std::filesystem::directory_iterator(new_dir.path())) entries += e.path().filename() == file ? 1 : 100;
-            CHECK_EQ(entries, size_t(1));
-        }
-        ScratchDir none("gcs-raw-none");
-        CHECK_EQ(f->decoded_size(none.path(), 0), uint64_t(0));
-        std::unique_ptr<gcs::Decoder> dec(f->decoder(none.path()));
-        CHECK_EQ(dec->decoded_size(0), uint64_t(0));
-        dec->state[0] = 1;
-        char c;
-        CHECK_EQ(dec->read(0, &c, 1), size_t(0));
+    const std::string family = "polygons", file = "admin_polygons.bin";
+    const gcs::FamilyDesc* f = family_named(family);
+    REQUIRE(f != nullptr);
+    REQUIRE(f->today.size() == 1);
+    CHECK_EQ(std::string(f->today[0]), file);
+    CHECK(f->beside.empty());
+    for (const size_t n : {size_t(0), size_t(1), gcs::raw::BUF - 1, gcs::raw::BUF, gcs::raw::BUF + 1, size_t(200000)}) {
+        ScratchDir old_dir("gcs-raw-old"), new_dir("gcs-raw-new");
+        std::vector<char> bytes(n);
+        for (char& c : bytes) c = static_cast<char>(rng());
+        write_bytes(old_dir.path() + "/" + file, bytes);
+        CHECK_EQ(f->decoded_size(old_dir.path(), 0), uint64_t(n));
+        std::unique_ptr<gcs::Decoder> dec(f->decoder(old_dir.path()));
+        CHECK_EQ(dec->decoded_size(0), uint64_t(n));
+        CHECK(read_all(*dec, rng) == bytes);
+        std::unique_ptr<gcs::Encoder> enc(f->encoder(new_dir.path(), {{file, n}}));
+        write_all(*enc, bytes, rng);
+        CHECK(file_bytes(new_dir.path() + "/" + file) == bytes);
+        CHECK_EQ(entries_besides(new_dir.path(), file), size_t(0));
     }
+    ScratchDir none("gcs-raw-none");
+    CHECK_EQ(f->decoded_size(none.path(), 0), uint64_t(0));
+    std::unique_ptr<gcs::Decoder> dec(f->decoder(none.path()));
+    CHECK_EQ(dec->decoded_size(0), uint64_t(0));
+    CHECK(read_all(*dec, rng).empty());
+}
+
+// arc_index.bin is an encoded family whose logical stream is each arc slot's
+// u32 block offset: the file of 0, 1, 255, 256, 257 and 50,000 slots (dead
+// ones among them) and its end, the size of arc_vertices.bin beside it,
+// decodes to the slots' offsets alone (4 bytes a slot, from the dir alone and
+// from the decoder), and those written to the encoder in odd pieces, the end
+// taken from the client list's arc_vertices.bin, give the builder's file back
+// byte for byte, with nothing else in the dir (the directory's scratch file
+// gone). An end other than arc_vertices.bin's size, a patch that lists no
+// arc_vertices.bin and a decreasing offset are refused; a dir without the
+// file decodes to none.
+TEST(gcs_arc_index_family_carries_the_slots_offsets_and_writes_the_fixed_index) {
+    std::mt19937 rng(20261205);
+    const gcs::FamilyDesc* f = family_named("arc_index");
+    REQUIRE(f != nullptr);
+    REQUIRE(f->today.size() == 1);
+    CHECK_EQ(std::string(f->today[0]), std::string("arc_index.bin"));
+    CHECK(f->beside.empty());
+    auto u32_bytes = [](const std::vector<uint32_t>& v) {
+        std::vector<char> b(4 * v.size());
+        if (!v.empty()) std::memcpy(b.data(), v.data(), b.size());
+        return b;
+    };
+    for (const size_t slots : {size_t(0), size_t(1), size_t(255), size_t(256), size_t(257), size_t(50000)}) {
+        ScratchDir old_dir("gcs-arcidx-old"), new_dir("gcs-arcidx-new");
+        std::vector<uint32_t> offsets;
+        uint32_t at = 0;
+        for (size_t s = 0; s < slots; s++) {
+            offsets.push_back(at);
+            if (rng() % 5) at += 9 + rng() % 200;
+        }
+        std::vector<uint32_t> with_end = offsets;
+        with_end.push_back(at);
+        const std::vector<uint8_t> file = fixed_index::encode(with_end);
+        write_bytes(old_dir.path() + "/arc_index.bin", std::vector<char>(file.begin(), file.end()));
+        write_bytes(old_dir.path() + "/arc_vertices.bin", std::vector<char>(at, 'v'));
+        CHECK_EQ(f->decoded_size(old_dir.path(), 0), uint64_t(4 * slots));
+        std::unique_ptr<gcs::Decoder> dec(f->decoder(old_dir.path()));
+        CHECK_EQ(dec->decoded_size(0), uint64_t(4 * slots));
+        const std::vector<char> logical = read_all(*dec, rng);
+        CHECK(logical == u32_bytes(offsets));
+        std::unique_ptr<gcs::Encoder> enc(f->encoder(new_dir.path(), {{"arc_index.bin", file.size()}, {"arc_vertices.bin", at}}));
+        write_all(*enc, logical, rng);
+        CHECK(file_bytes(new_dir.path() + "/arc_index.bin") == std::vector<char>(file.begin(), file.end()));
+        CHECK_EQ(entries_besides(new_dir.path(), "arc_index.bin"), size_t(0));
+        // The old dir's arc_vertices.bin a byte longer than the index's end.
+        write_bytes(old_dir.path() + "/arc_vertices.bin", std::vector<char>(at + 1, 'v'));
+        std::unique_ptr<gcs::Decoder> off(f->decoder(old_dir.path()));
+        CHECK(gctest::refusal_of<std::runtime_error>([&] { read_all(*off, rng); }).find("arc_index.bin ends at " + std::to_string(at)) !=
+              std::string::npos);
+    }
+    // A first block of dead slots alone, of width 0 and so no bytes, read before any other: the
+    // decoder takes none from its reader (the 0-slot file above is such a block too).
+    {
+        ScratchDir dead("gcs-arcidx-dead");
+        std::vector<uint32_t> offsets(256, 0);
+        for (uint32_t s = 0; s < 44; s++) offsets.push_back(7 * s);
+        const uint32_t end = 7 * 44;
+        std::vector<uint32_t> with_end = offsets;
+        with_end.push_back(end);
+        const std::vector<uint8_t> file = fixed_index::encode(with_end);
+        REQUIRE(fixed_index::read_entry(file.data() + file.size() - fixed_index::FOOTER_BYTES - 2 * fixed_index::ENTRY_BYTES).w == 0);
+        write_bytes(dead.path() + "/arc_index.bin", std::vector<char>(file.begin(), file.end()));
+        write_bytes(dead.path() + "/arc_vertices.bin", std::vector<char>(end, 'v'));
+        std::unique_ptr<gcs::Decoder> d(f->decoder(dead.path()));
+        CHECK(read_all(*d, rng) == u32_bytes(offsets));
+    }
+    ScratchDir none("gcs-arcidx-none"), out("gcs-arcidx-out");
+    CHECK_EQ(f->decoded_size(none.path(), 0), uint64_t(0));
+    std::unique_ptr<gcs::Decoder> dec(f->decoder(none.path()));
+    CHECK_EQ(dec->decoded_size(0), uint64_t(0));
+    CHECK(read_all(*dec, rng).empty());
+    CHECK(gctest::refusal_of<std::runtime_error>([&] { delete f->encoder(out.path(), {{"arc_index.bin", 20}}); })
+              .find("the patch lists no arc_vertices.bin") != std::string::npos);
+    std::unique_ptr<gcs::Encoder> enc(f->encoder(out.path(), {{"arc_index.bin", 20}, {"arc_vertices.bin", 50}}));
+    CHECK(gctest::refusal_of<std::runtime_error>([&] { write_all(*enc, u32_bytes({10, 9}), rng); }).find("a decreasing value") != std::string::npos);
 }

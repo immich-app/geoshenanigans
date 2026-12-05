@@ -3,14 +3,20 @@
 //! vertex and its deltas, as an arc block's reader does, to write its box (the extent of those
 //! vertices, rounded outward from the first vertex in steps of 16 grid units, in the fewest bytes)
 //! when its flags say it has one, and packs each group of deltas at the widths its header byte
-//! gives. A slot's offset is where the blocks before it end.
+//! gives. A slot's offset is where the blocks before it end; arc_index.bin is those offsets and
+//! the end of the last block as a fixed index (fixed_index.rs), its blocks written as they
+//! fill and its directory, kept in a scratch file meanwhile, after them.
 
-use super::container::{bits_at, col, invalid, read_tail, unzigzag, zigzag, Chunk, ColSpec, Input, Out, Pack, Packed, Section, Source, B, MAX_CHUNK_BYTES, R};
+use super::container::{
+    bits_at, col, invalid, read_tail, unzigzag, zigzag, Chunk, ColSpec, Input, Out, Pack, Packed, ScratchTable, Section, Source, B, MAX_CHUNK_BYTES, R,
+};
+use crate::fixed_index;
 use crate::arc_blocks::{
     first_vertex, ARC_GROUP, BASE_WIDTH_SHIFT, BOX_UNIT, FIRST_BYTES, FIRST_LAT_BITS, GRID_MASK, GRID_STEPS, HAS_BOX, LAT_OFFSET_E7, LNG_OFFSET_E7,
     SECOND_ORDER,
 };
 use std::io::{self, Read, Write};
+use std::path::Path;
 
 pub(super) const MEMBERS: [&str; 2] = ["arc_index.bin", "arc_vertices.bin"];
 
@@ -178,15 +184,16 @@ fn unpack(block: &[u8], arc: &mut Arc) -> Result<(), &'static str> {
 }
 
 pub(super) fn encode(w: &mut impl Write, index: &Source, vertices: &Source) -> io::Result<()> {
-    let (idx, v) = (index.bytes(), vertices.bytes());
-    if idx.len() % 4 != 0 {
-        return Err(index.refuse("not whole slots"));
+    let v = vertices.bytes();
+    // Each slot's offset, then the end: the fixed index decoded whole on the host.
+    let mut offsets = Vec::new();
+    fixed_index::decode(index.bytes(), |x| offsets.push(x)).map_err(|e| index.refuse(e))?;
+    let Some(&end) = offsets.last() else { return Err(index.refuse("no values, not even the end")) };
+    if end as usize != v.len() {
+        return Err(index.refuse(format!("ends at {end}, arc_vertices.bin holds {} bytes", v.len())));
     }
-    let slots = idx.len() / 4;
-    if slots == 0 && !v.is_empty() {
-        return Err(vertices.refuse("blocks where arc_index.bin has no slots"));
-    }
-    let offset = |s: usize| u32::from_le_bytes([idx[4 * s], idx[4 * s + 1], idx[4 * s + 2], idx[4 * s + 3]]) as usize;
+    let slots = offsets.len() - 1;
+    let offset = |s: usize| offsets[s] as usize;
     let mut sec = Section::new(&SLOTS);
     let (mut at, mut last, mut packed) = (0usize, (0i64, 0i64), Packed::default());
     let mut arc = Arc { flags: 0, first: (0, 0), headers: Vec::new(), deltas: Vec::new() };
@@ -194,7 +201,7 @@ pub(super) fn encode(w: &mut impl Write, index: &Source, vertices: &Source) -> i
         if offset(s) != at {
             return Err(index.refuse(format!("slot {s}'s offset is not where the blocks before it end")));
         }
-        let end = if s + 1 < slots { offset(s + 1) } else { v.len() };
+        let end = offset(s + 1);
         if end < at || end > v.len() {
             return Err(index.refuse(format!("slot {s}'s block ends before it starts or past arc_vertices.bin")));
         }
@@ -233,8 +240,38 @@ pub(super) fn encode(w: &mut impl Write, index: &Source, vertices: &Source) -> i
     sec.finish(w, &[])
 }
 
-pub(super) fn decode<R: Read, W: Write>(r: &mut Input<R>, chunk: &mut Chunk, outs: &mut [Out<W>]) -> io::Result<()> {
+/// arc_index.bin being written: a fixed index whose blocks go to the member as they fill and
+/// whose directory waits in a scratch file.
+struct IndexOut {
+    enc: fixed_index::Encoder,
+    directory: ScratchTable,
+}
+
+impl IndexOut {
+    fn add<W: Write>(&mut self, out: &mut Out<W>, v: u32) -> io::Result<()> {
+        self.enc.add(out, v)?;
+        for d in self.enc.directory.drain(..) {
+            self.directory.put(&d.bytes())?;
+        }
+        Ok(())
+    }
+
+    /// The end, the last block, the directory and the footer.
+    fn finish<W: Write>(mut self, out: &mut Out<W>, end: u32, buf: &mut Vec<u8>) -> io::Result<()> {
+        self.add(out, end)?;
+        self.enc.finish_blocks(out)?;
+        for d in self.enc.directory.drain(..) {
+            self.directory.put(&d.bytes())?;
+        }
+        let footer = self.enc.footer();
+        self.directory.copy_into(out, buf)?;
+        out.bytes(&footer)
+    }
+}
+
+pub(super) fn decode<R: Read, W: Write>(r: &mut Input<R>, chunk: &mut Chunk, outs: &mut [Out<W>], scratch: &Path) -> io::Result<()> {
     let [index, vertices] = outs else { return Err(invalid("an arcs unit without its two members")) };
+    let mut ix = IndexOut { enc: fixed_index::Encoder::default(), directory: ScratchTable::create(scratch, MEMBERS[0])? };
     while let Some(units) = chunk.read(r, &SLOTS)? {
         let slots = u64::from(units);
         chunk.expect(COUNT, slots, "an arc slot's vertex count")?;
@@ -263,7 +300,7 @@ pub(super) fn decode<R: Read, W: Write>(r: &mut Input<R>, chunk: &mut Chunk, out
         let mut last = (0i64, 0i64);
         for _ in 0..slots {
             let offset = u32::try_from(vertices.at()).map_err(|_| invalid("arc_vertices.bin past 4 GiB"))?;
-            index.bytes(&offset.to_le_bytes())?;
+            ix.add(index, offset)?;
             let n = counts.next(buf);
             if n == 0 {
                 continue;
@@ -281,5 +318,7 @@ pub(super) fn decode<R: Read, W: Write>(r: &mut Input<R>, chunk: &mut Chunk, out
             last = pack_arc(vertices, f, first, n - 1, ahead, again, hs)?;
         }
     }
-    read_tail(r, vertices, &mut chunk.buf)
+    read_tail(r, vertices, &mut chunk.buf)?;
+    let end = u32::try_from(vertices.at()).map_err(|_| invalid("arc_vertices.bin past 4 GiB"))?;
+    ix.finish(index, end, &mut chunk.buf)
 }

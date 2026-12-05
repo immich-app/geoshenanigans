@@ -239,7 +239,7 @@ fn arc_slots_resolve_only_to_blocks_inside_the_file() {
     let dead = fx.dead_arc();
     let b = fx.arc(0, &[PointE7 { lat: 5, lng: 5 }]);
     let (index, vertices) = (fx.arc_index(), fx.arc_vertices());
-    let arcs = ArcFiles { index: &index, vertices: &vertices };
+    let arcs = ArcFiles::new(&index, &vertices);
     assert_eq!(arcs.slots(), 3);
     assert_eq!(arcs.block(a).map(|b| b.len()), Some(11));
     assert_eq!(arcs.block(dead), None);
@@ -248,16 +248,24 @@ fn arc_slots_resolve_only_to_blocks_inside_the_file() {
     for slot in [3, u32::MAX] {
         assert_eq!(arcs.block(slot), None);
     }
-    // Offsets past the end of the file, or going backwards.
-    let mut past = index.clone();
-    past[8..12].copy_from_slice(&1000u32.to_le_bytes());
-    assert_eq!(ArcFiles { index: &past, vertices: &vertices }.block(b), None);
-    let mut backwards = index.clone();
-    backwards[4..8].copy_from_slice(&2u32.to_le_bytes());
-    backwards[8..12].copy_from_slice(&1u32.to_le_bytes());
-    assert_eq!(ArcFiles { index: &backwards, vertices: &vertices }.block(dead), None);
-    // A torn last index entry is no slot.
-    assert_eq!(ArcFiles { index: &index[..10], vertices: &vertices }.slots(), 2);
+    // An index whose blocks run past the end of the file, one that is no fixed index, and one
+    // torn short of its footer: no slot resolves past the file.
+    let past = crate::fixed_index::encode(&[0, 11, 11, 1000]).unwrap();
+    assert_eq!(ArcFiles::new(&past, &vertices).block(b), None);
+    assert_eq!(ArcFiles::new(&past, &vertices).block(a).map(|b| b.len()), Some(11));
+    assert_eq!(ArcFiles::new(&index[..index.len() - 1], &vertices).slots(), 0);
+    assert_eq!(ArcFiles::new(&[], &vertices).block(a), None);
+    let mut wild = index.clone();
+    let n = wild.len();
+    for x in &mut wild[..n - 8] {
+        *x = 0xff;
+    }
+    let files = ArcFiles::new(&wild, &vertices);
+    for slot in 0..4 {
+        if let Some(block) = files.block(slot) {
+            assert!(block.len() <= vertices.len());
+        }
+    }
 }
 
 /// Everything `walk_rings` hands its visitor.
@@ -375,7 +383,7 @@ fn truncated_and_malformed_ring_blocks_never_panic() {
     let block = [encode_ring(&refs(40), slot_box), encode_ring(&refs(3), slot_box)].concat();
     let ends: Vec<usize> = { let first = encode_ring(&refs(40), slot_box).len(); vec![first, block.len()] };
     let (index, vertices) = (vec![0u8; 4000], vec![0u8; 9]);
-    let arcs = ArcFiles { index: &index, vertices: &vertices };
+    let arcs = ArcFiles::new(&index, &vertices);
     for len in 0..block.len() {
         let prefix = &block[..len];
         // Only a prefix ending a ring is well formed.
@@ -448,7 +456,7 @@ fn reversed_refs_cross_as_their_arcs_do() {
     let (r, ring) = square_of_arcs(&mut fx, 0, 1_000_000, 15, 5);
     let block = encode_ring(&r, |s| RawBox::of(&ring[s as usize * 4..s as usize * 4 + 5]));
     let (index, vertices) = (fx.arc_index(), fx.arc_vertices());
-    let arcs = ArcFiles { index: &index, vertices: &vertices };
+    let arcs = ArcFiles::new(&index, &vertices);
     assert!(r.iter().any(|r| r.reversed));
     for p in probes(&mut rng, &ring, 2000) {
         assert_eq!(ring_block_contains(&block, arcs, p, None), Some(odd_crossings(&ring, p)), "{p:?}");
@@ -463,7 +471,7 @@ fn a_point_outside_a_chunks_box_and_slack_reads_none_of_its_arcs() {
     let raw = |s: u32| RawBox::of(&ring[s as usize * 4..s as usize * 4 + 5]);
     let block = encode_ring(&r, raw);
     let (index, vertices) = (fx.arc_index(), fx.arc_vertices());
-    let arcs = ArcFiles { index: &index, vertices: &vertices };
+    let arcs = ArcFiles::new(&index, &vertices);
     let w = Walk::of(&block).unwrap();
     assert!(w.chunks.len() > 4);
     let h = CHUNK_BOX_SLACK_E7;
@@ -506,7 +514,7 @@ fn the_slack_covers_stored_vertices_off_their_raw_box() {
     };
     let block = encode_ring(&r, shrunk);
     let (index, vertices) = (fx.arc_index(), fx.arc_vertices());
-    let arcs = ArcFiles { index: &index, vertices: &vertices };
+    let arcs = ArcFiles::new(&index, &vertices);
     for p in probes(&mut rng, &ring, 2000) {
         assert_eq!(ring_block_contains(&block, arcs, p, None), Some(odd_crossings(&ring, p)), "{p:?}");
     }
