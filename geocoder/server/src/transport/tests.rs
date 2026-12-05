@@ -249,7 +249,7 @@ fn place_files_of_the_shared_vectors_come_back_byte_for_byte() {
 
 /// The bits of the widest zz delta of `k`-grid vertices, first- or second-order.
 fn widest_delta(k: u8, v: &[(i64, i64)], second: bool) -> u32 {
-    let step = 10i64.pow(k as u32);
+    let step = crate::arc_fixture::grid_step(k);
     let mut prev = (0i64, 0i64);
     let mut widest = 0;
     for e in v.windows(2) {
@@ -335,7 +335,7 @@ fn way_rows_and_address_indexes_of_the_shared_vectors_come_back_byte_for_byte() 
 // ------------------------------------------------------------------ fixture datasets
 
 fn grid_walk(rng: &mut Rng, k: u8, n: usize, reach: u64) -> Vec<PointE7> {
-    let step = 10i64.pow(k as u32);
+    let step = crate::arc_fixture::grid_step(k);
     let on_grid = |c: i64, lim: i64| c.clamp(-lim, lim) / step * step;
     let (mut lat, mut lng) = (on_grid((rng.next() % 1_600_000_000) as i64 - 800_000_000, 900_000_000), on_grid((rng.next() % 3_400_000_000) as i64 - 1_700_000_000, 1_800_000_000));
     let mut v = Vec::with_capacity(n);
@@ -439,7 +439,7 @@ fn fixture_datasets_come_back_and_the_readers_read_them_as_before() {
             arcs.push(None);
             continue;
         }
-        let k = [0u8, 2, 3][i % 3];
+        let k = (i % 4) as u8;
         let v = grid_walk(&mut rng, k, 1 + i % 60, [5, 2_000, 2_000_000][i % 3 / 2 + i % 2]);
         fx.arc(k, &v);
         arcs.push(Some(v));
@@ -541,8 +541,8 @@ fn golden_sets() -> Vec<(&'static str, Kind, Option<&'static str>, Files)> {
     fx.arc(0, &[PointE7 { lat: 10, lng: -20 }, PointE7 { lat: 13, lng: -18 }, PointE7 { lat: -7, lng: 2 }]);
     fx.dead_arc();
     let line: Vec<PointE7> = (0..17).map(|i| PointE7 { lat: 450_000_000 + 300 * i, lng: 80_000_000 - 500 * i + 100 * (i % 3) }).collect();
-    fx.arc(2, &line);
-    fx.arc(3, &[PointE7 { lat: -1000, lng: 2000 }]);
+    fx.arc(1, &line);
+    fx.arc(2, &[PointE7 { lat: -1000, lng: 2000 }]);
     let mut polygons = Vec::new();
     for (ring_offset, name_id, area, country_code, admin_level) in [(0, 7, 0.5f32, 528u16, 2u8), (96, 11, 0.0625, 528, 8), (160, 12, 3.25, 36, 4)] {
         let p = AdminPolygon {
@@ -642,12 +642,12 @@ fn a_unit_with_bytes_past_its_end_or_another_version_or_kind_is_refused() {
     let units = golden_units();
     let unit = &units[0].3;
     assert!(refusal(&[unit.as_slice(), &[0]].concat()).contains("bytes after the last section"));
-    let mut v4 = unit.clone();
-    v4[4] = 4;
-    assert_eq!(refusal(&v4), "transport: a unit of transport version 4: this build reads version 3 only");
+    let mut next = unit.clone();
+    next[4] = TRANSPORT_VERSION as u8 + 1;
+    assert_eq!(refusal(&next), format!("transport: a unit of transport version {}: this build reads version {TRANSPORT_VERSION} only", TRANSPORT_VERSION + 1));
     let mut v1 = unit.clone();
     v1[4] = 1;
-    assert_eq!(refusal(&v1), "transport: a unit of transport version 1: this build reads version 3 only");
+    assert_eq!(refusal(&v1), format!("transport: a unit of transport version 1: this build reads version {TRANSPORT_VERSION} only"));
     let mut k9 = unit.clone();
     k9[8] = 9;
     assert_eq!(refusal(&k9), "transport: a unit of kind 9, which this build doesn't know");
@@ -760,11 +760,12 @@ fn arc_chunk(counts: &[u64], flags: &[u64], groups: &[u64], deltas: &[(u64, u64)
 
 #[test]
 fn an_arc_whose_groups_or_deltas_overrun_its_count_is_refused() {
-    // Three vertices at grid 0: flags, the first vertex, one group of two deltas at 4 bits each.
+    // Three vertices at grid 0: flags, the first vertex (8 bytes), one group of two deltas at 4 bits
+    // each.
     let ok = arc_chunk(&[3, 0], &[0], &[0x44], &[(1, 2), (3, 4)], 9 + 1 + 2);
     let (_, m) = decoded(&ok).unwrap_or_else(|(e, _)| panic!("{e}"));
     assert_eq!(m[0].1, [0u32.to_le_bytes(), 12u32.to_le_bytes()].concat());
-    assert_eq!(m[1].1, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0x44, 0x31, 0x42]);
+    assert_eq!(m[1].1, [crate::arc_fixture::head_bytes(0, 0, 0), vec![0x44, 0x31, 0x42]].concat());
     assert!(refusal(&arc_chunk(&[3, 0], &[0], &[0x44, 0x44], &[(1, 2), (3, 4)], 12)).contains("the arcs' groups: 2 values where the chunk's units have 1"));
     assert!(refusal(&arc_chunk(&[3, 0], &[0], &[0x44], &[(1, 2), (3, 4), (5, 6)], 12)).contains("the arcs' deltas: 3 values where the chunk's units have 2"));
     assert!(refusal(&arc_chunk(&[3, 2], &[0], &[0x44], &[(1, 2), (3, 4)], 12)).contains("an arc's flags: 1 values where the chunk's units have 2"));
@@ -800,7 +801,7 @@ fn corrupt_units_are_refused_or_decoded_never_a_panic() {
     let mut units: Vec<Vec<u8>> = golden_units().into_iter().map(|u| u.3).collect();
     let mut fx = ArcFixture::new();
     for i in 0..30 {
-        fx.arc([0, 2, 3][i % 3], &grid_walk(&mut rng, [0, 2, 3][i % 3], 1 + i * 3, 50));
+        fx.arc((i % 4) as u8, &grid_walk(&mut rng, (i % 4) as u8, 1 + i * 3, 50));
     }
     let dir = dir_of(&arc_files(&fx));
     units.push(unit_of(Kind::Arcs, dir.path(), None));
@@ -842,7 +843,8 @@ fn files_the_stream_cant_give_back_are_refused_by_encode() {
     fx.arc(0, &line);
     fx.arc(0, &line[..3]);
     let [index, mut vertices] = [fx.arc_index(), fx.arc_vertices()];
-    vertices[9] ^= 1;
+    // The box's west side, d0 (byte 10, after the flags, the 8-byte first vertex and the width).
+    vertices[10] ^= 1;
     assert!(refused(Kind::Arcs, &members_of(Kind::Arcs, vec![index.clone(), vertices])).contains("arc_vertices.bin: slot 0's block is not as decode writes it back"));
     let swapped = [&index[4..8], &index[0..4]].concat();
     assert_eq!(refused(Kind::Arcs, &members_of(Kind::Arcs, vec![swapped, fx.arc_vertices()])), "transport: arc_index.bin: slot 0's offset is not where the blocks before it end");

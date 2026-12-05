@@ -920,7 +920,12 @@ them, whichever way a client got them.
   the places unit to PNL4, whose type field holds a promoted node's bit.
   Version 3 decodes PNL5. Its five-bit visible field holds a four-bit
   place type and the promotion bit. A hidden row uses four bits for the
-  type and its parent polygon identifies a label.
+  type and its parent polygon identifies a label. Version 4 (build 33)
+  decodes compact arc heads: k indexes the grid steps 1, 100, 1000 and 2000
+  e7, the first vertex is one field of its step's bytes, and a box is the
+  vertices' extent rounded outward from the first vertex in steps of 16 grid
+  units, in the fewest bytes (`builder/src/arc_blocks.h`). The stream still
+  carries the first vertex as grid-unit deltas.
 - **The stream**: `GTT1`, the transport version, the kind and the members'
   names and sizes, then each member's section: chunks of byte-aligned
   columns (at most 1 MiB, or one polygon or arc larger than that alone), each
@@ -934,7 +939,8 @@ them, whichever way a client got them.
   widths, an arc's flags, base width and group headers), so the decoder packs
   each value at the width it is given. What it computes is a field's
   definition, never a choice: where a block starts (where the ones before it
-  end) and an arc's box (the extent of its own vertices). There is no second
+  end) and an arc's box (the extent of its own vertices, rounded outward by
+  the format's rule). There is no second
   implementation of the builder's encoders, only of the bit layout the
   server's readers already read.
 - **What keeps the two in step**: the shared vectors (`geocoder/testdata`:

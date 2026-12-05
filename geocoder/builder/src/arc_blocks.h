@@ -3,12 +3,20 @@
 // §4.4). Integers are little-endian, varints LEB128, and signed values go
 // through zigzag.
 //
-// An arc block is a flags byte (bits 0-1 the grid exponent k: coordinates
-// are in units of 10^k e7; bit 2 second-order deltas; bits 3-6 the base
-// width b / 2; bit 7 a box follows), the first vertex (i32 latitude, i32
-// longitude), the box of its vertices when it has kArcBboxMinVertices or
-// more (i32 min longitude, max longitude, max latitude), then its deltas in
-// bit-packed groups of up to kArcGroup vertices. A delta is zz(Δ) of the
+// An arc block is a flags byte (bits 0-1 k, the index of its grid step in
+// kGridSteps: coordinates are in units of 1, 100, 1000 or 2000 e7; bit 2
+// second-order deltas; bits 3-6 the base width b / 2; bit 7 a box follows),
+// the first vertex, the box of its vertices when it has kArcBboxMinVertices
+// or more, then its deltas in bit-packed groups of up to kArcGroup vertices.
+// The first vertex is lat_u | lng_u << kFirstLatBits[k] in kFirstBytes[k]
+// little-endian bytes, with lat_u = lat + 90 degrees and lng_u = lng + 180
+// degrees in grid units (31 + 32 bits in 8 bytes at step 1, 25 + 26 in 7 at
+// 100, 21 + 22 in 6 at 1000, 20 + 21 in 6 at 2000). The box is a byte W (1 to
+// 4, the fewest that hold its sides), then d0 = ceil((lng0 - min lng) / 16),
+// d1 = ceil((max lng - lng0) / 16) and d2 = ceil((max lat - lat0) / 16) in
+// grid units, W bytes each, from the first vertex (lat0, lng0): a reader's
+// box is [lng0 - 16 d0, lng0 + 16 d1, lat0 + 16 d2], which holds every vertex
+// (readers only skip work by it, so rounding it outward is exact). A delta is zz(Δ) of the
 // vertex's coordinate and the one before it, or with second-order deltas
 // zz(Δ - the Δ before it) (0 before the first), whichever block is smaller.
 // A group is a header byte dl << 4 | dg, then its kArcGroup (fewer in the
@@ -121,6 +129,16 @@ inline bool get_i32(const uint8_t*& p, const uint8_t* end, int32_t& v) {
 }
 
 constexpr uint8_t kGridMask = 0x03;
+// The grid steps a block's k indexes, in e7 units, ascending: each a multiple
+// of the ones before it, so an arc's finest vertex grid holds them all.
+constexpr int32_t kGridSteps[4] = {1, 100, 1000, 2000};
+// Per k: the bits of the first vertex's latitude, and its bytes.
+constexpr int kFirstLatBits[4] = {31, 25, 21, 20};
+constexpr size_t kFirstBytes[4] = {8, 7, 6, 6};
+// 90 and 180 degrees in e7 units, which the first vertex is offset by.
+constexpr int64_t kLatOffsetE7 = 900000000, kLngOffsetE7 = 1800000000;
+// The grid units a box side's stored step stands for.
+constexpr int64_t kBoxUnit = 16;
 constexpr uint8_t kSecondOrder = 0x04;
 constexpr int kBaseWidthShift = 3;  // bits 3-6: the base width b / 2
 constexpr uint8_t kHasBox = 0x80;
@@ -209,22 +227,32 @@ inline size_t put_arc_groups(const std::vector<uint64_t>& zl, const std::vector<
     return at;
 }
 
-// The grid exponent k of a tier whose grid step is grid_e7 = 10^k e7 units.
+// The grid index k of a tier whose grid step is grid_e7 = kGridSteps[k] e7 units.
 inline uint8_t grid_exponent(int32_t grid_e7) {
-    int32_t step = 1;
-    for (uint8_t k = 0; k <= kGridMask; k++, step *= 10)
-        if (step == grid_e7) return k;
-    throw std::invalid_argument("an arc grid step of " + std::to_string(grid_e7) + " e7 units is no power of ten up to 1000");
+    for (uint8_t k = 0; k <= kGridMask; k++)
+        if (kGridSteps[k] == grid_e7) return k;
+    throw std::invalid_argument("an arc grid step of " + std::to_string(grid_e7) + " e7 units is not in the step table");
 }
 
-inline int32_t grid_step(uint8_t k) {
-    int32_t step = 1;
-    while (k--) step *= 10;
-    return step;
+inline int32_t grid_step(uint8_t k) { return kGridSteps[k & kGridMask]; }
+
+// The bytes of a box's sides of up to `widest`: the fewest of 1 to 4 that hold it.
+inline size_t box_width(uint64_t widest) {
+    size_t w = 1;
+    while (w < 4 && (widest >> (8 * w)) != 0) w++;
+    return w;
+}
+// A box's three sides from the first vertex (lat0, lng0) and the extent of
+// the vertices, all in grid units: d0, d1, d2 (arc_blocks' doc).
+inline void box_sides(int64_t lat0, int64_t lng0, int64_t min_lng, int64_t max_lng, int64_t max_lat, uint64_t d[3]) {
+    auto up = [](int64_t v) { return uint64_t((v + kBoxUnit - 1) / kBoxUnit); };
+    d[0] = up(lng0 - min_lng);
+    d[1] = up(max_lng - lng0);
+    d[2] = up(max_lat - lat0);
 }
 
 // The arc block of the n vertices vertex(0) ... vertex(n - 1) (PackedLocation
-// values, each a multiple of 10^k e7 units), n >= 1.
+// values, each a multiple of kGridSteps[k] e7 units, on the globe), n >= 1.
 template <class VertexAt>
 size_t encode_arc(size_t n, VertexAt vertex, uint8_t k, uint8_t* out) {
     const int32_t step = grid_step(k);
@@ -238,13 +266,18 @@ size_t encode_arc(size_t n, VertexAt vertex, uint8_t k, uint8_t* out) {
     thread_local std::vector<uint64_t> z1l, z1g, z2l, z2g;
     lat.resize(n);
     lng.resize(n);
-    ArcBox box;
+    int64_t min_lng = INT64_MAX, max_lng = INT64_MIN, max_lat = INT64_MIN;
     for (size_t i = 0; i < n; i++) {
         const PackedLocation v = vertex(i);
         lat[i] = unit(v.lat_e7);
         lng[i] = unit(v.lon_e7);
-        if (boxed) box.add(v);
+        min_lng = std::min(min_lng, lng[i]);
+        max_lng = std::max(max_lng, lng[i]);
+        max_lat = std::max(max_lat, lat[i]);
     }
+    const int64_t lat_off = kLatOffsetE7 / step, lng_off = kLngOffsetE7 / step;
+    const int64_t lat_u = lat[0] + lat_off, lng_u = lng[0] + lng_off;
+    if (lat_u < 0 || lat_u > 2 * lat_off || lng_u < 0 || lng_u > 2 * lng_off) throw std::logic_error("an arc vertex off the globe");
     // First- or second-order deltas, whichever takes fewer bytes (first on a tie).
     arc_deltas(lat, lng, false, z1l, z1g);
     arc_deltas(lat, lng, true, z2l, z2g);
@@ -257,20 +290,29 @@ size_t encode_arc(size_t n, VertexAt vertex, uint8_t k, uint8_t* out) {
     if (out)
         out[0] = static_cast<uint8_t>(k | (second ? kSecondOrder : 0) | (b / 2) << kBaseWidthShift | (boxed ? kHasBox : 0));
     put(1);
-    put(put_i32(static_cast<int32_t>(lat[0]), out ? out + at : nullptr));
-    put(put_i32(static_cast<int32_t>(lng[0]), out ? out + at : nullptr));
+    const uint64_t first = uint64_t(lat_u) | uint64_t(lng_u) << kFirstLatBits[k];
+    if (out)
+        for (size_t i = 0; i < kFirstBytes[k]; i++) out[at + i] = static_cast<uint8_t>(first >> (8 * i));
+    put(kFirstBytes[k]);
     if (boxed) {
-        put(put_i32(unit(box.min_lng), out ? out + at : nullptr));
-        put(put_i32(unit(box.max_lng), out ? out + at : nullptr));
-        put(put_i32(unit(box.max_lat), out ? out + at : nullptr));
+        uint64_t d[3];
+        box_sides(lat[0], lng[0], min_lng, max_lng, max_lat, d);
+        const size_t w = box_width(std::max({d[0], d[1], d[2]}));
+        if (out) out[at] = static_cast<uint8_t>(w);
+        put(1);
+        for (const uint64_t side : d) {
+            if (out)
+                for (size_t i = 0; i < w; i++) out[at + i] = static_cast<uint8_t>(side >> (8 * i));
+            put(w);
+        }
     }
     put(second ? put_arc_groups(z2l, z2g, b, out ? out + at : nullptr)
                : put_arc_groups(z1l, z1g, b, out ? out + at : nullptr));
     return at;
 }
 
-// An arc block's vertices in e7 units, its grid exponent and its box (an
-// empty box when it carries none).
+// An arc block's vertices in e7 units, its grid index and its box (an empty
+// box when it carries none), as readers rebuild it.
 struct DecodedArc {
     uint8_t k = 0;
     bool has_box = false;
@@ -296,15 +338,32 @@ inline bool decode_arc(const uint8_t* data, size_t size, DecodedArc& out) {
         c = static_cast<int32_t>(v);
         return true;
     };
-    int32_t lat0 = 0, lng0 = 0;
-    if (!get_i32(p, end, lat0) || !get_i32(p, end, lng0)) return false;
+    const size_t fw = kFirstBytes[out.k];
+    if (size_t(end - p) < fw) return false;
+    uint64_t first = 0;
+    for (size_t i = 0; i < fw; i++) first |= uint64_t(p[i]) << (8 * i);
+    p += fw;
+    const int64_t lat_off = kLatOffsetE7 / step, lng_off = kLngOffsetE7 / step;
+    const int64_t lat_u = int64_t(first & ((uint64_t(1) << kFirstLatBits[out.k]) - 1));
+    const int64_t lng_u = int64_t(first >> kFirstLatBits[out.k]);
+    if (lat_u > 2 * lat_off || lng_u > 2 * lng_off) return false;  // off the globe
+    const int64_t lat0 = lat_u - lat_off, lng0 = lng_u - lng_off;
+    uint64_t sides[3] = {};
     if (out.has_box) {
-        int32_t bx[3];
-        for (int32_t& c : bx)
-            if (!get_i32(p, end, c)) return false;
-        if (!e7(bx[0], out.box.min_lng) || !e7(bx[1], out.box.max_lng) || !e7(bx[2], out.box.max_lat)) return false;
+        if (p == end) return false;
+        const size_t w = *p++;
+        if (w < 1 || w > 4 || size_t(end - p) < 3 * w) return false;
+        for (uint64_t& d : sides) {
+            for (size_t i = 0; i < w; i++) d |= uint64_t(p[i]) << (8 * i);
+            p += w;
+        }
+        if (box_width(std::max({sides[0], sides[1], sides[2]})) != w) return false;  // not the fewest bytes
+        if (!e7(lng0 - kBoxUnit * int64_t(sides[0]), out.box.min_lng) || !e7(lng0 + kBoxUnit * int64_t(sides[1]), out.box.max_lng) ||
+            !e7(lat0 + kBoxUnit * int64_t(sides[2]), out.box.max_lat))
+            return false;
     }
     int64_t lat = lat0, lng = lng0;
+    int64_t min_lng = lng, max_lng = lng, max_lat = lat;
     PackedLocation v;
     if (!e7(lat, v.lat_e7) || !e7(lng, v.lon_e7)) return false;
     out.vertices.push_back(v);
@@ -341,8 +400,17 @@ inline bool decode_arc(const uint8_t* data, size_t size, DecodedArc& out) {
             lat += a;
             lng += g;
             if (!e7(lat, v.lat_e7) || !e7(lng, v.lon_e7)) return false;
+            min_lng = std::min(min_lng, lng);
+            max_lng = std::max(max_lng, lng);
+            max_lat = std::max(max_lat, lat);
             out.vertices.push_back(v);
         }
+    }
+    // A box is the one its vertices give.
+    if (out.has_box) {
+        uint64_t d[3];
+        box_sides(lat0, lng0, min_lng, max_lng, max_lat, d);
+        if (d[0] != sides[0] || d[1] != sides[1] || d[2] != sides[2]) return false;
     }
     return true;
 }

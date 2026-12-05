@@ -226,12 +226,12 @@ class NightlyTransportTest(unittest.TestCase):
         self.assertIsNotNone(previous)
         with open(TEMPLATE) as f:
             version = jq(expected, json.load(f))
-        self.assertEqual(version, "3")
+        self.assertEqual(version, "4")
         unit = lambda v: {"kind": "places", "transport_version": v, "size": 1, "files": []}  # noqa: E731
         for cfg, compatible in [
-            ({"units": {"a/places.tt.zst": unit(3), "b/arcs.tt.zst": unit(3)}}, True),
-            ({"units": {"a/places.tt.zst": unit(1)}}, False),
-            ({"units": {"a/places.tt.zst": unit(3), "b/arcs.tt.zst": unit(1)}}, False),
+            ({"units": {"a/places.tt.zst": unit(4), "b/arcs.tt.zst": unit(4)}}, True),
+            ({"units": {"a/places.tt.zst": unit(3)}}, False),
+            ({"units": {"a/places.tt.zst": unit(4), "b/arcs.tt.zst": unit(3)}}, False),
             ({"units": {}}, False),
             ({"files": {}}, False),
         ]:

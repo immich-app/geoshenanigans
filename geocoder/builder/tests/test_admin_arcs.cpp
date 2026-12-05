@@ -1865,8 +1865,8 @@ TEST(arcs_away_from_a_polygon_on_the_e7_grid_keep_the_tiers_grid) {
     CHECK_EQ(k_of(0, arc_through(arcs, store, outer[1])), 0);
     CHECK_EQ(k_of(0, arc_through(arcs, store, hole[1])), 0);
     const uint32_t island_arc = arc_through(arcs, store, store.vertices[store.rings[2].begin]);
-    CHECK_EQ(k_of(0, island_arc), 2);
+    CHECK_EQ(k_of(0, island_arc), int(arc_blocks::grid_exponent(kSimplifiedGridE7)));
     CHECK_EQ(k_of(1, island_arc), 0);
     REQUIRE(arcs.minimal.arcs.size() == 1);
-    CHECK_EQ(k_of(2, 0), 3);
+    CHECK_EQ(k_of(2, 0), int(arc_blocks::grid_exponent(kMinimalCoarseGridE7)));
 }

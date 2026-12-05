@@ -32,7 +32,6 @@ after(() => rmSync(root, { recursive: true, force: true }));
 
 const u16 = (v) => { const b = Buffer.alloc(2); b.writeUInt16LE(v); return b; };
 const u32 = (v) => { const b = Buffer.alloc(4); b.writeUInt32LE(v); return b; };
-const i32 = (v) => { const b = Buffer.alloc(4); b.writeInt32LE(v); return b; };
 const f32 = (v) => { const b = Buffer.alloc(4); b.writeFloatLE(v); return b; };
 const varint = (v) => {
   const out = [];
@@ -116,7 +115,7 @@ function fcc2(strings) {
 const width = (v) => (v ? v.toString(2).length : 0);
 
 // A closed ring of [lat, lng] degrees as one arc in e7 units (builder/src/arc_blocks.h): a flags
-// byte (grid exponent 0, first-order deltas, base width b over 2 in bits 3-6, no box), the first
+// byte (grid index 0, first-order deltas, base width b over 2 in bits 3-6, no box), the first
 // vertex, then the zigzag deltas in groups of 16: a byte of the group's widths over b (lat << 4 |
 // lng), then its lat and its lng deltas at those widths, LSB first. A short group's widths sum to
 // 8 or more.
@@ -142,7 +141,11 @@ function arcOf(degrees) {
     for (let i = 0; i < bytes.length; i++) bytes[i] = Number((bits >> BigInt(8 * i)) & 0xffn);
     groups.push(Buffer.from([((wl - b) << 4) | (wg - b)]), bytes);
   }
-  return Buffer.concat([Buffer.from([(b / 2) << 3]), i32(ring[0][0]), i32(ring[0][1]), ...groups]);
+  // The flags (grid index 0, e7 units), then the first vertex: its latitude + 90 degrees in 31 bits
+  // and its longitude + 180 degrees above them, in 8 bytes.
+  const head = Buffer.alloc(8);
+  head.writeBigUInt64LE(BigInt(ring[0][0] + 900000000) | (BigInt(ring[0][1] + 1800000000) << 31n));
+  return Buffer.concat([Buffer.from([(b / 2) << 3]), head, ...groups]);
 }
 
 // A string pool's strings, each placed at its offset: [strings, offset of each, the pool's size].
@@ -571,13 +574,13 @@ function goldenUnits() {
   });
 }
 
-// A cols unit (server/src/transport.rs, transport version 3) of one file whose rows are fields of
+// A cols unit (server/src/transport.rs, transport version 4) of one file whose rows are fields of
 // `widths` bytes: the header, one chunk of its whole rows with each field raw (R) in a column of
 // its own, and the bytes after them as the tail.
 function colsUnit(name, bytes, widths) {
   const stride = widths.reduce((a, w) => a + w, 0);
   const rows = Math.floor(bytes.length / stride);
-  const head = Buffer.concat([Buffer.from('GTT1'), u32(3), Buffer.from([4, 1, name.length]), Buffer.from(name), u64(bytes.length),
+  const head = Buffer.concat([Buffer.from('GTT1'), u32(4), Buffer.from([4, 1, name.length]), Buffer.from(name), u64(bytes.length),
     u16(widths.length), ...widths.map((w, c) => Buffer.concat([Buffer.from([w]), u16(c)]))]);
   let at = 0;
   const cols = widths.map((w) => {
@@ -903,7 +906,7 @@ test('a resolved fresh install verifies, smoke tests and publishes before servin
         file.size_raw = file.size_zst = bytes;
         const unit = region + '/admin/large.tt.zst';
         file.unit = unit;
-        large.units = { [unit]: { transport_version: 3, size: bytes, files: [paths[0]] } };
+        large.units = { [unit]: { transport_version: 4, size: bytes, files: [paths[0]] } };
         const picked = api.resolveFiles(large, selection, false);
         assert.equal(Object.values(picked.files).find((f) => f.source === paths[0]).size, bytes);
         assert.equal(picked.objects.find((o) => o.files.includes(paths[0])).bytes, bytes);

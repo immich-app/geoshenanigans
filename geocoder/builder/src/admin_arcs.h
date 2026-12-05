@@ -609,7 +609,7 @@ inline int32_t vertex_grid_e7(const ArcTier& tier, uint8_t grid, uint32_t i, uin
     return (grid & e7) ? 1 : (grid & fine) ? tier.fine_grid_e7 : tier.grid_e7;
 }
 
-// The grid exponent of a tier's block of an arc: the finest any of its
+// The grid index (arc_blocks kGridSteps) of a tier's block of an arc: the finest any of its
 // vertices is stored on.
 inline uint8_t arc_grid_exponent(const ArcTier& tier, uint8_t grid) {
     return arc_blocks::grid_exponent((grid & arc_grid::kE7Whole)     ? 1

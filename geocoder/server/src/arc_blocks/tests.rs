@@ -1,11 +1,14 @@
 use super::*;
-use crate::arc_fixture::{arc_block_of_deltas, encode_arc, encode_ring, mix64, put_varint, zigzag, ArcFixture, RawBox, Ref, CHUNK_BOX_MIN_REFS, REF_CHUNK_MIN};
+use crate::arc_fixture::{
+    arc_block_of_deltas, box_bytes, encode_arc, encode_ring, grid_step, head_bytes, mix64, put_varint, zigzag, ArcFixture, RawBox, Ref, CHUNK_BOX_MIN_REFS,
+    REF_CHUNK_MIN,
+};
 use crate::test_rng::Rng;
 
-/// A random walk of `n` vertices on the 10^k grid from `start` (e7, on that grid), steps of up to
+/// A random walk of `n` vertices on grid k's grid from `start` (e7, on that grid), steps of up to
 /// `reach` grid units.
 pub(crate) fn random_arc(rng: &mut Rng, k: u8, n: usize, start: PointE7, reach: i64) -> Vec<PointE7> {
-    let step = 10i64.pow(k as u32);
+    let step = grid_step(k);
     let mut v = vec![start];
     while v.len() < n {
         let last = *v.last().unwrap();
@@ -54,11 +57,11 @@ fn decoded(block: &[u8]) -> Option<Vec<PointE7>> {
 fn arc_blocks_decode_at_every_grid_with_and_without_a_box() {
     let mut rng = Rng::new(20261103);
     let mut boxed_reads = 0;
-    for k in [0u8, 2, 3] {
-        let step = 10i64.pow(k as u32);
+    for k in [0u8, 1, 2, 3] {
+        let step = grid_step(k);
         for n in [1, 2, 15, 16, 17, 200] {
             for boxed in [false, true] {
-                let start = PointE7 { lat: 471_234 * step, lng: -1_224_194 * step / 10 * 10 };
+                let start = PointE7 { lat: 471_234_000 / step * step, lng: -1_224_194_000 / step * step };
                 let v = random_arc(&mut rng, k, n, start, 300);
                 let block = encode_arc(k, &v, boxed);
                 assert_eq!(block[0] & (GRID_MASK | HAS_BOX), k | if boxed { HAS_BOX } else { 0 });
@@ -104,13 +107,24 @@ fn arc_blocks_decode_to_the_shared_vectors_and_the_test_encoder_writes_them() {
 
 #[test]
 fn an_arcs_box_skips_exactly_the_points_its_edges_cannot_cross() {
-    // A box's three sides at grid 3: points on the west side and south of the top are read, points
-    // east of the east side or at its longitude, or at or north of the top, are not.
-    let v = [PointE7 { lat: 0, lng: 0 }, PointE7 { lat: 5000, lng: 3000 }, PointE7 { lat: 1000, lng: 6000 }];
-    let block = encode_arc(3, &v, true);
+    // A box's three sides at grid 2 (1000 e7), each a whole number of box units (16 grid units)
+    // from the first vertex, so the stored box is the vertices': points on the west side and
+    // south of the top are read, points east of the east side or at its longitude, or at or north
+    // of the top, are not.
+    let u = 16_000;
+    let v = [PointE7 { lat: 0, lng: 0 }, PointE7 { lat: 5 * u, lng: 3 * u }, PointE7 { lat: u, lng: 6 * u }];
+    let block = encode_arc(2, &v, true);
+    assert_eq!(arc_box(&block), Some([0, 6 * u, 5 * u]));
     let read = |lat, lng| matches!(arc_crossings(&block, PointE7 { lat, lng }), Some(ArcCrossings::Read { .. }));
-    assert!(read(-10, 0) && read(4999, 5999) && read(-10, 1));
-    assert!(!read(-10, -1) && !read(-10, 6000) && !read(5000, 3000) && !read(1 << 40, 10));
+    assert!(read(-10, 0) && read(5 * u - 1, 6 * u - 1) && read(-10, 1));
+    assert!(!read(-10, -1) && !read(-10, 6 * u) && !read(5 * u, 3 * u) && !read(1 << 40, 10));
+    // A box off the units is rounded outward from the first vertex: a point between the
+    // vertices' east side and the stored one is read, and its parity is the edges'.
+    let w = [PointE7 { lat: 0, lng: 0 }, PointE7 { lat: 5 * u, lng: 3 * u }, PointE7 { lat: u, lng: 6 * u - 1000 }];
+    let block = encode_arc(2, &w, true);
+    assert_eq!(arc_box(&block), Some([0, 6 * u, 5 * u]));
+    let p = PointE7 { lat: -10, lng: 6 * u - 500 };
+    assert_eq!(arc_crossings(&block, p), Some(ArcCrossings::Read { odd: odd_crossings(&w, p), vertices: 3 }));
 }
 
 #[test]
@@ -143,31 +157,37 @@ fn truncated_overlong_and_empty_arc_blocks_never_panic() {
 fn arc_blocks_past_i32_e7_are_malformed_as_the_builder_reads_them() {
     let p = PointE7 { lat: 0, lng: 5 };
     // A closed arc whose second vertex is one unit past i32, at the first grid and the coarsest.
-    for (k, past) in [(0u8, i32::MAX as i64 + 1), (3, i32::MAX as i64 / 1000 + 1)] {
+    for k in [0u8, 3] {
+        let past = i32::MAX as i64 / grid_step(k) + 1;
         let edge = |lat: i64| arc_block_of_deltas(k, (0, 0), &[(lat, 10), (-lat, 10), (0, -20)]);
         assert!(decoded(&edge(past - 1)).is_some() && arc_crossings(&edge(past - 1), p).is_some(), "k {k}");
         assert_eq!(decoded(&edge(past)), None, "k {k}");
         assert_eq!(arc_crossings(&edge(past), p), None, "k {k}");
     }
-    // Vertices that climb to the edge of the range or past it and come back, in the middle of the
-    // arc and across groups, at every grid and on every side.
+    // Vertices that jump from the globe to the edge of the range or past it, climb along it and
+    // come back, in the middle of the arc and across groups, at every grid and on every side.
     for k in [0u8, 1, 2, 3] {
         let units = GRID_UNITS[k as usize];
         let (lo, hi) = (units.lo, units.lo + units.span);
-        let walk = |lat0: i64, lng0: i64, d_lat: i64, d_lng: i64, steps: usize| {
-            let deltas: Vec<(i64, i64)> = std::iter::repeat((d_lat, d_lng)).take(steps).chain(std::iter::repeat((-d_lat, -d_lng)).take(steps)).collect();
-            arc_block_of_deltas(k, (lat0 as i32, lng0 as i32), &deltas)
+        let step = grid_step(k);
+        let (pole, anti) = (LAT_OFFSET_E7 / step, LNG_OFFSET_E7 / step);
+        let walk = |first: (i64, i64), at: (i64, i64), d: (i64, i64), steps: usize| {
+            let mut deltas = vec![(at.0 - first.0, at.1 - first.1)];
+            deltas.extend(std::iter::repeat_n(d, steps));
+            deltas.extend(std::iter::repeat_n((-d.0, -d.1), steps));
+            deltas.push((first.0 - at.0, first.1 - at.1));
+            arc_block_of_deltas(k, first, &deltas)
         };
         for steps in [1i64, 2, 5, 40] {
-            for (at_edge, past, d_lat, d_lng) in [
-                ((hi - steps * 8191, 0), (hi - steps * 8191 + 1, 0), 8191, 0),
-                ((lo + steps * 8192, 0), (lo + steps * 8192 - 1, 0), -8192, 0),
-                ((0, hi - steps * 8191), (0, hi - steps * 8191 + 1), 0, 8191),
-                ((0, lo + steps * 8192), (0, lo + steps * 8192 - 1), 0, -8192),
+            for (first, at_edge, past, d) in [
+                ((pole, 0), (hi - steps * 8191, 0), (hi - steps * 8191 + 1, 0), (8191, 0)),
+                ((-pole, 0), (lo + steps * 8192, 0), (lo + steps * 8192 - 1, 0), (-8192, 0)),
+                ((0, anti), (0, hi - steps * 8191), (0, hi - steps * 8191 + 1), (0, 8191)),
+                ((0, -anti), (0, lo + steps * 8192), (0, lo + steps * 8192 - 1), (0, -8192)),
             ] {
-                let fits = walk(at_edge.0, at_edge.1, d_lat, d_lng, steps as usize);
+                let fits = walk(first, at_edge, d, steps as usize);
                 assert!(decoded(&fits).is_some() && arc_crossings(&fits, p).is_some(), "k {k} steps {steps} {at_edge:?}");
-                let over = walk(past.0, past.1, d_lat, d_lng, steps as usize);
+                let over = walk(first, past, d, steps as usize);
                 assert_eq!(decoded(&over), None, "k {k} steps {steps} {past:?}");
                 assert_eq!(arc_crossings(&over, p), None, "k {k} steps {steps} {past:?}");
             }
@@ -182,16 +202,33 @@ fn arc_blocks_past_i32_e7_are_malformed_as_the_builder_reads_them() {
     widest[0] |= 15 << BASE_WIDTH_SHIFT;
     widest.extend([0xff; 13]);
     assert_eq!((decoded(&widest), arc_crossings(&widest, p)), (None, None));
-    // A first vertex or a box past i32 once scaled by the grid.
-    let head = |k: u8, lat: i32, lng: i32| [&[k][..], &lat.to_le_bytes(), &lng.to_le_bytes()].concat();
-    let far = i32::MAX / 1000 + 1;
-    assert_eq!(decoded(&head(3, far, 0)), None);
-    assert_eq!(decoded(&head(3, 0, -far)), None);
-    assert!(decoded(&head(3, far - 1, 1 - far)).is_some());
-    for b in [[far, 0, 0], [0, far, 0], [0, 0, far]] {
-        let boxed = [&[3 | HAS_BOX][..], &0i32.to_le_bytes(), &0i32.to_le_bytes(), &b[0].to_le_bytes(), &b[1].to_le_bytes(), &b[2].to_le_bytes()].concat();
-        assert_eq!(decoded(&boxed), None, "{b:?}");
-        assert_eq!(arc_crossings(&boxed, p), None, "{b:?}");
+    // A first vertex off the globe: a latitude or a longitude unit past 180 or 360 degrees, at
+    // each grid; the globe's corners read.
+    for k in 0..4u8 {
+        let step = grid_step(k);
+        let (lat_u, lng_u) = (2 * LAT_OFFSET_E7 / step, 2 * LNG_OFFSET_E7 / step);
+        let raw = |lat_u: i64, lng_u: i64| {
+            let packed = lat_u as u64 | (lng_u as u64) << FIRST_LAT_BITS[k as usize];
+            [&[k][..], &packed.to_le_bytes()[..FIRST_BYTES[k as usize]]].concat()
+        };
+        assert_eq!(decoded(&raw(lat_u, lng_u)), Some(vec![PointE7 { lat: LAT_OFFSET_E7, lng: LNG_OFFSET_E7 }]), "k {k}");
+        assert_eq!(decoded(&raw(0, 0)), Some(vec![PointE7 { lat: -LAT_OFFSET_E7, lng: -LNG_OFFSET_E7 }]), "k {k}");
+        assert_eq!(decoded(&raw(lat_u + 1, 0)), None, "k {k}");
+        assert_eq!(decoded(&raw(0, lng_u + 1)), None, "k {k}");
+        assert_eq!(arc_crossings(&raw(lat_u + 1, 0), p), None, "k {k}");
+    }
+    // A box side past i32 once scaled by the grid, and a box of no width of 1 to 4 bytes.
+    let far = ((i32::MAX as i64 / 2000 + 1 + 15) / 16) as u64;
+    for sides in [[far, 0, 0], [0, far, 0], [0, 0, far]] {
+        let boxed = [head_bytes(3 | HAS_BOX, 0, 0), box_bytes(sides)].concat();
+        assert_eq!(decoded(&boxed), None, "{sides:?}");
+        assert_eq!(arc_crossings(&boxed, p), None, "{sides:?}");
+    }
+    let near = [head_bytes(3 | HAS_BOX, 0, 0), box_bytes([far - 1, far - 1, far - 1])].concat();
+    assert!(decoded(&near).is_some());
+    for w in [0u8, 5] {
+        let bad = [head_bytes(3 | HAS_BOX, 0, 0), vec![w, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]].concat();
+        assert_eq!(decoded(&bad), None, "width {w}");
     }
 }
 
@@ -380,10 +417,10 @@ fn truncated_and_malformed_ring_blocks_never_panic() {
     assert_eq!(ring_block_contains(&top, arcs, PointE7 { lat: 0, lng: 0 }, Some(&mut ArcMemo::default())), None);
 }
 
-/// A square ring of `per_side` arcs a side, each of `vertices` vertices on the 10^k grid along
+/// A square ring of `per_side` arcs a side, each of `vertices` vertices on grid k's grid along
 /// it, as arcs of `fx`: its refs (every other one reversed) and its vertices in ring order.
 pub(crate) fn square_of_arcs(fx: &mut ArcFixture, k: u8, side: i64, per_side: i64, vertices: i64) -> (Vec<Ref>, Vec<PointE7>) {
-    let step = 10i64.pow(k as u32);
+    let step = grid_step(k);
     let corners = [(0, 0), (0, side), (side, side), (side, 0), (0, 0)];
     let (mut refs, mut ring) = (Vec::new(), vec![PointE7 { lat: 0, lng: 0 }]);
     for c in corners.windows(2) {
@@ -461,7 +498,7 @@ fn the_slack_covers_stored_vertices_off_their_raw_box() {
     const BUILDER_SLACK_E7: i32 = 500;
     let mut rng = Rng::new(5);
     let mut fx = ArcFixture::new();
-    let (r, ring) = square_of_arcs(&mut fx, 2, 1_000_000, 15, 5);
+    let (r, ring) = square_of_arcs(&mut fx, 1, 1_000_000, 15, 5);
     let h = BUILDER_SLACK_E7;
     let shrunk = |s: u32| {
         let b = RawBox::of(&ring[s as usize * 4..s as usize * 4 + 5]);
@@ -571,20 +608,20 @@ fn the_vertex_loops_read_what_a_bit_at_a_time_reads() {
     let mut rng = Rng::new(20261113);
     let (mut whole, mut malformed) = (0, 0);
     for case in 0..2000 {
-        let k = [0u8, 2, 3][case % 3];
-        let units = GRID_UNITS[k as usize];
+        let k = (case % 4) as u8;
+        let step = grid_step(k);
         let boxed = case % 5 == 0;
         let base = if rng.next() % 6 == 0 { 2 * (rng.next() % 16) as u32 } else { 0 };
         let second = rng.next() % 3 == 0;
-        let coordinate = |rng: &mut Rng| (rng.next() % units.span as u64) as i64 + units.lo;
-        let mut block = vec![k | if second { SECOND_ORDER } else { 0 } | ((base / 2) as u8) << BASE_WIDTH_SHIFT | if boxed { HAS_BOX } else { 0 }];
-        let (lat0, lng0) = (coordinate(&mut rng) / 2, coordinate(&mut rng) / 2);
-        block.extend((lat0 as i32).to_le_bytes());
-        block.extend((lng0 as i32).to_le_bytes());
+        let on_globe = |rng: &mut Rng, half: i64| (rng.next() % (2 * half as u64 + 1)) as i64 - half;
+        let flags = k | if second { SECOND_ORDER } else { 0 } | ((base / 2) as u8) << BASE_WIDTH_SHIFT | if boxed { HAS_BOX } else { 0 };
+        let (lat0, lng0) = (on_globe(&mut rng, LAT_OFFSET_E7 / step), on_globe(&mut rng, LNG_OFFSET_E7 / step));
+        let mut block = head_bytes(flags, lat0, lng0);
         if boxed {
-            for _ in 0..3 {
-                block.extend((coordinate(&mut rng) as i32).to_le_bytes());
-            }
+            // Sides of 1 to 4 bytes, some of them past the range once scaled.
+            let w = 1 + rng.next() % 4;
+            let sides = [0; 3].map(|_: u64| rng.next() % (1u64 << (8 * w)));
+            block.extend(box_bytes(sides));
         }
         let groups = rng.next() % 5;
         for g in 0..groups {
@@ -599,7 +636,7 @@ fn the_vertex_loops_read_what_a_bit_at_a_time_reads() {
                 block.push(if rng.next() % 3 == 0 { rng.next() as u8 } else { (rng.next() % 4) as u8 });
             }
         }
-        let p = PointE7 { lat: lat0 * 10i64.pow(k as u32), lng: lng0 * 10i64.pow(k as u32) + 1 };
+        let p = PointE7 { lat: lat0 * step, lng: lng0 * step + 1 };
         let mut check = |b: &[u8]| {
             let want = vertices_bitwise(b);
             assert_eq!(decoded(b), want, "case {case} {} bytes", b.len());
