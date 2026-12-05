@@ -48,6 +48,7 @@
 #include "id_allocator.h"
 #include "parsed_data.h"
 #include "poi_files.h"
+#include "poi_outlines.h"
 #include "poi_streets.h"
 #include "everything_tags.h"
 #include "reorder.h"
@@ -1046,6 +1047,21 @@ static void compute_s2_cells_ways_interp(ParsedData& data, const BuildConfig& cf
     log_phase("  S2: sort + group into cell maps", _s2t, _s2cpu);
 }
 
+// What the simplified POI outlines' repair did over the parse
+// (poi_outlines::Repair): the rings it gave vertices back, those vertices,
+// the rings left with conflicts of their own edges, and the rings it stored
+// as they are for their winding.
+static std::atomic<uint64_t> g_outlines_repaired{0}, g_outline_vertices_restored{0}, g_outlines_unmendable{0},
+    g_outlines_turned{0};
+static void count_repair(const poi_outlines::Repair& r) {
+    if (r.restored) {
+        g_outlines_repaired.fetch_add(1, std::memory_order_relaxed);
+        g_outline_vertices_restored.fetch_add(r.restored, std::memory_order_relaxed);
+    }
+    if (r.unmendable) g_outlines_unmendable.fetch_add(1, std::memory_order_relaxed);
+    if (r.turned) g_outlines_turned.fetch_add(1, std::memory_order_relaxed);
+}
+
 // POI + place-node S2 cell index: emit (cell,item) pairs in parallel and
 // sort+group into the POI and place cell maps.
 static void compute_poi_s2_cells(ParsedData& data, const BuildConfig& cfg,
@@ -1064,7 +1080,7 @@ static void compute_poi_s2_cells(ParsedData& data, const BuildConfig& cfg,
                     out.push_back({cell.id(), static_cast<uint32_t>(i)});
                     return;
                 }
-                // Polygon POI — cover with S2 cells
+                // Polygon POI — cover its exact outline with S2 cells
                 verts.clear();
                 for (uint32_t j = 0; j < pr.vertex_count; j++) {
                     const auto& v = data.poi_vertices[pr.vertex_offset + j];
@@ -1084,7 +1100,28 @@ static void compute_poi_s2_cells(ParsedData& data, const BuildConfig& cfg,
         std::cerr << "  " << by_edges_count.load() << " POI outlines covered by their straight edges" << std::endl;
         log_phase("  S2: POI cells (parallel)", _s2t, _s2cpu);
 
+        // The simplified outlines' cells.
+        auto simplified_pairs = emit_item_cells<std::vector<std::pair<double, double>>>(
+            data.poi_records.size(), kItemGrain, num_threads,
+            [&](size_t i, std::vector<std::pair<double, double>>& verts, std::vector<CellItemPair>& out) {
+                if (!data.poi_simplified_count(i)) return;
+                const auto [at, count] = data.poi_outline(i, false);
+                verts.clear();
+                for (uint32_t j = 0; j < count; j++)
+                    verts.emplace_back(data.poi_vertices[at + j].lat, data.poi_vertices[at + j].lng);
+                for (const auto& [cell_id, is_interior] : cover_polygon(verts))
+                    out.push_back({cell_id.id(), static_cast<uint32_t>(i) | (is_interior ? INTERIOR_FLAG : 0)});
+            });
+        std::cerr << "  POI outlines: " << parallel_count(data.poi_records.size(), [&](size_t i) {
+                         return data.poi_simplified_count(i) != 0;
+                     }) << " simplified (" << g_outlines_repaired.load() << " given back "
+                  << g_outline_vertices_restored.load() << " vertices to mend crossings, "
+                  << g_outlines_unmendable.load() << " left with crossings of their own edges), "
+                  << g_outlines_turned.load() << " stored exact for their winding" << std::endl;
+        log_phase("  S2: POI simplified outline cells (parallel)", _s2t, _s2cpu);
+
         parallel_sort_and_build(poi_pairs, data.sorted_poi_cells);
+        parallel_sort_and_build(simplified_pairs, data.sorted_poi_simplified_cells);
         log_phase("  S2: POI sort + group", _s2t, _s2cpu);
     }
 
@@ -1354,77 +1391,122 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
                     std::string poi_dir = base_dir + "/" + tier_var.name;
                     ensure_dir(poi_dir);
 
-                    // Filter records by tier; pack each polygon's vertices
-                    // into the variable-stride byte stream (per-record
-                    // VertexEncoding tag, byte_offset into vertex stream).
-                    // A tombstone keeps its bytes but only goes to the tiers
-                    // that held its record, so a death never touches the
-                    // files that never carried it. A record goes as the tier
-                    // ships it: a water object of a category the tier
-                    // doesn't ship as its water kind (poi_record_in_tier).
+                    // Filter records by tier. A tombstone keeps its bytes but
+                    // only goes to the tiers that held its record, so a death
+                    // never touches the files that never carried it. A record
+                    // goes as the tier ships it: a water object of a category
+                    // the tier doesn't ship as its water kind
+                    // (poi_record_in_tier).
                     const PoiTierSelection selection =
                         select_poi_tier(d.poi_records, d.poi_sidecar_blob, tier_var.max_tier);
                     const auto& selected = selection.indices;
-                    std::vector<PoiRecord> filtered_records;
-                    std::vector<uint8_t> filtered_vertex_bytes;
                     std::vector<uint32_t> id_remap;
-                    parallel_resize(filtered_records, selected.size());
                     parallel_resize(id_remap, d.poi_records.size(), NO_DATA);
+                    parallel_for(selected.size(), [&](size_t b, size_t e, unsigned) {
+                        for (size_t k = b; k < e; k++) id_remap[selected[k]] = static_cast<uint32_t>(k);
+                    });
                     // Point POI — no header / no vertices.
                     auto is_polygon = [](const PoiRecord& pr) { return pr.vertex_count > 0 && pr.vertex_offset != NO_DATA; };
-                    parallel_prefix_fill(selected.size(),
-                        [&](size_t k) -> size_t {
-                            const auto& pr = d.poi_records[selected[k]];
-                            return is_polygon(pr) ? plan_polygon(&d.poi_vertices[pr.vertex_offset], pr.vertex_count).bytes : 0;
-                        },
-                        [&](size_t total) { parallel_resize(filtered_vertex_bytes, total); },
-                        [&](size_t k, size_t offset) -> size_t {
-                            id_remap[selected[k]] = static_cast<uint32_t>(k);
-                            auto pr = poi_record_in_tier(d.poi_records[selected[k]], tier_var.max_tier,
-                                                         d.poi_water_importance.empty() ? 0 : d.poi_water_importance[selected[k]]);
-                            size_t bytes = 0;
-                            if (is_polygon(pr)) {
-                                bytes = pack_polygon_at(filtered_vertex_bytes.data() + offset,
-                                                        &d.poi_vertices[pr.vertex_offset], pr.vertex_count);
-                                pr.vertex_offset = static_cast<uint32_t>(offset);
-                            } else {
-                                pr.vertex_offset = NO_DATA;
-                                pr.vertex_count = 0;
-                            }
-                            filtered_records[k] = pr;
-                            return bytes;
-                        });
 
-                    // Filtered cell index (preserving INTERIOR_FLAG). id_remap
-                    // ascends and keeps the flag bit, so the filtered table stays
-                    // in canonical order and repeats sit side by side. A repeat
-                    // maps from an equal pair (id_remap is one to one), so
-                    // comparing with the pair before finds it.
-                    const auto& poi_cells = d.sorted_poi_cells;
-                    std::vector<CellItemPair> filtered_cells = parallel_collect<CellItemPair>(poi_cells.size(),
-                        [&](size_t i, std::vector<CellItemPair>& out) {
-                            const auto& p = poi_cells[i];
-                            uint32_t flags = p.item_id & INTERIOR_FLAG;
-                            uint32_t raw_id = p.item_id & ID_MASK;
-                            if (raw_id >= id_remap.size() || id_remap[raw_id] == NO_DATA) return;
-                            if (i > 0 && poi_cells[i - 1].cell_id == p.cell_id && poi_cells[i - 1].item_id == p.item_id) return;
-                            out.push_back({p.cell_id, id_remap[raw_id] | flags});
-                        });
+                    // The files of the tier's records with one quality's
+                    // outlines (poi_outlines.h), into dir: the simplified
+                    // quality's (exact false) in the tier's dir, the exact
+                    // quality's in its exact/ dir. Everything else of the
+                    // tier both qualities share.
+                    auto write_outlines = [&](const std::string& dir, bool exact) {
+                        // Pack each polygon's vertices into the
+                        // variable-stride byte stream (per-record
+                        // VertexEncoding tag, byte_offset into vertex stream).
+                        std::vector<PoiRecord> filtered_records;
+                        std::vector<uint8_t> filtered_vertex_bytes;
+                        parallel_resize(filtered_records, selected.size());
+                        parallel_prefix_fill(selected.size(),
+                            [&](size_t k) -> size_t {
+                                if (!is_polygon(d.poi_records[selected[k]])) return 0;
+                                const auto [at, count] = d.poi_outline(selected[k], exact);
+                                return plan_polygon(&d.poi_vertices[at], count).bytes;
+                            },
+                            [&](size_t total) { parallel_resize(filtered_vertex_bytes, total); },
+                            [&](size_t k, size_t offset) -> size_t {
+                                auto pr = poi_record_in_tier(d.poi_records[selected[k]], tier_var.max_tier,
+                                                             d.poi_water_importance.empty() ? 0 : d.poi_water_importance[selected[k]]);
+                                size_t bytes = 0;
+                                if (is_polygon(pr)) {
+                                    const auto [at, count] = d.poi_outline(selected[k], exact);
+                                    bytes = pack_polygon_at(filtered_vertex_bytes.data() + offset, &d.poi_vertices[at], count);
+                                    pr.vertex_offset = static_cast<uint32_t>(offset);
+                                    pr.vertex_count = count;
+                                } else {
+                                    pr.vertex_offset = NO_DATA;
+                                    pr.vertex_count = 0;
+                                }
+                                filtered_records[k] = pr;
+                                return bytes;
+                            });
 
-                    // Write files: the records as R2 and their polygons as V2
-                    // blocks (poi_files.h), one record at a time.
-                    {
-                        std::ofstream rf(poi_dir + "/poi_records.bin", std::ios::binary);
-                        std::ofstream vf(poi_dir + "/poi_vertices.bin", std::ios::binary);
-                        poi_files::Writer w(
-                            [&](const uint8_t* p, size_t n) { rf.write(reinterpret_cast<const char*>(p), static_cast<std::streamsize>(n)); },
-                            [&](const uint8_t* p, size_t n) { vf.write(reinterpret_cast<const char*>(p), static_cast<std::streamsize>(n)); });
-                        for (const PoiRecord& pr : filtered_records)
-                            w.add(reinterpret_cast<const uint8_t*>(&pr),
-                                  pr.vertex_count ? filtered_vertex_bytes.data() + pr.vertex_offset : nullptr);
-                        w.finish();
-                        if (!rf.flush() || !vf.flush()) throw std::runtime_error("Cannot write the POI files of " + poi_dir);
-                    }
+                        // Filtered cell index (preserving INTERIOR_FLAG):
+                        // the exact outlines' cells, and in the simplified
+                        // quality those of the records with a simplified
+                        // outline by it instead. id_remap ascends and keeps
+                        // the flag bit, so each table filtered stays in
+                        // canonical order and repeats sit side by side. A
+                        // repeat maps from an equal pair (id_remap is one to
+                        // one), so comparing with the pair before finds it.
+                        auto filtered = [&](const std::vector<CellItemPair>& poi_cells, bool simplified) {
+                            return parallel_collect<CellItemPair>(poi_cells.size(),
+                                [&](size_t i, std::vector<CellItemPair>& out) {
+                                    const auto& p = poi_cells[i];
+                                    uint32_t flags = p.item_id & INTERIOR_FLAG;
+                                    uint32_t raw_id = p.item_id & ID_MASK;
+                                    if (raw_id >= id_remap.size() || id_remap[raw_id] == NO_DATA) return;
+                                    if (!exact && (d.poi_simplified_count(raw_id) != 0) != simplified) return;
+                                    if (i > 0 && poi_cells[i - 1].cell_id == p.cell_id && poi_cells[i - 1].item_id == p.item_id) return;
+                                    out.push_back({p.cell_id, id_remap[raw_id] | flags});
+                                });
+                        };
+                        std::vector<CellItemPair> filtered_cells = filtered(d.sorted_poi_cells, false);
+                        if (!exact) {
+                            const std::vector<CellItemPair> simplified = filtered(d.sorted_poi_simplified_cells, true);
+                            std::vector<CellItemPair> both(filtered_cells.size() + simplified.size());
+                            std::merge(filtered_cells.begin(), filtered_cells.end(), simplified.begin(), simplified.end(),
+                                       both.begin(), cell_item_less);
+                            filtered_cells = std::move(both);
+                        }
+
+                        // Write files: the records as R2 and their polygons as V2
+                        // blocks (poi_files.h), one record at a time.
+                        {
+                            std::ofstream rf(dir + "/poi_records.bin", std::ios::binary);
+                            std::ofstream vf(dir + "/poi_vertices.bin", std::ios::binary);
+                            poi_files::Writer w(
+                                [&](const uint8_t* p, size_t n) { rf.write(reinterpret_cast<const char*>(p), static_cast<std::streamsize>(n)); },
+                                [&](const uint8_t* p, size_t n) { vf.write(reinterpret_cast<const char*>(p), static_cast<std::streamsize>(n)); });
+                            for (const PoiRecord& pr : filtered_records)
+                                w.add(reinterpret_cast<const uint8_t*>(&pr),
+                                      pr.vertex_count ? filtered_vertex_bytes.data() + pr.vertex_offset : nullptr);
+                            w.finish();
+                            if (!rf.flush() || !vf.flush()) throw std::runtime_error("Cannot write the POI files of " + dir);
+                        }
+                        write_cell_index_sorted(dir + "/poi_cells.bin", dir + "/poi_entries.bin",
+                                                cell_pairs::POI, filtered_cells);
+
+                        const std::string name = std::string(tier_var.name) + (exact ? "/exact" : "");
+                        std::cerr << "  POI " << name << ": "
+                                  << filtered_records.size() << " records ("
+                                  << selection.tombstones << " tombstones), "
+                                  << filtered_vertex_bytes.size() << " vertex bytes, "
+                                  << count_cells(filtered_cells) << " cells" << std::endl;
+                        // How near the tier's logical vertex stream is to the
+                        // most a patch indexes of one: a byte a record, below
+                        // NO_DATA (tools/patch_format.h, FILE_RECORDS_MAX).
+                        if (!filtered_records.empty())
+                            std::cerr << stream_bytes_line(region + "/" + name, "poi_vertices", filtered_vertex_bytes.size(),
+                                                           uint64_t{UINT32_MAX} - 1);
+                    };
+                    write_outlines(poi_dir, false);
+                    ensure_dir(poi_dir + "/exact");
+                    write_outlines(poi_dir + "/exact", true);
+
                     // No per-tier sidecar emission — the canonical sidecar
                     // for apply_strategy2_pois lives at base_dir/poi/all/
                     // and contains the FULL POI set (emitted above, before
@@ -1433,8 +1515,6 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
                     // apply_strategy2_pois operates on (the full d.poi_records
                     // array), so reading them at the next build's allocator
                     // would put records at the wrong slots.
-                    write_cell_index_sorted(poi_dir + "/poi_cells.bin", poi_dir + "/poi_entries.bin",
-                                            cell_pairs::POI, filtered_cells);
 
                     // POI tier strings — only clients opting in to POI get
                     // these names, and each dir only the head of the tier
@@ -1483,17 +1563,6 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
                         mf << "\n}\n";
                     }
 
-                    std::cerr << "  POI " << tier_var.name << ": "
-                              << filtered_records.size() << " records ("
-                              << selection.tombstones << " tombstones), "
-                              << filtered_vertex_bytes.size() << " vertex bytes, "
-                              << count_cells(filtered_cells) << " cells" << std::endl;
-                    // How near the tier's logical vertex stream is to the
-                    // most a patch indexes of one: a byte a record, below
-                    // NO_DATA (tools/patch_format.h, FILE_RECORDS_MAX).
-                    if (!filtered_records.empty())
-                        std::cerr << stream_bytes_line(region + "/" + tier_var.name, "poi_vertices", filtered_vertex_bytes.size(),
-                                                       uint64_t{UINT32_MAX} - 1);
                     log_phase(("    " + region + ": " + tier_var.name).c_str(), _pt, _pc);
                 }
             }
@@ -1725,6 +1794,8 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
         auto addr_masks = std::async(std::launch::async, [&]{ return precompute_masks(data.sorted_addr_cells); });
         auto interp_masks = std::async(std::launch::async, [&]{ return precompute_masks(data.sorted_interp_cells); });
         auto poi_masks = std::async(std::launch::async, [&]{ return precompute_masks(data.sorted_poi_cells); });
+        auto poi_simplified_masks =
+            std::async(std::launch::async, [&] { return precompute_masks(data.sorted_poi_simplified_cells); });
         auto place_masks = std::async(std::launch::async, [&]{ return precompute_masks(data.sorted_place_cells); });
         // The water cell index's: a continent's bit where it holds the
         // entry's cell or one around it, by its polygon or else its box, as
@@ -1741,6 +1812,7 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
         auto addr_continent_masks = addr_masks.get();
         auto interp_continent_masks = interp_masks.get();
         auto poi_continent_masks = poi_masks.get();
+        auto poi_simplified_continent_masks = poi_simplified_masks.get();
         auto place_continent_masks = place_masks.get();
         auto water_continent_masks = water_masks.get();
 
@@ -1753,7 +1825,8 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
         const std::pair<RecordKind, const std::vector<uint8_t>*> kind_masks[] = {
             {RecordKind::Ways, &way_continent_masks}, {RecordKind::Addrs, &addr_continent_masks},
             {RecordKind::Interps, &interp_continent_masks}, {RecordKind::Pois, &poi_continent_masks},
-            {RecordKind::Places, &place_continent_masks}, {RecordKind::Waters, &water_continent_masks}};
+            {RecordKind::Pois, &poi_simplified_continent_masks}, {RecordKind::Places, &place_continent_masks},
+            {RecordKind::Waters, &water_continent_masks}};
         for (const auto& [kind, masks] : kind_masks) {
             std::vector<std::array<uint64_t, 8>> counts(parallel_threads(), std::array<uint64_t, 8>{});
             parallel_for(masks->size(), [&](size_t begin, size_t end, unsigned w) {
@@ -1839,7 +1912,8 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
                 ? &continent_polys[run.continent].vertices : nullptr;
             auto subset = filter_by_bbox_masked(data, continent, cbit,
                 way_continent_masks, addr_continent_masks, interp_continent_masks,
-                poi_continent_masks, place_continent_masks, water_continent_masks, poly, records);
+                poi_continent_masks, poi_simplified_continent_masks, place_continent_masks, water_continent_masks,
+                poly, records);
             done_reading();
             log_phase(("  " + std::string(continent.name) + ": filter").c_str(), _ct, _cc);
             write_region(subset, output_dir + "/" + continent.name, RegionRun::Continent, run.cost.order, nullptr);
@@ -3695,6 +3769,9 @@ static int run(int argc, char* argv[]) {
                         PoiRecord record;
                         uint32_t name;  // code into strings
                         std::vector<NodeCoord> vertices;
+                        // The simplified quality's outline, empty where it
+                        // stores the exact one (poi_outlines.h).
+                        std::vector<NodeCoord> simplified;
                         float elevation;
                         uint32_t qid;
                         int64_t osm_way_id; // strategy-2 stable identity
@@ -4020,17 +4097,17 @@ static int run(int argc, char* argv[]) {
                             for (const auto& loc : resolved_locs)
                                 poly_pts.push_back({loc.lat(), loc.lon()});
 
-                            // Simplify large polygons with ~50m epsilon
-                            if (poly_pts.size() > MAX_POLYGON_VERTICES) {
-                                double lat0 = poly_pts.empty() ? 0.0 : poly_pts[0].first;
-                                double eps_deg = meters_to_degrees(50.0, lat0);
-                                poly_pts = simplify_polygon_epsilon(poly_pts, eps_deg);
-                            }
-
+                            // The exact outline, and the simplified
+                            // quality's beside it where that is another one.
                             std::vector<NodeCoord> verts;
                             verts.reserve(poly_pts.size());
                             for (const auto& [plat, plng] : poly_pts)
                                 verts.push_back({static_cast<float>(plat), static_cast<float>(plng)});
+                            std::vector<NodeCoord> simplified;
+                            poi_outlines::Repair repair;
+                            for (const auto& [plat, plng] : poi_outlines::simplified_outline(poly_pts, false, &repair))
+                                simplified.push_back({static_cast<float>(plat), static_cast<float>(plng)});
+                            count_repair(repair);
 
                             PoiRecord pr{};
                             pr.lat = clat;
@@ -4049,7 +4126,8 @@ static int run(int argc, char* argv[]) {
                             if (t.wikidata && t.wikidata[0] == 'Q') {
                                 way_qid = static_cast<uint32_t>(std::strtoul(t.wikidata + 1, nullptr, 10));
                             }
-                            local.poi_ways.push_back({pr, local.strings.add(t_best_name), std::move(verts), way_ele, way_qid, way_id});
+                            local.poi_ways.push_back({pr, local.strings.add(t_best_name), std::move(verts),
+                                                      std::move(simplified), way_ele, way_qid, way_id});
                         }
                     }
 
@@ -4364,10 +4442,12 @@ static int run(int argc, char* argv[]) {
                 const auto poi_way_at = local_offsets(tld, [](const auto& l) { return l.poi_ways.size(); });
                 const auto poi_vert_at = local_offsets(tld, [](const auto& l) {
                     size_t n = 0;
-                    for (const auto& pw : l.poi_ways) n += pw.vertices.size();
+                    for (const auto& pw : l.poi_ways) n += pw.vertices.size() + pw.simplified.size();
                     return n;
                 });
                 const size_t poi_base = grow_by(data.poi_records, poi_way_at.back());
+                // The node POIs before them have no outline.
+                data.poi_simplified_counts.resize(data.poi_records.size(), 0);
                 const size_t poi_osm_base = grow_by(data.poi_osm_ids, poi_way_at.back());
                 const size_t poi_ele_base = grow_by(poi_elevations, poi_way_at.back());
                 const size_t poi_qid_base = grow_by(poi_qids, poi_way_at.back());
@@ -4378,7 +4458,11 @@ static int run(int argc, char* argv[]) {
                     size_t at = poi_way_at[k];
                     size_t vertex_offset = poi_vert_base + poi_vert_at[k];
                     for (auto& pw : local.poi_ways) {
+                        // The exact outline, then the simplified one.
                         std::copy(pw.vertices.begin(), pw.vertices.end(), data.poi_vertices.begin() + vertex_offset);
+                        std::copy(pw.simplified.begin(), pw.simplified.end(),
+                                  data.poi_vertices.begin() + vertex_offset + pw.vertices.size());
+                        data.poi_simplified_counts[poi_base + at] = static_cast<uint32_t>(pw.simplified.size());
                         pw.record.vertex_offset = static_cast<uint32_t>(vertex_offset);
                         pw.record.name_id = name_id(pw.name);
                         data.poi_records[poi_base + at] = pw.record;
@@ -4387,7 +4471,7 @@ static int run(int argc, char* argv[]) {
                             pack_osm_id(gc::id_alloc::ObjectType::OSM_WAY, pw.osm_way_id);
                         poi_elevations[poi_ele_base + at] = pw.elevation;
                         poi_qids[poi_qid_base + at] = pw.qid;
-                        vertex_offset += pw.vertices.size();
+                        vertex_offset += pw.vertices.size() + pw.simplified.size();
                         at++;
                     }
                     free_storage(local.poi_ways);
@@ -4851,7 +4935,9 @@ static int run(int argc, char* argv[]) {
                                   << data.collected_poi_relations.size() << " relations)..." << std::endl;
 
                         struct PoiResult {
-                            std::vector<std::pair<double,double>> vertices;
+                            // The exact ring, and the simplified quality's
+                            // where that is another one (poi_outlines.h).
+                            std::vector<std::pair<double,double>> vertices, simplified;
                             std::string name;
                             PoiCategory category;
                             uint8_t tier;
@@ -4969,14 +5055,12 @@ static int run(int argc, char* argv[]) {
                                             // Normalize ring rotation
                                             canonicalize_ring_rotation(ring);
 
-                                            // Simplify with ~50m epsilon
-                                            double lat0 = ring.empty() ? 0.0 : ring[0].lat();
-                                            double eps_deg = meters_to_degrees(50.0, lat0);
-                                            std::vector<LatLng> simplified = simplify_polygon_epsilon(unpack_ring(ring), eps_deg);
-
-                                            if (simplified.size() >= 3) {
+                                            {
                                                 PoiResult pr;
-                                                pr.vertices = std::move(simplified);
+                                                pr.vertices = unpack_ring(ring);
+                                                poi_outlines::Repair repair;
+                                pr.simplified = poi_outlines::simplified_outline(pr.vertices, true, &repair);
+                                count_repair(repair);
                                                 pr.name = rel.name;
                                                 pr.category = rel.category;
                                                 pr.tier = rel.tier;
@@ -5020,19 +5104,28 @@ static int run(int argc, char* argv[]) {
 
                         // Merge POI relation results
                         uint64_t total_poi_rings = 0;
+                        data.poi_simplified_counts.resize(data.poi_records.size(), 0);
                         for (auto& local_results : thread_poi_results) {
                             for (auto& pr : local_results) {
+                                // The outline the record's centroid and its
+                                // address's footprint come from: the
+                                // simplified quality's, as they always have.
+                                const auto& outline = pr.simplified.empty() ? pr.vertices : pr.simplified;
                                 // Compute centroid
                                 double sum_lat = 0, sum_lng = 0;
-                                for (const auto& [lat, lng] : pr.vertices) {
+                                for (const auto& [lat, lng] : outline) {
                                     sum_lat += lat; sum_lng += lng;
                                 }
-                                float clat = static_cast<float>(sum_lat / pr.vertices.size());
-                                float clng = static_cast<float>(sum_lng / pr.vertices.size());
+                                float clat = static_cast<float>(sum_lat / outline.size());
+                                float clng = static_cast<float>(sum_lng / outline.size());
 
+                                // The exact ring, then the simplified one.
                                 uint32_t vertex_offset = static_cast<uint32_t>(data.poi_vertices.size());
                                 for (const auto& [lat, lng] : pr.vertices)
                                     data.poi_vertices.push_back({static_cast<float>(lat), static_cast<float>(lng)});
+                                for (const auto& [lat, lng] : pr.simplified)
+                                    data.poi_vertices.push_back({static_cast<float>(lat), static_cast<float>(lng)});
+                                data.poi_simplified_counts.push_back(static_cast<uint32_t>(pr.simplified.size()));
 
                                 PoiRecord rec{};
                                 rec.lat = clat;
@@ -5067,8 +5160,8 @@ static int run(int argc, char* argv[]) {
                                     const char* bpc_ptr = pr.addr_postcode.empty() ? nullptr : pr.addr_postcode.c_str();
                                     const char* city_ptr = pr.addr_city.empty() ? nullptr : pr.addr_city.c_str();
                                     std::vector<NodeCoord> poly_verts;
-                                    poly_verts.reserve(pr.vertices.size());
-                                    for (const auto& [vlat, vlng] : pr.vertices) {
+                                    poly_verts.reserve(outline.size());
+                                    for (const auto& [vlat, vlng] : outline) {
                                         poly_verts.push_back({static_cast<float>(vlat), static_cast<float>(vlng)});
                                     }
                                     // Stable identity: this addr point is emitted by

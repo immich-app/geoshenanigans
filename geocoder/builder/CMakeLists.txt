@@ -269,6 +269,8 @@ add_executable(geocoder-s2-tests
     src/admin_cover.cpp
     src/admin_links.cpp
     src/cell_index.cpp
+    src/continent_filter.cpp
+    src/continent_boundaries.cpp
     src/poi_categories.cpp
     src/search_importance.cpp
     src/island_outlines.cpp
@@ -279,7 +281,7 @@ add_executable(geocoder-s2-tests
     src/water_names_s2.cpp
 )
 target_link_libraries(geocoder-s2-tests PRIVATE GEOS::C)
-target_include_directories(geocoder-s2-tests PRIVATE src tools tests)
+target_include_directories(geocoder-s2-tests PRIVATE src tools tests "${EMBEDDED_POLY_DIR}")
 # tests/s2/test_admin_dirs_build.cpp runs build-index on a PBF it writes.
 target_compile_definitions(geocoder-s2-tests PRIVATE GEOCODER_BUILD_INDEX_BIN="$<TARGET_FILE:build-index>"
     GEOCODER_DIFF_BIN="$<TARGET_FILE:geocoder-diff>" GEOCODER_PATCH_BIN="$<TARGET_FILE:geocoder-patch>"

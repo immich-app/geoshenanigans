@@ -854,6 +854,9 @@ inline void reorder_pois(ParsedData& data, std::vector<float>& poi_elevations,
     const bool have_osm = data.poi_osm_ids.size() == n;
     const bool have_elevations = (poi_elevations.size() == n);
     const bool have_qids = (poi_qids.size() == n);
+    const bool have_simplified = data.poi_simplified_counts.size() == n;
+    if (!have_simplified && !data.poi_simplified_counts.empty())
+        throw std::logic_error("POI simplified outline counts out of step with the records");
     auto poi_less = [&](uint32_t a, uint32_t b) {
         const auto& pa = pois[a];
         const auto& pb = pois[b];
@@ -891,17 +894,21 @@ inline void reorder_pois(ParsedData& data, std::vector<float>& poi_elevations,
     // The arrays the sorted POIs move into fault in beside the sort, sized
     // for every POI (the dedup drops few), when there is room.
     auto has_polygon = [](const PoiRecord& p) { return p.vertex_count > 0 && p.vertex_offset != NO_DATA; };
-    const size_t vertex_total = parallel_sum<size_t>(n, [&](size_t i) {
-        return has_polygon(pois[i]) ? size_t(pois[i].vertex_count) : 0;
-    }, threads);
+    // A record's vertices: its exact outline and its simplified one.
+    auto vertices_of = [&](size_t i) {
+        return has_polygon(pois[i]) ? size_t(pois[i].vertex_count) + data.poi_simplified_count(i) : 0;
+    };
+    const size_t vertex_total = parallel_sum<size_t>(n, vertices_of, threads);
     const uint64_t per_poi = sizeof(PoiRecord) + (have_elevations ? sizeof(float) : 0) +
-                             (have_qids ? sizeof(uint32_t) : 0) + (have_osm ? sizeof(uint64_t) : 0);
+                             (have_qids ? sizeof(uint32_t) : 0) + (have_osm ? sizeof(uint64_t) : 0) +
+                             (have_simplified ? sizeof(uint32_t) : 0);
     const bool beside = beside_sort<PoiKey>(n, vertex_total * sizeof(NodeCoord) + n * per_poi, headroom);
     auto vertex_buffer = vector_beside<NodeCoord>(beside ? vertex_total : 0);
     auto poi_buffer = vector_beside<PoiRecord>(beside ? n : 0);
     auto elevation_buffer = vector_beside<float>(have_elevations && beside ? n : 0);
     auto qid_buffer = vector_beside<uint32_t>(have_qids && beside ? n : 0);
     auto osm_buffer = vector_beside<uint64_t>(have_osm && beside ? n : 0);
+    auto simplified_buffer = vector_beside<uint32_t>(have_simplified && beside ? n : 0);
 
     auto key_of = [&](size_t i) {
         const auto& p = pois[i];
@@ -932,7 +939,7 @@ inline void reorder_pois(ParsedData& data, std::vector<float>& poi_elevations,
     // Reorder records + vertices + elevations + qids. Point POIs too take the
     // running vertex offset.
     Repacked<NodeCoord> repacked = repack(kept, vertices,
-        [&](size_t k) { const auto& p = pois[order[starts[k]]]; return has_polygon(p) ? size_t(p.vertex_count) : 0; },
+        [&](size_t k) { return vertices_of(order[starts[k]]); },
         [&](size_t k) { return pois[order[starts[k]]].vertex_offset; }, threads, {}, vertex_buffer.get());
     // The old vertices go before the sorted records come: without room
     // beside, the records wait for them.
@@ -941,9 +948,11 @@ inline void reorder_pois(ParsedData& data, std::vector<float>& poi_elevations,
     std::vector<PoiRecord> new_pois = poi_buffer.get();
     std::vector<float> new_poi_elevations = elevation_buffer.get();
     std::vector<uint32_t> new_poi_qids = qid_buffer.get();
+    std::vector<uint32_t> new_simplified = simplified_buffer.get();
     parallel_resize(new_pois, kept);
     parallel_resize(new_poi_elevations, have_elevations ? kept : 0);
     parallel_resize(new_poi_qids, have_qids ? kept : 0);
+    parallel_resize(new_simplified, have_simplified ? kept : 0);
     parallel_for(kept, [&](size_t b, size_t e, unsigned) {
         for (size_t k = b; k < e; k++) {
             uint32_t oi = order[starts[k]];
@@ -951,6 +960,7 @@ inline void reorder_pois(ParsedData& data, std::vector<float>& poi_elevations,
             new_pois[k].vertex_offset = static_cast<uint32_t>(repacked.at[k]);
             if (have_elevations) new_poi_elevations[k] = poi_elevations[oi];
             if (have_qids) new_poi_qids[k] = poi_qids[oi];
+            if (have_simplified) new_simplified[k] = data.poi_simplified_counts[oi];
         }
     }, threads);
     // Reorder + dedup poi_osm_ids in lockstep: each kept POI takes the
@@ -969,11 +979,17 @@ inline void reorder_pois(ParsedData& data, std::vector<float>& poi_elevations,
     data.poi_vertices = std::move(repacked.items);
     if (have_elevations) poi_elevations = std::move(new_poi_elevations);
     if (have_qids) poi_qids = std::move(new_poi_qids);
+    if (have_simplified) data.poi_simplified_counts = std::move(new_simplified);
+    else free_storage(data.poi_simplified_counts);
 
-    // Remap sorted_poi_cells IDs (preserving INTERIOR_FLAG)
-    renumber_cell_pairs(data.sorted_poi_cells, [&](uint32_t id) {
-        return old_to_new[id & ID_MASK] | (id & INTERIOR_FLAG);
-    }, threads);
+    // Remap both qualities' cell pairs' IDs (preserving INTERIOR_FLAG), a
+    // duplicate's going to the record it folds into, as they always have.
+    // The simplified quality's index takes the second table's pairs of a
+    // record with a simplified outline only (write_poi_tiers).
+    for (auto* cells : {&data.sorted_poi_cells, &data.sorted_poi_simplified_cells})
+        renumber_cell_pairs(*cells, [&](uint32_t id) {
+            return old_to_new[id & ID_MASK] | (id & INTERIOR_FLAG);
+        }, threads);
     std::cerr << "  POI records sorted: " << n << " (" << (n - kept) << " duplicates removed)" << std::endl;
 
     // Compute importance. A record that carries a water kind takes one as
@@ -1027,14 +1043,16 @@ inline void reorder_pois(ParsedData& data, std::vector<float>& poi_elevations,
                 else raw *= 0.5;
             }
 
-            // Polygon area scaling
+            // Polygon area scaling, of the outline the simplified quality
+            // stores, as it always was.
             if (pr.vertex_count > 0 && pr.vertex_offset != NO_DATA) {
+                const auto [at, count] = data.poi_outline(i, false);
                 // Approximate area in km² using shoelace formula
                 double area_deg2 = 0;
-                for (uint32_t j = 0; j < pr.vertex_count; j++) {
-                    uint32_t k = (j + 1) % pr.vertex_count;
-                    const auto& a = data.poi_vertices[pr.vertex_offset + j];
-                    const auto& b = data.poi_vertices[pr.vertex_offset + k];
+                for (uint32_t j = 0; j < count; j++) {
+                    uint32_t k = (j + 1) % count;
+                    const auto& a = data.poi_vertices[at + j];
+                    const auto& b = data.poi_vertices[at + k];
                     area_deg2 += (double)a.lng * b.lat - (double)b.lng * a.lat;
                 }
                 area_deg2 = std::abs(area_deg2) / 2.0;

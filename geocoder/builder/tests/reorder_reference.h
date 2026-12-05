@@ -806,10 +806,11 @@ inline void reorder_pois(ParsedData& data, std::vector<float>& poi_elevations,
         // Reorder records + vertices + elevations + qids, dedup
         bool have_elevations = (poi_elevations.size() == n);
         bool have_qids = (poi_qids.size() == n);
+        bool have_simplified = (data.poi_simplified_counts.size() == n);
         std::vector<PoiRecord> new_pois;
         std::vector<NodeCoord> new_poi_verts;
         std::vector<float> new_poi_elevations;
-        std::vector<uint32_t> new_poi_qids;
+        std::vector<uint32_t> new_poi_qids, new_simplified;
         new_pois.reserve(n);
         new_poi_verts.reserve(data.poi_vertices.size());
         if (have_elevations) new_poi_elevations.reserve(n);
@@ -840,12 +841,15 @@ inline void reorder_pois(ParsedData& data, std::vector<float>& poi_elevations,
                 dedup_remap[i] = static_cast<uint32_t>(write_pos);
                 p.vertex_offset = static_cast<uint32_t>(new_poi_verts.size());
                 if (vc > 0 && old_voff != NO_DATA) {
-                    for (uint32_t j = 0; j < vc; j++)
+                    // The exact outline and the simplified one after it.
+                    const uint32_t all = vc + (have_simplified ? data.poi_simplified_counts[order[i]] : 0);
+                    for (uint32_t j = 0; j < all; j++)
                         new_poi_verts.push_back(data.poi_vertices[old_voff + j]);
                 }
                 new_pois.push_back(p);
                 if (have_elevations) new_poi_elevations.push_back(poi_elevations[order[i]]);
                 if (have_qids) new_poi_qids.push_back(poi_qids[order[i]]);
+                if (have_simplified) new_simplified.push_back(data.poi_simplified_counts[order[i]]);
                 write_pos++;
             }
         }
@@ -869,15 +873,17 @@ inline void reorder_pois(ParsedData& data, std::vector<float>& poi_elevations,
         data.poi_vertices = std::move(new_poi_verts);
         if (have_elevations) poi_elevations = std::move(new_poi_elevations);
         if (have_qids) poi_qids = std::move(new_poi_qids);
+        data.poi_simplified_counts = std::move(new_simplified);
 
-        // Remap sorted_poi_cells IDs (preserving INTERIOR_FLAG)
-        for (auto& p : data.sorted_poi_cells) {
-            uint32_t flags = p.item_id & INTERIOR_FLAG;
-            uint32_t old_id = p.item_id & ID_MASK;
-            p.item_id = dedup_remap[old_to_new[old_id]] | flags;
+        // Remap both qualities' cell pairs' IDs (preserving INTERIOR_FLAG)
+        for (auto* cells : {&data.sorted_poi_cells, &data.sorted_poi_simplified_cells}) {
+            for (auto& p : *cells) {
+                uint32_t flags = p.item_id & INTERIOR_FLAG;
+                uint32_t old_id = p.item_id & ID_MASK;
+                p.item_id = dedup_remap[old_to_new[old_id]] | flags;
+            }
+            std::sort(cells->begin(), cells->end(), cell_item_less);
         }
-        auto cmp = cell_item_less;
-        std::sort(data.sorted_poi_cells.begin(), data.sorted_poi_cells.end(), cmp);
         std::cerr << "  POI records sorted: " << n << " (" << deduped << " duplicates removed)" << std::endl;
 
         // Compute importance
@@ -928,14 +934,17 @@ inline void reorder_pois(ParsedData& data, std::vector<float>& poi_elevations,
                     else raw *= 0.5;
                 }
 
-                // Polygon area scaling
+                // Polygon area scaling, of the simplified quality's outline
                 if (pr.vertex_count > 0 && pr.vertex_offset != NO_DATA) {
+                    const uint32_t simplified = i < data.poi_simplified_counts.size() ? data.poi_simplified_counts[i] : 0;
+                    const uint32_t at = pr.vertex_offset + (simplified ? pr.vertex_count : 0);
+                    const uint32_t count = simplified ? simplified : pr.vertex_count;
                     // Approximate area in km² using shoelace formula
                     double area_deg2 = 0;
-                    for (uint32_t j = 0; j < pr.vertex_count; j++) {
-                        uint32_t k = (j + 1) % pr.vertex_count;
-                        const auto& a = data.poi_vertices[pr.vertex_offset + j];
-                        const auto& b = data.poi_vertices[pr.vertex_offset + k];
+                    for (uint32_t j = 0; j < count; j++) {
+                        uint32_t k = (j + 1) % count;
+                        const auto& a = data.poi_vertices[at + j];
+                        const auto& b = data.poi_vertices[at + k];
                         area_deg2 += (double)a.lng * b.lat - (double)b.lng * a.lat;
                     }
                     area_deg2 = std::abs(area_deg2) / 2.0;

@@ -25,6 +25,8 @@ builds/
         major/         poi_cells.bin.zst + poi_entries.bin.zst + strings_poi.bin.zst
                        + pois.tt.zst + strings_layout.json(.zst) + poi_meta.json(.zst)
                        + poi_attribution.json(.zst) + patch.gcpatch
+          exact/       poi_cells.bin.zst + poi_entries.bin.zst + pois.tt.zst
+                       + patch.gcpatch
         notable/       ...
         all/           ...
       water/
@@ -103,6 +105,17 @@ links, which the addr:city crosscheck and place search read too.
 | `poi/all/` | 7 files | All POIs including minor ones (picnic sites, small galleries, etc.) |
 
 POI files: `poi_records.bin`, `poi_vertices.bin`, `poi_cells.bin`, `poi_entries.bin`, `strings_poi.bin`, `strings_layout.json`, `poi_meta.json`, and `poi_attribution.json` (optional: Wikidata's credit, where its sitelinks ranked a POI of the tier, and the Wikipedia importance's, where it scored one; Attribution, below). POIs with Wikipedia/Wikidata tags are promoted one tier.
+
+The POI outlines follow the boundary precision. Each tier dir holds them as
+the simplified boundaries take them: a POI relation's rings, and the closed
+ways of more than 500 vertices, simplified with a tolerance of 50 m without
+an edge crossing or touching another where OSM's outline has none, or the
+ring turning the other way (where it would, the outline stays as OSM has
+it); every other outline as OSM has it. Its `exact/` dir holds `poi_records.bin`,
+`poi_vertices.bin`, `poi_cells.bin` and `poi_entries.bin` with every outline
+as OSM has it, the same records in the same order otherwise; exact boundaries
+take those four in place of the tier dir's (component `poi-exact.<tier>`,
+which `replaces` them), and the rest of the tier dir beside them.
 
 ### Search names (pick one)
 
@@ -524,7 +537,7 @@ also carries Nominatim's `licence` string (README.md).
    - Download builds/{date}/checksums.sha256 and verify each patch before applying it.
    - Download builds/{date}/europe/full/patch.gcpatch → apply to mode files
    - Download builds/{date}/europe/quality/simplified/patch.gcpatch → apply to quality files
-   - Download builds/{date}/europe/poi/notable/patch.gcpatch → apply to POI files (if using POIs)
+   - Download builds/{date}/europe/poi/notable/patch.gcpatch → apply to POI files (if using POIs; with exact boundaries, poi/notable/exact/patch.gcpatch too, to its four files)
    - Download builds/{date}/europe/full/names-en/patch.gcpatch → apply to core name files
    - Download builds/{date}/europe/poi/notable/names-en/patch.gcpatch → apply to POI name files (if using POIs)
    - Download builds/{date}/europe/water/all/simplified/patch.gcpatch → apply to <dataset>/water/ (if using water)

@@ -46,7 +46,8 @@ inline KindValues record_bytes(const ParsedData& d) {
         + vector_bytes(d.interp_sidecar_blob) + vector_bytes(d.interp_postcode_ids) + vector_bytes(d.interp_nodes)
         + vector_bytes(d.sorted_interp_cells);
     at(b, RecordKind::Pois) = vector_bytes(d.poi_records) + vector_bytes(d.poi_osm_ids)
-        + vector_bytes(d.poi_sidecar_blob) + vector_bytes(d.poi_vertices) + vector_bytes(d.sorted_poi_cells);
+        + vector_bytes(d.poi_sidecar_blob) + vector_bytes(d.poi_vertices) + vector_bytes(d.poi_simplified_counts)
+        + vector_bytes(d.sorted_poi_cells) + vector_bytes(d.sorted_poi_simplified_cells);
     at(b, RecordKind::Places) = vector_bytes(d.place_nodes) + vector_bytes(d.place_osm_ids)
         + vector_bytes(d.sorted_place_cells);
     uint64_t strings = d.string_pool.data().size();
@@ -80,7 +81,7 @@ inline KindValues pair_counts(const ParsedData& d) {
     at(n, RecordKind::Ways) = d.sorted_way_cells.size();
     at(n, RecordKind::Addrs) = d.sorted_addr_cells.size();
     at(n, RecordKind::Interps) = d.sorted_interp_cells.size();
-    at(n, RecordKind::Pois) = d.sorted_poi_cells.size();
+    at(n, RecordKind::Pois) = d.sorted_poi_cells.size() + d.sorted_poi_simplified_cells.size();
     at(n, RecordKind::Places) = d.sorted_place_cells.size();
     at(n, RecordKind::Waters) = d.water.cells.size();
     return n;
@@ -242,7 +243,7 @@ inline uint64_t ordering_cost(const ParsedData& d) {
         + vector_bytes(d.addr_points) + vector_bytes(d.addr_vertices) + vector_bytes(d.addr_osm_ids)
         + vector_bytes(d.addr_postcode_ids) + vector_bytes(d.addr_city_ids) + vector_bytes(d.addr_vote_city_ids)
         + vector_bytes(d.poi_records) + vector_bytes(d.poi_vertices) + vector_bytes(d.poi_osm_ids)
-        + vector_bytes(d.place_nodes) + vector_bytes(d.place_osm_ids)
+        + vector_bytes(d.poi_simplified_counts) + vector_bytes(d.place_nodes) + vector_bytes(d.place_osm_ids)
         + vector_bytes(d.interp_ways) + vector_bytes(d.interp_nodes) + vector_bytes(d.interp_osm_ids)
         + vector_bytes(d.interp_postcode_ids);
     const KindValues counts = record_counts(d);
