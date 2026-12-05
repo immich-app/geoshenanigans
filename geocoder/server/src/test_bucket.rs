@@ -295,6 +295,7 @@ fn dataset(dir: &str) -> BTreeMap<&'static str, Vec<u8>> {
         .collect();
     let (records, vertices) = poi_files::encode(&pois);
     let mut arcs = ArcFixture::new();
+    let mut live = Vec::new();
     for i in 0..30 {
         if i % 11 == 5 {
             arcs.dead_arc();
@@ -308,7 +309,12 @@ fn dataset(dir: &str) -> BTreeMap<&'static str, Vec<u8>> {
                 PointE7 { lat, lng }
             })
             .collect();
-        arcs.arc(0, &line);
+        live.push(arcs.arc(0, &line));
+    }
+    // Polygons whose rings are refs to the live arcs, from one ref to boxed chunks of many.
+    for p in 0..6usize {
+        let ring = (0..1 + 4 * p).map(|j| crate::arc_fixture::Ref { slot: live[(7 * p + j) % live.len()], reversed: j % 3 == 1 }).collect();
+        arcs.polygon(crate::arc_fixture::record(p as u32, 8, 1.0), &[ring]);
     }
     BTreeMap::from([
         ("place_cells.bin", places.cells),
@@ -318,6 +324,7 @@ fn dataset(dir: &str) -> BTreeMap<&'static str, Vec<u8>> {
         ("poi_vertices.bin", vertices),
         ("arc_index.bin", arcs.arc_index()),
         ("arc_vertices.bin", arcs.arc_vertices()),
+        ("admin_rings.bin", arcs.ring_blocks().concat()),
     ])
 }
 

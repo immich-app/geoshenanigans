@@ -10,9 +10,9 @@
 //! The kinds and their members, in order:
 //! - places: place_cells.bin, place_nodes.bin (its PNL5 blocks unpacked), place_hidden.bin;
 //! - pois: poi_records.bin (R2's rows), poi_vertices.bin (its V2 blocks unpacked);
-//! - arcs: arc_index.bin and arc_vertices.bin (the arc blocks unpacked, the index computed: a
-//!   fixed index of each slot's offset and the end, its directory in a scratch file until the
-//!   last block is written);
+//! - arcs: arc_index.bin, arc_vertices.bin (the arc blocks unpacked, the index computed: a fixed
+//!   index of each slot's offset and the end, its directory in a scratch file until the last block
+//!   is written) and admin_rings.bin (its chunks' boxes and lengths computed);
 //! - cols: one fixed-width file (COLS_FILES), its rows split into their fields.
 //!
 //! A unit's stream, integers little-endian:
@@ -59,14 +59,20 @@
 //!   vertex of the arc before it in the chunk ((0, 0) for the first) B B (u64); then the arcs'
 //!   deltas zl, zg B B (u64), as their blocks hold them; then the chunk's header exceptions, each
 //!   its group's place among the chunk's groups D (u32) and its header byte R. Every other
-//!   group's header is the one the builder's rule gives its deltas, which decode works out.
+//!   group's header is the one the builder's rule gives its deltas, which decode works out. rings,
+//!   a ring chunk a unit: its head varint's value R (u8), its first ref as zz(slot - the first slot
+//!   of the chunk before it in the transport chunk, 0 for the first) << 1 | reversed B (u64), its
+//!   other refs as the chunk stores them B (u64); decode writes a boxed chunk's box (the extent of
+//!   its arcs, each slot's from the arc section, kept in a scratch file of 12 bytes a slot and read
+//!   back a page at a time) and the bytes its refs take.
 //! - cols: a row a unit, each field in its column, a column holding one field or one the row
 //!   repeats (cols.rs gives each file's columns and their encodings); the tail is the bytes after
 //!   the last whole row.
 //!
 //! Decode holds one chunk and a small buffer for each member it writes (a fixed index's block
-//! of 256 values and an arcs unit's window of 4,096 arcs' endpoints, 64 KiB, besides), at most
-//! max(CHUNK_BYTES, the largest unit's columns) + DECODE_OVERHEAD bytes of heap. It refuses a
+//! of 256 values, an arcs unit's window of 4,096 arcs' endpoints, 64 KiB, and the 64 pages of its
+//! slot extents it holds, 192 KiB, besides), at most max(CHUNK_BYTES, the largest unit's columns)
+//! + DECODE_OVERHEAD bytes of heap. It refuses a
 //! malformed stream with an error, never a panic, and writes nothing to a member past the error
 //! or past the member's size.
 
@@ -175,7 +181,7 @@ pub fn encode(kind: Kind, dir: &Path, file: Option<&str>, out: impl Write) -> io
         }
         Kind::Arcs => {
             container::write_head(&mut w, kind, &members, None)?;
-            arcs::encode(&mut w, &files[0], &files[1])?
+            arcs::encode(&mut w, &files[0], &files[1], &files[2])?
         }
         Kind::Cols => {
             let layout = cols::layout_of(names[0])?.1;

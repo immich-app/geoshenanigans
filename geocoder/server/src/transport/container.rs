@@ -822,8 +822,31 @@ impl ScratchTable {
     }
 }
 
+impl ScratchTable {
+    /// The table as written, to be read back at random (an arcs unit's slot extents).
+    pub fn into_reader(mut self) -> io::Result<ScratchReader> {
+        self.file.flush()?;
+        Ok(ScratchReader { table: self })
+    }
+}
+
 impl Drop for ScratchTable {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// A scratch table written whole, read back at random; removed when dropped.
+pub(crate) struct ScratchReader {
+    table: ScratchTable,
+}
+
+impl ScratchReader {
+    /// The table's bytes from `at` into `buf`, all of them.
+    pub fn read_exact_at(&mut self, at: u64, buf: &mut [u8]) -> io::Result<()> {
+        // Nothing waits in the writer's buffer: into_reader flushed it.
+        let f = self.table.file.get_mut();
+        f.seek(SeekFrom::Start(at))?;
+        f.read_exact(buf)
     }
 }

@@ -67,26 +67,27 @@ impl Ref {
     }
 }
 
-/// The extent in e7 units of an arc's raw vertices, along the three sides a chunk's box keeps.
+/// The extent in e7 units of an arc's vertices as its block stores them, along the three sides a
+/// chunk's box keeps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RawBox {
+pub struct ArcExtent {
     pub min_lng: i32,
     pub max_lng: i32,
     pub max_lat: i32,
 }
 
-impl RawBox {
-    pub const EMPTY: RawBox = RawBox { min_lng: i32::MAX, max_lng: i32::MIN, max_lat: i32::MIN };
+impl ArcExtent {
+    pub const EMPTY: ArcExtent = ArcExtent { min_lng: i32::MAX, max_lng: i32::MIN, max_lat: i32::MIN };
 
-    pub fn of(vertices: &[PointE7]) -> RawBox {
-        let mut b = RawBox::EMPTY;
+    pub fn of(vertices: &[PointE7]) -> ArcExtent {
+        let mut b = ArcExtent::EMPTY;
         for v in vertices {
-            b.add(RawBox { min_lng: v.lng as i32, max_lng: v.lng as i32, max_lat: v.lat as i32 });
+            b.add(ArcExtent { min_lng: v.lng as i32, max_lng: v.lng as i32, max_lat: v.lat as i32 });
         }
         b
     }
 
-    pub fn add(&mut self, o: RawBox) {
+    pub fn add(&mut self, o: ArcExtent) {
         self.min_lng = self.min_lng.min(o.min_lng);
         self.max_lng = self.max_lng.max(o.max_lng);
         self.max_lat = self.max_lat.max(o.max_lat);
@@ -205,7 +206,7 @@ pub fn encode_arc(k: u8, vertices: &[PointE7], boxed: bool) -> Vec<u8> {
     let mut out = head_bytes(flags, lat0, lng0);
     if boxed {
         let pts: Vec<PointE7> = units.iter().map(|&(lat, lng)| PointE7 { lat, lng }).collect();
-        let bx = RawBox::of(&pts);
+        let bx = ArcExtent::of(&pts);
         let up = |span: i64| (span as u64).div_ceil(BOX_UNIT as u64);
         out.extend(box_bytes([up(lng0 - bx.min_lng as i64), up(bx.max_lng as i64 - lng0), up(bx.max_lat as i64 - lat0)]));
     }
@@ -225,8 +226,9 @@ pub fn arc_block_of_deltas(k: u8, first: (i64, i64), deltas: &[(i64, i64)]) -> V
     out
 }
 
-/// One ring's chunks as the builder cuts them, a boxed chunk spanning `box_of` each of its arcs.
-pub fn encode_ring(refs: &[Ref], box_of: impl Fn(u32) -> RawBox) -> Vec<u8> {
+/// One ring's chunks as the builder cuts them, a boxed chunk spanning `box_of` each of its arcs
+/// (the builder's: the extent of the arc's vertices as the dir stores them).
+pub fn encode_ring(refs: &[Ref], box_of: impl Fn(u32) -> ArcExtent) -> Vec<u8> {
     let mut out = Vec::new();
     let mut chunk = |refs: &[Ref], boxed: bool, last: bool| {
         put_varint((refs.len() as u64) << 2 | (boxed as u64) << 1 | last as u64, &mut out);
@@ -237,7 +239,7 @@ pub fn encode_ring(refs: &[Ref], box_of: impl Fn(u32) -> RawBox) -> Vec<u8> {
             prev = r.slot as i64;
         }
         if boxed {
-            let mut b = RawBox::EMPTY;
+            let mut b = ArcExtent::EMPTY;
             refs.iter().for_each(|r| b.add(box_of(r.slot)));
             for c in [b.min_lng, b.max_lng, b.max_lat] {
                 out.extend(c.to_le_bytes());
@@ -314,7 +316,7 @@ pub fn exact_area(rings: &[Vec<PointE7>]) -> f32 {
 /// Admin polygons and the arcs their rings are made of, in slot order.
 #[derive(Default)]
 pub struct ArcFixture {
-    arcs: Vec<(Vec<u8>, RawBox)>,
+    arcs: Vec<Vec<u8>>,
     polygons: Vec<(AdminPolygon, Vec<Vec<Ref>>)>,
 }
 
@@ -323,21 +325,32 @@ impl ArcFixture {
         Self::default()
     }
 
-    /// An arc of `vertices`, boxed from ARC_BBOX_MIN_VERTICES on as the builder boxes one, its
-    /// raw vertices the stored ones; its slot.
+    /// An arc of `vertices`, boxed from ARC_BBOX_MIN_VERTICES on as the builder boxes one; its
+    /// slot.
     pub fn arc(&mut self, k: u8, vertices: &[PointE7]) -> u32 {
-        self.arc_block(encode_arc(k, vertices, vertices.len() >= ARC_BBOX_MIN_VERTICES), RawBox::of(vertices))
+        self.arc_block(encode_arc(k, vertices, vertices.len() >= ARC_BBOX_MIN_VERTICES))
     }
 
-    /// An arc slot holding `block` as given, whose raw vertices `raw` spans; its slot.
-    pub fn arc_block(&mut self, block: Vec<u8>, raw: RawBox) -> u32 {
-        self.arcs.push((block, raw));
+    /// An arc slot holding `block` as given; its slot.
+    pub fn arc_block(&mut self, block: Vec<u8>) -> u32 {
+        self.arcs.push(block);
         self.arcs.len() as u32 - 1
     }
 
     /// A dead arc slot: an empty block.
     pub fn dead_arc(&mut self) -> u32 {
-        self.arc_block(Vec::new(), RawBox::EMPTY)
+        self.arc_block(Vec::new())
+    }
+
+    /// The extent of slot `slot`'s stored vertices; empty for a dead slot and a block that
+    /// doesn't decode.
+    pub fn extent(&self, slot: u32) -> ArcExtent {
+        let block = self.arcs.get(slot as usize).map_or(&[][..], |b| &b[..]);
+        let mut e = ArcExtent::EMPTY;
+        match crate::arc_blocks::arc_vertices(block, |v| e.add(ArcExtent::of(&[v]))) {
+            Some(_) => e,
+            None => ArcExtent::EMPTY,
+        }
     }
 
     /// A polygon whose rings, outer first, are the refs given (none: a polygon without rings).
@@ -367,7 +380,7 @@ impl ArcFixture {
     pub fn arc_index(&self) -> Vec<u8> {
         let mut offset = 0u32;
         let mut offsets = Vec::with_capacity(self.arcs.len() + 1);
-        for (block, _) in &self.arcs {
+        for block in &self.arcs {
             offsets.push(offset);
             offset += block.len() as u32;
         }
@@ -376,12 +389,12 @@ impl ArcFixture {
     }
 
     pub fn arc_vertices(&self) -> Vec<u8> {
-        self.arcs.iter().flat_map(|(block, _)| block.iter().copied()).collect()
+        self.arcs.iter().flat_map(|block| block.iter().copied()).collect()
     }
 
-    /// The ring block of each polygon, in slot order.
+    /// The ring block of each polygon, in slot order, each chunk boxed by its arcs' extents.
     pub fn ring_blocks(&self) -> Vec<Vec<u8>> {
-        let box_of = |slot: u32| self.arcs.get(slot as usize).map_or(RawBox::EMPTY, |a| a.1);
+        let box_of = |slot: u32| self.extent(slot);
         self.polygons.iter().map(|(_, rings)| rings.iter().flat_map(|r| encode_ring(r, box_of)).collect()).collect()
     }
 

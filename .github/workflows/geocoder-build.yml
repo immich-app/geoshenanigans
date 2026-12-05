@@ -492,13 +492,13 @@ jobs:
           # A boundary that builds no area tonight keeps yesterday's
           # polygons (the carry-over, geocoder/builder/src/admin_carry.h),
           # which the build reads from yesterday's planet/quality/exact:
-          # its records and arcs as transport units, decoded once
-          # geocoder-transport is built (Build place search), and its
-          # rings (~150 MB down, ~625 MB decoded). Detached so it outlives
-          # this step: Build geocoder index waits for exact.status before
-          # build-index starts, and the fetch of the rest of yesterday's
-          # files beside the build skips these. A unit that failed to encode
-          # went up as its files' .zst: those count too.
+          # its records and its arcs with their rings as transport units,
+          # decoded once geocoder-transport is built (Build place search).
+          # Detached so it outlives this step: Build geocoder index waits
+          # for exact.status before build-index starts, and the fetch of the
+          # rest of yesterday's files beside the build skips these. A unit
+          # that failed to encode went up as its files' .zst: those count
+          # too.
           if [ "$HAS_PREVIOUS" = "true" ]; then
             printf 'planet/quality/exact/%s\n' admin_polygons.tt.zst arcs.tt.zst admin_rings.bin.zst \
               admin_polygons.bin.zst arc_index.bin.zst arc_vertices.bin.zst > "$WORKDIR/exact.keys"

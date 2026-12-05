@@ -910,7 +910,8 @@ them, whichever way a client got them.
 
 - **Kinds**: `places` (place_cells, place_nodes with its L4 blocks unpacked,
   place_hidden), `pois` (R2's rows, poi_vertices with its V2 blocks
-  unpacked), `arcs` (the arc blocks unpacked; arc_index is computed) and
+  unpacked), `arcs` (the arc blocks unpacked, arc_index computed, and
+  admin_rings' chunks of refs, their boxes and lengths computed) and
   `cols` (one of admin_polygons, street_ways, interp_ways and addr_index,
   its rows split into their fields). The template's `transport` block names
   each unit and its files. postcode_centroids.bin is no unit: its PCC1
@@ -925,7 +926,13 @@ them, whichever way a client got them.
   e7, the first vertex is one field of its step's bytes, and a box is the
   vertices' extent rounded outward from the first vertex in steps of 16 grid
   units, in the fewest bytes (`builder/src/arc_blocks.h`). The stream still
-  carries the first vertex as grid-unit deltas.
+  carries the first vertex as grid-unit deltas. Version 5 (build 34) puts
+  admin_rings.bin in the arcs unit: a ring chunk's box is the exact extent
+  of its arcs' vertices as the dir's tier stores them (no reader slack), so
+  the decoder computes it from the arcs it just wrote (each slot's extent
+  spilled to its scratch dir, 12 bytes a slot, and read back a page at a
+  time) and the stream sends only each chunk's head and refs, its first ref
+  as a difference from the chunk before it's.
 - **The stream**: `GTT1`, the transport version, the kind and the members'
   names and sizes, then each member's section: chunks of byte-aligned
   columns (at most 1 MiB, or one polygon or arc larger than that alone), each
@@ -939,8 +946,9 @@ them, whichever way a client got them.
   widths, an arc's flags, base width and group headers), so the decoder packs
   each value at the width it is given. What it computes is a field's
   definition, never a choice: where a block starts (where the ones before it
-  end) and an arc's box (the extent of its own vertices, rounded outward by
-  the format's rule). There is no second
+  end), an arc's box (the extent of its own vertices, rounded outward by
+  the format's rule) and a ring chunk's box and length (its arcs' extent,
+  its refs' bytes). There is no second
   implementation of the builder's encoders, only of the bit layout the
   server's readers already read. The arcs unit bends this in one place
   (transport version 4): an arc group's header byte is the one the

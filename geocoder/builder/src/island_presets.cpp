@@ -492,8 +492,8 @@ std::unique_ptr<PlaceCover> mode_place_cover(const ParsedData& data, const std::
     for (uint32_t id = 0; id < n; id++) {
         const AdminPolygon& p = data.admin_polygons[id];
         const bool live = p.ring_offset != NO_DATA && p.name_id != NO_DATA && id < data.admin_arcs.polygons.size();
-        in_minimal[id] = live && data.admin_arcs.polygons[id].blocks[static_cast<size_t>(ArcSet::Minimal)].size > 0;
-        const bool in_mode = live && data.admin_arcs.polygons[id].blocks[static_cast<size_t>(set)].size > 0;
+        in_minimal[id] = live && data.admin_arcs.holds(id, ArcSet::Minimal);
+        const bool in_mode = live && data.admin_arcs.holds(id, set);
         // A polygon of rank 25 answers only beside streets (area_result).
         if (!in_mode || p.rank_address == 0 || p.rank_address > kAddressAreaRankMax) continue;
         areas[id].rank = p.rank_address;

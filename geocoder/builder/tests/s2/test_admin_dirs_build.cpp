@@ -686,9 +686,15 @@ TEST(build_index_writes_every_regions_admin_dirs_as_arcs_and_a_chained_build_wri
         CHECK(!files.count(region + "/quality/simplified/admin_polygons.osm_ids"));
     }
     auto file = [&](const std::string& region, const std::string& name) { return files.at(region + "/" + name); };
-    // The tiers' records and rings are one.
-    CHECK(file("planet", "quality/simplified/admin_polygons.bin") == file("planet", "quality/exact/admin_polygons.bin"));
-    CHECK(file("planet", "quality/simplified/admin_rings.bin") == file("planet", "quality/exact/admin_rings.bin"));
+    // The tiers' records are one but for their ring offsets: each tier's
+    // ring blocks box its own vertices.
+    auto but_offsets = [](std::vector<char> records) {
+        for (size_t at = 0; at + sizeof(AdminPolygonRecord) <= records.size(); at += sizeof(AdminPolygonRecord))
+            std::fill_n(records.begin() + at, sizeof(uint32_t), 0);
+        return records;
+    };
+    CHECK(but_offsets(file("planet", "quality/simplified/admin_polygons.bin")) ==
+          but_offsets(file("planet", "quality/exact/admin_polygons.bin")));
     // In the shared slots, one 16 B record each: the seven boundaries.
     CHECK_EQ(file("planet", "quality/exact/admin_polygons.bin").size(), 7 * sizeof(AdminPolygonRecord));
     CHECK(file("planet", "quality/exact/arc_vertices.bin").size() > file("planet", "quality/simplified/arc_vertices.bin").size());

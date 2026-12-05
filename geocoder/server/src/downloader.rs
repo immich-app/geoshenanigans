@@ -1889,8 +1889,9 @@ mod tests {
     async fn a_download_stopped_once_a_fetch_was_in_fetches_it_again_on_retry() {
         let bucket = test_bucket::serve(test_bucket::template_components()).await;
         for (s, unit, files) in [
-            (sel("europe", "admin", "simplified", "major"), FAILING_UNIT, ["poi_records.bin", "poi_vertices.bin"]),
-            (wet("europe", "admin", "simplified", "none", "all"), "europe/water/all/simplified/arcs.tt.zst", ["water/arc_index.bin", "water/arc_vertices.bin"]),
+            (sel("europe", "admin", "simplified", "major"), FAILING_UNIT, &["poi_records.bin", "poi_vertices.bin"][..]),
+            (wet("europe", "admin", "simplified", "none", "all"), "europe/water/all/simplified/arcs.tt.zst",
+             &["water/arc_index.bin", "water/arc_vertices.bin", "water/admin_rings.bin"][..]),
         ] {
             let (root, whole) = (ScratchDir::new(), ScratchDir::new());
             let before = bucket.files_served();
@@ -1902,11 +1903,11 @@ mod tests {
 
             let stopped = download(&bucket, &s, root.path()).await.map_err(|e| e.to_string());
             let came_down = bucket.files_served() - before - all;
-            let (lines, stamped) = (ledger_lines(&dir, &files), dir.join(BUILD_STAMP).exists());
+            let (lines, stamped) = (ledger_lines(&dir, files), dir.join(BUILD_STAMP).exists());
             download(&bucket, &s, root.path()).await.unwrap();
 
             assert_eq!(stopped, Err(format!("I/O error: stopped once {unit} was in place")));
-            assert_eq!(lines, files.map(|f| format!("{f} -")));
+            assert_eq!(lines, files.iter().map(|f| format!("{f} -")).collect::<Vec<_>>());
             assert!(!stamped, "{unit}");
             let retried = fetched_on_retry(&bucket, &s, unit);
             assert!(came_down > 1 && retried > 1 && came_down + retried <= all + 1, "{unit}: {came_down} and {retried} of {all}");
@@ -2554,7 +2555,8 @@ mod tests {
     // the new selection takes no file the one before lacked (neither takes
     // chains; admin takes islands of its own beside POIs). The first download
     // stops once the pois unit is in (before the boundary files, which come
-    // after it), or completes.
+    // after it: no-addresses' are the quality dir's arcs unit, its polygons
+    // and its own names), or completes.
     #[tokio::test]
     async fn a_switch_leaves_none_of_the_files_of_the_selection_before_that_it_doesnt_take() {
         let bucket = test_bucket::serve(test_bucket::template_components()).await;
@@ -2576,7 +2578,7 @@ mod tests {
             if from == to && !stopped {
                 assert_eq!(fetched, 0, "{case}");
             } else {
-                assert!(fetched > 3, "{case}");
+                assert!(fetched >= 3, "{case}: {fetched}");
             }
             let served = bucket.files_served();
             download(&bucket, &after, root.path()).await.unwrap();

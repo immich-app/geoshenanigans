@@ -28,8 +28,10 @@
 // A ring block is a polygon's rings, its outer ring first, back to back. A
 // ring is one or more chunks of refs to arc slots: a head varint
 // (refs << 2 | has_box << 1 | last_in_ring), with a box the i32 min
-// longitude, max longitude and max latitude of its arcs' raw vertices in e7
-// units and a varint of the bytes of refs after it, then each ref as
+// longitude, max longitude and max latitude in e7 units of its arcs' vertices
+// as the dir's arc blocks store them (their exact extent, so a reader skips a
+// chunk by it with no slack) and a varint of the bytes of refs after it, then
+// each ref as
 // varint(zz(slot - the slot before it in the chunk, 0 for the first) << 1 |
 // reversed). A ring of at most kChunkBoxMinRefs refs is one chunk without a
 // box; a longer one is cut where its refs' planet slots say (kRefChunkMin,
@@ -416,7 +418,8 @@ inline bool decode_arc(const uint8_t* data, size_t size, DecodedArc& out) {
 }
 
 // A ring's ref as its block stores it, and what its chunking reads: the
-// planet slot its cuts hash and the raw box of its arc.
+// planet slot its cuts hash and the extent of its arc's vertices as the
+// tier stores them.
 struct RingRef {
     uint32_t slot = 0;
     bool reversed = false;
@@ -430,35 +433,48 @@ inline bool cuts_after(uint32_t refs, uint32_t planet_slot) {
     return refs == kRefChunkMax || (refs >= kRefChunkMin && (mix64(planet_slot) & kRefChunkCutMask) == kRefChunkCutMask);
 }
 
+// One chunk of `count` refs, ref(0) ... ref(count - 1) (each a SlotRef or
+// RingRef), with the box `box` when `boxed`, the last of its ring when `last`.
+template <class RefAt>
+size_t encode_chunk(size_t count, RefAt ref, bool boxed, const ArcBox& box, bool last, uint8_t* out) {
+    size_t at = 0;
+    auto sub = [&]() { return out ? out + at : nullptr; };
+    const uint64_t head = (uint64_t(count) << 2) | (boxed ? 2u : 0u) | (last ? 1u : 0u);
+    at += put_varint(head, sub());
+    auto value = [](uint32_t slot, int64_t prev, bool reversed) {
+        return (zigzag(int64_t(slot) - prev) << 1) | (reversed ? 1u : 0u);
+    };
+    if (boxed) {
+        size_t body = 0;
+        int64_t prev = 0;
+        for (size_t i = 0; i < count; i++) {
+            const auto r = ref(i);
+            body += put_varint(value(r.slot, prev, r.reversed), nullptr);
+            prev = r.slot;
+        }
+        at += put_i32(box.min_lng, sub());
+        at += put_i32(box.max_lng, sub());
+        at += put_i32(box.max_lat, sub());
+        at += put_varint(body, sub());
+    }
+    int64_t prev = 0;
+    for (size_t i = 0; i < count; i++) {
+        const auto r = ref(i);
+        at += put_varint(value(r.slot, prev, r.reversed), sub());
+        prev = r.slot;
+    }
+    return at;
+}
+
 // The chunks of one ring of n refs, ref(0) ... ref(n - 1), n >= 1.
 template <class RefAt>
 size_t encode_ring(size_t n, RefAt ref, uint8_t* out) {
     size_t at = 0;
-    auto sub = [&]() { return out ? out + at : nullptr; };
     auto chunk = [&](size_t first, size_t count, bool boxed, bool last) {
-        const uint64_t head = (uint64_t(count) << 2) | (boxed ? 2u : 0u) | (last ? 1u : 0u);
-        at += put_varint(head, sub());
-        size_t body = 0;
-        int64_t prev = 0;
-        for (size_t i = first; i < first + count; i++) {
-            const RingRef r = ref(i);
-            body += put_varint((zigzag(int64_t(r.slot) - prev) << 1) | (r.reversed ? 1u : 0u), nullptr);
-            prev = r.slot;
-        }
-        if (boxed) {
-            ArcBox box;
+        ArcBox box;
+        if (boxed)
             for (size_t i = first; i < first + count; i++) box.add(ref(i).box);
-            at += put_i32(box.min_lng, sub());
-            at += put_i32(box.max_lng, sub());
-            at += put_i32(box.max_lat, sub());
-            at += put_varint(body, sub());
-        }
-        prev = 0;
-        for (size_t i = first; i < first + count; i++) {
-            const RingRef r = ref(i);
-            at += put_varint((zigzag(int64_t(r.slot) - prev) << 1) | (r.reversed ? 1u : 0u), sub());
-            prev = r.slot;
-        }
+        at += encode_chunk(count, [&](size_t i) { return ref(first + i); }, boxed, box, last, out ? out + at : nullptr);
     };
     if (n <= kChunkBoxMinRefs) {
         chunk(0, n, false, true);

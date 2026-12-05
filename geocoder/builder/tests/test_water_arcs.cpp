@@ -188,10 +188,16 @@ TEST(the_water_stage_builds_and_encodes_its_two_tiers_with_no_minimal_set) {
     CHECK(arcs.minimal.arcs.empty());
     CHECK(arcs.minimal.ring_refs.empty());
     CHECK_EQ(arcs.arcs.size(), size_t(4));
-    CHECK(blocks.set(ArcSet::Minimal).ring_blocks.empty());
-    for (const AdminArcPolygon& p : blocks.polygons) {
-        CHECK(p.blocks[0].size > 0);
-        CHECK_EQ(p.blocks[1].size, 0u);
+    // Both tiers hold ring blocks, each boxed by its own vertices; the
+    // minimal set none.
+    CHECK(!blocks.rings[0].empty() && !blocks.rings[1].empty());
+    CHECK(blocks.rings[2].empty());
+    for (size_t p = 0; p < blocks.polygons.size(); p++) {
+        CHECK(blocks.polygons[p].blocks[0].size > 0);
+        CHECK(blocks.polygons[p].blocks[1].size > 0);
+        CHECK_EQ(blocks.polygons[p].blocks[2].size, 0u);
+        CHECK(blocks.holds(p, ArcSet::Full));
+        CHECK(!blocks.holds(p, ArcSet::Minimal));
     }
     // The exact tier stores every raw vertex.
     size_t raw = 0;
@@ -225,6 +231,14 @@ TEST(the_water_stage_builds_and_encodes_its_two_tiers_with_no_minimal_set) {
     }
     CHECK_EQ(one.set(ArcSet::Full).arcs(), size_t(2));
     CHECK(one.polygons[0].blocks[0].size > 0);
+    CHECK(one.polygons[0].blocks[1].size > 0);
+    // The simplified tier's subset gets ring blocks in that tier alone.
+    AdminArcBlocks major = simplified;
+    std::cerr << assign_full_set_slots(major, "", "", "oceania", "dir=major", 1);
+    CHECK(major.polygons[0].blocks[0].size > 0);
+    CHECK_EQ(major.polygons[0].blocks[1].size, 0u);
+    CHECK(major.rings[1].empty());
+    CHECK(major.holds(0, ArcSet::Full));
     CHECK(log.find("minimal") == std::string::npos);
     CHECK(arc_sidecar_path(dir.path(), ArcSet::Full, kWaterArcStage) ==
           dir.path() + "/water/all/exact/arc_index.osm_ids");
