@@ -15,6 +15,7 @@
 
 #include <s2/s2polyline.h>
 #include <s2/s2region_coverer.h>
+#include <atomic>
 #include <deque>
 #include <mutex>
 #include <map>
@@ -474,6 +475,7 @@ void EverythingLayer::extract(const std::vector<std::string> &inputs, const std:
                        ? search_files::surface_sample(raster, points(order[i]), p.vertex_count)
                        : raster.sample(p.lat, p.lng);
         });
+    std::atomic<size_t> by_edges_count{0};
     auto cells = parallel_collect<CellItemPair>(
         slots,
         [&](size_t i, auto &out) {
@@ -506,11 +508,17 @@ void EverythingLayer::extract(const std::vector<std::string> &inputs, const std:
                 std::vector<LatLng> ring;
                 const auto outer = row(order[i]).outer_count;
                 for (size_t j = 0; j < (outer ? outer : p.vertex_count); ++j) ring.emplace_back(v[j].lat, v[j].lng);
-                for (auto [c, interior] : cover_polygon(ring, POI_EVERYTHING_CELL_LEVEL))
+                bool by_edges = false;
+                const auto covering = cover_polygon(ring, POI_EVERYTHING_CELL_LEVEL, &by_edges);
+                // A polygon without cells would never be found.
+                if (covering.empty()) throw std::logic_error("POI everything outline " + std::to_string(i) + " has no cells");
+                if (by_edges) by_edges_count.fetch_add(1, std::memory_order_relaxed);
+                for (auto [c, interior] : covering)
                     out.push_back({c.id(), uint32_t(i) | (interior && !outer ? INTERIOR_FLAG : 0)});
             }
         },
         threads);
+    std::cerr << "POI everything: " << by_edges_count.load() << " POI outlines covered by their straight edges\n";
     parallel_sort(cells.begin(), cells.end(), cell_item_less, threads);
     write_cell_index_sorted(dir + "/poi_cells.bin", dir + "/poi_entries.bin", cell_pairs::POI, cells);
     free_storage(cells);

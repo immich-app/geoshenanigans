@@ -1053,6 +1053,7 @@ static void compute_poi_s2_cells(ParsedData& data, const BuildConfig& cfg,
     unsigned int num_threads = cfg.num_threads;
     if (!data.poi_records.empty()) {
         std::cerr << "  Computing S2 cells for " << data.poi_records.size() << " POIs..." << std::endl;
+        std::atomic<size_t> by_edges_count{0};
         auto poi_pairs = emit_item_cells<std::vector<std::pair<double, double>>>(
             data.poi_records.size(), kItemGrain, num_threads,
             [&](size_t i, std::vector<std::pair<double, double>>& verts, std::vector<CellItemPair>& out) {
@@ -1069,12 +1070,18 @@ static void compute_poi_s2_cells(ParsedData& data, const BuildConfig& cfg,
                     const auto& v = data.poi_vertices[pr.vertex_offset + j];
                     verts.emplace_back(v.lat, v.lng);
                 }
-                for (const auto& [cell_id, is_interior] : cover_polygon(verts)) {
+                bool by_edges = false;
+                const auto cells = cover_polygon(verts, kAdminCellLevel, &by_edges);
+                // A polygon without cells would never be found.
+                if (cells.empty()) throw std::logic_error("POI outline " + std::to_string(i) + " has no cells");
+                if (by_edges) by_edges_count.fetch_add(1, std::memory_order_relaxed);
+                for (const auto& [cell_id, is_interior] : cells) {
                     uint32_t id = static_cast<uint32_t>(i);
                     if (is_interior) id |= INTERIOR_FLAG;
                     out.push_back({cell_id.id(), id});
                 }
             });
+        std::cerr << "  " << by_edges_count.load() << " POI outlines covered by their straight edges" << std::endl;
         log_phase("  S2: POI cells (parallel)", _s2t, _s2cpu);
 
         parallel_sort_and_build(poi_pairs, data.sorted_poi_cells);

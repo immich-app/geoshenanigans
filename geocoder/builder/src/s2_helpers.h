@@ -30,8 +30,14 @@ void cover_edge(S2CellId c1, S2CellId c2, double lat1, double lng1, double lat2,
 S2CellId point_to_cell(double lat, double lng);
 
 // The kAdminCellLevel cells covering the closed ring `vertices`, each
-// flagged when it lies wholly inside.
-std::vector<std::pair<S2CellId, bool>> cover_polygon(const std::vector<std::pair<double,double>>& vertices, int level = kAdminCellLevel);
+// flagged when it lies wholly inside: S2's covering of the ring, or for a
+// ring S2 refuses (it crosses or touches itself, or has under 3 distinct
+// vertices) the admin covering of its straight edges, inside as the server's
+// even-odd ray cast puts it (s2_helpers.cpp straight_edge_cells). Ascending
+// by cell, each once, and never empty for a ring of 1+ vertices. *by_edges,
+// when given, says whether the straight edges gave the cells.
+std::vector<std::pair<S2CellId, bool>> cover_polygon(const std::vector<std::pair<double,double>>& vertices,
+                                                     int level = kAdminCellLevel, bool* by_edges = nullptr);
 
 // --- Helper functions that depend on S2 ---
 
