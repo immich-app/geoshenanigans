@@ -358,14 +358,21 @@ impl ArcFixture {
         self.polygon(AdminPolygon { name_id: NO_DATA, ..record(0, 0, 0.0) }, &[])
     }
 
+    /// The arc slots, dead ones included.
+    pub fn arc_slots(&self) -> usize {
+        self.arcs.len()
+    }
+
+    /// arc_index.bin: each slot's block offset, then the end, as a fixed index.
     pub fn arc_index(&self) -> Vec<u8> {
         let mut offset = 0u32;
-        let mut index = Vec::new();
+        let mut offsets = Vec::with_capacity(self.arcs.len() + 1);
         for (block, _) in &self.arcs {
-            index.extend(offset.to_le_bytes());
+            offsets.push(offset);
             offset += block.len() as u32;
         }
-        index
+        offsets.push(offset);
+        crate::fixed_index::encode(&offsets).expect("offsets ascend")
     }
 
     pub fn arc_vertices(&self) -> Vec<u8> {

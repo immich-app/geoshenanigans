@@ -11,6 +11,7 @@
 #include "admin_arcs.h"
 #include "cell_index_io.h"
 #include "exact_pip.h"
+#include "fixed_index.h"
 #include "parallel.h"
 #include "parsed_data.h"
 #include "ranked_bits.h"
@@ -630,7 +631,8 @@ std::string assign_full_set_slots(AdminArcBlocks& blocks, const std::string& pre
 void write_arc_files(const std::string& dir, const ArcSetBlocks& set, const ArcBlocks& tier) {
     if (tier.size() != set.arcs()) throw std::logic_error("arc blocks out of step with their set");
     const std::vector<uint32_t> arc_of = arc_at_slot(set);
-    std::vector<uint32_t> index(arc_of.size());
+    // Each slot's block offset, then where the last block ends.
+    std::vector<uint32_t> index(arc_of.size() + 1);
     const std::string path = dir + "/arc_vertices.bin";
     std::ofstream f(path, std::ios::binary);
     uint64_t at = 0;
@@ -644,7 +646,9 @@ void write_arc_files(const std::string& dir, const ArcSetBlocks& set, const ArcB
     }
     f.flush();
     if (!f) throw std::runtime_error("failed to write " + path);
-    write_binary_file(dir + "/arc_index.bin", reinterpret_cast<const char*>(index.data()), index.size() * sizeof(uint32_t));
+    index.back() = static_cast<uint32_t>(at);
+    const std::vector<uint8_t> fix = fixed_index::encode(index);
+    write_binary_file(dir + "/arc_index.bin", reinterpret_cast<const char*>(fix.data()), fix.size());
 }
 
 size_t write_ring_files(const std::vector<std::string>& dirs, const AdminArcBlocks& blocks, ArcSet set,

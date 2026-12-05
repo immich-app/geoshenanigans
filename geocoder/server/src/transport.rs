@@ -10,7 +10,9 @@
 //! The kinds and their members, in order:
 //! - places: place_cells.bin, place_nodes.bin (its PNL5 blocks unpacked), place_hidden.bin;
 //! - pois: poi_records.bin (R2's rows), poi_vertices.bin (its V2 blocks unpacked);
-//! - arcs: arc_index.bin and arc_vertices.bin (the arc blocks unpacked, the index computed);
+//! - arcs: arc_index.bin and arc_vertices.bin (the arc blocks unpacked, the index computed: a
+//!   fixed index of each slot's offset and the end, its directory in a scratch file until the
+//!   last block is written);
 //! - cols: one fixed-width file (COLS_FILES), its rows split into their fields.
 //!
 //! A unit's stream, integers little-endian:
@@ -59,7 +61,8 @@
 //!   repeats (cols.rs gives each file's columns and their encodings); the tail is the bytes after
 //!   the last whole row.
 //!
-//! Decode holds one chunk and a small buffer for each member it writes, at most
+//! Decode holds one chunk and a small buffer for each member it writes (a fixed index's block
+//! of 256 values besides), at most
 //! max(CHUNK_BYTES, the largest unit's columns) + DECODE_OVERHEAD bytes of heap. It refuses a
 //! malformed stream with an error, never a panic, and writes nothing to a member past the error
 //! or past the member's size.
@@ -195,7 +198,7 @@ pub fn decode<W: Write>(input: impl Read, scratch: &Path, mut member: impl FnMut
     match head.kind {
         Kind::Places => places::decode(&mut r, &mut chunk, &mut outs, scratch)?,
         Kind::Pois => pois::decode(&mut r, &mut chunk, &mut outs)?,
-        Kind::Arcs => arcs::decode(&mut r, &mut chunk, &mut outs)?,
+        Kind::Arcs => arcs::decode(&mut r, &mut chunk, &mut outs, scratch)?,
         Kind::Cols => cols::decode(&mut r, &mut chunk, &mut outs[0], head.fields.as_deref().unwrap_or(&[]))?,
     }
     r.end()?;

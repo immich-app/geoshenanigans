@@ -27,6 +27,7 @@ extern "C" size_t __sanitizer_get_current_allocated_bytes();
 #include <malloc.h>
 #endif
 
+#include "fixed_index.h"
 #include "parsed_data.h"
 #include "reorder.h"
 #include "scratch_dir.h"
@@ -1640,11 +1641,13 @@ TEST(a_dirs_arc_and_ring_files_lay_the_blocks_out_in_slot_order) {
     write_arc_files(dir.path(), full, blocks.tiers[1]);
     const std::vector<char> index = read_bytes(dir.path() + "/arc_index.bin"),
                             vertices = read_bytes(dir.path() + "/arc_vertices.bin");
-    REQUIRE(index.size() == 2 * n * sizeof(uint32_t));
-    std::vector<uint32_t> at(2 * n);
-    std::memcpy(at.data(), index.data(), index.size());
+    // A fixed index of each slot's offset, then the end.
+    std::vector<uint32_t> at;
+    fixed_index::decode(reinterpret_cast<const uint8_t*>(index.data()), index.size(), [&](uint32_t v) { at.push_back(v); });
+    REQUIRE(at.size() == 2 * n + 1);
+    CHECK_EQ(size_t(at.back()), vertices.size());
     for (uint32_t slot = 0; slot < 2 * n; slot++) {
-        const size_t end = slot + 1 < 2 * n ? at[slot + 1] : vertices.size();
+        const size_t end = at[slot + 1];
         if (slot % 2) {
             CHECK_EQ(end, size_t(at[slot]));
             continue;

@@ -17,6 +17,7 @@
 
 #include "arc_blocks.h"
 #include "exact_pip.h"
+#include "fixed_index.h"
 #include "geometry.h"
 #include "id_allocator.h"
 #include "place_claims.h"
@@ -197,7 +198,7 @@ std::string format_date(uint32_t date) {
 // The exact tier's files, opened when the build first decodes.
 struct Source::Files {
     std::vector<AdminPolygonRecord> records;
-    std::vector<uint32_t> arc_index;
+    std::vector<uint32_t> arc_index;  // each arc slot's block offset, then where the last block ends
     ReadFile rings, arcs;
     bool opened = false;
 };
@@ -291,9 +292,20 @@ std::vector<PrevPolygon> Source::polygons(uint64_t boundary) const {
                                  std::to_string(boundary_osm_id(boundary)) + " " + what);
     };
     if (!f.opened) {
-        if (!read_whole(exact_dir_ + "/arc_index.bin", f.arc_index) || !f.rings.open(exact_dir_ + "/admin_rings.bin") ||
+        std::vector<uint8_t> index;
+        if (!read_whole(exact_dir_ + "/arc_index.bin", index) || !f.rings.open(exact_dir_ + "/admin_rings.bin") ||
             !f.arcs.open(exact_dir_ + "/arc_vertices.bin"))
             throw std::runtime_error("can't read the previous build's exact tier in " + exact_dir_);
+        // A fixed index (fixed_index.h) of each slot's offset and the end.
+        std::vector<uint32_t> offsets;
+        try {
+            fixed_index::decode(index.data(), index.size(), [&](uint32_t v) { offsets.push_back(v); });
+        } catch (const std::exception& e) {
+            throw std::runtime_error("the previous build's " + exact_dir_ + "/arc_index.bin doesn't decode: " + e.what());
+        }
+        if (offsets.empty() || offsets.back() != f.arcs.size)
+            throw std::runtime_error("the previous build's " + exact_dir_ + "/arc_index.bin doesn't end where its arc_vertices.bin does");
+        f.arc_index = std::move(offsets);
         f.opened = true;
     }
     std::vector<PrevPolygon> out;
@@ -314,9 +326,8 @@ std::vector<PrevPolygon> Source::polygons(uint64_t boundary) const {
         for (const auto& refs : rings) {
             std::vector<PackedLocation> ring;
             for (const arc_blocks::SlotRef& ref : refs) {
-                if (ref.slot >= f.arc_index.size()) fail("refers to arc slot " + std::to_string(ref.slot) + ", past the arcs");
-                const uint64_t a_begin = f.arc_index[ref.slot];
-                const uint64_t a_end = ref.slot + 1 < f.arc_index.size() ? f.arc_index[ref.slot + 1] : f.arcs.size;
+                if (uint64_t(ref.slot) + 1 >= f.arc_index.size()) fail("refers to arc slot " + std::to_string(ref.slot) + ", past the arcs");
+                const uint64_t a_begin = f.arc_index[ref.slot], a_end = f.arc_index[ref.slot + 1];
                 if (!f.arcs.read(a_begin, a_end, arc_block) ||
                     !arc_blocks::decode_arc(arc_block.data(), arc_block.size(), decoded) || decoded.k != 0)
                     fail("refers to arc slot " + std::to_string(ref.slot) + ", which doesn't decode at e7");

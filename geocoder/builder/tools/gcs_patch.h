@@ -4,8 +4,8 @@
 // street and the interpolation ways, way_files.h; the address files, addr_files.h; the POI
 // files, R2 and V2: poi_files.h; the place files, place_files.h; the postcode centroid files,
 // postcode_files.h; the postcode grid, postcode_grid.h; the postal cities, postal_cities.h;
-// each side file, side_blocks.h SIDE_FILES; the admin geometry's slot files, arc_index.bin and
-// admin_polygons.bin, as they sit) is encoded in every dir under
+// each side file, side_blocks.h SIDE_FILES; the admin geometry's slot files, arc_index.bin,
+// fixed_index.h, and admin_polygons.bin, as it sits) is encoded in every dir under
 // today's names, the place files' logical stream as place_nodes.bin and the postcode
 // centroids' as postcode_centroids.bin. No today's-format file of an encoded family touches the
 // disk. A family a patch leaves unchanged goes through neither: the patcher copies its files
@@ -33,7 +33,10 @@ using ListedSizes = std::map<std::string, uint64_t>;
 // writes and no section names. decoder: over the old dir's files. encoder: into the new dir (sizes:
 // the files the patch lists, for one that writes a file no section names). decoded_size: the
 // decoded size of a port, from dir's files alone and with no decoder made (the POI replay reads
-// the files itself).
+// the files itself). copies: whether a family a patch leaves unchanged is copied as its files sit;
+// false for one whose files hold more than its logical stream (arc_index.bin holds the end of
+// arc_vertices.bin, which changes with the last arc's block while every slot's offset stays), which
+// the patcher decodes and encodes again instead.
 struct FamilyDesc {
     const char* name;
     std::vector<const char*> today;
@@ -41,6 +44,7 @@ struct FamilyDesc {
     std::function<Decoder*(const std::string& dir)> decoder;
     std::function<Encoder*(const std::string& dir, const ListedSizes& sizes)> encoder;
     std::function<uint64_t(const std::string& dir, int port)> decoded_size;
+    bool copies = true;
 };
 // The family of a side file (side_blocks.h).
 inline FamilyDesc side_family(const side_blocks::SideFile& s) {
@@ -93,10 +97,15 @@ static std::vector<FamilyDesc> encoded_families() {
          [](const std::string& dir, int) { return postal::decoded_size(dir); }},
         // The admin geometry's slot files, merged by slot (ADMIN_SLOT_FAMILIES); their blocks
         // (arc_vertices.bin, admin_rings.bin) are plain files.
-        {"arc_index", {"arc_index.bin"}, {},
-         [](const std::string& dir) -> Decoder* { return new raw::Dec(dir, "arc_index", "arc_index.bin"); },
-         [](const std::string& dir, const ListedSizes&) -> Encoder* { return new raw::Enc(dir, "arc_index", "arc_index.bin"); },
-         [](const std::string& dir, int) { return raw::decoded_size(dir, "arc_index.bin"); }},
+        {"arc_index", {arcidx::FILE_NAME}, {},
+         [](const std::string& dir) -> Decoder* { return new arcidx::Dec(dir); },
+         [](const std::string& dir, const ListedSizes& sizes) -> Encoder* {
+             // The index ends where arc_vertices.bin does.
+             const auto v = sizes.find(arcidx::VERTICES);
+             if (v == sizes.end()) die("arc_index: the patch lists no %s", arcidx::VERTICES);
+             return new arcidx::Enc(dir, v->second);
+         },
+         [](const std::string& dir, int) { return arcidx::decoded_size(dir); }, false},
         {"polygons", {"admin_polygons.bin"}, {},
          [](const std::string& dir) -> Decoder* { return new raw::Dec(dir, "polygons", "admin_polygons.bin"); },
          [](const std::string& dir, const ListedSizes&) -> Encoder* { return new raw::Enc(dir, "polygons", "admin_polygons.bin"); },

@@ -63,6 +63,7 @@
 #include "identity_sidecar.h"
 #include "logical_decode.h"
 #include "merge_sequence.h"
+#include "fixed_index.h"
 #include "parallel.h"
 #include "patch_format.h"
 #include "place_files.h"
@@ -623,8 +624,9 @@ struct FileMergeResult {
 // (postcode_grid.h, its runs as postcode_grid.bin), the postal cities
 // (postal_cities.h, their rows as postal_cities.bin), side files
 // (side_blocks.h, each its u32 values) and the admin geometry's slot files
-// (arc_index.bin and admin_polygons.bin, as they sit) are decoded at the
-// start into a scratch dir of their own, which merge_path reads them from.
+// (arc_index.bin, fixed_index.h, as its slots' u32 offsets, and
+// admin_polygons.bin as it sits) are decoded at the start into a scratch dir
+// of their own, which merge_path reads them from.
 static std::map<std::string, std::string>& logical_dirs() {
     static std::map<std::string, std::string> dirs;
     return dirs;
@@ -929,9 +931,50 @@ static uint64_t side_logical_size(const LogicalFamily& family, const std::string
     unmap_file(m);
     return f.logical_bytes();
 }
+// Decodes dir's arc_index.bin (fixed_index.h: each slot's block offset,
+// then arc_vertices.bin's size) into its slots' u32 offsets in to, refusing
+// an end other than arc_vertices.bin's size; false: dir has no such file.
+static bool decode_arc_index_file(const LogicalFamily& family, const std::string& dir, const std::string& to) {
+    const char* name = family.files[0];
+    const std::string path = dir + "/" + name;
+    struct stat st;
+    if (stat(path.c_str(), &st) != 0) return false;
+    MappedFile m = mmap_file(path);
+    if (static_cast<uint64_t>(st.st_size) != m.size) throw std::runtime_error("Cannot read " + path);
+    struct stat vs;
+    const uint64_t vertices = stat((dir + "/arc_vertices.bin").c_str(), &vs) == 0 ? static_cast<uint64_t>(vs.st_size) : 0;
+    logical_decode::ScratchFile o(to + "/" + name);
+    uint32_t held = 0;
+    bool any = false;
+    fixed_index::decode(reinterpret_cast<const uint8_t*>(m.data), m.size, [&](uint32_t v) {
+        if (any) o.write(&held, 4);
+        held = v;
+        any = true;
+    });
+    if (m.data) unmap_file(m);
+    if (!any) throw std::runtime_error("Malformed fixed index: " + path + " holds no values, not even its end");
+    if (held != vertices)
+        throw std::runtime_error("Malformed fixed index: " + path + " ends at " + std::to_string(held) + ", arc_vertices.bin holds " +
+                                 std::to_string(vertices) + " bytes");
+    if (!o.flush()) throw std::runtime_error("Cannot write the decoded " + path);
+    return true;
+}
+// The bytes decode_arc_index_file writes for dir, 4 a slot, from the file's
+// footer alone; 0 without the file.
+static uint64_t arc_index_logical_size(const LogicalFamily& family, const std::string& dir) {
+    const std::string path = dir + "/" + family.files[0];
+    struct stat st;
+    if (stat(path.c_str(), &st) != 0) return 0;
+    MappedFile m = mmap_file(path);
+    if (static_cast<uint64_t>(st.st_size) != m.size) throw std::runtime_error("Cannot read " + path);
+    const uint8_t* tail = m.size >= fixed_index::FOOTER_BYTES ? reinterpret_cast<const uint8_t*>(m.data) + m.size - fixed_index::FOOTER_BYTES : nullptr;
+    const fixed_index::Footer f = fixed_index::read_footer(tail, m.size);
+    if (m.data) unmap_file(m);
+    if (f.count == 0) throw std::runtime_error("Malformed fixed index: " + path + " holds no values, not even its end");
+    return 4 * (uint64_t(f.count) - 1);
+}
 // Copies dir's file of a family whose logical form is the file as it sits
-// (the admin geometry's slot files, arc_index.bin and admin_polygons.bin) into
-// to; false: dir has no such file.
+// (admin_polygons.bin) into to; false: dir has no such file.
 static bool decode_raw_file(const LogicalFamily& family, const std::string& dir, const std::string& to) {
     const char* name = family.files[0];
     const std::string path = dir + "/" + name;
@@ -977,7 +1020,7 @@ static std::vector<LogicalFamily> encoded_logical_families() {
         f.push_back({s.family, {s.file}, {s.file}, decode_side_file, side_logical_size});
     // The admin geometry's slot files, which group 7 merges by slot; their
     // blocks (arc_vertices.bin, admin_rings.bin) are read where they sit.
-    f.push_back({"arc_index", {"arc_index.bin"}, {"arc_index.bin"}, decode_raw_file, raw_logical_size});
+    f.push_back({"arc_index", {"arc_index.bin"}, {"arc_index.bin"}, decode_arc_index_file, arc_index_logical_size});
     f.push_back({"polygons", {"admin_polygons.bin"}, {"admin_polygons.bin"}, decode_raw_file, raw_logical_size});
     return f;
 }

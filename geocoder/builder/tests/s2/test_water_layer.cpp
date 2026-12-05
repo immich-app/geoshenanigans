@@ -21,6 +21,7 @@
 #include "arc_blocks.h"
 #include "captured_stderr.h"
 #include "cell_pairs.h"
+#include "fixed_index.h"
 #include "scratch_dir.h"
 #include "string_files.h"
 #include "test_framework.h"
@@ -803,9 +804,18 @@ std::vector<std::vector<uint32_t>> slot_refs(const std::map<std::string, std::ve
 
 // The slots water_cut_arcs.bin of the dir marks; false where it isn't a bit
 // for each of arc_index.bin's slots, in whole u32 words.
+// The arc slots of an arc_index.bin (a fixed index of the slots' offsets and the end).
+size_t arc_slots_of(const std::vector<char>& index) {
+    const auto* p = reinterpret_cast<const uint8_t*>(index.data());
+    return fixed_index::read_footer(index.size() >= fixed_index::FOOTER_BYTES ? p + index.size() - fixed_index::FOOTER_BYTES : nullptr,
+                                     index.size())
+               .count -
+           1;
+}
+
 bool cut_slots(const std::map<std::string, std::vector<char>>& files, const std::string& dir, std::set<uint32_t>& out) {
     const std::vector<char>& words = files.at(dir + "/water_cut_arcs.bin");
-    const size_t slots = files.at(dir + "/arc_index.bin").size() / 4;
+    const size_t slots = arc_slots_of(files.at(dir + "/arc_index.bin"));
     if (words.size() != (slots + 31) / 32 * 4) return false;
     out.clear();
     for (uint32_t s = 0; s < slots; s++) {
@@ -1842,7 +1852,7 @@ TEST(the_water_dir_fixture_of_the_patch_tests_is_what_the_layer_writes) {
     // Day 4's: day 3's, on the slots it kept, and Island Lake's, some of
     // them in words past day 3's.
     const std::set<uint32_t> day3_cuts = cuts("day3"), day4_cuts = cuts("day4");
-    const uint32_t day3_slots = static_cast<uint32_t>(days["day3"]["arc_index.bin"].size() / 4);
+    const uint32_t day3_slots = static_cast<uint32_t>(arc_slots_of(days["day3"]["arc_index.bin"]));
     const uint32_t day3_words = static_cast<uint32_t>(days["day3"]["water_cut_arcs.bin"].size() / 4);
     REQUIRE(std::set<uint32_t>(day4_cuts.begin(), day4_cuts.lower_bound(day3_slots)) == day3_cuts);
     REQUIRE(days["day4"]["water_cut_arcs.bin"].size() > days["day3"]["water_cut_arcs.bin"].size());

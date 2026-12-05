@@ -1,6 +1,6 @@
 // In-process incremental codecs for the low-memory client update. The formats the builder writes
 // (src/way_files.h, addr_files.h, poi_files.h, place_files.h, postcode_files.h, postcode_grid.h,
-// postal_cities.h, side_blocks.h; arc_index.bin and admin_polygons.bin as they sit) byte
+// postal_cities.h, side_blocks.h; arc_index.bin, fixed_index.h; admin_polygons.bin as it sits) byte
 // for byte,
 // structured so the patcher drives them:
 //   Decoder: produces today's-format bytes on demand, one unit (way, row, record, block piece) per
@@ -16,6 +16,7 @@
 #include <functional>
 #include <memory>
 #include "addr_files.h"
+#include "fixed_index.h"
 #include "gcs_io.h"
 #include "place_files.h"
 #include "poi_files.h"
@@ -1709,11 +1710,180 @@ struct Enc : Encoder {
 };
 }  // namespace postal
 
-// ------------------------------------------------------------------ files as they sit (arc_index, admin_polygons)
-// A family whose one file's logical stream is its bytes: the arc index's u32 offsets
-// (arc_index.bin) and the admin polygons' 16-byte records (admin_polygons.bin). The patch merges
-// them by slot (ADMIN_SLOT_FAMILIES) as it always has; they are families so that their on-disk
-// form can change without the patch's (PATCHING.md, "Admin geometry as encoded families").
+// ------------------------------------------------------------------ the arc index (fixed_index.h)
+// arc_index.bin holds each arc slot's block offset in arc_vertices.bin and then that file's size,
+// as a fixed index. Its logical stream is today's u32 a slot, which the patch merges by slot
+// (ADMIN_SLOT_FAMILIES); the end is arc_vertices.bin's size, which the decoder checks against the
+// old dir's file and the encoder takes from the client list.
+namespace arcidx {
+namespace oi = fixed_index;
+static const char* const FILE_NAME = "arc_index.bin";
+static const char* const VERTICES = "arc_vertices.bin";
+static const size_t SMALL_BUF = size_t(4) << 10, BLOCKS_BUF = size_t(16) << 10;
+
+inline bool has_file(const std::string& dir) {
+    struct stat st;
+    return stat((dir + "/" + FILE_NAME).c_str(), &st) == 0;
+}
+inline oi::Footer footer_of(const std::string& path, uint64_t size) {
+    uint8_t f[oi::FOOTER_BYTES] = {};
+    if (size >= oi::FOOTER_BYTES) {
+        Reader footer(path, oi::FOOTER_BYTES, size - oi::FOOTER_BYTES);
+        memcpy(f, footer.take(oi::FOOTER_BYTES), oi::FOOTER_BYTES);
+    }
+    const oi::Footer ft = oi::read_footer(size >= oi::FOOTER_BYTES ? f : nullptr, size);
+    if (ft.count == 0) oi::malformed("an arc index of no values, not even its end");
+    return ft;
+}
+// A dir's arc index's decoded size, 4 bytes a slot, from its footer alone: 0 without the file.
+inline uint64_t decoded_size(const std::string& dir) {
+    if (!has_file(dir)) return 0;
+    const std::string path = dir + "/" + FILE_NAME;
+    return 4 * (uint64_t(footer_of(path, file_size(path)).count) - 1);
+}
+
+// Block b's directory entry, read from the directory's reader `t`, checked to start where the
+// blocks before it end (`at`) and to end before the directory: its bytes.
+inline size_t next_entry(Reader* t, const oi::Footer& f, size_t b, uint64_t at, oi::Entry& e) {
+    e = oi::read_entry(t->take(oi::ENTRY_BYTES));
+    if (e.offset != at) oi::malformed("block " + std::to_string(b) + " is not where the blocks before it end");
+    if (e.w > 32) oi::malformed("a block of " + std::to_string(e.w) + " bits a value");
+    const size_t n = oi::block_bytes(oi::values_in_block(f.count, b), e.w);
+    if (at + n > f.dir_at) oi::malformed("block " + std::to_string(b) + " runs past the directory");
+    return n;
+}
+
+// Port 0 = the slots' u32 offsets. A step: a block of values, checked as fixed_index::decode
+// checks it, its directory entry read beside it; the last value, the end, is held to
+// arc_vertices.bin's size and not emitted. A dir without the file decodes to none.
+struct Dec : Decoder {
+    std::unique_ptr<Reader> N, T;  // the blocks' bytes, and the directory
+    oi::Footer f;
+    size_t b = 0;
+    uint64_t at = 0, vertices = 0;
+    uint32_t prev = 0;
+    std::array<uint32_t, oi::BLOCK> v{};
+    explicit Dec(const std::string& src) : Decoder("arc_index", {FILE_NAME}) {
+        if (!has_file(src)) return;
+        const std::string path = src + "/" + FILE_NAME;
+        const uint64_t size = file_size(path);
+        f = footer_of(path, size);
+        const std::string vpath = src + "/" + VERTICES;
+        struct stat st;
+        vertices = stat(vpath.c_str(), &st) == 0 ? uint64_t(st.st_size) : 0;
+        N.reset(new Reader(path, BLOCKS_BUF, 0, f.dir_at));
+        T.reset(new Reader(path, SMALL_BUF, f.dir_at, size - oi::FOOTER_BYTES));
+    }
+    uint64_t decoded_size(int) const override { return 4 * (uint64_t(f.count) - 1); }
+    bool step() override {
+        if (!N) return false;
+        oi::Entry entry;
+        const size_t n = next_entry(T.get(), f, b, at, entry), m = oi::values_in_block(f.count, b);
+        oi::decode_block(entry, N->take(n), n, m, prev, v.data());
+        const bool last = ++b == f.blocks;
+        const size_t emit_n = last ? m - 1 : m;
+        if (emit_n) {
+            uint8_t* o = emit_reserve(0, 4 * emit_n);
+            for (size_t i = 0; i < emit_n; i++) wr32(o + 4 * i, v[i]);
+        }
+        prev = v[m - 1];
+        at += n;
+        if (last) {
+            if (at != f.dir_at) oi::malformed("bytes between the blocks and the directory");
+            if (v[m - 1] != vertices)
+                oi::malformed("arc_index.bin ends at " + std::to_string(v[m - 1]) + ", arc_vertices.bin holds " + std::to_string(vertices) + " bytes");
+            N.reset();
+            T.reset();
+        }
+        return true;
+    }
+};
+
+// Port 0 = the slots' u32 offsets in; the file out. The blocks go to arc_index.bin as they are
+// encoded, and their directory entries to a scratch file beside it, which finish appends after
+// the end (arc_vertices.bin's size as the client list gives it) and before the footer: nothing
+// grows with the index but the file.
+struct Enc : Encoder {
+    using Sink = std::function<void(const uint8_t*, size_t)>;
+    std::unique_ptr<Writer> NW, TW;
+    std::string tpath;
+    uint64_t end;
+    oi::Encoder<Sink> enc;
+    Enc(const std::string& od, uint64_t vertices_size)
+        : Encoder("arc_index", od, 1),
+          NW(new Writer(od + "/" + FILE_NAME, BLOCKS_BUF)),
+          TW(new Writer(od + "/.arc_index.directory", SMALL_BUF, true)),
+          tpath(od + "/.arc_index.directory"),
+          end(vertices_size),
+          enc([this](const uint8_t* p, size_t n) { NW->put(p, n); }) {}
+    void spill() {
+        if (enc.directory().empty()) return;
+        uint8_t b[oi::ENTRY_BYTES];
+        for (const oi::Entry& e : enc.directory()) {
+            oi::put_entry(b, e);
+            TW->put(b, oi::ENTRY_BYTES);
+        }
+        enc.clear_directory();
+    }
+    void add(const uint8_t* p) {
+        enc.add(rd32(p));
+        spill();
+    }
+    uint8_t carry[4];
+    size_t carried = 0;
+    size_t consume(int, const uint8_t* p, size_t n) override {
+        size_t used = 0;
+        if (carried) {
+            used = std::min(4 - carried, n);
+            memcpy(carry + carried, p, used);
+            carried += used;
+            if (carried < 4) return n;
+            add(carry);
+            carried = 0;
+        }
+        for (; n - used >= 4; used += 4) add(p + used);
+        memcpy(carry, p + used, n - used);
+        carried = n - used;
+        return n;
+    }
+    void pump() override {
+        ByteQueue& q = in[0];
+        while (q.size() >= 4) {
+            add(q.data());
+            q.pop(4);
+        }
+    }
+    void finish() override {
+        require_empty();
+        if (carried) die("arc_index: the stream ends %zu bytes into an offset", carried);
+        if (end > UINT32_MAX) die("arc_index: arc_vertices.bin of %llu bytes, past 4 GiB", (unsigned long long)end);
+        enc.add(uint32_t(end));
+        enc.finish();
+        spill();
+        TW->flush();
+        std::vector<uint8_t> buf(BLOCKS_BUF);
+        for (uint64_t off = 0, n = TW->tell(); off < n;) {
+            const size_t k = size_t(std::min<uint64_t>(buf.size(), n - off));
+            pread_all(TW->fd, buf.data(), k, off, tpath);
+            NW->put(buf.data(), k);
+            off += k;
+        }
+        const auto footer = enc.footer();
+        NW->put(footer.data(), footer.size());
+        TW->finish();
+        sample_patch_scratch();
+        if (unlink(tpath.c_str())) die("unlink %s: %s", tpath.c_str(), strerror(errno));
+        NW->finish();
+        TW.reset();
+        NW.reset();
+    }
+};
+}  // namespace arcidx
+
+// ------------------------------------------------------------------ files as they sit (admin_polygons)
+// A family whose one file's logical stream is its bytes: the admin polygons' 16-byte records
+// (admin_polygons.bin). The patch merges them by slot (ADMIN_SLOT_FAMILIES) as it always has; it
+// is a family so that its on-disk form can change without the patch's (PATCHING.md).
 namespace raw {
 // The codec's buffer: the file streams front to back a piece at a time.
 static const size_t BUF = size_t(16) << 10;

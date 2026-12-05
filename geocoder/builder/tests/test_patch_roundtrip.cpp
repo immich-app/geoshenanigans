@@ -17,6 +17,7 @@
 #include <tuple>
 #include <vector>
 
+#include "fixed_index.h"
 #include "geo_index.h"
 #include "in_place_edits.h"
 #include "merge_sequence.h"
@@ -2485,13 +2486,14 @@ namespace {
 // A dir's admin geometry files as the builder lays them out: a 16-byte record
 // per polygon of keys (name and area the key) whose ring_offset starts its
 // ring block in admin_rings.bin (the next one's ends it), of 8 + key % 5 bytes,
-// and n_arcs arc blocks of 16 + i % 7 bytes in arc_vertices.bin at the u32
-// offsets of arc_index.bin. The blocks' bytes come from seed: the patch tools
-// read none of them.
+// and n_arcs arc blocks of 16 + i % 7 bytes in arc_vertices.bin at the
+// offsets of arc_index.bin (a fixed index of them and the end). The blocks'
+// bytes come from seed: the patch tools read none of them.
 BuildDir admin_geometry(const std::vector<uint32_t>& keys, uint32_t n_arcs, uint32_t seed) {
     std::mt19937 rng(seed);
     std::vector<AdminPolygonRecord> records;
-    std::vector<char> rings, index, arcs;
+    std::vector<char> rings, arcs;
+    std::vector<uint32_t> index;
     for (const uint32_t key : keys) {
         AdminPolygon p{};
         p.name_id = key;
@@ -2501,10 +2503,13 @@ BuildDir admin_geometry(const std::vector<uint32_t>& keys, uint32_t n_arcs, uint
         for (uint32_t b = 0; b < 8 + key % 5; b++) rings.push_back(static_cast<char>(rng()));
     }
     for (uint32_t i = 0; i < n_arcs; i++) {
-        append(index, static_cast<uint32_t>(arcs.size()));
+        index.push_back(static_cast<uint32_t>(arcs.size()));
         for (uint32_t b = 0; b < 16 + i % 7; b++) arcs.push_back(static_cast<char>(rng()));
     }
-    return {{"admin_polygons.bin", bytes_of(records)}, {"admin_rings.bin", rings}, {"arc_index.bin", index}, {"arc_vertices.bin", arcs}};
+    index.push_back(static_cast<uint32_t>(arcs.size()));
+    const std::vector<uint8_t> oix = fixed_index::encode(index);
+    return {{"admin_polygons.bin", bytes_of(records)}, {"admin_rings.bin", rings}, {"arc_index.bin", std::vector<char>(oix.begin(), oix.end())},
+            {"arc_vertices.bin", arcs}};
 }
 
 // Ten polygons by key.
