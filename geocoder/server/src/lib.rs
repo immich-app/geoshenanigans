@@ -27,6 +27,9 @@ mod file_stamp;
 pub use file_stamp::{stamps_of, FileStamp, Stamps, DATASET_FILES};
 mod hex;
 pub use hex::lower_hex;
+// No dataset file is an offset index yet.
+#[cfg_attr(not(test), allow(dead_code))]
+mod offset_index;
 pub mod place_files;
 pub mod poi_files;
 pub mod geography_box;
