@@ -287,7 +287,8 @@ pub(crate) struct LocationLine<'s> {
 }
 
 /// The POI an answer's landmark names: its category (builder/src/types.h) and its polygon's
-/// area, in square degrees as a water record's.
+/// area, in square degrees as a water record's: a circle's that stands for its outline
+/// (poi_radius.bin), and 0 for a point named within 25 m, which no water is smaller than.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LandmarkPoi {
     pub category: u8,

@@ -544,6 +544,17 @@ outline. `places` lists the POIs near the point as before, so it can leave out
 a landmark point of a category it lists only round the point, such as a
 stadium node. A point that no address anchors gets no landmark.
 
+A POI dir whose POIs are all points (Cities' landmarks) holds
+`poi_radius.bin`, a byte per POI: 0 for a true point, which can name the
+landmark within 25 m; 1 for an outline no circle fits, which names nothing;
+and 2 to 255 for a circle round the point that stands for its outline, of
+radius 0.5 m × 2^((byte − 2) / 12) (0.5 m to 1,111 km, in steps of about
+6 %). A circle holds the point where the point lies within its radius,
+measured from the centre in metres with a degree of longitude as long as it
+is at the centre's latitude, across the antimeridian too. It then names the
+landmark as an outline holding the point does, its area that of the circle;
+past its radius, `places` lists it as far as its edge.
+
 Every preset includes the smallest named OSM island, islet or archipelago
 whose polygon contains the point. Its name uses `name:en`, then `name`.
 Where the answer has no local place and the location line names the island,
@@ -630,7 +641,7 @@ when all of these hold, the same on every water tier:
   country), and neither it nor the landmark's name holds the other (from 4
   characters: "Lake Titicaca (Peruvian sector)" names Lake Titicaca).
 - **The landmark gives way**: with no landmark, or a nature reserve, national
-  park or protected area (UNESCO zones among them) whose polygon is larger than
+  park or protected area (UNESCO zones among them) whose polygon (or circle) is larger than
   the water and the water a lake, glacier or coastal water of 0.1 km² or more,
   or a river; or a natural feature (a beach, a glacier) whose polygon is larger
   than the water. A sea, an ocean or a wetland never displaces a park, and
