@@ -571,6 +571,19 @@ TEST(search_offset_and_importance_columns_use_the_side_block_codec) {
     }
 }
 
+TEST(a_landmarks_radius_bytes_use_the_side_block_codec_and_are_no_tag_column) {
+    const std::string name = "poi_radius.bin";
+    size_t registered = 0;
+    for (const auto& file : sb::SIDE_FILES) registered += file.file == name;
+    CHECK(registered == 1);
+    CHECK(!sb::is_tag_column(name));
+    // Points (0), outlines without a circle (1) and every radius byte.
+    std::vector<uint32_t> values;
+    for (size_t i = 0; i < 3 * sb::BLOCK_VALUES + 7; i++) values.push_back(i % 5 == 0 ? 0 : uint32_t((i * 37) % 256));
+    const auto bytes = sb::encode(name, values.data(), values.size());
+    CHECK(decode(bytes, name) == values);
+}
+
 TEST(tag_blocks_omit_absent_values_and_empty_blocks) {
     const char* file = "place_tags.bin";
     std::vector<uint32_t> values(sb::BLOCK_VALUES + 3, UINT32_MAX);

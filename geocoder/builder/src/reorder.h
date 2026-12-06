@@ -1001,6 +1001,10 @@ inline void reorder_pois(ParsedData& data, std::vector<float>& poi_elevations,
     }, threads) > 0;
     data.poi_water_importance.clear();
     if (any_water) parallel_resize(data.poi_water_importance, data.poi_records.size(), uint8_t(0));
+    // Each record's sitelink count, which Cities ranks its landmarks by
+    // (select_cities_landmarks).
+    data.poi_sitelinks.clear();
+    if (!sitelinks_data.empty()) parallel_resize(data.poi_sitelinks, data.poi_records.size(), uint16_t(0));
     parallel_for(data.poi_records.size(), [&](size_t first, size_t last, unsigned) {
         for (size_t i = first; i < last; i++) {
             auto& pr = data.poi_records[i];
@@ -1014,6 +1018,7 @@ inline void reorder_pois(ParsedData& data, std::vector<float>& poi_elevations,
             double wiki_mult = 1.0;
             if (!sitelinks_data.empty() && i < poi_qids.size() && poi_qids[i] > 0) {
                 uint16_t sl = lookup_sitelinks(poi_qids[i]);
+                data.poi_sitelinks[i] = sl;
                 if (sl > 0) {
                     // Smooth curve: 1 sitelink=1.2x, 10=1.8x, 50=2.9x, 200=3.6x
                     wiki_mult = 1.0 + std::log2(1.0 + sl) / 3.0;

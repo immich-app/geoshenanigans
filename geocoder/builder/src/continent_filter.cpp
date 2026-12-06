@@ -318,8 +318,12 @@ ParsedData filter_by_bbox_masked(ParsedData& full, const ContinentBBox& bbox,
         if (!full.poi_simplified_counts.empty())
             out.poi_simplified_counts =
                 subset_osm_ids(used_poi_ids, poi_remap, out.poi_records.size(), full.poi_simplified_counts);
+        // The planet's Cities landmarks the continent holds (the planet's top
+        // ones inside it, not a pick of its own).
+        if (!full.poi_cities.empty())
+            out.poi_cities = subset_osm_ids(used_poi_ids, poi_remap, out.poi_records.size(), full.poi_cities);
         drop(full.poi_records, full.poi_vertices, full.poi_osm_ids, full.poi_water_importance,
-             full.poi_simplified_counts);
+             full.poi_simplified_counts, full.poi_cities);
     };
 
     // Place nodes — parent_poly_id remapped in a second pass below, after

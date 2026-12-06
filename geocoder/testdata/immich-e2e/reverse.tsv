@@ -30,4 +30,5 @@ workflow Vancouver far	49.26126605257035	-123.24895939078196	CA	{"state":"Britis
 duplicate New York	40.7128	-74.006	US	{"city":"New York","state":"New York","country":"United States","country_code":"US"}
 islet Alcatraz	37.8269	-122.4228		{"city":"San Francisco"}
 water The Serpentine	51.5052	-0.1658	GB	{"city":"Westminster","country":"United Kingdom","country_code":"GB"}
+landmark Gamla stan	59.3249512	18.0706425	SE	{"landmark":"Gamla stan","city":"Stockholm","country":"Sweden","country_code":"SE"}
 island Lundy	51.177	-4.671		{}

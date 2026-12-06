@@ -38,7 +38,7 @@ fn published_pair() {
         region,
         mode: "admin-minimal".into(),
         quality: "simplified".into(),
-        poi_tier: "none".into(),
+        poi_tier: "landmarks".into(),
         names: "en".into(),
         water: "none".into(),
     };

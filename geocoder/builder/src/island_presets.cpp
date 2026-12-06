@@ -97,23 +97,6 @@ uint32_t cell_of(PackedLocation p) {
                                  std::clamp(int(std::floor(p.lon_e7 / 1e7)) + 180, 0, 359));
 }
 
-// Whether a POI of `category` names an answer's landmark where its polygon
-// holds the point: the server's poi_category_to_osm_class, which names none
-// of these, and find_pois, which leaves islands out.
-bool names_a_landmark(uint8_t category) {
-    switch (static_cast<PoiCategory>(category)) {
-    case PoiCategory::BAY:
-    case PoiCategory::CAPE:
-    case PoiCategory::ISLAND:
-    case PoiCategory::POWER_PLANT:
-    case PoiCategory::GENERIC_RANK30:
-    case PoiCategory::UNKNOWN:
-        return false;
-    default:
-        return true;
-    }
-}
-
 // Whether a polygon's field anchors an answer (Index::query_address): the
 // country, a state or a city.
 bool anchors(const AdminPolygon& p) {

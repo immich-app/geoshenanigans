@@ -276,7 +276,10 @@ static constexpr char GCPATCH_MAGIC[8] = {'G','C','P','A','T','C','H','\0'};
 // v31: the optional eighth string tier uses file id 43.
 // v32: an islands or antarctic-land directory patches independently with
 // the admin polygon, arc, cell and core string families under their own ids.
-static constexpr uint32_t GCPATCH_VERSION = 32;
+// v33: file id 54 names poi_radius.bin, a Cities landmark's radius byte
+// (admin-minimal/poi), which follows poi_records.bin's merge as a parallel
+// delta of raw words; admin-minimal/poi names admin-minimal's strings.
+static constexpr uint32_t GCPATCH_VERSION = 33;
 // The zstd window a patch is compressed with (8 MiB, level 19's own): a decoder that runs the zstd
 // command holds the window, so the diff pins it and the patcher refuses a larger one.
 static constexpr int PATCH_ZSTD_WINDOW_LOG = 23;
@@ -358,7 +361,9 @@ enum class PatchFileId : uint32_t {
     PLACE_CHAINS = 51,
     ADMIN_CHAINS = 52,
     POI_CHAINS = 53,
-    COUNT = 54
+    // A Cities landmark's radius byte, along poi_records (v33).
+    POI_RADIUS = 54,
+    COUNT = 55
 };
 
 static const char* patch_file_names[] = {
@@ -382,7 +387,8 @@ static const char* patch_file_names[] = {
     "water_cut_arcs.bin",
     "admin_own_names.bin", "strings_tags_core.bin", "strings_tags_poi.bin", "strings_poi_everything.bin",
     "place_tags.bin", "admin_tags.bin", "poi_tags.bin", "place_imp.bin", "admin_imp.bin", "poi_imp.bin",
-    "search_chains.bin", "place_chains.bin", "admin_chains.bin", "poi_chains.bin"
+    "search_chains.bin", "place_chains.bin", "admin_chains.bin", "poi_chains.bin",
+    "poi_radius.bin"
 };
 
 // The string offset fields of a record file the patch merges, as byte
@@ -425,6 +431,7 @@ static constexpr SparseDeltaFile SPARSE_DELTA_FILES[] = {
     {PatchFileId::PLACE_IMP, 4, 0},
     {PatchFileId::ADMIN_IMP, 4, 0},
     {PatchFileId::POI_IMP, 4, 0},
+    {PatchFileId::POI_RADIUS, 4, 0},
 };
 
 inline const SparseDeltaFile* sparse_delta_file(PatchFileId fid) {
@@ -807,6 +814,7 @@ static constexpr ParallelDeltaFile PARALLEL_DELTA_FILES[] = {
     {PatchFileId::POI_TAGS, PatchFileId::POI_RECORDS, 4, 2},
     {PatchFileId::PLACE_IMP, PatchFileId::PLACE_NODES, 4, 0},
     {PatchFileId::POI_IMP, PatchFileId::POI_RECORDS, 4, 0},
+    {PatchFileId::POI_RADIUS, PatchFileId::POI_RECORDS, 4, 0},
 };
 // The record files whose merge a side file can follow: the diff keeps each one's merge until the
 // side files are sent, and the patcher replays a side file along whichever its section names.

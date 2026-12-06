@@ -60,6 +60,7 @@
 #include "interpolation.h"
 #include "continent_filter.h"
 #include "cell_index.h"
+#include "cities_landmarks.h"
 #include "search_files.h"
 #include "everything.h"
 #include "everything_tags.h"
@@ -1568,23 +1569,7 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
                     if (poi_credit) write_attribution(poi_dir, poi_credit, POI_ATTRIBUTION_FILE);
 
                     // Write poi_meta.json (category metadata for the server)
-                    {
-                        std::ofstream mf(poi_dir + "/poi_meta.json");
-                        mf << "{\n";
-                        bool first = true;
-                        for (uint8_t cat : poi_meta_categories(d.poi_records, d.poi_sidecar_blob,
-                                                               selection)) {
-                            if (!first) mf << ",\n";
-                            first = false;
-                            PoiCategory pc = static_cast<PoiCategory>(cat);
-                            mf << "  \"" << (int)cat << "\": {\"name\": \""
-                               << poi_category_label(pc) << "\", \"reference_distance\": "
-                               << category_reference_distance(pc) << ", \"max_distance\": "
-                               << category_max_distance(pc) << ", \"default_importance\": "
-                               << (int)category_base_importance(pc) << "}";
-                        }
-                        mf << "\n}\n";
-                    }
+                    write_poi_meta(poi_dir, d.poi_records, d.poi_sidecar_blob, selection);
 
                     // The exact dir is a whole POI dir: a client with exact
                     // boundaries holds it in place of the tier dir and
@@ -1694,6 +1679,11 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
         // Like the remap, before the planet write and the continent filters
         // read the records and the pool.
         timed_phase("    planet: poi names in record order", [&] { order_poi_strings_by_record(data); });
+        // Cities' landmarks, picked once on the planet's final slots, before
+        // the continent filters, which keep the planet's pick of the rows
+        // they hold.
+        if (multi_output)
+            timed_phase("    planet: cities landmarks", [&] { select_cities_landmarks(data, planet_prev); });
     }
 #ifdef __GLIBC__
     // The earlier phases' freed blocks sit in the malloc arenas; handed back,

@@ -904,7 +904,8 @@ pub fn merge(runs: KeyRuns, out: &Path, opts: &BuildOpts) -> Result<Stats, Strin
     Ok(st)
 }
 
-/// The sub-indexes of `selected` that `geo` has records for: POIs only where it has them.
+/// The sub-indexes of `selected` that `geo` has records for: POIs only where it has them (Cities'
+/// admin-minimal dir too, beside its landmarks: points at their poles, radius bytes aside).
 pub fn held_subs(geo: &Index, selected: &[&'static str]) -> Vec<&'static str> {
     selected.iter().copied().filter(|&s| s != "poi" || geo.poi_records.is_some()).collect()
 }

@@ -111,8 +111,8 @@ inline constexpr AttributionEntry kAttribution[] = {
        "the public domain."}}},
     {ATTRIBUTION_WIKIDATA, "wikidata", "Wikidata", "https://www.wikidata.org/", "CC0 1.0",
      "https://creativecommons.org/publicdomain/zero/1.0/",
-     {{"POI importance from the sitelink counts of the POIs' Wikidata items; Wikidata's structured data is available "
-       "under CC0 1.0."}}},
+     {{"POI importance from the sitelink counts of the POIs' Wikidata items, and the landmarks tier's cut, the "
+       "250,000 landmarks with the most; Wikidata's structured data is available under CC0 1.0."}}},
     // Neither nominatim.org nor the projects that make the table and the
     // raster state a licence for them: they are credited under the licence
     // of the Wikipedia articles whose links the table counts, with

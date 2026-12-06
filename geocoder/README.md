@@ -573,6 +573,18 @@ outline. `places` lists the POIs near the point as before, so it can leave out
 a landmark point of a category it lists only round the point, such as a
 stadium node. A point that no address anchors gets no landmark.
 
+Cities (admin minimal) holds landmarks of its own, its POI tier `landmarks`
+in `admin-minimal/poi/`: the planet's 250,000 major-tier POIs of a landmark
+category with the most Wikidata sitelinks (then the most important), each
+continent's Cities those of them inside it. The cut floats: a landmark enters
+within the first 250,000 and stays while it is within the first 275,000,
+yesterday's from the previous build's `cities_landmarks.osm_ids`
+(`--prev-output`), so one near the cut doesn't come and go every day. They
+are stored as points, never outlines: an outline's point is its pole of
+inaccessibility, where the circle that best fits it is centred
+(`builder/src/landmark_circles.h`); a line's is its own point, with no
+circle. Its place search finds them by name.
+
 A POI dir whose POIs are all points (Cities' landmarks) holds
 `poi_radius.bin`, a byte per POI: 0 for a true point, which can name the
 landmark within 25 m; 1 for an outline no circle fits, which names nothing;
@@ -728,6 +740,7 @@ to the same files ([builder/PATCHING.md](builder/PATCHING.md#transport-units)).
 | `postcode_grid.bin` | In the United States, the postcode of each level-16 S2 cell: the one most of the address points and TIGER lines in it carry, or in a cell holding none the nearer such cell's along the curve within the country's extent (25 km), none past that (`builder/src/postcode_grid_build.h`); as runs of cells in cell order, Rice-coded steps in blocks of 128 with each block's postcodes as text (PGR1, `builder/src/postcode_grid.h`); the same bytes in every mode dir of a region, the planet's runs a query routed there reads |
 | `postal_cities.bin` | In the United States, the place name mail to each ZIP is addressed with: from five votes, the `addr:city` most of the ZIP's addresses carry, GeoNames' USPS place name and yesterday's name counting max(2, 10 %) more; below five, GeoNames' name; spelt as the ZIP's or its state's addresses spell it (`builder/src/postal_cities_build.h`); rows of country, code and name as text in blocks of 64 (PCY1, `builder/src/postal_cities.h`), the same bytes in every mode dir of a region holding the country |
 | `poi_records.bin`, `poi_vertices.bin`, `poi_cells.bin`, `poi_entries.bin` | Points of interest and their cell index (a list per cell) |
+| `poi_radius.bin` | In Cities' landmarks dir (`admin-minimal/poi/`): per POI its radius byte, a point, an outline no circle fits, or the circle that stands for its outline, in blocks as the other side files |
 | `strings_core.bin`, `strings_street.bin`, `strings_addr.bin`, `strings_postcode.bin`, `strings_poi.bin` | Deduplicated string pool, in five tiers so each variant ships only the strings it uses; each tier front-coded in buckets cut by content (FCC2, `builder/src/string_files.h`), a string's id still its offset in the tier's pool |
 | `strings_layout.json` | Start and end of each string tier, which place every string offset |
 | `poi_meta.json` | POI category names and scoring parameters |

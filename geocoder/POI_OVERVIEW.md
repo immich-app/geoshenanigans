@@ -83,6 +83,14 @@ Users choose how much POI data they want:
 | **All** | 24.5M | 1.04 GiB | + every named POI: places of worship, peaks, memorials, artwork, libraries, gardens, springs |
 
 Tiers are cumulative — Notable includes all Major POIs, All includes everything.
+
+Cities (admin minimal) takes a tier of its own, **Landmarks**, in
+`admin-minimal/poi/`: the planet's 250,000 major-tier POIs of a landmark
+category with the most Wikidata sitelinks (a newcomer enters within the first
+250,000, yesterday's stay while within the first 275,000), each stored as a
+point with a radius byte (`poi_radius.bin`), never as an outline. Its names
+are in admin-minimal's own string tiers (one `strings_layout.json` for both
+dirs), and Cities' place search indexes them.
 A water object that is a POI of a less important category than its water
 kind is that kind in the tiers between, of that kind's importance: a bay
 (notable) that is also a pier (all) is the bay in Notable and the pier in
@@ -122,7 +130,7 @@ Measured on planet-261018b; sizes are zstd downloads (`compress_index.py`).
 | Full | 9.2 GiB | Streets + addresses + interpolation + admin cells + place nodes + postcodes |
 | No-addresses | 4.0 GiB | Streets + admin cells + place nodes + postcodes (no address points or interpolation) |
 | Admin | 84 MiB | Admin boundary cell index + place nodes + postcodes |
-| Admin-minimal | 124 MiB | Admin polygons down to the city, none below it, + place nodes, with its own simplified boundaries (no quality dir needed); without POIs |
+| Admin-minimal | 131 MiB | Admin polygons down to the city, none below it, + place nodes, with its own simplified boundaries (no quality dir needed); its POIs are the landmarks tier alone (`admin-minimal/poi/`) |
 
 Except for admin-minimal, a mode dir holds no boundary polygons: those come
 from the quality dir.
@@ -149,6 +157,7 @@ the tier.
 | Major | 124 MiB | 0.9M |
 | Notable | 304 MiB | 3.8M |
 | All | 1.04 GiB | 24.5M |
+| Landmarks (Cities' own) | 7.4 MiB (4.4 MiB with English names alone) | 0.25M |
 
 ### Total Download Examples
 
@@ -156,7 +165,7 @@ The presets of `builder/configurations.template.json`:
 
 | Configuration | Total Size | Use case |
 |---|---|---|
-| Admin-minimal (cities) | 124 MiB | Smallest useful configuration |
+| Admin-minimal (cities) | 131 MiB | Smallest useful configuration |
 | Admin + simplified + major POIs (standard) | 326 MiB | Best balance for photo apps |
 | Full + simplified + all POIs (addresses) | 10.4 GiB | House-number resolution where tagged |
 | Full + exact + all POIs (max) | 10.9 GiB | Maximum quality, all data |
@@ -197,6 +206,10 @@ POI data is patched independently — each tier directory gets its own patch fil
 - The answer's `landmark`: the smallest POI outline of a landmark class holding the point, or circle standing for one (`poi_radius.bin`), by area; without one, the nearest named POI point of a landmark class of the major or notable tier within 25 m, before the max distance cutoffs (so a stadium node names it too). A shop, cafe or small amenity of the all tier names it only by its outline ([README.md](README.md))
 
 ### Files (7 per POI tier)
+
+Cities' landmarks dir (`admin-minimal/poi/`) holds the same files and
+`poi_radius.bin`, and no `strings_layout.json` of its own in a download:
+admin-minimal's places its strings.
 
 | File | Record Size | Description |
 |---|---|---|

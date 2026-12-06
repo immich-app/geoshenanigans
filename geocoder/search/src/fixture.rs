@@ -84,6 +84,7 @@ enum Side {
     PlaceTags,
     AdminTags,
     PoiTags,
+    PoiRadius,
 }
 
 impl Side {
@@ -97,6 +98,7 @@ impl Side {
             Side::PlaceTags => PLACE_TAGS_FILE,
             Side::AdminTags => ADMIN_TAGS_FILE,
             Side::PoiTags => POI_TAGS_FILE,
+            Side::PoiRadius => "poi_radius.bin",
         }
     }
 }
@@ -320,6 +322,12 @@ impl Geo {
         self.bundle(Side::PoiTags, poi, tags);
     }
 
+    /// POI `poi`'s radius byte in poi_radius.bin, as Cities writes one for each of its
+    /// landmarks: a point, an outline with no circle, or a circle's (lib.rs poi_radius_m).
+    pub fn poi_radius(&mut self, poi: u32, byte: u8) {
+        self.side(Side::PoiRadius, poi, u32::from(byte));
+    }
+
     /// Record `record`'s bundle of `tags`, a string of the pool's, in the side file `side`.
     fn bundle(&mut self, side: Side, record: u32, tags: &[(&str, &str)]) {
         let bundle = tags::encode(tags.iter().copied()).expect("tags a bundle holds");
@@ -474,7 +482,7 @@ impl Geo {
             Side::InterpPostcodes => self.interps.len(),
             Side::PlaceTags => self.nodes.len(),
             Side::AdminTags => self.polygons.len(),
-            Side::PoiTags => self.pois.len(),
+            Side::PoiTags | Side::PoiRadius => self.pois.len(),
         }
     }
 

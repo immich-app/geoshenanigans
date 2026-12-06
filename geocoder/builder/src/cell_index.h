@@ -178,8 +178,12 @@ void write_place_files(const std::string& dir, const std::vector<PlaceNode>& nod
 //     of level 9 to 12 finer than rank 16 that links a town node).
 // so it needs no boundary tier. Its polygons are in its own stable slots
 // (region_prev's admin-minimal sidecar), and its core is its own, only the
-// strings its records name, in the shared core's order, with a layout of
-// that core alone, so no POI tier, whose parent_poly_ids and names point
-// into the shared ones, is read beside it. It holds the minimal set's arc
-// sidecars.
+// strings its records and its landmarks name, in the shared core's order.
+// No shared POI tier, whose parent_poly_ids and names point into the shared
+// slots and strings, is read beside it: its own, Cities' landmarks
+// (poi_cities, cities_landmarks.h), is in admin-minimal/poi/ as points with
+// a radius byte, their parents in its slots and their names in its core or
+// in a POI string tier of their own after it, in one layout both dirs
+// write. It holds the minimal set's arc sidecars and the landmarks'
+// (cities_landmarks.osm_ids).
 void write_admin_minimal(const ParsedData& data, const std::string& region_dir, const std::string& region_prev);

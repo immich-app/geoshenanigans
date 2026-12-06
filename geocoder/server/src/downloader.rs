@@ -974,6 +974,12 @@ mod tests {
         wet(region, mode, quality, poi_tier, "none")
     }
 
+    // The fewest POIs a mode takes: admin-minimal its own landmarks, the
+    // others none.
+    fn fewest_pois(mode: &str) -> &'static str {
+        if mode == "admin-minimal" { "landmarks" } else { "none" }
+    }
+
     fn wet(region: &str, mode: &str, quality: &str, poi_tier: &str, water: &str) -> RegionSelection {
         RegionSelection {
             region: region.to_string(),
@@ -1086,7 +1092,7 @@ mod tests {
         assert_eq!(not_offered(sel("europe", "ful", "simplified", "major")),
                    ("mode", "ful".to_string(), strings(&["admin", "admin-minimal", "full", "no-addresses"])));
         assert_eq!(not_offered(sel("europe", "full", "simplified", "majr")),
-                   ("poi_tier", "majr".to_string(), strings(&["all", "everything", "major", "none", "notable"])));
+                   ("poi_tier", "majr".to_string(), strings(&["all", "everything", "landmarks", "major", "none", "notable"])));
         assert_eq!(not_offered(wet("europe", "full", "simplified", "none", "lakes")),
                    ("water", "lakes".to_string(), strings(&["all", "all-exact", "major", "none"])));
     }
@@ -1334,7 +1340,12 @@ mod tests {
             // Beside exact boundaries a shipped tier's POIs are its exact dir's (poi-exact.<tier>,
             // a whole POI dir), and so is their credit; the everything tier keeps poi/all's.
             let exact = if s.quality == "exact" && s.poi_tier != "everything" { "/exact" } else { "" };
-            let poi_credit = format!("{}/poi/{poi_dir}{exact}/poi_attribution.json", s.region);
+            let poi_credit = if s.poi_tier == "landmarks" {
+                // Cities' landmarks are a dir of admin-minimal's.
+                format!("{}/admin-minimal/poi/poi_attribution.json", s.region)
+            } else {
+                format!("{}/poi/{poi_dir}{exact}/poi_attribution.json", s.region)
+            };
             assert_eq!(poi_credits, if s.poi_tier == "none" { vec![] } else { vec![&poi_credit] }, "{:?}", s);
             assert!(poi_credits.iter().all(|p| resolved.optional.contains(p.as_str())), "{:?}", s);
         }
@@ -1387,11 +1398,12 @@ mod tests {
         }
     }
 
-    // admin-minimal/ holds polygon slots and strings of its own, which no POI
-    // tier's parent polygons and names point into: the mode takes no POI tier,
-    // and its own dir in place of the quality dir's geometry.
+    // admin-minimal/ holds polygon slots and strings of its own, which no
+    // shared POI tier's parent polygons and names point into: the mode takes
+    // the landmarks tier, admin-minimal/poi/, whose do, and its own dir in
+    // place of the quality dir's geometry.
     #[test]
-    fn template_admin_minimal_takes_its_own_dir_without_a_poi_tier() {
+    fn template_admin_minimal_takes_its_own_dir_and_its_landmarks() {
         let (v, c) = template();
         let files = ["admin_cells.bin", "admin_entries.bin", "admin_own_names.bin", "admin_polygons.bin",
                      "admin_rings.bin", "admin_tags.bin", "arc_index.bin", "arc_vertices.bin", "attribution.json",
@@ -1400,18 +1412,24 @@ mod tests {
         let minimal: Vec<RegionSelection> = template_selections(&v).into_iter()
             .filter(|s| s.mode == "admin-minimal" && s.region == "europe" && s.names == "all")
             .collect();
+        let landmarks = ["poi_attribution.json", "poi_cells.bin", "poi_entries.bin", "poi_meta.json", "poi_radius.bin",
+                         "poi_records.bin", "poi_tags.bin", "poi_vertices.bin", "strings_poi.bin", "strings_tags_poi.bin"];
         assert!(!minimal.is_empty());
         for s in minimal {
-            assert_eq!(s.poi_tier, "none", "{:?}", s);
+            assert_eq!(s.poi_tier, "landmarks", "{:?}", s);
             let ResolvedFiles { paths, optional, .. } = resolve_files(&c, &s).unwrap();
             let dir = "europe/admin-minimal/";
-            let mut in_dir: Vec<&str> = paths.iter().filter_map(|p| p.strip_prefix(dir)).map(basename).collect();
+            let mut in_dir: Vec<&str> = paths.iter().filter_map(|p| p.strip_prefix(dir))
+                .filter(|p| !p.starts_with("poi/")).map(basename).collect();
             in_dir.sort_unstable();
             assert_eq!(in_dir, files, "{:?}", s);
+            let mut in_poi: Vec<&str> = paths.iter().filter_map(|p| p.strip_prefix("europe/admin-minimal/poi/")).map(basename).collect();
+            in_poi.sort_unstable();
+            assert_eq!(in_poi, landmarks, "{:?}", s);
             // Cities ships no US postcode grid or postal cities.
             assert!(!optional.iter().any(|p| p.starts_with(dir) && (p.ends_with("postcode_grid.bin") || p.ends_with("postal_cities.bin"))), "{:?}", s);
             let stray: Vec<&String> = paths.iter()
-                .filter(|p| p.starts_with("europe/quality/") || p.contains("/poi/"))
+                .filter(|p| p.starts_with("europe/quality/") || (p.contains("/poi/") && !p.starts_with("europe/admin-minimal/poi/")))
                 .collect();
             assert!(stray.is_empty(), "{:?}: {:?}", s, stray);
         }
@@ -1506,10 +1524,10 @@ mod tests {
     }
 
     // A selection the build's constraints rule out never loads right:
-    // admin-minimal/ holds polygon slots and strings of its own, which a POI
-    // tier's parents and names don't point into. Its download fails naming
-    // the constraint before it fetches a file; one the constraints allow
-    // downloads.
+    // admin-minimal/ holds polygon slots and strings of its own, which a
+    // shared POI tier's parents and names don't point into. Its download
+    // fails naming the constraint before it fetches a file; one the
+    // constraints allow, with admin-minimal's own landmarks, downloads.
     #[tokio::test]
     async fn a_download_of_a_selection_the_constraints_rule_out_fails_naming_one_before_fetching_a_file() {
         let bucket = test_bucket::serve(test_bucket::template_components()).await;
@@ -1517,11 +1535,12 @@ mod tests {
 
         let got = download(&bucket, &sel("europe", "admin-minimal", "simplified", "major"), root.path()).await.map_err(|e| e.to_string());
 
-        assert_eq!(got, Err("this build's constraint admin-minimal-needs-no-poi rules the selection out: Admin minimal is the smallest \
-                             set, without POIs; for landmarks, admin mode adds postcodes and suburbs too.".to_string()));
+        assert_eq!(got, Err("this build's constraint admin-minimal-needs-landmarks rules the selection out: Admin minimal is the \
+                             smallest set: its POIs are the landmarks tier, its own; for more POIs, admin mode takes the major \
+                             tier and up, with postcodes and suburbs too.".to_string()));
         assert!(!root.path().join("europe").exists());
         assert_eq!(bucket.files_served(), 0);
-        download(&bucket, &sel("europe", "admin-minimal", "simplified", "none"), root.path()).await.unwrap();
+        download(&bucket, &sel("europe", "admin-minimal", "simplified", "landmarks"), root.path()).await.unwrap();
         assert!(bucket.files_served() > 0);
     }
 
@@ -1645,7 +1664,7 @@ mod tests {
     #[tokio::test]
     async fn a_unit_is_fetched_again_only_when_one_of_its_files_is_missing() {
         let bucket = test_bucket::serve(test_bucket::template_components()).await;
-        let s = sel("europe", "admin-minimal", "simplified", "none");
+        let s = sel("europe", "admin-minimal", "simplified", "landmarks");
         let root = ScratchDir::new();
         download(&bucket, &s, root.path()).await.unwrap();
         let served = bucket.files_served();
@@ -2551,9 +2570,10 @@ mod tests {
     // A switch to a selection that doesn't take some of the files of the one
     // before leaves the dir holding the new selection only, its ledger a line
     // a file and its stamp. Admin beside poi tier major, then admin-minimal
-    // without POIs: its dir has boundaries, strings and polygon ids of its
-    // own, which replace the quality dir's and which the POI files' names and
-    // parents don't point into. No-addresses beside major, then without POIs:
+    // with its landmarks: its dir has boundaries, strings and polygon ids of
+    // its own, which replace the quality dir's and which its landmarks' names
+    // and parents point into, as the major tier's don't. No-addresses beside
+    // major, then without POIs:
     // the new selection takes no file the one before lacked (neither takes
     // chains; admin takes islands of its own beside POIs). The first download
     // stops once the pois unit is in (before the boundary files, which come
@@ -2563,7 +2583,7 @@ mod tests {
         let bucket = test_bucket::serve(test_bucket::template_components()).await;
         for (from, to, stopped) in [("admin", "admin-minimal", true), ("admin", "admin-minimal", false),
                                     ("no-addresses", "no-addresses", true), ("no-addresses", "no-addresses", false)] {
-            let (before, after) = (sel("europe", from, "simplified", "major"), sel("europe", to, "simplified", "none"));
+            let (before, after) = (sel("europe", from, "simplified", "major"), sel("europe", to, "simplified", fewest_pois(to)));
             let root = ScratchDir::new();
             if stopped {
                 STOP_ONCE_FETCHED.set(Some("europe/poi/major/pois.tt.zst"));
@@ -2593,13 +2613,14 @@ mod tests {
     // kill would, it leaves the dir with no stamp, none of those files and
     // nothing fetched, and the ledger as it was (made only where there is
     // none, it is never truncated); retried, it finishes. A switch from admin
-    // beside poi tier major to admin-minimal without POIs, whose dir the
-    // switch fetches, and to admin without POIs, whose dir it doesn't.
+    // beside poi tier major to admin-minimal with its landmarks, whose dirs
+    // the switch fetches, the POI files under the same names, and to admin
+    // without POIs, whose dir it doesn't.
     #[tokio::test]
     async fn a_download_removes_the_stamp_then_the_files_its_selection_doesnt_take_before_it_fetches() {
         let bucket = test_bucket::serve(test_bucket::template_components()).await;
         for mode in ["admin-minimal", "admin"] {
-            let (before, after) = (sel("europe", "admin", "simplified", "major"), sel("europe", mode, "simplified", "none"));
+            let (before, after) = (sel("europe", "admin", "simplified", "major"), sel("europe", mode, "simplified", fewest_pois(mode)));
             let root = ScratchDir::new();
             let dir = root.path().join("europe");
             download(&bucket, &before, root.path()).await.unwrap();
@@ -2613,7 +2634,7 @@ mod tests {
             let kept = std::fs::read_to_string(dir.join(FILE_LEDGER)).unwrap() == ledger;
             download(&bucket, &after, root.path()).await.unwrap();
 
-            assert!(theirs.len() > 1 && theirs.iter().any(|n| n.starts_with("poi_")), "{mode}: {theirs:?}");
+            assert!(theirs.len() > 1 && (mode == "admin-minimal" || theirs.iter().any(|n| n.starts_with("poi_"))), "{mode}: {theirs:?}");
             assert_eq!(stopped, Err("I/O error: stopped once the files the selection doesn't take were removed".to_string()), "{mode}");
             assert_eq!((left, stamped, fetched, kept), (Vec::<&String>::new(), false, 0, true), "{mode}");
             assert_eq!(differing(&held(&dir), &files_of(&bucket, &after)), Vec::<String>::new(), "{mode}");
@@ -2747,7 +2768,8 @@ mod tests {
     // before it reads the dir: a file put back once the download listed the
     // files to remove would stay, under the stamp. Poi tier all, then a
     // download of major killed once its poi_records.bin went in over all's;
-    // then a switch to no POIs in admin-minimal, which decodes units, and in
+    // then a switch to admin-minimal's landmarks, which decodes units, and to
+    // no POIs in
     // no-addresses, which fetches nothing. Then the switch to no-addresses
     // once more, the kill come before major's file went in and the ledger
     // lost since: no poi_records.bin is in the dir but the one the decode's
@@ -2769,7 +2791,7 @@ mod tests {
         assert_ne!(files_of(&bucket, &all)["poi_records.bin"], ours);
         let mut got = Vec::new();
         for (mode, lost) in [("admin-minimal", false), ("no-addresses", false), ("no-addresses", true)] {
-            let after = sel("europe", mode, "simplified", "none");
+            let after = sel("europe", mode, "simplified", fewest_pois(mode));
             let root = ScratchDir::new();
             let dir = root.path().join("europe");
             download(&bucket, &all, root.path()).await.unwrap();
@@ -2806,7 +2828,7 @@ mod tests {
     #[tokio::test]
     async fn a_download_fails_before_it_writes_while_a_killed_decodes_dir_cant_be_finished() {
         let bucket = test_bucket::serve(test_bucket::template_components()).await;
-        let (before, after) = (sel("europe", "admin", "simplified", "major"), sel("europe", "admin-minimal", "simplified", "none"));
+        let (before, after) = (sel("europe", "admin", "simplified", "major"), sel("europe", "admin-minimal", "simplified", "landmarks"));
         let root = ScratchDir::new();
         let dir = root.path().join("europe");
         download(&bucket, &before, root.path()).await.unwrap();

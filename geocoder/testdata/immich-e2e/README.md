@@ -32,6 +32,10 @@ writable generation for each test that changes datasets.
 `reverse.tsv` holds the verified Cities answers. The Palisade photo is also
 a preset-switch case. Streets gives **Fixture Lane** and Addresses gives
 **17 Fixture Lane**. Lundy is an island landmark in all four presets.
+Cities holds its landmarks tier: with no sitelinks on this extract, every
+landmark of its region, Gamla stan (a point) and Alcatraz Island (a circle
+of 96 m). At Gamla stan Cities answers **Gamla stan, Stockholm, Sweden**, and
+the seed's format-2 index holds the POI sub-index, which finds it by name.
 The Serpentine is a named water case with an explicit `water=all` selection.
 The four presets use the template's `water=none`. The open-ocean point
 `(0, 0)` gives an empty address with those presets.

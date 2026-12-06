@@ -6,6 +6,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <fstream>
 #include <iostream>
 #include <mutex>
 #include <set>
@@ -95,6 +96,30 @@ inline std::set<uint8_t> poi_meta_categories(const std::vector<PoiRecord>& recor
         for (size_t c = 0; c < kCategories; c++)
             if (seen[b][c]) cats.insert(static_cast<uint8_t>(c));
     return cats;
+}
+
+// A POI dir's poi_meta.json, the category metadata the server reads
+// (PoiMeta): each category poi_meta_categories lists for the selection, with
+// its label, distances and default importance. The POI tiers and Cities'
+// landmarks (cell_index.cpp) write it.
+inline void write_poi_meta(const std::string& dir, const std::vector<PoiRecord>& records,
+                           const std::vector<gc::id_alloc::SidecarSlot>& slots, const PoiTierSelection& selection) {
+    std::ofstream mf(dir + "/poi_meta.json");
+    mf << "{\n";
+    bool first = true;
+    for (uint8_t cat : poi_meta_categories(records, slots, selection)) {
+        if (!first) mf << ",\n";
+        first = false;
+        PoiCategory pc = static_cast<PoiCategory>(cat);
+        mf << "  \"" << (int)cat << "\": {\"name\": \""
+           << poi_category_label(pc) << "\", \"reference_distance\": "
+           << category_reference_distance(pc) << ", \"max_distance\": "
+           << category_max_distance(pc) << ", \"default_importance\": "
+           << (int)category_base_importance(pc) << "}";
+    }
+    mf << "\n}\n";
+    mf.flush();
+    if (!mf) throw std::runtime_error("Cannot write " + dir + "/poi_meta.json");
 }
 
 // --- Directory creation ---
@@ -502,6 +527,16 @@ struct ParsedData {
     // that kind, which the tiers writing it as the kind give it
     // (poi_record_in_tier), 0 for one of none. The build alone holds it.
     std::vector<uint8_t> poi_water_importance;
+    // Parallel once reorder_pois has run, with --wikidata-sitelinks (else
+    // empty): each record's Wikidata sitelink count, 0 for one without an
+    // item. The build alone holds it, until Cities picks its landmarks
+    // (select_cities_landmarks), which frees it.
+    std::vector<uint16_t> poi_sitelinks;
+    // Parallel from select_cities_landmarks on, in a --multi-output build
+    // (else empty): 1 for a record Cities ships as a landmark
+    // (admin-minimal/poi/). A continent keeps the planet's flags of the rows
+    // it holds.
+    std::vector<uint8_t> poi_cities;
     // A polygon POI's outlines (poi_outlines.h): its exact one, the
     // vertex_count vertices at its vertex_offset, and right after them the
     // simplified quality's where that is another one, poi_simplified_counts

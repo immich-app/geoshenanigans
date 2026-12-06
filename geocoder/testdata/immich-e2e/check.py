@@ -19,6 +19,9 @@ from build import CORE_BUILD_METRICS, PRESETS, SORT_MEMORY_MIB, copy_selection, 
 
 PLACE_TOLERANCE_DEGREES = 0.04
 BUNDLE_LIMIT = 10_000_000
+# One of Cities' landmarks on this extract (a point; Alcatraz Island is the other, a circle), which its format 2
+# index finds by name.
+LANDMARK = {"query": "Gamla stan", "latitude": "59.3249512", "longitude": "18.0706425", "country_code": "SE", "rank": "1"}
 
 
 def rows(name):
@@ -150,13 +153,14 @@ class Fixture(unittest.TestCase):
         search_meta = read_json(seed / "search/search_meta.json")
         self.assertEqual(search_meta["format"], stamp["search_format"])
         self.assertNotIn("places", search_meta)
+        self.assertNotIn("poi", search_meta)
         for name, digest in search_meta["dataset"].items():
             self.assertEqual(sha256(seed / name), digest, name)
 
         with TemporaryDirectory(dir=self.scratch) as work:
             relocated = Path(work) / "relocated"
             shutil.copytree(seed, relocated)
-            self.check_search(relocated, relocated / "search", rows("cities.tsv"))
+            self.check_search(relocated, relocated / "search", rows("cities.tsv") + [LANDMARK])
             self.check_reverse(relocated, "cities", True)
 
     def check_search(self, dataset, index, cases, *options):

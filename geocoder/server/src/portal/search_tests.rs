@@ -294,7 +294,7 @@ async fn a_search_answers_byte_for_byte_what_the_binding_answers_from_its_index(
     let mut found = 0;
     for (dataset, group, engine) in [("addresses", "full.simplified.all.all", Engine::V3),
                                      ("admin.exact.major.all", "no-addresses.exact.major.en", Engine::V2),
-                                     ("cities", "admin-minimal.simplified.none.en", Engine::V2)] {
+                                     ("cities", "admin-minimal.simplified.landmarks.en", Engine::V2)] {
         let id = p.served().unwrap().plan.datasets[p.served().unwrap().plan.find(dataset).unwrap()].id.clone();
         let set = data.path().join(BUILDS).join(&build).join(SETS).join(&id);
         let loaded = load(&set).unwrap();
@@ -493,7 +493,7 @@ async fn a_start_serves_at_once_and_its_place_search_answers_as_each_group_opens
     assert_eq!(state_of(&health, "full.exact.all.all")["reason"], "dataset full.exact.all.all: no room for its sort runs");
     assert_eq!(health["datasets"], TEMPLATE_DATASETS);
     until("a group of another index open", || p.served().unwrap().search.json()["groups"].as_array().unwrap()
-        .iter().any(|g| g["index"] == "admin-minimal.simplified.none.en" && g["state"] == "ready")).await;
+        .iter().any(|g| g["index"] == "admin-minimal.simplified.landmarks.en" && g["state"] == "ready")).await;
     assert_eq!(fetch(&format!("{url}/search?profile=immich&q=testville&key=test&dataset=cities")).await.status, 200);
 
     gate.open();
