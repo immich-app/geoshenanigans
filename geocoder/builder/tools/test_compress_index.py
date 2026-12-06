@@ -84,7 +84,8 @@ sys.exit(sut.main())
 FAKE_TRANSPORT = r'''#!{python}
 import json, os, subprocess, sys, tempfile
 MEMBERS = {{"places": ["place_cells.bin", "place_nodes.bin", "place_hidden.bin"],
-           "pois": ["poi_records.bin", "poi_vertices.bin"], "arcs": ["arc_index.bin", "arc_vertices.bin", "admin_rings.bin"]}}
+           "pois": ["poi_records.bin", "poi_vertices.bin"], "arcs": ["arc_index.bin", "arc_vertices.bin", "admin_rings.bin"],
+           "polygons": ["admin_polygons.bin", "admin_ring_index.bin"]}}
 with open(os.environ["FAKE_TRANSPORT_LOG"], "a") as f:
     f.write(" ".join(sys.argv[1:]) + "\n")
 verb, _, end = os.environ.get("FAKE_TRANSPORT_STALL", "").partition(":")
@@ -189,6 +190,8 @@ class OutputTest(unittest.TestCase):
             "planet/admin/postcode_centroids.bin": content(6, 1600),
             "planet/quality/simplified/admin_polygons.bin": content(7, 1600),
             "planet/quality/exact/admin_polygons.bin": content(7, 1600),
+            "planet/quality/simplified/admin_ring_index.bin": content(22, 300),
+            "planet/quality/exact/admin_ring_index.bin": content(22, 300),
             "planet/quality/simplified/arc_index.bin": content(8, 400),
             "planet/quality/simplified/arc_vertices.bin": content(9),
             "planet/quality/simplified/admin_rings.bin": content(18),
@@ -211,8 +214,10 @@ class OutputTest(unittest.TestCase):
             "planet/admin/places.tt.zst": ("places", [f"planet/admin/{n}" for n in places]),
             "planet/full/places.tt.zst": ("places", [f"planet/full/{n}" for n in places]),
             "planet/full/street_ways.tt.zst": ("cols", ["planet/full/street_ways.bin"]),
-            "planet/quality/simplified/admin_polygons.tt.zst": ("cols", ["planet/quality/simplified/admin_polygons.bin"]),
-            "planet/quality/exact/admin_polygons.tt.zst": ("cols", ["planet/quality/exact/admin_polygons.bin"]),
+            "planet/quality/simplified/polygons.tt.zst": ("polygons", ["planet/quality/simplified/admin_polygons.bin",
+                                                                       "planet/quality/simplified/admin_ring_index.bin"]),
+            "planet/quality/exact/polygons.tt.zst": ("polygons", ["planet/quality/exact/admin_polygons.bin",
+                                                                  "planet/quality/exact/admin_ring_index.bin"]),
             "planet/quality/simplified/arcs.tt.zst": ("arcs", ["planet/quality/simplified/arc_index.bin",
                                                                "planet/quality/simplified/arc_vertices.bin",
                                                                "planet/quality/simplified/admin_rings.bin"]),
@@ -275,13 +280,13 @@ class CompressIndexTest(OutputTest):
         self.assertEqual(encoded, sorted([
             ["places", self.path("planet/admin")],
             ["cols", self.path("planet/full"), "street_ways.bin"],
-            ["cols", self.path("planet/quality/exact"), "admin_polygons.bin"],
+            ["polygons", self.path("planet/quality/exact")],
             ["arcs", self.path("planet/quality/simplified")],
             ["arcs", self.path("planet/quality/exact")],
             ["pois", self.path("planet/poi/major")],
         ]))
         # A unit alike to one of a dir before it, in path order, is that one's.
-        linked = {"planet/full/places.tt.zst", "planet/quality/simplified/admin_polygons.tt.zst"}
+        linked = {"planet/full/places.tt.zst", "planet/quality/simplified/polygons.tt.zst"}
         self.assertEqual(sorted(self.transport_calls("verify")),
                          sorted([self.path(u), os.path.dirname(self.path(u))] for u in self.units if u not in linked))
 
@@ -289,7 +294,7 @@ class CompressIndexTest(OutputTest):
         self.run_main()
 
         for unit, copy in [("planet/admin/places.tt.zst", "planet/full/places.tt.zst"),
-                           ("planet/quality/simplified/admin_polygons.tt.zst", "planet/quality/exact/admin_polygons.tt.zst")]:
+                           ("planet/quality/simplified/polygons.tt.zst", "planet/quality/exact/polygons.tt.zst")]:
             self.assertEqual(os.stat(self.path(unit)).st_ino, os.stat(self.path(copy)).st_ino, copy)
 
     def test_a_dir_lacking_one_of_a_units_files_publishes_the_others_as_zst(self):
@@ -842,6 +847,7 @@ class ComponentSizesTest(OutputTest):
                                 "{region}/full/strings_layout.json"],
                       "optional_files": ["{region}/full/interp_postcodes.bin", "{region}/full/addr_postcodes.bin"]},
         "quality.simplified": {"files": ["{region}/quality/simplified/admin_polygons.bin",
+                                         "{region}/quality/simplified/admin_ring_index.bin",
                                          "{region}/quality/simplified/admin_rings.bin",
                                          "{region}/quality/simplified/arc_index.bin",
                                          "{region}/quality/simplified/arc_vertices.bin"]},
@@ -875,11 +881,11 @@ class ComponentSizesTest(OutputTest):
             + files["planet/full/interp_postcodes.bin"]["size_zst"]
             + units["planet/full/street_ways.tt.zst"]["size"] + units["planet/full/places.tt.zst"]["size"]})
         # The files the build has, the arcs unit once for its three files.
-        simplified = [f"planet/quality/simplified/{n}" for n in ("admin_polygons.bin", "admin_rings.bin", "arc_index.bin",
-                                                                 "arc_vertices.bin")]
+        simplified = [f"planet/quality/simplified/{n}" for n in ("admin_polygons.bin", "admin_ring_index.bin", "admin_rings.bin",
+                                                                 "arc_index.bin", "arc_vertices.bin")]
         self.assertEqual(sizes["quality.simplified"], {
             "raw": sum(files[f]["size_raw"] for f in simplified),
-            "wire": units["planet/quality/simplified/admin_polygons.tt.zst"]["size"]
+            "wire": units["planet/quality/simplified/polygons.tt.zst"]["size"]
             + units["planet/quality/simplified/arcs.tt.zst"]["size"]})
         # A component of some of a unit's files: its share of the unit, by their raw bytes.
         arcs = units["planet/quality/exact/arcs.tt.zst"]
@@ -898,7 +904,7 @@ class ComponentSizesTest(OutputTest):
 
         files = cfg["files"]
         self.assertEqual(cfg["component_sizes"]["planet"]["quality.simplified"]["wire"],
-                         cfg["units"]["planet/quality/simplified/admin_polygons.tt.zst"]["size"]
+                         cfg["units"]["planet/quality/simplified/polygons.tt.zst"]["size"]
                          + files["planet/quality/simplified/arc_index.bin"]["size_zst"]
                          + files["planet/quality/simplified/arc_vertices.bin"]["size_zst"]
                          + files["planet/quality/simplified/admin_rings.bin"]["size_zst"])

@@ -228,8 +228,10 @@ static_assert(sizeof(AdminPolygon) == 24, "AdminPolygon must be 24 bytes");
 // (boundary=historic, ceremonial: relation_import.h is_boundary_category).
 static constexpr uint8_t ADMIN_FLAG_BOUNDARY = 0x02;
 
-// An admin_polygons.bin record. Its ring block runs from its ring_offset to
-// the next record's (the last one's to the end of admin_rings.bin): every
+// An admin polygon's record as the patch carries it (admin_polygons.bin and
+// admin_ring_index.bin hold it in their own form, admin_polygon_files.h). Its
+// ring block runs from its ring_offset to the next record's (the last one's
+// to the end of admin_rings.bin): every
 // record's offset is the running one, a tombstone's included, whose block is
 // empty, as is that of a polygon a tier left without rings. A tombstone's
 // name_id is NO_DATA. level_override is admin_level << 4 | the

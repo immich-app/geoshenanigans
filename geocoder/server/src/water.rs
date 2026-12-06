@@ -2,7 +2,8 @@
 //! (`{region}/water/{all,major}/{simplified,exact}/`, builder/src/water_layer.h), which a client
 //! puts in `<dataset>/water/` (PATCHING.md). Its files have the admin geometry's names and
 //! formats but are a set of their own, pointing into nothing else:
-//! - admin_polygons.bin and admin_rings.bin: a record per polygon, an OSM object's outer ring
+//! - admin_polygons.bin, admin_ring_index.bin and admin_rings.bin: a record per polygon (its ring
+//!   block's offset in the ring index), an OSM object's outer ring
 //!   with its holes or a piece of it cut along a grid, carrying the object's name, its type code
 //!   in the country code's place, its area (that of all its outer rings, their holes taken off,
 //!   in square degrees) and in byte 14 its flags (WEAK_NAME);
@@ -19,9 +20,8 @@
 //! location line names it in its landmark's place, it says so (`WaterDetail::takes_landmark`).
 
 use crate::{
-    cell_id_at_level, cell_neighbors_at_level, coords_in_range, mmap_file, poi_category_to_osm_class, polygon_record,
-    AdminGeometry, AdminPoint, AdminPolygon, CellPairs, FileBytes, PipMemo, PointE7, StringPool, ADMIN_POLYGON_RECORD_BYTES,
-    ID_MASK, INTERIOR_FLAG, NO_DATA,
+    cell_id_at_level, cell_neighbors_at_level, coords_in_range, mmap_file, poi_category_to_osm_class, AdminGeometry, AdminPoint,
+    AdminPolygon, AdminRecords, CellPairs, FileBytes, PipMemo, PointE7, StringPool, ADMIN_RING_INDEX_FILE, ID_MASK, INTERIOR_FLAG, NO_DATA,
 };
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -35,10 +35,11 @@ pub const WATER_DIR: &str = "water";
 const SEAM_E7: i64 = 1_800_000_000;
 
 /// The files a water layer loads from, by name: a dir holds all of them or none.
-pub const WATER_FILES: [&str; 10] = [
+pub const WATER_FILES: [&str; 11] = [
     "admin_cells.bin",
     "admin_entries.bin",
     "admin_polygons.bin",
+    "admin_ring_index.bin",
     "admin_rings.bin",
     "arc_index.bin",
     "arc_vertices.bin",
@@ -413,7 +414,7 @@ impl Candidate<'_> {
 /// A water dir, mapped.
 pub struct WaterLayer {
     index: CellPairs,
-    polygons: FileBytes,
+    polygons: AdminRecords,
     geometry: AdminGeometry,
     cuts: CutArcs,
     strings: StringPool,
@@ -423,7 +424,7 @@ pub struct WaterLayer {
 
 impl WaterLayer {
     /// The layer of these files; `index` is read at `cell_level`.
-    pub fn new(index: CellPairs, polygons: FileBytes, geometry: AdminGeometry, cuts: CutArcs, strings: StringPool, meta: WaterMeta,
+    pub fn new(index: CellPairs, polygons: AdminRecords, geometry: AdminGeometry, cuts: CutArcs, strings: StringPool, meta: WaterMeta,
                cell_level: u64) -> Self {
         WaterLayer { index, polygons, geometry, cuts, strings, meta, cell_level }
     }
@@ -460,7 +461,7 @@ impl WaterLayer {
         let cuts = CutArcs::new(mmap_file(&cuts_path)?, geometry.arc_slots()).map_err(|e| format!("{cuts_path}: {e}"))?;
         Ok(Some(WaterLayer {
             index,
-            polygons: mmap_file(&format!("{dir}/admin_polygons.bin"))?,
+            polygons: AdminRecords::open(mmap_file(&format!("{dir}/admin_polygons.bin"))?, mmap_file(&format!("{dir}/{ADMIN_RING_INDEX_FILE}"))?, dir)?,
             geometry,
             cuts,
             // Every name of the layer is in its core tier.
@@ -505,10 +506,10 @@ impl WaterLayer {
     /// first of them, in answering order, that holds it.
     fn at_point(&self, point: AdminPoint, cell: u64, memo: &mut PipMemo) -> Option<WaterDetail<'_>> {
         let mut candidates: Vec<Candidate<'_>> = self.index.with_ids(cell, |ids| {
-            ids.iter().for_each(|&id| self.polygons.prefetch(u64::from(id & ID_MASK) * ADMIN_POLYGON_RECORD_BYTES));
+            ids.iter().for_each(|&id| self.polygons.prefetch(id & ID_MASK));
             ids.iter()
                 .filter_map(|&id| {
-                    let poly = polygon_record(&self.polygons, self.geometry.rings_len(), id & ID_MASK)?;
+                    let poly = self.polygons.record(id & ID_MASK)?;
                     // A tombstone, a polygon without rings and a code the dir lists no kind for
                     // answer nothing.
                     if poly.name_id == NO_DATA || !self.geometry.has_rings(&poly) {
@@ -635,7 +636,7 @@ impl WaterLayer {
         let mut memo = PipMemo::new();
         self.index.with_ids(cell_id_at_level(lat, lng, self.cell_level), |ids| {
             ids.iter().find_map(|&id| {
-                let poly = polygon_record(&self.polygons, self.geometry.rings_len(), id & ID_MASK)?;
+                let poly = self.polygons.record(id & ID_MASK)?;
                 let sea = poly.name_id != NO_DATA
                     && self.geometry.has_rings(&poly)
                     && self.meta.kind(poly.country_code).is_some_and(|k| k.group == WaterGroup::Sea)
@@ -658,7 +659,7 @@ impl WaterLayer {
         ids.sort_unstable();
         ids.dedup();
         ids.into_iter()
-            .filter_map(|id| polygon_record(&self.polygons, self.geometry.rings_len(), id))
+            .filter_map(|id| self.polygons.record(id))
             .filter(|q| same_object(q, poly) && self.geometry.has_rings(q))
             .collect()
     }
@@ -940,7 +941,7 @@ pub(crate) mod fixture {
             let cuts = CutArcs::new(file("water_cut_arcs.bin"), geometry.arc_slots()).unwrap();
             WaterLayer::new(
                 CellPairs::open(file("admin_cells.bin"), file("admin_entries.bin"), cell_pairs::ADMIN, DEFAULT_ADMIN_CELL_LEVEL).unwrap(),
-                file("admin_polygons.bin"),
+                AdminRecords::open(file("admin_polygons.bin"), file(ADMIN_RING_INDEX_FILE), "water").unwrap(),
                 geometry,
                 cuts,
                 strings,

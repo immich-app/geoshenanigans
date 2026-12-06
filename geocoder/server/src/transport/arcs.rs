@@ -13,7 +13,7 @@
 //! is the extent of its arcs together rounded outward (the builder's rule), which decode reads
 //! back from that file, a few pages of it held at a time, and a chunk's body is the bytes its
 //! refs after the first take. A chunk's head goes with a bit that says whether a ring block
-//! starts at it, which the encoder takes from the dir's ring offsets (admin_polygons.bin beside
+//! starts at it, which the encoder takes from the dir's ring offsets (admin_ring_index.bin beside
 //! the members): decode codes a chunk's box and first ref against the chunk before it in its ring
 //! block as the file does. A chunk's first ref goes as its difference from the first ref of the
 //! chunk before it in the transport chunk (0 for the first); its other refs go as the chunk
@@ -454,25 +454,15 @@ fn pack_chunk(p: &mut impl Pack, head: u64, refs: &[(u32, bool)], mut extent: im
 }
 
 /// Where the ring blocks of admin_rings.bin (`rings` bytes) start that hold any chunk, ascending,
-/// from the ring offsets of admin_polygons.bin's records (each block runs to the next record's
-/// offset, the last to the end of admin_rings.bin); none without records. Refused where an
-/// offset runs back or past the file.
-pub(super) fn ring_block_starts(polygons: &Source, rings: usize) -> io::Result<Vec<u64>> {
-    const RECORD: usize = 16;
-    let p = polygons.bytes();
-    let n = p.len() / RECORD;
-    let offset = |i: usize| if i < n { u32::from_le_bytes([p[i * RECORD], p[i * RECORD + 1], p[i * RECORD + 2], p[i * RECORD + 3]]) as usize } else { rings };
-    let mut starts = Vec::new();
-    for i in 0..n {
-        let (begin, end) = (offset(i), offset(i + 1));
-        if begin > end || end > rings {
-            return Err(polygons.refuse(format!("record {i}'s ring block runs back or past admin_rings.bin")));
-        }
-        if end > begin {
-            starts.push(begin as u64);
-        }
+/// from admin_ring_index.bin (`index`: each slot's ring offset, then the end). Refused where it is
+/// no ring index or ends elsewhere than admin_rings.bin.
+pub(super) fn ring_block_starts(index: &Source, rings: usize) -> io::Result<Vec<u64>> {
+    let mut offsets = Vec::new();
+    crate::ring_codec::decode(index.bytes(), |v| offsets.push(v)).map_err(|e| index.refuse(e))?;
+    if offsets.last().map(|&e| e as usize) != Some(rings) {
+        return Err(index.refuse(format!("ends at {:?}, admin_rings.bin holds {rings} bytes", offsets.last())));
     }
-    Ok(starts)
+    Ok(offsets.windows(2).filter(|w| w[1] > w[0]).map(|w| u64::from(w[0])).collect())
 }
 
 /// admin_rings.bin's chunks, a unit each, a ring block starting at each of `starts`: refused

@@ -29,7 +29,7 @@ impl Shapes {
     }
 
     fn geometry(&self) -> (AdminGeometry, Vec<AdminPolygon>) {
-        let [_, (_, rings), (_, index), (_, vertices)] = self.fx.files();
+        let [_, _, (_, rings), (_, index), (_, vertices)] = self.fx.files();
         (AdminGeometry::new(FileBytes::Owned(rings), FileBytes::Owned(index), FileBytes::Owned(vertices)), self.fx.records())
     }
 }
@@ -1056,7 +1056,7 @@ fn an_admin_scan_looks_up_the_cell_of_the_rounded_point() {
 #[test]
 fn has_rings_is_false_for_tombstones_empty_and_out_of_file_blocks() {
     let (fx, _, _) = testland();
-    let [_, (_, rings), (_, index), (_, vertices)] = fx.files();
+    let [_, _, (_, rings), (_, index), (_, vertices)] = fx.files();
     let len = rings.len() as u32;
     let geom = AdminGeometry::new(FileBytes::Owned(rings), FileBytes::Owned(index), FileBytes::Owned(vertices));
     let live = fx.records()[0];

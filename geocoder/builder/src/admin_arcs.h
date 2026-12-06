@@ -881,11 +881,13 @@ std::string assign_full_set_slots(AdminArcBlocks& blocks, const std::string& pre
 // and arc_vertices.bin (the blocks in slot order, a tombstone's empty).
 void write_arc_files(const std::string& dir, const ArcSetBlocks& set, const ArcBlocks& tier);
 
-// The admin_polygons.bin and admin_rings.bin of tier `tier`'s dir `dir`:
-// records[slot] as an AdminPolygonRecord with its ring block in the tier
-// (that of polygon polygon_of[slot]) laid out in slot order, a tombstone
-// (polygon_of NO_DATA) holding an empty one; and beside them, for the admin
-// stage's blocks (not the water layer's), admin_own_names.bin, the own name
-// of each record of one. Returns admin_rings.bin's size.
+// The admin_polygons.bin, admin_ring_index.bin and admin_rings.bin of tier
+// `tier`'s dir `dir` (admin_polygon_files.h): records[slot] as an
+// AdminPolygonRecord with its ring block in the tier (that of polygon
+// polygon_of[slot]) laid out in slot order, a tombstone (polygon_of NO_DATA)
+// holding an empty one; and beside them, for the admin stage's blocks (not
+// the water layer's), admin_own_names.bin, the own name of each record of
+// one. admin_polygons.bin is the same in every tier of a set; the ring index
+// is the tier's. Returns admin_rings.bin's size.
 size_t write_ring_files(const std::string& dir, const AdminArcBlocks& blocks, size_t tier,
                         const std::vector<AdminPolygon>& records, const std::vector<uint32_t>& polygon_of);

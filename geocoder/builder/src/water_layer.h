@@ -2,7 +2,8 @@
 // their own, in dirs of their own under each region,
 // {region}/water/{all,major}/simplified/ and water/all/exact/, made of the
 // admin geometry's file names. Each holds:
-//   admin_polygons.bin + admin_rings.bin  one record per polygon it holds
+//   admin_polygons.bin + admin_ring_index.bin + admin_rings.bin
+//                                         one record per polygon it holds
 //                                         (an OSM object's outer ring, a
 //                                         marine area's polygon, or a grid
 //                                         piece of either, water_split.h),

@@ -1,7 +1,7 @@
 //! Named OSM island polygons and the Antarctic coastline country. Each directory
 //! uses the admin polygon, arc, cell and string files at the selected precision.
-use crate::{cell_id_at_level, coords_in_range, mmap_file, polygon_record, AdminGeometry, AdminPoint,
-    AdminPolygon, CellPairs, FileBytes, PipMemo, StringPool, ID_MASK, INTERIOR_FLAG, NO_DATA};
+use crate::{cell_id_at_level, coords_in_range, mmap_file, AdminGeometry, AdminPoint, AdminPolygon, AdminRecords,
+    CellPairs, PipMemo, StringPool, ADMIN_RING_INDEX_FILE, ID_MASK, INTERIOR_FLAG, NO_DATA};
 use serde::Serialize;
 use std::{borrow::Cow, cmp::Ordering, path::Path};
 
@@ -31,7 +31,7 @@ impl IslandDetail<'_> {
 
 pub struct LandLayer {
     cells: CellPairs,
-    records: FileBytes,
+    records: AdminRecords,
     geometry: AdminGeometry,
     strings: StringPool,
     level: u64,
@@ -43,7 +43,9 @@ impl LandLayer {
         let cells = CellPairs::open(mmap_file(&format!("{dir}/admin_cells.bin"))?,
             mmap_file(&format!("{dir}/admin_entries.bin"))?, crate::cell_pairs::ADMIN, level)
             .map_err(|e| format!("{dir}/admin_cells.bin: {e}"))?;
-        Ok(Some(Self { cells, records: mmap_file(&format!("{dir}/admin_polygons.bin"))?,
+        let records = AdminRecords::open(mmap_file(&format!("{dir}/admin_polygons.bin"))?,
+            mmap_file(&format!("{dir}/{ADMIN_RING_INDEX_FILE}"))?, dir)?;
+        Ok(Some(Self { cells, records,
             geometry: AdminGeometry::load(dir)?, strings: StringPool::load_tiers(dir, 1)?, level }))
     }
 
@@ -51,7 +53,7 @@ impl LandLayer {
         let mut memo = PipMemo::new();
         self.cells.with_ids(cell, |ids| {
             ids.iter().filter_map(|id| {
-                let poly = polygon_record(&self.records, self.geometry.rings_len(), id & ID_MASK)?;
+                let poly = self.records.record(id & ID_MASK)?;
                 (poly.name_id != NO_DATA && self.geometry.has_rings(&poly)
                     && (id & INTERIOR_FLAG != 0 || self.geometry.contains(&poly, point, &mut memo)))
                     .then_some(poly)

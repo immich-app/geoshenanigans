@@ -548,7 +548,7 @@ own order as slots, with none of the sidecars (`*.osm_ids`) the patches'
 slots come from. Each is made of file names the patch format has a section
 for, the admin geometry's and one of its own (file id 39, GCPATCH v24):
 
-- `admin_polygons.bin` and `admin_rings.bin`: one 16-byte record per polygon
+- `admin_polygons.bin`, `admin_ring_index.bin` and `admin_rings.bin`: one record per polygon
   (an outer ring of an OSM object, with the holes inside it), its name in the
   dir's own `strings_core.bin`, its type code in the `country_code` field
   (`water_meta.json` gives each code's class, type and Nominatim rank), the
@@ -698,12 +698,12 @@ namesakes are those of either name.
 #### Publishing
 
 `tools/compress_index.py` publishes the water dirs as any other: the `arcs`
-and `admin_polygons` transport units (every dir holding all of a unit's files
+and `polygons` transport units (every dir holding all of a unit's files
 publishes it), the other `.bin` files as `.zst`, and `water_meta.json` and
 `attribution.json` among the JSON files (compressed and kept raw). The
 template's `water` axis takes `none`, `major`, `all` or `all-exact`: `none`
 selects no files, and each of the other three is a component of one dir's
-eleven client files with `"dir": "water"` and that dir's own patch. A client
+twelve client files with `"dir": "water"` and that dir's own patch. A client
 puts them in `<dataset>/water/` and patches that dir with it
 (`generate_patches.sh` diffs every dir holding `.bin` files, these among
 them). `component_sizes` in configurations.json gives each region's
@@ -913,7 +913,8 @@ them, whichever way a client got them.
   place_hidden), `pois` (R2's rows, poi_vertices with its V2 blocks
   unpacked), `arcs` (the arc blocks unpacked, arc_index computed, and
   admin_rings' chunks of refs, their boxes and lengths computed) and
-  `cols` (one of admin_polygons, street_ways, interp_ways and addr_index,
+  `polygons` (admin_polygons as rows of today's fields, its code table and
+  admin_ring_index computed) and `cols` (one of street_ways, interp_ways and addr_index,
   its rows split into their fields). The template's `transport` block names
   each unit and its files. postcode_centroids.bin is no unit: its PCC1
   blocks go as its `.zst`, within 0.14 MiB on the planet of what a unit of
@@ -1531,6 +1532,21 @@ The two slot files, `arc_index.bin` and `admin_polygons.bin`, are encoded
 families ("arc_index" and "polygons" in `gcs_patch.h` and in the diff's
 logical families). Their logical forms are what the patch has always merged:
 a u32 offset per arc slot and a 16-byte record per polygon slot. On disk
+`admin_polygons.bin` (build 34, `builder/src/admin_polygon_files.h`) is a
+10-byte record a slot (name_id, area and a u16 code of its country code,
+level byte and rank) and the table of those triples, in the order the slots
+first give them, with its count (at most 65,535, the format's cap); its ring
+offsets and the end of admin_rings.bin are `admin_ring_index.bin`, written
+beside it (a fixed index, as `arc_index.bin` is: the Elias-Fano offset
+index was 0.73 bytes a record against 1.17 on Cities, but slowed Cities'
+warm find_admin median by 10.6% over the C7 tree on the city points where
+the fixed index costs 2.9%).
+The codes follow from the rows alone, so the decoder (which reads the table
+by pread before it streams, at most 256 KiB) and the encoder (which holds
+the code map, at most 512 KiB) agree with no builder state, and a day that
+renumbers them changes no patch byte. Like arc_index, the family holds more
+than its logical stream (the ring index's end), so the patcher never copies
+it as its files sit. On disk
 `arc_index.bin` is a fixed index (build 33, `builder/src/fixed_index.h`:
 blocks of 256 values, each value's residual from its block's line at a fixed
 width, the blocks' origins, spans, offsets and widths in a directory; the

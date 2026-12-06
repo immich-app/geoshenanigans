@@ -1,6 +1,6 @@
 // In-process incremental codecs for the low-memory client update. The formats the builder writes
 // (src/way_files.h, addr_files.h, poi_files.h, place_files.h, postcode_files.h, postcode_grid.h,
-// postal_cities.h, side_blocks.h; arc_index.bin, fixed_index.h; admin_polygons.bin as it sits) byte
+// postal_cities.h, side_blocks.h; arc_index.bin, fixed_index.h; admin_polygons.bin and admin_ring_index.bin, admin_polygon_files.h) byte
 // for byte,
 // structured so the patcher drives them:
 //   Decoder: produces today's-format bytes on demand, one unit (way, row, record, block piece) per
@@ -16,6 +16,7 @@
 #include <functional>
 #include <memory>
 #include "addr_files.h"
+#include "admin_polygon_files.h"
 #include "fixed_index.h"
 #include "gcs_io.h"
 #include "place_files.h"
@@ -1889,58 +1890,200 @@ struct Enc : Encoder {
 };
 }  // namespace arcidx
 
-// ------------------------------------------------------------------ files as they sit (admin_polygons)
-// A family whose one file's logical stream is its bytes: the admin polygons' 16-byte records
-// (admin_polygons.bin). The patch merges them by slot (ADMIN_SLOT_FAMILIES) as it always has; it
-// is a family so that its on-disk form can change without the patch's (PATCHING.md).
-namespace raw {
-// The codec's buffer: the file streams front to back a piece at a time.
-static const size_t BUF = size_t(16) << 10;
+// ------------------------------------------------------------------ the admin polygons (admin_polygon_files.h)
+// admin_polygons.bin holds a 10-byte record a slot and the code table of their (country code,
+// level, rank) triples; admin_ring_index.bin each slot's ring offset and then admin_rings.bin's
+// size, as a fixed index (ring_codec). Their logical stream is the 16-byte AdminPolygonRecord a slot, which
+// the patch merges by slot (ADMIN_SLOT_FAMILIES); the end is admin_rings.bin's size, which the
+// decoder checks against the old dir's file and the encoder takes from the client list.
+namespace polys {
+namespace apf = admin_polygon_files;
+namespace rc = apf::ring_codec;
+static const char* const RINGS = "admin_rings.bin";
+static const size_t SMALL_BUF = size_t(4) << 10, BUF = size_t(16) << 10;
 
-// A dir's file's decoded size: its size, 0 without it.
-inline uint64_t decoded_size(const std::string& dir, const char* file) {
+inline bool has_file(const std::string& dir) {
     struct stat st;
-    return stat((dir + "/" + file).c_str(), &st) == 0 ? uint64_t(st.st_size) : 0;
+    return stat((dir + "/" + apf::FILE_NAME).c_str(), &st) == 0;
+}
+inline apf::Table table_of(const std::string& path, uint64_t size) {
+    uint8_t tail[apf::COUNT_BYTES] = {};
+    if (size >= apf::COUNT_BYTES) {
+        Reader r(path, apf::COUNT_BYTES, size - apf::COUNT_BYTES);
+        memcpy(tail, r.take(apf::COUNT_BYTES), apf::COUNT_BYTES);
+    }
+    return apf::read_table(size >= apf::COUNT_BYTES ? tail : nullptr, size);
+}
+inline rc::Footer ring_footer_of(const std::string& path, uint64_t size) {
+    uint8_t f[rc::FOOTER_BYTES] = {};
+    if (size >= rc::FOOTER_BYTES) {
+        Reader footer(path, rc::FOOTER_BYTES, size - rc::FOOTER_BYTES);
+        memcpy(f, footer.take(rc::FOOTER_BYTES), rc::FOOTER_BYTES);
+    }
+    return rc::read_footer(size >= rc::FOOTER_BYTES ? f : nullptr, size);
+}
+// A dir's records' decoded size, 16 bytes a slot, from the file's table alone: 0 without it.
+inline uint64_t decoded_size(const std::string& dir) {
+    if (!has_file(dir)) return 0;
+    const std::string path = dir + "/" + apf::FILE_NAME;
+    return apf::ROW * table_of(path, file_size(path)).records;
 }
 
-// Port 0 = the file's bytes, BUF a step. A dir without the file decodes to none.
+// Port 0 = the slots' 16-byte rows. The code table is read first (by pread, at most
+// 65,535 x 4 bytes, the format's bound); then a step decodes a block of ring offsets, checked as
+// the codec's decode checks it, its directory entry read beside it, and emits the rows of its
+// slots with the records read beside them; the last offset, the end, is held to admin_rings.bin's
+// size and not emitted. A dir without the files decodes to none.
 struct Dec : Decoder {
-    std::unique_ptr<Reader> R;
-    uint64_t size = 0;
-    Dec(const std::string& src, const char* family, const char* file) : Decoder(family, {file}) {
-        size = raw::decoded_size(src, file);
-        if (size) R.reset(new Reader(src + "/" + file, BUF));
+    std::unique_ptr<Reader> R, N, T;  // the records, the ring index's blocks, its directory
+    std::vector<uint32_t> table;
+    apf::Table t;
+    rc::Footer f;
+    size_t b = 0;
+    uint64_t at = 0, rings = 0, row = 0;
+    uint32_t prev = 0;
+    std::array<uint32_t, rc::BLOCK> v{};
+    explicit Dec(const std::string& src) : Decoder("polygons", {apf::FILE_NAME}) {
+        if (!has_file(src)) return;
+        const std::string path = src + "/" + apf::FILE_NAME, ipath = src + "/" + apf::RING_INDEX;
+        const uint64_t size = file_size(path);
+        t = table_of(path, size);
+        if (t.codes) {
+            Reader tr(path, SMALL_BUF, t.at, size - apf::COUNT_BYTES);
+            for (uint32_t c = 0; c < t.codes; c++) table.push_back(tr.u32());
+        }
+        struct stat st;
+        if (stat(ipath.c_str(), &st) != 0) apf::malformed("admin_polygons.bin without its admin_ring_index.bin");
+        const uint64_t isize = uint64_t(st.st_size);
+        f = ring_footer_of(ipath, isize);
+        if (uint64_t(f.count) != t.records + 1)
+            apf::malformed("a ring index of " + std::to_string(f.count) + " values beside " + std::to_string(t.records) + " records");
+        rings = stat((src + "/" + RINGS).c_str(), &st) == 0 ? uint64_t(st.st_size) : 0;
+        if (t.records) R.reset(new Reader(path, BUF, 0, t.at));
+        N.reset(new Reader(ipath, BUF, 0, f.dir_at));
+        T.reset(new Reader(ipath, SMALL_BUF, f.dir_at, isize - rc::FOOTER_BYTES));
     }
-    uint64_t decoded_size(int) const override { return size; }
+    uint64_t decoded_size(int) const override { return apf::ROW * t.records; }
     bool step() override {
-        if (!R) return false;
-        const size_t n = size_t(std::min<uint64_t>(BUF, R->left()));
-        memcpy(emit_reserve(0, n), R->take(n), n);
-        if (R->eof()) R.reset();
+        if (!N) return false;
+        rc::Entry entry;
+        const size_t n = arcidx::next_entry(T.get(), f, b, at, entry), m = rc::values_in_block(f.count, b);
+        rc::decode_block(entry, arcidx::take_block(N.get(), n), n, m, prev, v.data());
+        const bool last = ++b == f.blocks;
+        const size_t emit_n = last ? m - 1 : m;
+        if (emit_n) {
+            uint8_t* o = emit_reserve(0, apf::ROW * emit_n);
+            for (size_t i = 0; i < emit_n; i++, row++) {
+                const uint8_t* rec = R->take(apf::RECORD);
+                const uint16_t c = rd16(rec + 8);
+                if (c >= t.codes) apf::malformed("record " + std::to_string(row) + "'s code " + std::to_string(c) + ", past the table's " + std::to_string(t.codes));
+                wr32(o + apf::ROW * i, v[i]);
+                memcpy(o + apf::ROW * i + 4, rec, 8);
+                wr32(o + apf::ROW * i + 12, table[c]);
+            }
+        }
+        prev = v[m - 1];
+        at += n;
+        if (last) {
+            if (at != f.dir_at) rc::malformed("bytes between the blocks and the directory");
+            if (v[m - 1] != rings)
+                apf::malformed("a ring index ending at " + std::to_string(v[m - 1]) + ", admin_rings.bin holds " + std::to_string(rings) + " bytes");
+            R.reset();
+            N.reset();
+            T.reset();
+        }
         return true;
     }
 };
 
-// Port 0 = the bytes in; the file out, as they come.
+// Port 0 = the slots' 16-byte rows in; the files out. Each row's record goes to
+// admin_polygons.bin as it comes, its code the next one where its triple is new (the code map:
+// at most 65,535 triples, the format's bound), and its ring offset to admin_ring_index.bin's
+// blocks; finish writes the code table, and appends the end (admin_rings.bin's size as the
+// client list gives it), the directory (which waits in a scratch file) and the footer to the
+// ring index.
 struct Enc : Encoder {
-    std::unique_ptr<Writer> W;
-    Enc(const std::string& od, const char* family, const char* file) : Encoder(family, od, 1), W(new Writer(od + "/" + file, BUF)) {}
+    using Sink = std::function<void(const uint8_t*, size_t)>;
+    std::unique_ptr<Writer> NW, IW, TW;
+    std::string tpath;
+    uint64_t end;
+    apf::RecordWriter<Sink> records;
+    rc::Encoder<Sink> ix;
+    Enc(const std::string& od, uint64_t rings_size)
+        : Encoder("polygons", od, 1),
+          NW(new Writer(od + "/" + apf::FILE_NAME, BUF)),
+          IW(new Writer(od + "/" + apf::RING_INDEX, BUF)),
+          TW(new Writer(od + "/.admin_ring_index.directory", SMALL_BUF, true)),
+          tpath(od + "/.admin_ring_index.directory"),
+          end(rings_size),
+          records([this](const uint8_t* p, size_t n) { NW->put(p, n); }),
+          ix([this](const uint8_t* p, size_t n) { IW->put(p, n); }) {}
+    void spill() {
+        if (ix.directory().empty()) return;
+        uint8_t b[rc::ENTRY_BYTES];
+        for (const rc::Entry& e : ix.directory()) {
+            rc::put_entry(b, e);
+            TW->put(b, rc::ENTRY_BYTES);
+        }
+        ix.clear_directory();
+    }
+    void add(const uint8_t* row) {
+        records.row(row);
+        ix.add(rd32(row));
+        spill();
+    }
+    uint8_t carry[apf::ROW];
+    size_t carried = 0;
     size_t consume(int, const uint8_t* p, size_t n) override {
-        W->put(p, n);
+        size_t used = 0;
+        if (carried) {
+            used = std::min(apf::ROW - carried, n);
+            memcpy(carry + carried, p, used);
+            carried += used;
+            if (carried < apf::ROW) return n;
+            add(carry);
+            carried = 0;
+        }
+        for (; n - used >= apf::ROW; used += apf::ROW) add(p + used);
+        memcpy(carry, p + used, n - used);
+        carried = n - used;
         return n;
     }
     void pump() override {
         ByteQueue& q = in[0];
-        if (!q.size()) return;
-        W->put(q.data(), q.size());
-        q.pop(q.size());
+        while (q.size() >= apf::ROW) {
+            add(q.data());
+            q.pop(apf::ROW);
+        }
     }
     void finish() override {
         require_empty();
-        W->finish();
-        W.reset();
+        if (carried) die("polygons: the stream ends %zu bytes into a record", carried);
+        if (end > UINT32_MAX) die("polygons: admin_rings.bin of %llu bytes, past 4 GiB", (unsigned long long)end);
+        records.finish();
+        NW->finish();
+        ix.add(uint32_t(end));
+        ix.finish();
+        spill();
+        TW->flush();
+        std::vector<uint8_t> buf(BUF);
+        for (uint64_t off = 0, n = TW->tell(); off < n;) {
+            const size_t k = size_t(std::min<uint64_t>(buf.size(), n - off));
+            pread_all(TW->fd, buf.data(), k, off, tpath);
+            IW->put(buf.data(), k);
+            off += k;
+        }
+        const auto footer = ix.footer();
+        IW->put(footer.data(), footer.size());
+        TW->finish();
+        sample_patch_scratch();
+        if (unlink(tpath.c_str())) die("unlink %s: %s", tpath.c_str(), strerror(errno));
+        IW->finish();
+        TW.reset();
+        IW.reset();
+        NW.reset();
     }
 };
-}  // namespace raw
+}  // namespace polys
 
 }  // namespace gcs

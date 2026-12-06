@@ -138,17 +138,19 @@ std::string admin_sidecar_path(const std::string& region_dir);
 
 // Writes a region's boundary tiers (kArcTiers of the full set) under
 // region_dir: quality/simplified/ and quality/exact/ each hold
-// admin_polygons.bin and admin_rings.bin, the same bytes in both (every
-// polygon at its own slot with its ring block in the full set, a tombstone
-// at a strategy-2 one), and the tier's arc_index.bin and arc_vertices.bin.
+// admin_polygons.bin, the same bytes in both (every polygon at its own slot,
+// a tombstone at a strategy-2 one), and the tier's admin_rings.bin (each
+// polygon's ring block in the full set, boxed by the tier's arcs),
+// admin_ring_index.bin, arc_index.bin and arc_vertices.bin.
 // quality/exact/ holds the full set's sidecars too: admin_polygons.osm_ids
 // (admin_sidecar_path), arc_index.osm_ids (arc_sidecar_path) and
 // arc_index.fallback.osm_ids (arc_fallback_sidecar_path).
 void write_admin_tiers(const ParsedData& data, const std::string& region_dir);
 
 // Writes the full set's admin geometry at the exact tier into dir: the bytes
-// of quality/exact/'s admin_polygons.bin, admin_rings.bin, arc_index.bin and
-// arc_vertices.bin (write_admin_tiers), no sidecar. A region's dir of a
+// of quality/exact/'s admin_polygons.bin, admin_ring_index.bin,
+// admin_rings.bin, arc_index.bin and arc_vertices.bin (write_admin_tiers), no
+// sidecar. A region's dir of a
 // single-output build holds them beside its mode's files, which makes it a
 // whole index: the admin cell index (compute_admin_index_cells) lists every
 // polygon wherever any tier of the full set has it, so it serves the exact

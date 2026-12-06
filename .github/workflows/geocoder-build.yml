@@ -500,8 +500,8 @@ jobs:
           # that failed to encode went up as its files' .zst: those count
           # too.
           if [ "$HAS_PREVIOUS" = "true" ]; then
-            printf 'planet/quality/exact/%s\n' admin_polygons.tt.zst arcs.tt.zst admin_rings.bin.zst \
-              admin_polygons.bin.zst arc_index.bin.zst arc_vertices.bin.zst > "$WORKDIR/exact.keys"
+            printf 'planet/quality/exact/%s\n' polygons.tt.zst arcs.tt.zst admin_rings.bin.zst admin_polygons.bin.zst \
+              admin_ring_index.bin.zst arc_index.bin.zst arc_vertices.bin.zst > "$WORKDIR/exact.keys"
             setsid nohup "$GITHUB_WORKSPACE/geocoder/builder/tools/fetch_previous_index.sh" \
               "s3://$S3_BUCKET/$S3_PREFIX/builds/$YESTERDAY" "$WORKDIR/old-output" "$WORKDIR/exact.status" \
               "$GITHUB_WORKSPACE/geocoder/search/target/release/geocoder-transport" "$RUNNER_TEMP/search.status" \
@@ -1145,7 +1145,7 @@ jobs:
                 while ps -o stat= -s "$SESSION" | grep -q '^[^Z]'; do sleep 1; done
               fi
               cat "$WORKDIR/exact.log" 2> /dev/null || true
-              rm -f "$WORKDIR"/old-output/planet/quality/exact/{admin_polygons,admin_rings,arc_index,arc_vertices}.bin
+              rm -f "$WORKDIR"/old-output/planet/quality/exact/{admin_polygons,admin_ring_index,admin_rings,arc_index,arc_vertices}.bin
             fi
           fi
           if [ "$HAS_PREVIOUS" = "true" ]; then

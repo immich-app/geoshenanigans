@@ -49,6 +49,8 @@ static constexpr size_t POI_RECORD_STRIDE = 36;
 static constexpr size_t PLACE_NODE_STRIDE = 24;
 // The client files place_nodes.bin's section writes besides it.
 static constexpr const char* PLACE_SIDE_FILES[] = {"place_cells.bin", "place_hidden.bin"};
+// The client file admin_polygons.bin's section writes beside it (admin_polygon_files.h).
+static constexpr const char* POLYGON_SIDE_FILES[] = {"admin_ring_index.bin"};
 // postcode_centroids.bin's logical rows (postcode_files.h LogicalCentroid):
 // its section replays the postcode centroid files' logical stream, which
 // their codec (gcs_codec.h postcodes) writes as postcode_centroids.bin and

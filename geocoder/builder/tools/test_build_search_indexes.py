@@ -23,7 +23,7 @@ PORTAL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "t
 SERVER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "server")
 SEARCH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "search")
 # The files a dir's admin geometry is read from (server/src/admin_geometry.rs, ADMIN_GEOMETRY_FILES).
-ADMIN_GEOMETRY = ["admin_polygons.bin", "admin_rings.bin", "arc_index.bin", "arc_vertices.bin"]
+ADMIN_GEOMETRY = ["admin_polygons.bin", "admin_ring_index.bin", "admin_rings.bin", "arc_index.bin", "arc_vertices.bin"]
 
 # Stands in for place-search: `build <set> <out> ...` records its arguments and what the set dir
 # held (name -> link target) and writes the index files, then fails for a set path containing
@@ -413,7 +413,7 @@ def crate_constant(name):
 
 class TemplateTest(unittest.TestCase):
     MINIMAL_FILES = ["admin_cells.bin", "admin_entries.bin", "admin_own_names.bin", "admin_polygons.bin",
-                     "admin_rings.bin", "admin_tags.bin", "arc_index.bin", "arc_vertices.bin", "attribution.json",
+                     "admin_ring_index.bin", "admin_rings.bin", "admin_tags.bin", "arc_index.bin", "arc_vertices.bin", "attribution.json",
                      "place_cells.bin", "place_hidden.bin", "place_nodes.bin", "place_tags.bin",
                      "strings_core.bin", "strings_layout.json", "strings_tags_core.bin"]
 

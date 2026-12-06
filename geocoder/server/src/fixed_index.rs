@@ -208,6 +208,25 @@ impl<'a> FixedIndex<'a> {
         let (a, b) = self.residuals(bits, k, w)?;
         Some((origin.wrapping_add(line(k, span)).wrapping_add(a), origin.wrapping_add(line(k + 1, span)).wrapping_add(b)))
     }
+
+    /// Asks for the cache line of value i's bits ahead of a read.
+    #[inline(always)]
+    pub fn prefetch(&self, i: usize) {
+        if i >= self.count {
+            return;
+        }
+        if let Some((_, _, bits, w)) = self.entry(i / BLOCK) {
+            if let Some(byte) = self.bytes.get(bits + (((i % BLOCK) * w as usize) >> 3)) {
+                #[cfg(target_arch = "x86_64")]
+                // SAFETY: a prefetch reads nothing back and never faults.
+                unsafe {
+                    std::arch::x86_64::_mm_prefetch::<{ std::arch::x86_64::_MM_HINT_T0 }>((byte as *const u8).cast())
+                };
+                #[cfg(not(target_arch = "x86_64"))]
+                let _ = byte;
+            }
+        }
+    }
 }
 
 /// The block of the m values `v` (non-decreasing, 1 <= m <= BLOCK): its entry (offset 0), its bits

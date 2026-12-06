@@ -24,6 +24,7 @@
 #include <unistd.h>
 #include <vector>
 
+#include "admin_polygon_files.h"
 #include "arc_blocks.h"
 #include "chain_diff.h"
 #include "fixed_index.h"
@@ -204,20 +205,27 @@ std::vector<char> arc_index_file(std::vector<uint32_t> offsets, uint32_t end) {
 }
 
 // The bytes a patch's sections give a fixture dir's file `name`: arc_index.bin's
-// logical form, 4 a slot; any other file's size.
+// logical form, 4 a slot, and admin_polygons.bin's, 16 a record; any other
+// file's size.
 uint64_t section_size(const BuildDir& d, const std::string& name) {
     const std::vector<char>& f = d.at(name);
-    if (name != "arc_index.bin") return f.size();
     const auto* p = reinterpret_cast<const uint8_t*>(f.data());
+    if (name == "admin_polygons.bin")
+        return admin_polygon_files::ROW *
+               admin_polygon_files::read_table(f.size() >= 2 ? p + f.size() - 2 : nullptr, f.size()).records;
+    if (name != "arc_index.bin") return f.size();
     return 4 * (uint64_t(fixed_index::read_footer(p + f.size() - fixed_index::FOOTER_BYTES, f.size()).count) - 1);
 }
 
-// g's four admin geometry files, laid out as the builder writes them, into d:
-// a 16-byte record per slot (its ring block's offset, name_id, area, no
-// country, level 8; a tombstone's name NO, its block empty at the running
-// offset), the ring blocks in slot order, each arc slot's offset (then the
-// end) as a fixed index and the arc blocks in slot order.
-void put_arc_geometry(BuildDir& d, const ArcGeometry& g) {
+// g's five admin geometry files, laid out as the builder writes them, into d:
+// a record per slot (its ring block's offset, name_id, area, no country,
+// level 8; a tombstone's name NO, its block empty at the running offset) in
+// admin_polygons.bin and admin_ring_index.bin (admin_polygon_files.h), the
+// ring blocks in slot order, each arc slot's offset (then the end) as a fixed
+// index and the arc blocks in slot order. With `triples`, slot i's country
+// code is i % triples, so the records hold that many (country, level, rank)
+// triples at most.
+void put_arc_geometry(BuildDir& d, const ArcGeometry& g, uint32_t triples = 1) {
     std::vector<char> recs, rings, arcs;
     std::vector<uint32_t> index;
     for (size_t i = 0; i < g.keys.size(); i++) {
@@ -225,6 +233,7 @@ void put_arc_geometry(BuildDir& d, const ArcGeometry& g) {
         AdminPolygon p{};
         p.name_id = g.keys[i];
         p.admin_level = 8;
+        p.country_code = static_cast<uint16_t>(i % triples);
         p.area = tombstone ? 0.0f : static_cast<float>(g.keys[i]);
         append(recs, admin_polygon_record(p, static_cast<uint32_t>(rings.size())));
         rings.insert(rings.end(), g.rings[i].begin(), g.rings[i].end());
@@ -233,7 +242,10 @@ void put_arc_geometry(BuildDir& d, const ArcGeometry& g) {
         index.push_back(static_cast<uint32_t>(arcs.size()));
         arcs.insert(arcs.end(), arc.begin(), arc.end());
     }
-    d["admin_polygons.bin"] = recs;
+    const auto [polygons, ring_index] = admin_polygon_files::encode(reinterpret_cast<const uint8_t*>(recs.data()), recs.size() / 16,
+                                                                    static_cast<uint32_t>(rings.size()));
+    d["admin_polygons.bin"] = std::vector<char>(polygons.begin(), polygons.end());
+    d["admin_ring_index.bin"] = std::vector<char>(ring_index.begin(), ring_index.end());
     d["admin_rings.bin"] = rings;
     d["arc_index.bin"] = arc_index_file(index, static_cast<uint32_t>(arcs.size()));
     d["arc_vertices.bin"] = arcs;
@@ -4826,9 +4838,9 @@ LogCheck merged_by_slot(const BuildDir& old_d, const BuildDir& new_d) {
         for (const AdminSlotFamily& family : ADMIN_SLOT_FAMILIES)
             for (const PatchFileId fid : {family.slots, family.blocks}) {
                 const std::string name = patch_file_names[uint32_t(fid)];
-                // A copy is of the file as it sits (the arc index's, of its logical form, encoded
-                // again), a merge writes the logical form.
-                const uint64_t copied = name == "arc_index.bin" ? section_size(new_d, name) : new_d.at(name).size();
+                // A copy is of the file as it sits (the arc index's and the polygons', of their
+                // logical form, encoded again), a merge writes the logical form.
+                const uint64_t copied = name == "arc_index.bin" || name == "admin_polygons.bin" ? section_size(new_d, name) : new_d.at(name).size();
                 const std::string line = old_d.at(name) == new_d.at(name)
                                              ? name + ": unchanged (copied " + std::to_string(copied) + " bytes from old)"
                                              : name + ": " + std::to_string(section_size(new_d, name)) + " bytes";
@@ -5002,6 +5014,29 @@ TEST(patch_encodes_the_arc_index_again_when_the_last_arc_grows) {
 
     const std::vector<char> raw = raw_patch(c);
     CHECK(copied_old_at(raw, PatchFileId::ARC_INDEX, 40 * 4) != std::string::npos);
+    CHECK(apply_modes(c, ALL_MODES).bad.empty());
+}
+
+// The last polygon's ring running over one arc more grows admin_rings.bin
+// while every record stays: admin_polygons goes as COPY_OLD of its 16-byte
+// rows, but its ring index ends where admin_rings.bin does, so the patcher
+// encodes the family again with the client list's end rather than copying
+// its files as they sit. Every mode applies it.
+TEST(patch_encodes_the_polygons_again_when_the_last_ring_grows) {
+    ScratchDir dir("lowmem-ring-last-grown");
+    const ArcSlots old_a = arc_slots(40, 30, 12);
+    ArcSlots new_a = old_a;
+    new_a.rings.back().push_back(new_a.rings.back().front());
+    BuildDir old_d, new_d;
+    put_arc_slots(old_d, old_a);
+    put_arc_slots(new_d, new_a);
+    REQUIRE(old_d.at("admin_polygons.bin") == new_d.at("admin_polygons.bin"));
+    REQUIRE(old_d.at("admin_ring_index.bin") != new_d.at("admin_ring_index.bin"));
+    const LowMemCase c{dir.path(), "last-ring-grown"};
+    REQUIRE(prepare(c, old_d, new_d).empty());
+
+    const std::vector<char> raw = raw_patch(c);
+    CHECK(copied_old_at(raw, PatchFileId::ADMIN_POLYGONS, 12 * ADMIN_POLYGON_STRIDE) != std::string::npos);
     CHECK(apply_modes(c, ALL_MODES).bad.empty());
 }
 
@@ -5207,8 +5242,11 @@ TEST(patch_empty_admin_geometry_files_go_as_empty_full_replacements) {
     for (const AdminSlotFamily& family : ADMIN_SLOT_FAMILIES)
         for (const PatchFileId fid : {family.slots, family.blocks})
             old_d[patch_file_names[uint32_t(fid)]] = new_d[patch_file_names[uint32_t(fid)]] = {};
-    // An arc index of no slots is the end alone.
+    // An arc index of no slots is the end alone, as is a ring index of no
+    // records.
     old_d["arc_index.bin"] = new_d["arc_index.bin"] = arc_index_file({}, 0);
+    const std::vector<uint8_t> no_rings = admin_polygon_files::ring_codec::encode({0});
+    old_d["admin_ring_index.bin"] = new_d["admin_ring_index.bin"] = std::vector<char>(no_rings.begin(), no_rings.end());
     const std::pair<const char*, const BuildDir*> days[] = {{"edited", &new_d}, {"same", &old_d}};
     for (const auto& [name, new_day] : days) {
         const LowMemCase c{dir.path(), name};
@@ -5339,6 +5377,27 @@ TEST(patch_heap_stays_flat_as_the_polygons_family_takes_renamed_polygons) {
         return patch_holds(c, section_head(PatchFileId::ADMIN_POLYGONS, ADMIN_POLYGON_STRIDE, records, records),
                            "merge of " + std::to_string(2 * n) + " polygon records");
     }, 20000).empty());
+}
+
+// The same with 65,535 (country, level, rank) triples, the format's most, in
+// both sizes, n = 33,000 and 330,000: the encoder's code map and the
+// decoder's code table are at the format's bound whatever the count of
+// records, and the heap stays flat in every mode.
+TEST(patch_heap_stays_flat_with_the_polygons_familys_most_triples) {
+    CHECK(heap_flat([](const LowMemCase& c, uint32_t n) {
+        std::mt19937 rng(20261206);
+        const ArcGeometry old_g = arc_geometry(rng, 2 * n, 10, 24);
+        ArcGeometry new_g = old_g;
+        for (uint32_t& key : new_g.keys)
+            if (key != NO) key += 3000000;
+        BuildDir old_d, new_d;
+        put_arc_geometry(old_d, old_g, admin_polygon_files::MAX_CODES);
+        put_arc_geometry(new_d, new_g, admin_polygon_files::MAX_CODES);
+        if (std::string e = prepare(c, old_d, new_d); !e.empty()) return e;
+        const uint64_t records = uint64_t{2} * n * ADMIN_POLYGON_STRIDE;
+        return patch_holds(c, section_head(PatchFileId::ADMIN_POLYGONS, ADMIN_POLYGON_STRIDE, records, records),
+                           "merge of " + std::to_string(2 * n) + " polygon records");
+    }, 33000).empty());
 }
 
 // v14's parent-id remap is its street leg alone: one carrying v13's three

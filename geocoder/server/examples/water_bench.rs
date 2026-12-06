@@ -28,8 +28,8 @@
 // arguments, a dataset dir of no dataset and cells of no point to time exit with a message and
 // status 2.
 use query_server::{
-    cell_id_at_level, cell_pairs, mmap_file, AdminGeometry, AdminPolygon, CellPairs, ContinentSlot, Index,
-    MultiIndex, WaterLayer, ADMIN_POLYGON_RECORD_BYTES, DEFAULT_ADMIN_CELL_LEVEL, DEFAULT_SEARCH_DISTANCE,
+    cell_id_at_level, cell_pairs, mmap_file, AdminGeometry, AdminPolygon, AdminRecords, CellPairs, ContinentSlot, Index,
+    MultiIndex, WaterLayer, ADMIN_RING_INDEX_FILE, DEFAULT_ADMIN_CELL_LEVEL, DEFAULT_SEARCH_DISTANCE,
     DEFAULT_STREET_CELL_LEVEL, ID_MASK, INTERIOR_FLAG,
 };
 use s2::cell::Cell;
@@ -112,21 +112,15 @@ struct Water {
 
 impl Water {
     fn load(dir: &str) -> Water {
-        let polygons = mmap_file(&format!("{dir}/admin_polygons.bin")).expect("admin_polygons.bin");
+        // The records as the server reads them: admin_polygons.bin with its admin_ring_index.bin.
+        let records = AdminRecords::open(
+            mmap_file(&format!("{dir}/admin_polygons.bin")).expect("admin_polygons.bin"),
+            mmap_file(&format!("{dir}/{ADMIN_RING_INDEX_FILE}")).expect(ADMIN_RING_INDEX_FILE),
+            dir,
+        )
+        .expect("water polygon records");
+        let records = (0..records.len()).map(|i| records.record(i).expect("water polygon record")).collect();
         let geometry = AdminGeometry::load(dir).expect("water geometry");
-        let bytes = polygons.as_slice();
-        let n = bytes.len() / ADMIN_POLYGON_RECORD_BYTES as usize;
-        let records = (0..n)
-            .map(|i| {
-                let at = i * ADMIN_POLYGON_RECORD_BYTES as usize;
-                let end = if i + 1 < n {
-                    u64::from(u32::from_le_bytes(bytes[at + 16..at + 20].try_into().unwrap()))
-                } else {
-                    geometry.rings_len()
-                };
-                AdminPolygon::from_record(&bytes[at..at + 16], end)
-            })
-            .collect();
         let index = CellPairs::open(
             mmap_file(&format!("{dir}/admin_cells.bin")).expect("admin_cells.bin"),
             mmap_file(&format!("{dir}/admin_entries.bin")).expect("admin_entries.bin"),
@@ -371,6 +365,22 @@ mod tests {
         {
             assert_eq!(args(list), Err(format!("{bad}\n{USAGE}")), "{list:?}");
         }
+    }
+
+    #[test]
+    fn the_water_records_load_from_the_compact_files() {
+        // The water fixture's day 3, as the water layer writes it: its records' ring blocks lie
+        // back to back up to the end of admin_rings.bin, and some hold rings and an area.
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../testdata/water_dir/day3");
+        let water = Water::load(dir);
+        assert!(!water.records.is_empty());
+        let mut at = 0u64;
+        for r in &water.records {
+            assert_eq!(u64::from(r.ring_offset), at);
+            at += u64::from(r.ring_bytes);
+        }
+        assert_eq!(at, water.geometry.rings_len());
+        assert!(water.records.iter().any(|r| r.ring_bytes > 0 && r.area > 0.0));
     }
 
     #[test]

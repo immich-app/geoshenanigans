@@ -5,6 +5,7 @@
 // permute. In the sanitized suite: the topology's scatter and partition
 // passes, the minimal chains and the repair grid index their arrays directly.
 #include "admin_arcs.h"
+#include "admin_polygon_files.h"
 
 #include <algorithm>
 #include <cmath>
@@ -1734,8 +1735,8 @@ TEST(a_dirs_arc_and_ring_files_lay_the_blocks_out_in_slot_order) {
         const std::string at_dir = dir.path() + "/tier" + std::to_string(t);
         std::filesystem::create_directories(at_dir);
         const size_t ring_bytes = write_ring_files(at_dir, blocks, t, {five, admin_polygon_tombstone(), zero}, {5, NO_DATA, 0});
-        const std::vector<char> records = read_bytes(at_dir + "/admin_polygons.bin"),
-                                rings = read_bytes(at_dir + "/admin_rings.bin");
+        const std::vector<uint8_t> rows = admin_polygon_files::read_rows(at_dir);
+        const std::vector<char> records(rows.begin(), rows.end()), rings = read_bytes(at_dir + "/admin_rings.bin");
         REQUIRE(records.size() == 3 * sizeof(AdminPolygonRecord));
         AdminPolygonRecord got[3];
         std::memcpy(got, records.data(), records.size());

@@ -731,7 +731,7 @@ to the same files ([builder/PATCHING.md](builder/PATCHING.md#transport-units)).
 | `interp_ways.bin`, `interp_nodes.bin` | Interpolation ways and their nodes, in the street ways' format; in cell order as the ways are, then by street and range |
 | `interp_postcodes.bin` | Postcode of each OSM interpolation section or TIGER range, in blocks aligned with the interpolation ways |
 | `admin_cells.bin`, `admin_entries.bin` | S2 cell index for admin boundaries: lists in blocks of 8 cells, each against the one before (the cell pair layout, `builder/src/cell_pairs.h`) |
-| `admin_polygons.bin`, `admin_rings.bin` | Admin polygon records (postcode areas among them, at level 13; each polygon's Nominatim rank_address, which the builder computes, in the last byte) and their rings, as refs to arcs |
+| `admin_polygons.bin`, `admin_ring_index.bin`, `admin_rings.bin` | Admin polygon records (postcode areas among them, at level 13; each polygon's Nominatim rank_address, which the builder computes, with its country code and level in a code table), each ring block's offset, and their rings, as refs to arcs |
 | `arc_index.bin`, `arc_vertices.bin` | The boundary arcs those rings share, each border once (per boundary tier: `quality/simplified` or `quality/exact`): each arc slot's block offset and the end in blocks of 256, each value's residual from its block's line at a fixed width (`builder/src/fixed_index.h`), and the arc blocks (`builder/src/arc_blocks.h`) |
 | `admin_own_names.bin` | Beside the admin polygons: each polygon's own name where it goes by the English name of the place node it links (Sosnovka for Сосновка), as (slot, core string) pairs by slot, which the addr:city crosscheck and place search read beside the name it goes by |
 | `admin_parents.bin` | Per admin polygon: the next larger polygon containing it |
@@ -746,7 +746,7 @@ to the same files ([builder/PATCHING.md](builder/PATCHING.md#transport-units)).
 | `poi_meta.json` | POI category names and scoring parameters |
 | `attribution.json` | In each mode dir: the credit of the data it holds, one entry per source ([PATCHING.md](PATCHING.md#attribution)) |
 | `poi_attribution.json` | In a POI tier dir: Wikidata's credit, where its sitelinks ranked a POI of it, and the Wikipedia importance's, where it scored one ([PATCHING.md](PATCHING.md#attribution)) |
-| `water/` | The water layer, a set of its own in the admin files' formats (`admin_polygons.bin`, `admin_rings.bin`, `arc_index.bin`, `arc_vertices.bin`, `admin_cells.bin`, `admin_entries.bin`, `strings_core.bin`, `strings_layout.json`), `water_cut_arcs.bin`, a bit per arc slot marking the cuts between two pieces of one water, and `water_meta.json`, each type code's class, type and Nominatim rank: a record per polygon carrying its OSM object's name, type code, area and flags, and nothing pointing into the other files (`server/src/water.rs`, `builder/src/water_layer.h`) |
+| `water/` | The water layer, a set of its own in the admin files' formats (`admin_polygons.bin`, `admin_ring_index.bin`, `admin_rings.bin`, `arc_index.bin`, `arc_vertices.bin`, `admin_cells.bin`, `admin_entries.bin`, `strings_core.bin`, `strings_layout.json`), `water_cut_arcs.bin`, a bit per arc slot marking the cuts between two pieces of one water, and `water_meta.json`, each type code's class, type and Nominatim rank: a record per polygon carrying its OSM object's name, type code, area and flags, and nothing pointing into the other files (`server/src/water.rs`, `builder/src/water_layer.h`) |
 
 ## Building from Source
 
