@@ -1656,24 +1656,28 @@ TEST(each_tiers_ring_blocks_box_each_chunk_by_its_arcs_as_the_tier_stores_them) 
             REQUIRE(c.has_box);
             ArcBox want;
             for (const arc_blocks::SlotRef& r : c.refs) want.add(extents[arc_of.at(r.slot)]);
-            CHECK(c.box == want);
+            // Rounded outward to 1024 e7 units, so it holds them.
+            CHECK(c.box == arc_blocks::rounded_box(want));
+            CHECK(c.box.min_lng <= want.min_lng && c.box.max_lng >= want.max_lng && c.box.max_lat >= want.max_lat);
             boxed++;
         }
     }
     CHECK(boxed >= 9);
-    // A box one unit wider, and refs other than the first tier's, abort the check.
+    // A box a step off on one side, and refs other than the first tier's,
+    // abort the check.
     AdminArcBlocks wide = blocks;
     const BlockSpan whole = wide.polygons[64].blocks[0];
-    REQUIRE(wide.rings[0][whole.offset] < 0x80);  // a one-byte head, then the box's min longitude
-    int32_t west;
-    std::memcpy(&west, wide.rings[0].data() + whole.offset + 1, 4);
-    west -= 1;
-    std::memcpy(wide.rings[0].data() + whole.offset + 1, &west, 4);
+    REQUIRE(wide.rings[0][whole.offset] < 0x80);  // a one-byte head, then the box's west side's varint
+    wide.rings[0][whole.offset + 1] ^= 2;          // zz of its steps two off: one step west or east
     CHECK(refusal_of([&] { check_ring_blocks(wide, 2); }).find("polygon 64's ring block in quality/simplified boxes a chunk other than by its arcs' extent") !=
           std::string::npos);
     AdminArcBlocks flipped = blocks;
     const BlockSpan exact = flipped.polygons[64].blocks[1];
-    flipped.rings[1][exact.offset + 14] ^= 1;  // the first ref's reversed bit, after the head, the box and the body length
+    // The first ref's reversed bit: past the head and the box's three varints.
+    const uint8_t* p = flipped.rings[1].data() + exact.offset + 1;
+    uint64_t v;
+    for (int i = 0; i < 3; i++) REQUIRE(arc_blocks::get_varint(p, flipped.rings[1].data() + exact.offset + exact.size, v));
+    flipped.rings[1][static_cast<size_t>(p - flipped.rings[1].data())] ^= 1;
     CHECK(refusal_of([&] { check_ring_blocks(flipped, 2); }).find("polygon 64's ring block in quality/exact holds other chunks of refs than in quality/simplified") !=
           std::string::npos);
 }

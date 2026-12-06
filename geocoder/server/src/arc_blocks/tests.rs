@@ -1,6 +1,7 @@
 use super::*;
 use crate::arc_fixture::{
-    arc_block_of_deltas, box_bytes, encode_arc, encode_ring, grid_step, head_bytes, mix64, put_varint, zigzag, ArcFixture, ArcExtent, Ref, CHUNK_BOX_MIN_REFS,
+    arc_block_of_deltas, box_bytes, encode_arc, encode_ring, encode_ring_block, grid_step, head_bytes, mix64, put_varint, zigzag, ArcFixture, ArcExtent, Ref,
+    CHUNK_BOX_MIN_REFS,
     REF_CHUNK_MIN,
 };
 use crate::test_rng::Rng;
@@ -326,6 +327,16 @@ fn slot_box(slot: u32) -> ArcExtent {
     ArcExtent { min_lng: c - 10, max_lng: c + 10, max_lat: c }
 }
 
+/// The box a chunk stores of an extent: rounded outward to steps of CHUNK_BOX_UNIT.
+fn rounded(e: ArcExtent) -> ChunkBox {
+    let u = CHUNK_BOX_UNIT;
+    ChunkBox {
+        min_lng: ((e.min_lng as i64).div_euclid(u) * u) as i32,
+        max_lng: ((e.max_lng as i64 + u - 1).div_euclid(u) * u) as i32,
+        max_lat: ((e.max_lat as i64 + u - 1).div_euclid(u) * u) as i32,
+    }
+}
+
 #[test]
 fn a_ring_of_up_to_eight_refs_is_one_chunk_without_a_box() {
     for n in 1..=CHUNK_BOX_MIN_REFS as u32 {
@@ -356,7 +367,10 @@ fn a_longer_ring_is_cut_into_boxed_chunks_where_its_slots_say() {
             assert!(chunk[..chunk.len() - 1].iter().enumerate().all(|(j, r)| j + 1 < REF_CHUNK_MIN || !cut(r.slot)));
             let mut want = ArcExtent::EMPTY;
             chunk.iter().for_each(|r| want.add(slot_box(r.slot)));
-            assert_eq!(*bbox, Some(ChunkBox { min_lng: want.min_lng, max_lng: want.max_lng, max_lat: want.max_lat }));
+            // Rounded outward, so it holds the arcs' extent.
+            let b = bbox.unwrap();
+            assert_eq!(b, rounded(want));
+            assert!(b.min_lng <= want.min_lng && b.max_lng >= want.max_lng && b.max_lat >= want.max_lat);
         }
         assert_eq!(at, n as usize);
         // Skipped, a boxed chunk's refs are jumped over, and the ring still ends.
@@ -368,7 +382,10 @@ fn a_longer_ring_is_cut_into_boxed_chunks_where_its_slots_say() {
 #[test]
 fn a_block_of_several_rings_walks_them_in_order() {
     let (outer, hole) = (refs(40), refs(3));
-    let block = [encode_ring(&outer, slot_box), encode_ring(&hole, slot_box)].concat();
+    let block = encode_ring_block(&[outer.clone(), hole.clone()], slot_box);
+    // The hole's chunk goes on from the outer ring's (its first ref against that ring's last
+    // chunk's), so the block is not the two rings' blocks back to back.
+    assert_ne!(block, [encode_ring(&outer, slot_box), encode_ring(&hole, slot_box)].concat());
     let w = Walk::of(&block).unwrap();
     let walked: Vec<ArcRef> = w.chunks.iter().flat_map(|c| c.1.iter().copied()).collect();
     assert_eq!(walked, [arc_refs(&outer), arc_refs(&hole)].concat());
@@ -380,7 +397,7 @@ fn a_block_of_several_rings_walks_them_in_order() {
 
 #[test]
 fn truncated_and_malformed_ring_blocks_never_panic() {
-    let block = [encode_ring(&refs(40), slot_box), encode_ring(&refs(3), slot_box)].concat();
+    let block = encode_ring_block(&[refs(40), refs(3)], slot_box);
     let ends: Vec<usize> = { let first = encode_ring(&refs(40), slot_box).len(); vec![first, block.len()] };
     let (index, vertices) = (vec![0u8; 4000], vec![0u8; 9]);
     let arcs = ArcFiles::new(&index, &vertices);
@@ -397,21 +414,30 @@ fn truncated_and_malformed_ring_blocks_never_panic() {
         b
     };
     let ref_bytes = |delta: i64| { let mut b = Vec::new(); put_varint(zigzag(delta) << 1, &mut b); b };
-    let boxed = |refs: u64, body: u64, refs_bytes: &[u8]| {
-        let mut rest = [1i32, 2, 3].iter().flat_map(|c| c.to_le_bytes()).collect::<Vec<u8>>();
+    // A boxed chunk of box steps (0, 1, 1) (0 to 1024 e7, below 1024), a first ref to slot 0, then
+    // `body` and the other refs' bytes.
+    let boxed_by = |east: i64, refs: u64, body: u64, refs_bytes: &[u8]| {
+        let mut rest = Vec::new();
+        for d in [0, east, 1] {
+            put_varint(zigzag(d), &mut rest);
+        }
+        rest.push(0);
         put_varint(body, &mut rest);
         rest.extend(refs_bytes);
         chunk(refs << 2 | 3, &rest)
     };
+    let boxed = |refs: u64, body: u64, refs_bytes: &[u8]| boxed_by(1, refs, body, refs_bytes);
     for bad in [
         chunk(1, &[0]),                       // a chunk of no refs
         chunk(17 << 2 | 1, &[0; 17]),         // more than REF_CHUNK_MAX
         chunk(1 << 2, &[0]),                  // ends no ring
         chunk(1 << 2 | 1, &ref_bytes(-1)),    // a slot below 0
         chunk(2 << 2 | 1, &[ref_bytes(u32::MAX as i64), ref_bytes(1)].concat()), // past u32
-        boxed(1, 5, &[0]),                    // a body past the block
+        boxed(1, 5, &[]),                     // a body past the block
         boxed(1, 2, &[0, 0]),                 // a body longer than its refs
-        boxed(2, 1, &[0, 0]),                 // a body shorter than its refs
+        boxed(3, 1, &[0, 0]),                 // a body shorter than its refs
+        boxed_by(1 << 21, 1, 0, &[]),         // a box side past i32 in e7
+        boxed_by(i64::MIN / 2, 1, 0, &[]),    // a box side far past it
         chunk(1 << 2 | 1, &[0x80; 11]),       // an overlong ref
         chunk(u64::MAX, &[]),                 // a head past every count
     ] {
@@ -419,10 +445,50 @@ fn truncated_and_malformed_ring_blocks_never_panic() {
         // A point inside the boxed chunks' box, so they are read.
         assert_eq!(ring_block_contains(&bad, arcs, PointE7 { lat: 0, lng: 1 }, None), None, "{bad:?}");
     }
+    // A box side at the last step i32 holds is one.
+    assert!(Walk::of(&boxed_by((1 << 21) - 1, 1, 0, &[])).is_some());
     // The largest slot is a slot, but none the arc files hold.
     let top = chunk(1 << 2 | 1, &ref_bytes(u32::MAX as i64));
     assert_eq!(Walk::of(&top).unwrap().chunks[0].1, [ArcRef { slot: u32::MAX, reversed: false }]);
     assert_eq!(ring_block_contains(&top, arcs, PointE7 { lat: 0, lng: 0 }, Some(&mut ArcMemo::default())), None);
+}
+
+/// Reads every chunk but its first boxed one.
+#[derive(Default)]
+struct AllButFirst {
+    boxed: usize,
+    refs: Vec<ArcRef>,
+}
+
+impl RingVisitor for AllButFirst {
+    fn wants_chunk(&mut self, _: &ChunkBox) -> bool {
+        self.boxed += 1;
+        self.boxed > 1
+    }
+
+    fn arc(&mut self, r: ArcRef) -> Option<()> {
+        self.refs.push(r);
+        Some(())
+    }
+}
+
+#[test]
+fn a_skipped_chunks_first_ref_is_read_for_the_chunk_after_it() {
+    // A ring of boxed chunks: each chunk's first ref is coded against the one before it, so a walk
+    // that skips the first chunk by its box still gets the second's slots right.
+    let r = refs(60);
+    let block = encode_ring(&r, slot_box);
+    let all = Walk::of(&block).unwrap();
+    assert!(all.chunks.len() >= 3);
+    let mut v = AllButFirst::default();
+    walk_rings(&block, &mut v).unwrap();
+    assert_eq!(v.boxed, all.chunks.len());
+    assert_eq!(v.refs, arc_refs(&r[all.chunks[0].1.len()..]));
+    // The same refs as a second ring of the block, after the first: decoded the same.
+    let block = encode_ring_block(&[refs(20), r.clone()], slot_box);
+    let w = Walk::of(&block).unwrap();
+    let walked: Vec<ArcRef> = w.chunks.iter().flat_map(|c| c.1.iter().copied()).collect();
+    assert_eq!(walked, [arc_refs(&refs(20)), arc_refs(&r)].concat());
 }
 
 /// A square ring of `per_side` arcs a side, each of `vertices` vertices on grid k's grid along
@@ -503,8 +569,8 @@ fn a_point_outside_a_chunks_box_reads_none_of_its_arcs() {
 
 #[test]
 fn points_on_and_beside_a_chunks_box_answer_as_its_arcs_do() {
-    // A chunk's box is its arcs' stored extent, read with no slack: their vertices lie on its
-    // sides, and points on those vertices and a unit off them either way get the stored arcs'
+    // A chunk's box is its arcs' stored extent rounded outward, read with no slack: points on
+    // their vertices and a unit off them either way, and on the box's sides, get the stored arcs'
     // answers, on each grid.
     for k in 0..4u8 {
         let mut fx = ArcFixture::new();
@@ -513,21 +579,23 @@ fn points_on_and_beside_a_chunks_box_answer_as_its_arcs_do() {
         let (index, vertices) = (fx.arc_index(), fx.arc_vertices());
         let arcs = ArcFiles::new(&index, &vertices);
         let w = Walk::of(&block).unwrap();
-        let mut on_sides = 0;
         for (bbox, chunk) in &w.chunks {
             let b = bbox.unwrap();
+            let (west, east, north) = (b.min_lng as i64, b.max_lng as i64, b.max_lat as i64);
             for a in chunk {
                 let s = a.slot as usize;
                 for v in &ring[s * 4..s * 4 + 5] {
-                    on_sides += usize::from(v.lng == b.min_lng as i64 || v.lng == b.max_lng as i64 || v.lat == b.max_lat as i64);
+                    // The vertex and its neighbours, and the points on the box's sides level with it.
+                    let mut probes = vec![PointE7 { lat: v.lat, lng: west }, PointE7 { lat: v.lat, lng: east }, PointE7 { lat: north, lng: v.lng }];
                     for (dl, dg) in [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 0), (0, 1), (1, -1), (1, 0), (1, 1)] {
-                        let p = PointE7 { lat: v.lat + dl, lng: v.lng + dg };
+                        probes.push(PointE7 { lat: v.lat + dl, lng: v.lng + dg });
+                    }
+                    for p in probes {
                         assert_eq!(ring_block_contains(&block, arcs, p, None), Some(odd_crossings(&ring, p)), "k {k} {p:?}");
                     }
                 }
             }
         }
-        assert!(on_sides >= w.chunks.len(), "k {k}: {on_sides} vertices on box sides");
     }
 }
 

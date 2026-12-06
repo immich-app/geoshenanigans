@@ -27,16 +27,23 @@
 //
 // A ring block is a polygon's rings, its outer ring first, back to back. A
 // ring is one or more chunks of refs to arc slots: a head varint
-// (refs << 2 | has_box << 1 | last_in_ring), with a box the i32 min
-// longitude, max longitude and max latitude in e7 units of its arcs' vertices
-// as the dir's arc blocks store them (their exact extent, so a reader skips a
-// chunk by it with no slack) and a varint of the bytes of refs after it, then
-// each ref as
-// varint(zz(slot - the slot before it in the chunk, 0 for the first) << 1 |
-// reversed). A ring of at most kChunkBoxMinRefs refs is one chunk without a
+// (refs << 2 | has_box << 1 | last_in_ring); with a box, the box; then its
+// first ref; with a box, a varint of the bytes of its other refs; then those.
+// A box is the extent in e7 units of its arcs' vertices as the dir's arc
+// blocks store them (min longitude, max longitude, max latitude), rounded
+// outward to steps of kChunkBoxUnit e7 units (the min down, the maxes up), so
+// a reader skips a chunk by it with no slack; it is stored as three varints,
+// each zz(the side in steps - that side of the box of the boxed chunk before
+// it in the ring block, 0 for the first). The first ref is
+// varint(zz(slot - the first slot of the chunk before it in the ring block, 0
+// for the first) << 1 | reversed), each other ref varint(zz(slot - the slot
+// before it in the chunk) << 1 | reversed); a reader that skips a chunk by
+// its box still reads its first ref, which the next chunk's is coded
+// against. A ring of at most kChunkBoxMinRefs refs is one chunk without a
 // box; a longer one is cut where its refs' planet slots say (kRefChunkMin,
 // kRefChunkMax, kRefChunkCutMask), so a ref put in or taken out changes only
-// the chunk around it and the cuts are the planet's in every region.
+// the chunk around it (and the deltas of the chunk after it) and the cuts are
+// the planet's in every region.
 #pragma once
 
 #include <algorithm>
@@ -85,6 +92,33 @@ namespace arc_blocks {
 
 inline uint64_t zigzag(int64_t v) { return (static_cast<uint64_t>(v) << 1) ^ static_cast<uint64_t>(v >> 63); }
 inline int64_t unzigzag(uint64_t z) { return static_cast<int64_t>(z >> 1) ^ -static_cast<int64_t>(z & 1); }
+
+// The e7 units a ring chunk's box side steps by.
+constexpr int64_t kChunkBoxUnit = 1024;
+// The steps a box side may take: those whose e7 value fits i32.
+constexpr int64_t kChunkBoxMinStep = -(int64_t(1) << 31) / kChunkBoxUnit, kChunkBoxMaxStep = ((int64_t(1) << 31) - 1) / kChunkBoxUnit;
+
+inline int64_t floor_div(int64_t a, int64_t b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
+inline int64_t ceil_div(int64_t a, int64_t b) { return -floor_div(-a, b); }
+
+// A box as a ring chunk stores it: its sides in steps of kChunkBoxUnit,
+// rounded outward (the min longitude down, the max longitude and latitude
+// up).
+struct BoxSteps {
+    int64_t west = 0, east = 0, north = 0;
+};
+inline BoxSteps box_steps(const ArcBox& b) {
+    return {floor_div(b.min_lng, kChunkBoxUnit), ceil_div(b.max_lng, kChunkBoxUnit), ceil_div(b.max_lat, kChunkBoxUnit)};
+}
+// The box a reader rebuilds from the steps, in e7 units: it holds `b`.
+inline ArcBox rounded_box(const ArcBox& b) {
+    const BoxSteps s = box_steps(b);
+    ArcBox out;
+    out.min_lng = static_cast<int32_t>(s.west * kChunkBoxUnit);
+    out.max_lng = static_cast<int32_t>(s.east * kChunkBoxUnit);
+    out.max_lat = static_cast<int32_t>(s.north * kChunkBoxUnit);
+    return out;
+}
 
 // The encoders write at `out` and return how many bytes they wrote; given a
 // null `out` they write nothing and return how many they would.
@@ -433,48 +467,64 @@ inline bool cuts_after(uint32_t refs, uint32_t planet_slot) {
     return refs == kRefChunkMax || (refs >= kRefChunkMin && (mix64(planet_slot) & kRefChunkCutMask) == kRefChunkCutMask);
 }
 
-// One chunk of `count` refs, ref(0) ... ref(count - 1) (each a SlotRef or
-// RingRef), with the box `box` when `boxed`, the last of its ring when `last`.
-template <class RefAt>
-size_t encode_chunk(size_t count, RefAt ref, bool boxed, const ArcBox& box, bool last, uint8_t* out) {
-    size_t at = 0;
-    auto sub = [&]() { return out ? out + at : nullptr; };
-    const uint64_t head = (uint64_t(count) << 2) | (boxed ? 2u : 0u) | (last ? 1u : 0u);
-    at += put_varint(head, sub());
-    auto value = [](uint32_t slot, int64_t prev, bool reversed) {
-        return (zigzag(int64_t(slot) - prev) << 1) | (reversed ? 1u : 0u);
-    };
-    if (boxed) {
-        size_t body = 0;
-        int64_t prev = 0;
-        for (size_t i = 0; i < count; i++) {
-            const auto r = ref(i);
-            body += put_varint(value(r.slot, prev, r.reversed), nullptr);
-            prev = r.slot;
-        }
-        at += put_i32(box.min_lng, sub());
-        at += put_i32(box.max_lng, sub());
-        at += put_i32(box.max_lat, sub());
-        at += put_varint(body, sub());
-    }
-    int64_t prev = 0;
-    for (size_t i = 0; i < count; i++) {
-        const auto r = ref(i);
-        at += put_varint(value(r.slot, prev, r.reversed), sub());
-        prev = r.slot;
-    }
-    return at;
-}
+// The chunks of one ring block as they are written, one after another: what
+// the next chunk's box and first ref are coded against.
+struct RingBlockWriter {
+    BoxSteps box;
+    int64_t first = 0;
 
-// The chunks of one ring of n refs, ref(0) ... ref(n - 1), n >= 1.
+    // One chunk of `count` refs, ref(0) ... ref(count - 1) (each a SlotRef or
+    // RingRef), with the box `box` (e7 units, rounded outward as it is
+    // written) when `boxed`, the last of its ring when `last`; written at `out`
+    // unless it is null, the writer moved past it either way.
+    template <class RefAt>
+    size_t chunk(size_t count, RefAt ref, bool boxed, const ArcBox& b, bool last, uint8_t* out) {
+        size_t at = 0;
+        auto sub = [&]() { return out ? out + at : nullptr; };
+        auto value = [](uint32_t slot, int64_t before, bool reversed) {
+            return (zigzag(int64_t(slot) - before) << 1) | (reversed ? 1u : 0u);
+        };
+        at += put_varint((uint64_t(count) << 2) | (boxed ? 2u : 0u) | (last ? 1u : 0u), sub());
+        if (boxed) {
+            const BoxSteps s = box_steps(b);
+            at += put_varint(zigzag(s.west - box.west), sub());
+            at += put_varint(zigzag(s.east - box.east), sub());
+            at += put_varint(zigzag(s.north - box.north), sub());
+            box = s;
+        }
+        const auto r0 = ref(0);
+        at += put_varint(value(r0.slot, first, r0.reversed), sub());
+        first = r0.slot;
+        if (boxed) {
+            size_t body = 0;
+            int64_t before = r0.slot;
+            for (size_t i = 1; i < count; i++) {
+                const auto r = ref(i);
+                body += put_varint(value(r.slot, before, r.reversed), nullptr);
+                before = r.slot;
+            }
+            at += put_varint(body, sub());
+        }
+        int64_t before = r0.slot;
+        for (size_t i = 1; i < count; i++) {
+            const auto r = ref(i);
+            at += put_varint(value(r.slot, before, r.reversed), sub());
+            before = r.slot;
+        }
+        return at;
+    }
+};
+
+// The chunks of one ring of n refs, ref(0) ... ref(n - 1), n >= 1, after
+// those `w` wrote before it in its ring block.
 template <class RefAt>
-size_t encode_ring(size_t n, RefAt ref, uint8_t* out) {
+size_t encode_ring(size_t n, RefAt ref, RingBlockWriter& w, uint8_t* out) {
     size_t at = 0;
     auto chunk = [&](size_t first, size_t count, bool boxed, bool last) {
         ArcBox box;
         if (boxed)
             for (size_t i = first; i < first + count; i++) box.add(ref(i).box);
-        at += encode_chunk(count, [&](size_t i) { return ref(first + i); }, boxed, box, last, out ? out + at : nullptr);
+        at += w.chunk(count, [&](size_t i) { return ref(first + i); }, boxed, box, last, out ? out + at : nullptr);
     };
     if (n <= kChunkBoxMinRefs) {
         chunk(0, n, false, true);
@@ -504,14 +554,24 @@ struct RingChunk {
     bool last_in_ring = false;
 };
 
-// A ring block's chunks in order; false for one that isn't well formed (a
-// truncated or overlong varint, a chunk of 0 or more than kRefChunkMax refs,
-// a box whose byte count disagrees with its refs, a slot outside u32, or a
-// block whose last chunk ends no ring).
+// A ring block's chunks in order, each box as a reader rebuilds it (e7
+// units); false for one that isn't well formed (a truncated or overlong
+// varint, a chunk of 0 or more than kRefChunkMax refs, a box side past i32 in
+// e7 units, a body whose byte count disagrees with its refs, a slot outside
+// u32, or a block whose last chunk ends no ring).
 inline bool decode_ring_block(const uint8_t* data, size_t size, std::vector<RingChunk>& out) {
     out.clear();
     const uint8_t* p = data;
     const uint8_t* end = data + size;
+    BoxSteps box;
+    int64_t first = 0;
+    // The slot `v` gives against `before`: false outside u32.
+    auto slot_of = [](uint64_t v, int64_t before, int64_t& slot) {
+        const int64_t d = unzigzag(v >> 1);
+        if (d < -int64_t(UINT32_MAX) || d > int64_t(UINT32_MAX)) return false;
+        slot = before + d;
+        return slot >= 0 && slot <= int64_t(UINT32_MAX);
+    };
     while (p != end) {
         RingChunk c;
         uint64_t head = 0;
@@ -520,22 +580,35 @@ inline bool decode_ring_block(const uint8_t* data, size_t size, std::vector<Ring
         if (count == 0 || count > kRefChunkMax) return false;
         c.has_box = (head & 2) != 0;
         c.last_in_ring = (head & 1) != 0;
+        if (c.has_box) {
+            for (int64_t* side : {&box.west, &box.east, &box.north}) {
+                uint64_t z = 0;
+                if (!get_varint(p, end, z)) return false;
+                const int64_t d = unzigzag(z);
+                if (d < -(int64_t(1) << 32) || d > (int64_t(1) << 32)) return false;
+                *side += d;
+                if (*side < kChunkBoxMinStep || *side > kChunkBoxMaxStep) return false;
+            }
+            c.box.min_lng = static_cast<int32_t>(box.west * kChunkBoxUnit);
+            c.box.max_lng = static_cast<int32_t>(box.east * kChunkBoxUnit);
+            c.box.max_lat = static_cast<int32_t>(box.north * kChunkBoxUnit);
+        }
+        uint64_t v = 0;
+        int64_t slot = 0;
+        if (!get_varint(p, end, v) || !slot_of(v, first, slot)) return false;
+        first = slot;
+        c.refs.push_back({static_cast<uint32_t>(slot), (v & 1) != 0});
         const uint8_t* body_end = end;
         if (c.has_box) {
             uint64_t body = 0;
-            if (!get_i32(p, end, c.box.min_lng) || !get_i32(p, end, c.box.max_lng) || !get_i32(p, end, c.box.max_lat) ||
-                !get_varint(p, end, body) || body > uint64_t(end - p))
-                return false;
+            if (!get_varint(p, end, body) || body > uint64_t(end - p)) return false;
             body_end = p + body;
         }
-        int64_t prev = 0;
-        for (uint64_t i = 0; i < count; i++) {
-            uint64_t v = 0;
-            if (!get_varint(p, body_end, v)) return false;
-            const int64_t slot = prev + unzigzag(v >> 1);
-            if (slot < 0 || slot > int64_t(UINT32_MAX)) return false;
+        int64_t before = slot;
+        for (uint64_t i = 1; i < count; i++) {
+            if (!get_varint(p, body_end, v) || !slot_of(v, before, slot)) return false;
             c.refs.push_back({static_cast<uint32_t>(slot), (v & 1) != 0});
-            prev = slot;
+            before = slot;
         }
         if (c.has_box && p != body_end) return false;
         out.push_back(std::move(c));

@@ -10,10 +10,14 @@
 //!
 //! Each slot's extent (its vertices' min longitude, max longitude and max latitude in e7, 12
 //! bytes, a dead slot's empty) goes to a scratch file as its arc is decoded; a boxed chunk's box
-//! is the extent of its arcs together (the builder's rule), which decode reads back from that
-//! file, a few pages of it held at a time, and a chunk's body is the bytes its refs take. A
-//! chunk's first ref goes as its difference from the first ref of the chunk before it in the
-//! transport chunk (0 for the first); its other refs go as the chunk stores them.
+//! is the extent of its arcs together rounded outward (the builder's rule), which decode reads
+//! back from that file, a few pages of it held at a time, and a chunk's body is the bytes its
+//! refs after the first take. A chunk's head goes with a bit that says whether a ring block
+//! starts at it, which the encoder takes from the dir's ring offsets (admin_polygons.bin beside
+//! the members): decode codes a chunk's box and first ref against the chunk before it in its ring
+//! block as the file does. A chunk's first ref goes as its difference from the first ref of the
+//! chunk before it in the transport chunk (0 for the first); its other refs go as the chunk
+//! stores them.
 //!
 //! Most arcs start where an arc before them ends or starts (rings share their junctions), so an
 //! arc's first vertex goes as a ref to one of the endpoints (in e7) of the last WINDOW arcs of
@@ -32,8 +36,8 @@ use super::container::{
     B, D, MAX_CHUNK_BYTES, R,
 };
 use crate::arc_blocks::{
-    first_vertex, varint, ARC_GROUP, BASE_WIDTH_SHIFT, BOX_UNIT, FIRST_BYTES, FIRST_LAT_BITS, GRID_MASK, GRID_STEPS, HAS_BOX, LAT_OFFSET_E7,
-    LNG_OFFSET_E7, SECOND_ORDER,
+    first_vertex, varint, ARC_GROUP, BASE_WIDTH_SHIFT, BOX_UNIT, CHUNK_BOX_UNIT, FIRST_BYTES, FIRST_LAT_BITS, GRID_MASK, GRID_STEPS, HAS_BOX,
+    LAT_OFFSET_E7, LNG_OFFSET_E7, SECOND_ORDER,
 };
 use crate::fixed_index;
 use std::collections::HashMap;
@@ -64,9 +68,9 @@ const FIRST_COLS: usize = 8 + 8;
 const DELTA_COLS: usize = 8 + 8;
 const EXC_COLS: usize = 4 + 1;
 
-/// A ring chunk's head varint (refs << 2 | has_box << 1 | last_in_ring); its first ref, as
-/// zz(slot - the first slot of the chunk before it) << 1 | reversed; its other refs as it stores
-/// them.
+/// A ring chunk's head varint (refs << 2 | has_box << 1 | last_in_ring) << 1 | whether a ring
+/// block starts at it; its first ref, as zz(slot - the first slot of the chunk before it in the
+/// transport chunk) << 1 | reversed; its other refs as it stores them.
 pub(super) const RINGS: [ColSpec; 3] = [col(1, R), col(8, B), col(8, B)];
 const HEAD: usize = 0;
 const FIRST_REF: usize = 1;
@@ -299,7 +303,9 @@ impl Endpoints {
     }
 }
 
-pub(super) fn encode(w: &mut impl Write, index: &Source, vertices: &Source, rings: &Source) -> io::Result<()> {
+/// The arcs unit of these members; `starts` are where admin_rings.bin's ring blocks start that
+/// hold any chunk (ring_block_starts).
+pub(super) fn encode(w: &mut impl Write, index: &Source, vertices: &Source, rings: &Source, starts: &[u64]) -> io::Result<()> {
     let v = vertices.bytes();
     // Each slot's offset, then the end: the fixed index decoded whole on the host.
     let mut offsets = Vec::new();
@@ -381,7 +387,7 @@ pub(super) fn encode(w: &mut impl Write, index: &Source, vertices: &Source, ring
         at = end;
     }
     sec.finish(w, &[])?;
-    encode_rings(w, rings, &extents)
+    encode_rings(w, rings, &extents, starts)
 }
 
 /// The bytes of v as a LEB128 varint.
@@ -401,55 +407,109 @@ fn slot_of(v: u64, before: i64) -> io::Result<u32> {
     u32::try_from(before + unzigzag(v >> 1)).map_err(|_| invalid("a ring ref to a slot outside u32"))
 }
 
-/// A ring chunk as the builder writes it (arc_blocks.h): its head, then when the head says so
-/// its box (the extent of its arcs together, `extent` giving each slot's) and the bytes its refs
-/// take, then its refs, each (slot, reversed).
-fn pack_chunk(p: &mut impl Pack, head: u64, refs: &[(u32, bool)], mut extent: impl FnMut(u32) -> io::Result<[i32; 3]>) -> io::Result<()> {
+/// What a ring block's next chunk is coded against: the steps of the box of the boxed chunk
+/// before it and the first slot of the chunk before it, both 0 at the block's start.
+#[derive(Clone, Copy, Default)]
+struct RingState {
+    steps: [i64; 3],
+    first: i64,
+}
+
+/// A box's sides in steps of CHUNK_BOX_UNIT, rounded outward.
+fn box_steps(e: [i32; 3]) -> [i64; 3] {
+    let u = CHUNK_BOX_UNIT;
+    [i64::from(e[0]).div_euclid(u), (i64::from(e[1]) + u - 1).div_euclid(u), (i64::from(e[2]) + u - 1).div_euclid(u)]
+}
+
+/// A ring chunk as the builder writes it (arc_blocks.h), after the chunks `st` has seen in its
+/// ring block: its head; when the head says so its box (the extent of its arcs together, `extent`
+/// giving each slot's, rounded outward); its first ref; when boxed, the bytes its other refs take;
+/// those refs. `refs` holds each (slot, reversed).
+fn pack_chunk(p: &mut impl Pack, head: u64, refs: &[(u32, bool)], mut extent: impl FnMut(u32) -> io::Result<[i32; 3]>, st: &mut RingState) -> io::Result<()> {
     p.varint(head)?;
-    if head & 2 != 0 {
-        let (mut bx, mut body, mut before) = (NO_EXTENT, 0u64, 0i64);
-        for &(slot, reversed) in refs {
+    let boxed = head & 2 != 0;
+    if boxed {
+        let mut bx = NO_EXTENT;
+        for &(slot, _) in refs {
             let e = extent(slot)?;
             bx = [bx[0].min(e[0]), bx[1].max(e[1]), bx[2].max(e[2])];
-            body += varint_len(ref_value(slot, before, reversed));
-            before = i64::from(slot);
         }
-        for c in bx {
-            p.bytes(&c.to_le_bytes())?;
+        let steps = box_steps(bx);
+        for (s, was) in steps.iter().zip(st.steps) {
+            p.varint(zigzag(s - was))?;
         }
-        p.varint(body)?;
+        st.steps = steps;
     }
-    let mut before = 0i64;
-    for &(slot, reversed) in refs {
-        p.varint(ref_value(slot, before, reversed))?;
-        before = i64::from(slot);
+    let (first, reversed) = refs[0];
+    p.varint(ref_value(first, st.first, reversed))?;
+    st.first = i64::from(first);
+    let rest = || refs.windows(2).map(|w| ref_value(w[1].0, i64::from(w[0].0), w[1].1));
+    if boxed {
+        p.varint(rest().map(varint_len).sum())?;
+    }
+    for v in rest() {
+        p.varint(v)?;
     }
     Ok(())
 }
 
-/// admin_rings.bin's chunks, a unit each: refused where a chunk is not as decode writes it back
-/// from its head and refs (a box other than its arcs' extent, a body other than its refs' bytes, a
-/// varint in more than its fewest bytes), or refers to a slot past the arc slots.
-fn encode_rings(w: &mut impl Write, rings: &Source, extents: &[[i32; 3]]) -> io::Result<()> {
+/// Where the ring blocks of admin_rings.bin (`rings` bytes) start that hold any chunk, ascending,
+/// from the ring offsets of admin_polygons.bin's records (each block runs to the next record's
+/// offset, the last to the end of admin_rings.bin); none without records. Refused where an
+/// offset runs back or past the file.
+pub(super) fn ring_block_starts(polygons: &Source, rings: usize) -> io::Result<Vec<u64>> {
+    const RECORD: usize = 16;
+    let p = polygons.bytes();
+    let n = p.len() / RECORD;
+    let offset = |i: usize| if i < n { u32::from_le_bytes([p[i * RECORD], p[i * RECORD + 1], p[i * RECORD + 2], p[i * RECORD + 3]]) as usize } else { rings };
+    let mut starts = Vec::new();
+    for i in 0..n {
+        let (begin, end) = (offset(i), offset(i + 1));
+        if begin > end || end > rings {
+            return Err(polygons.refuse(format!("record {i}'s ring block runs back or past admin_rings.bin")));
+        }
+        if end > begin {
+            starts.push(begin as u64);
+        }
+    }
+    Ok(starts)
+}
+
+/// admin_rings.bin's chunks, a unit each, a ring block starting at each of `starts`: refused
+/// where a chunk is not as decode writes it back from its head and refs after the chunks before
+/// it in its block (a box other than its arcs' extent rounded outward, a body other than its other
+/// refs' bytes, a varint in more than its fewest bytes), refers to a slot past the arc slots, or a
+/// block starts inside one.
+fn encode_rings(w: &mut impl Write, rings: &Source, extents: &[[i32; 3]], starts: &[u64]) -> io::Result<()> {
     let b = rings.bytes();
     let mut sec = Section::new(&RINGS);
     let (mut at, mut first_before, mut packed) = (0usize, 0i64, Packed::default());
     let (mut refs, mut values) = (Vec::with_capacity(CHUNK_REFS as usize), Vec::with_capacity(CHUNK_REFS as usize));
+    let (mut starts, mut st) = (starts.iter().copied().peekable(), RingState::default());
+    if b.is_empty() && starts.peek().is_some() {
+        return Err(rings.refuse("no chunks, where the ring offsets give a block"));
+    }
     while at < b.len() {
         let start = at;
         let bad = |what: &str| rings.refuse(format!("the chunk at byte {start}: {what}"));
+        let block_start = starts.next_if_eq(&(start as u64)).is_some();
+        if block_start {
+            st = RingState::default();
+        }
         let head = varint(b, &mut at).ok_or_else(|| bad("a head cut short or past 64 bits"))?;
         let n = head >> 2;
         if n == 0 || n > CHUNK_REFS {
             return Err(bad(&format!("{n} refs")));
         }
-        if head & 2 != 0 {
-            at = at.checked_add(12).filter(|&a| a <= b.len()).ok_or_else(|| bad("a box cut short"))?;
-            varint(b, &mut at).ok_or_else(|| bad("a body length cut short or past 64 bits"))?;
+        let boxed = head & 2 != 0;
+        if boxed {
+            for _ in 0..3 {
+                varint(b, &mut at).ok_or_else(|| bad("a box cut short or past 64 bits"))?;
+            }
         }
         (refs.clear(), values.clear());
-        let mut before = 0i64;
-        for _ in 0..n {
+        let mut before = st.first;
+        for i in 0..n {
             let v = varint(b, &mut at).ok_or_else(|| bad("a ref cut short or past 64 bits"))?;
             let slot = slot_of(v, before).map_err(|_| bad("a ref to a slot outside u32"))?;
             if slot as usize >= extents.len() {
@@ -458,21 +518,30 @@ fn encode_rings(w: &mut impl Write, rings: &Source, extents: &[[i32; 3]]) -> io:
             refs.push((slot, v & 1 != 0));
             values.push(v);
             before = i64::from(slot);
+            if i == 0 && boxed {
+                varint(b, &mut at).ok_or_else(|| bad("a body length cut short or past 64 bits"))?;
+            }
+        }
+        if starts.peek().is_some_and(|&s| s < at as u64) {
+            return Err(bad("a ring block starts inside it"));
         }
         packed.clear();
-        pack_chunk(&mut packed, head, &refs, |slot| Ok(extents[slot as usize]))?;
+        pack_chunk(&mut packed, head, &refs, |slot| Ok(extents[slot as usize]), &mut st)?;
         if packed.bytes != b[start..at] {
             return Err(bad("not as decode writes it back (a box other than its arcs' extent, a body other than its refs' bytes, or a varint past its fewest bytes)"));
         }
         if sec.unit(w, 1 + 8 * n as usize)? {
             first_before = 0;
         }
-        sec.push(HEAD, head);
+        sec.push(HEAD, head << 1 | u64::from(block_start));
         sec.push(FIRST_REF, ref_value(refs[0].0, first_before, refs[0].1));
         first_before = i64::from(refs[0].0);
         for &v in &values[1..] {
             sec.push(REFS, v);
         }
+    }
+    if let Some(s) = starts.next() {
+        return Err(rings.refuse(format!("a ring block starts at byte {s}, where no chunk does")));
     }
     sec.finish(w, &[])
 }
@@ -659,6 +728,7 @@ pub(super) fn decode<R: Read, W: Write>(r: &mut Input<R>, chunk: &mut Chunk, out
 
 fn decode_rings<R: Read, W: Write>(r: &mut Input<R>, chunk: &mut Chunk, out: &mut Out<W>, extents: &mut Extents) -> io::Result<()> {
     let mut refs = [(0u32, false); CHUNK_REFS as usize];
+    let st = &mut RingState::default();
     while let Some(units) = chunk.read(r, &RINGS)? {
         let n_units = u64::from(units);
         chunk.expect(HEAD, n_units, "a ring chunk's head")?;
@@ -666,7 +736,7 @@ fn decode_rings<R: Read, W: Write>(r: &mut Input<R>, chunk: &mut Chunk, out: &mu
         let buf = &chunk.buf;
         let (mut heads, mut others) = (chunk.col(HEAD), 0u64);
         for _ in 0..units {
-            let n = heads.next(buf) >> 2;
+            let n = heads.next(buf) >> 3;
             if n == 0 || n > CHUNK_REFS {
                 return Err(invalid(format!("a ring chunk of {n} refs")));
             }
@@ -676,7 +746,11 @@ fn decode_rings<R: Read, W: Write>(r: &mut Input<R>, chunk: &mut Chunk, out: &mu
         let (mut heads, mut firsts, mut rest) = (chunk.col(HEAD), chunk.col(FIRST_REF), chunk.col(REFS));
         let mut first_before = 0i64;
         for _ in 0..units {
-            let head = heads.next(buf);
+            let marked = heads.next(buf);
+            if marked & 1 != 0 {
+                *st = RingState::default();
+            }
+            let head = marked >> 1;
             let n = (head >> 2) as usize;
             let v = firsts.next(buf);
             let mut before = i64::from(slot_of(v, first_before)?);
@@ -693,7 +767,7 @@ fn decode_rings<R: Read, W: Write>(r: &mut Input<R>, chunk: &mut Chunk, out: &mu
                     return Err(invalid(format!("a ring ref to slot {slot}, past the unit's {} arc slots", extents.slots)));
                 }
             }
-            pack_chunk(out, head, &refs[..n], |slot| extents.get(slot))?;
+            pack_chunk(out, head, &refs[..n], |slot| extents.get(slot), st)?;
         }
     }
     read_tail(r, out, &mut chunk.buf)

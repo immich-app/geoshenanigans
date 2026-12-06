@@ -226,40 +226,73 @@ pub fn arc_block_of_deltas(k: u8, first: (i64, i64), deltas: &[(i64, i64)]) -> V
     out
 }
 
-/// One ring's chunks as the builder cuts them, a boxed chunk spanning `box_of` each of its arcs
-/// (the builder's: the extent of the arc's vertices as the dir stores them).
-pub fn encode_ring(refs: &[Ref], box_of: impl Fn(u32) -> ArcExtent) -> Vec<u8> {
-    let mut out = Vec::new();
-    let mut chunk = |refs: &[Ref], boxed: bool, last: bool| {
-        put_varint((refs.len() as u64) << 2 | (boxed as u64) << 1 | last as u64, &mut out);
+/// A ring block's chunks as they are written, one after another: what the next chunk's box (in
+/// steps of 1024 e7) and first ref are coded against (builder RingBlockWriter).
+#[derive(Default)]
+pub struct RingBlockWriter {
+    steps: [i64; 3],
+    first: i64,
+}
+
+impl RingBlockWriter {
+    /// One chunk of `refs`, boxed by `bbox` (e7, rounded outward to steps of 1024 as it is written)
+    /// when `boxed`, the last of its ring when `last`.
+    pub fn chunk(&mut self, refs: &[Ref], boxed: bool, bbox: ArcExtent, last: bool, out: &mut Vec<u8>) {
+        put_varint((refs.len() as u64) << 2 | (boxed as u64) << 1 | last as u64, out);
+        if boxed {
+            let unit = crate::arc_blocks::CHUNK_BOX_UNIT;
+            let steps = [(bbox.min_lng as i64).div_euclid(unit), (bbox.max_lng as i64 + unit - 1).div_euclid(unit), (bbox.max_lat as i64 + unit - 1).div_euclid(unit)];
+            for (s, was) in steps.iter().zip(self.steps) {
+                put_varint(zigzag(s - was), out);
+            }
+            self.steps = steps;
+        }
+        put_varint(zigzag(refs[0].slot as i64 - self.first) << 1 | refs[0].reversed as u64, out);
+        self.first = refs[0].slot as i64;
         let mut body = Vec::new();
-        let mut prev = 0i64;
-        for r in refs {
-            put_varint(zigzag(r.slot as i64 - prev) << 1 | r.reversed as u64, &mut body);
-            prev = r.slot as i64;
+        for w in refs.windows(2) {
+            put_varint(zigzag(w[1].slot as i64 - w[0].slot as i64) << 1 | w[1].reversed as u64, &mut body);
         }
         if boxed {
-            let mut b = ArcExtent::EMPTY;
-            refs.iter().for_each(|r| b.add(box_of(r.slot)));
-            for c in [b.min_lng, b.max_lng, b.max_lat] {
-                out.extend(c.to_le_bytes());
-            }
-            put_varint(body.len() as u64, &mut out);
+            put_varint(body.len() as u64, out);
         }
         out.extend(body);
-    };
-    if refs.len() <= CHUNK_BOX_MIN_REFS {
-        chunk(refs, false, true);
-        return out;
     }
-    let mut first = 0;
-    for i in 0..refs.len() {
-        let count = i - first + 1;
-        let cut = count == REF_CHUNK_MAX || (count >= REF_CHUNK_MIN && mix64(refs[i].slot as u64) & REF_CHUNK_CUT_MASK == REF_CHUNK_CUT_MASK);
-        if i + 1 == refs.len() || cut {
-            chunk(&refs[first..=i], true, i + 1 == refs.len());
-            first = i + 1;
+
+    /// One ring's chunks as the builder cuts them, a boxed chunk spanning `box_of` each of its arcs
+    /// (the builder's: the extent of the arc's vertices as the dir stores them).
+    pub fn ring(&mut self, refs: &[Ref], box_of: &impl Fn(u32) -> ArcExtent, out: &mut Vec<u8>) {
+        let mut chunk = |w: &mut Self, refs: &[Ref], boxed: bool, last: bool| {
+            let mut b = ArcExtent::EMPTY;
+            refs.iter().for_each(|r| b.add(box_of(r.slot)));
+            w.chunk(refs, boxed, b, last, out);
+        };
+        if refs.len() <= CHUNK_BOX_MIN_REFS {
+            chunk(self, refs, false, true);
+            return;
         }
+        let mut first = 0;
+        for i in 0..refs.len() {
+            let count = i - first + 1;
+            let cut = count == REF_CHUNK_MAX || (count >= REF_CHUNK_MIN && mix64(refs[i].slot as u64) & REF_CHUNK_CUT_MASK == REF_CHUNK_CUT_MASK);
+            if i + 1 == refs.len() || cut {
+                chunk(self, &refs[first..=i], true, i + 1 == refs.len());
+                first = i + 1;
+            }
+        }
+    }
+}
+
+/// A ring block of one ring.
+pub fn encode_ring(refs: &[Ref], box_of: impl Fn(u32) -> ArcExtent) -> Vec<u8> {
+    encode_ring_block(&[refs.to_vec()], box_of)
+}
+
+/// A ring block of these rings, the outer first: each chunk coded against the one before it.
+pub fn encode_ring_block(rings: &[Vec<Ref>], box_of: impl Fn(u32) -> ArcExtent) -> Vec<u8> {
+    let (mut w, mut out) = (RingBlockWriter::default(), Vec::new());
+    for r in rings {
+        w.ring(r, &box_of, &mut out);
     }
     out
 }
@@ -394,8 +427,7 @@ impl ArcFixture {
 
     /// The ring block of each polygon, in slot order, each chunk boxed by its arcs' extents.
     pub fn ring_blocks(&self) -> Vec<Vec<u8>> {
-        let box_of = |slot: u32| self.extent(slot);
-        self.polygons.iter().map(|(_, rings)| rings.iter().flat_map(|r| encode_ring(r, box_of)).collect()).collect()
+        self.polygons.iter().map(|(_, rings)| encode_ring_block(rings, |slot| self.extent(slot))).collect()
     }
 
     /// Each polygon's record as written: its ring block's offset and length in admin_rings.bin

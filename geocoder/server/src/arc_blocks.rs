@@ -19,10 +19,14 @@
 //!
 //! `admin_rings.bin` holds one ring block per polygon slot: its rings, the outer ring first, each
 //! one or more chunks of refs to arc slots. A chunk is a head varint (refs << 2 | has_box << 1 |
-//! last_in_ring); with a box, the i32 min longitude, max longitude and max latitude in e7 units
-//! of its arcs' vertices as the dir's arc blocks store them (their exact extent) and a varint of
-//! the bytes of refs that follow; then each ref as varint(zz(slot - the slot before it in the
-//! chunk, 0 for the first) << 1 | reversed).
+//! last_in_ring); with a box, the box; then its first ref; with a box, a varint of the bytes of its
+//! other refs; then those. A box is the extent in e7 units of its arcs' vertices as the dir's arc
+//! blocks store them (min longitude, max longitude, max latitude) rounded outward to steps of
+//! CHUNK_BOX_UNIT, each side a varint of zz(its steps - that side of the box of the boxed chunk
+//! before it in the ring block, 0 for the first). The first ref is varint(zz(slot - the first slot
+//! of the chunk before it in the ring block, 0 for the first) << 1 | reversed), each other ref
+//! varint(zz(slot - the slot before it in the chunk) << 1 | reversed): a walk reads the first ref
+//! of a chunk it skips too.
 //!
 //! Every read here is bounds-checked: a truncated or overlong varint, an offset past the end of
 //! a file, a malformed head or a coordinate past i32 in e7 units (which the builder's decoder
@@ -33,6 +37,10 @@ use crate::fixed_index::FixedIndex;
 
 /// The most refs a chunk holds (builder kRefChunkMax).
 pub(crate) const REF_CHUNK_MAX: u64 = 16;
+/// The e7 units a chunk's box side steps by (builder kChunkBoxUnit), and the steps a side may take:
+/// those whose e7 value fits i32.
+pub(crate) const CHUNK_BOX_UNIT: i64 = 1024;
+pub(crate) const CHUNK_BOX_STEPS: std::ops::RangeInclusive<i64> = (i32::MIN as i64 / CHUNK_BOX_UNIT)..=(i32::MAX as i64 / CHUNK_BOX_UNIT);
 /// An arc block's flags: the grid exponent k, second-order deltas, the base width b / 2 (bits
 /// 3-6), and that a box follows the first vertex.
 pub(crate) const GRID_MASK: u8 = 0x03;
@@ -94,20 +102,26 @@ pub(crate) fn varint(bytes: &[u8], at: &mut usize) -> Option<u64> {
     None
 }
 
+/// `varint`, a value under 128 (most of a ring block's) read without its loop.
+#[inline(always)]
+fn varint_short(bytes: &[u8], at: &mut usize) -> Option<u64> {
+    match bytes.get(*at) {
+        Some(&b) if b < 0x80 => {
+            *at += 1;
+            Some(u64::from(b))
+        }
+        _ => varint(bytes, at),
+    }
+}
+
 #[inline]
 pub(crate) fn unzigzag(z: u64) -> i64 {
     (z >> 1) as i64 ^ -((z & 1) as i64)
 }
 
-#[inline]
-fn i32_at(bytes: &[u8], at: &mut usize) -> Option<i32> {
-    let b = bytes.get(*at..at.checked_add(4)?)?;
-    *at += 4;
-    Some(i32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-}
-
 /// A chunk's box: the extent in e7 units of its arcs' vertices, as the dir's arc blocks store
-/// them, along the three sides a north ray's skip reads.
+/// them, rounded outward to steps of CHUNK_BOX_UNIT, along the three sides a north ray's skip
+/// reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ChunkBox {
     pub min_lng: i32,
@@ -160,31 +174,50 @@ pub(crate) trait RingVisitor {
 
 /// Walks a ring block's chunks in order, handing `v` the refs of each chunk it wants. None for a
 /// malformed block: a truncated or overlong varint, a chunk of no refs or of more than
-/// REF_CHUNK_MAX, a box whose byte count runs past the block or disagrees with its refs, a slot
-/// outside u32, or a last chunk that ends no ring.
+/// REF_CHUNK_MAX, a box side past i32 in e7 units, a body whose byte count runs past the block or
+/// disagrees with its refs, a slot outside u32, or a last chunk that ends no ring.
 pub(crate) fn walk_rings(block: &[u8], v: &mut impl RingVisitor) -> Option<()> {
-    let mut at = 0;
-    let mut ring_open = false;
+    let (mut at, mut ring_open) = (0, false);
+    // The steps of the last box and the last first slot, which the next chunk's are coded against.
+    let (mut steps, mut first) = ([0i64; 3], 0i64);
     while at < block.len() {
-        let head = varint(block, &mut at)?;
+        let head = varint_short(block, &mut at)?;
         let refs = head >> 2;
         if refs == 0 || refs > REF_CHUNK_MAX {
             return None;
         }
         ring_open = true;
-        if head & 2 != 0 {
-            let bbox = ChunkBox { min_lng: i32_at(block, &mut at)?, max_lng: i32_at(block, &mut at)?, max_lat: i32_at(block, &mut at)? };
-            let body = usize::try_from(varint(block, &mut at)?).ok()?;
+        let boxed = head & 2 != 0;
+        if boxed {
+            // Each side its steps, wrapping: a side outside CHUNK_BOX_STEPS after it is refused,
+            // and none in range is any less a box (a reader only skips work by it).
+            for side in &mut steps {
+                *side = side.wrapping_add(unzigzag(varint_short(block, &mut at)?));
+            }
+            if !steps.iter().all(|s| CHUNK_BOX_STEPS.contains(s)) {
+                return None;
+            }
+        }
+        let z = varint_short(block, &mut at)?;
+        let slot = slot_after(first, z)?;
+        first = slot as i64;
+        let r0 = ArcRef { slot, reversed: z & 1 != 0 };
+        if boxed {
+            let body = usize::try_from(varint_short(block, &mut at)?).ok()?;
             let end = at.checked_add(body).filter(|&end| end <= block.len())?;
-            if v.wants_chunk(&bbox) {
-                read_refs(&block[..end], &mut at, refs, v)?;
+            // Each side's steps times the unit fits i32 (CHUNK_BOX_STEPS).
+            let [west, east, north] = steps.map(|s| (s * CHUNK_BOX_UNIT) as i32);
+            if v.wants_chunk(&ChunkBox { min_lng: west, max_lng: east, max_lat: north }) {
+                v.arc(r0)?;
+                read_refs(&block[..end], &mut at, r0.slot, refs - 1, v)?;
                 if at != end {
                     return None;
                 }
             }
             at = end;
         } else {
-            read_refs(block, &mut at, refs, v)?;
+            v.arc(r0)?;
+            read_refs(block, &mut at, r0.slot, refs - 1, v)?;
         }
         if head & 1 != 0 {
             v.ring_end()?;
@@ -194,12 +227,18 @@ pub(crate) fn walk_rings(block: &[u8], v: &mut impl RingVisitor) -> Option<()> {
     (!ring_open).then_some(())
 }
 
-fn read_refs(bytes: &[u8], at: &mut usize, refs: u64, v: &mut impl RingVisitor) -> Option<()> {
-    let mut prev = 0i64;
+/// The slot of a ref whose varint is `z` (zz(slot - before) << 1 | reversed); None outside u32.
+#[inline]
+fn slot_after(before: i64, z: u64) -> Option<u32> {
+    // |the difference| < 2^62 and before < 2^32: the sum can't overflow.
+    u32::try_from(before + unzigzag(z >> 1)).ok()
+}
+
+fn read_refs(bytes: &[u8], at: &mut usize, first: u32, refs: u64, v: &mut impl RingVisitor) -> Option<()> {
+    let mut prev = first as i64;
     for _ in 0..refs {
-        let z = varint(bytes, at)?;
-        // |delta| < 2^62 and prev < 2^32: the sum can't overflow.
-        let slot = u32::try_from(prev + unzigzag(z >> 1)).ok()?;
+        let z = varint_short(bytes, at)?;
+        let slot = slot_after(prev, z)?;
         prev = slot as i64;
         v.arc(ArcRef { slot, reversed: z & 1 != 0 })?;
     }

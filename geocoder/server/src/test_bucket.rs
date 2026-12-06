@@ -325,6 +325,7 @@ fn dataset(dir: &str) -> BTreeMap<&'static str, Vec<u8>> {
         ("arc_index.bin", arcs.arc_index()),
         ("arc_vertices.bin", arcs.arc_vertices()),
         ("admin_rings.bin", arcs.ring_blocks().concat()),
+        ("admin_polygons.bin", arcs.files()[0].1.clone()),
     ])
 }
 
@@ -410,9 +411,11 @@ async fn serve_with(
             if !held.iter().all(|f| bytes.contains_key(f)) {
                 continue;
             }
+            // The dir's every file, as the build's dir holds them: the encoder reads some beside a
+            // unit's members (the arcs unit its ring offsets).
             let scratch = ScratchDir::new();
-            for f in &held {
-                std::fs::write(scratch.path().join(f), &bytes[f]).unwrap();
+            for (f, b) in &bytes {
+                std::fs::write(scratch.path().join(f), b).unwrap();
             }
             let kind = Kind::from_name(u["kind"].as_str().unwrap()).unwrap();
             let mut stream = Vec::new();

@@ -314,29 +314,25 @@ void encode_ring_blocks(AdminArcBlocks& blocks, ArcSet set, unsigned threads) {
         // A tier the subset left without its arc blocks.
         if (blocks.tiers[t].size() != s.arcs()) continue;
         const std::vector<ArcBox> extents = arc_extents(blocks.tiers[t], threads);
-        auto ring_size = [&](uint32_t r, uint8_t* out) {
-            const uint32_t first = s.ring_refs[r];
-            return arc_blocks::encode_ring(s.ring_refs[r + 1] - first, [&](size_t i) {
-                const ArcRef ref = s.refs[first + i];
-                return arc_blocks::RingRef{s.slots[ref.arc], ref.reversed, s.planet_slots[ref.arc], extents[ref.arc]};
-            }, out);
+        // A polygon's ring block: its rings' chunks, each coded against the one
+        // before it in the block.
+        auto block_size = [&](const AdminArcPolygon& poly, uint8_t* out) {
+            size_t bytes = 0;
+            if (!in_set(poly)) return bytes;
+            arc_blocks::RingBlockWriter w;
+            for (uint32_t k = 0; k < poly.ring_count; k++) {
+                const uint32_t r = poly.first_ring + k, first = s.ring_refs[r];
+                bytes += arc_blocks::encode_ring(s.ring_refs[r + 1] - first, [&](size_t i) {
+                    const ArcRef ref = s.refs[first + i];
+                    return arc_blocks::RingRef{s.slots[ref.arc], ref.reversed, s.planet_slots[ref.arc], extents[ref.arc]};
+                }, w, out ? out + bytes : nullptr);
+            }
+            return bytes;
         };
         std::vector<uint32_t> at;
         lay_out_blocks(blocks.polygons.size(), rings, at,
-            [&](size_t p, unsigned) {
-                const AdminArcPolygon& poly = blocks.polygons[p];
-                size_t bytes = 0;
-                if (in_set(poly))
-                    for (uint32_t k = 0; k < poly.ring_count; k++) bytes += ring_size(poly.first_ring + k, nullptr);
-                return bytes;
-            },
-            [&](size_t p, uint8_t* out, unsigned) {
-                const AdminArcPolygon& poly = blocks.polygons[p];
-                size_t bytes = 0;
-                if (in_set(poly))
-                    for (uint32_t k = 0; k < poly.ring_count; k++) bytes += ring_size(poly.first_ring + k, out + bytes);
-                return bytes;
-            },
+            [&](size_t p, unsigned) { return block_size(blocks.polygons[p], nullptr); },
+            [&](size_t p, uint8_t* out, unsigned) { return block_size(blocks.polygons[p], out); },
             std::string(stage.tiers[t].dir) + " admin_rings", threads);
         for (size_t p = 0; p < blocks.polygons.size(); p++) {
             const uint32_t size = at[p + 1] - at[p];
@@ -398,7 +394,7 @@ void check_ring_blocks(const AdminArcBlocks& blocks, unsigned threads) {
                                 fail("refers to slot " + std::to_string(r.slot) + ", which holds no arc");
                             box.add(extents[arc_of[r.slot]]);
                         }
-                        if (!(c.box == box)) fail("boxes a chunk other than by its arcs' extent");
+                        if (!(c.box == arc_blocks::rounded_box(box))) fail("boxes a chunk other than by its arcs' extent");
                     }
                 }
             }, threads);

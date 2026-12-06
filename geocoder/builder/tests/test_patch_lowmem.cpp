@@ -4788,8 +4788,9 @@ std::vector<char> ring_block(const std::vector<uint32_t>& slots) {
         r.slot = r.planet_slot = slots[i];
         return r;
     };
-    std::vector<char> b(arc_blocks::encode_ring(slots.size(), ref, nullptr));
-    arc_blocks::encode_ring(slots.size(), ref, reinterpret_cast<uint8_t*>(b.data()));
+    arc_blocks::RingBlockWriter sizing, writing;
+    std::vector<char> b(arc_blocks::encode_ring(slots.size(), ref, sizing, nullptr));
+    arc_blocks::encode_ring(slots.size(), ref, writing, reinterpret_cast<uint8_t*>(b.data()));
     return b;
 }
 

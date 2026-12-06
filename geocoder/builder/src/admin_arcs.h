@@ -837,7 +837,8 @@ std::vector<ArcBox> arc_extents(const ArcBlocks& tier, unsigned threads);
 
 // Aborts unless every tier's ring blocks hold, polygon by polygon, the
 // chunks of refs of the first tier of its set, each chunk boxed by the
-// extent of its arcs' vertices as the tier stores them (arc_extents).
+// extent of its arcs' vertices as the tier stores them (arc_extents),
+// rounded outward as the format stores it (arc_blocks::rounded_box).
 void check_ring_blocks(const AdminArcBlocks& blocks, unsigned threads);
 
 // Losslessness: aborts unless, for every polygon of the store and each set
