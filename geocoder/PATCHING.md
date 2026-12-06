@@ -58,7 +58,7 @@ A complete geocoder index for a given region and configuration takes the followi
 | `full/` | 24 files (+6 optional) | Streets + addresses + interpolation + admin + postcodes |
 | `no-addresses/` | 17 files (+4 optional) | Streets + admin + postcodes (no address points) |
 | `admin/` | 9 files (+4 optional) | Admin cell indexes + place nodes + postcodes |
-| `admin-minimal/` | 13 files (+2 optional) | Admin levels 2-8 + place nodes, with its own polygons over the minimal arc set, simplified to within 37.5 m on an 11 m grid (a ring that grid would collapse keeps the 1.1 m one; takes the place of the quality dir, so pick simplified), and only the core strings its records name. With POI tier `none` alone |
+| `admin-minimal/` | 13 files | The admin polygons of an answer's country, state, county and city, none below a city (countries, levels 3-8 and the settlements of levels 9-12 that answer as cities) + place nodes, with its own polygons over the minimal arc set, simplified to within 37.5 m on an 11 m grid (a ring that grid would collapse keeps the 1.1 m one; takes the place of the quality dir, so pick simplified), and only the core strings its records name. With POI tier `none` alone |
 
 Optional files are written only when the data has them; see `optional_files`
 under configurations.json below. `admin-minimal/`'s strings and polygon ids
@@ -389,7 +389,8 @@ A component's `optional_files` are written only when the data has them
 where a region has an OSM section postcode or a TIGER ZIP, the postcode
 centroids where a region has postcodes,
 `postcode_grid.bin` and `postal_cities.bin` in the mode dirs of a region
-holding the United States); a client skips any that are absent from `files`.
+holding the United States, but admin-minimal's, which holds no postcodes); a
+client skips any that are absent from `files`.
 
 A component's `variants` add one more component, picked by the whole
 selection: the first variant whose `when` names the selection's value on
@@ -426,9 +427,9 @@ The data is owed credit, and the dataset carries it in two places:
   | `id` | Source | Licence | In |
   |---|---|---|---|
   | `osm` | OpenStreetMap: the dataset is a derivative database of it | ODbL 1.0 | every dir |
-  | `geonames` | GeoNames: postcode centroids where OSM has none (`--external-postcodes`; GB_full, which the nightly loads), and the US place names the postal cities name a ZIP with where its votes take them (`--postal-places`; US.zip, which the nightly loads), with the notices of its readme (the Royal Mail one GB_full's, where a GB centroid is there) and the changes the dataset made to each (CC BY 4.0 section 3(a)(1)(B)) | CC BY 4.0 | the dirs of `full`, `no-addresses` and `admin`, the ones holding postcode centroids, and the admin-minimal dir, which holds the postal cities |
+  | `geonames` | GeoNames: postcode centroids where OSM has none (`--external-postcodes`; GB_full, which the nightly loads), and the US place names the postal cities name a ZIP with where its votes take them (`--postal-places`; US.zip, which the nightly loads), with the notices of its readme (the Royal Mail one GB_full's, where a GB centroid is there) and the changes the dataset made to each (CC BY 4.0 section 3(a)(1)(B)) | CC BY 4.0 | the dirs of `full`, `no-addresses` and `admin`, the ones holding postcode centroids and the postal cities |
   | `codepoint-open` | Ordnance Survey Code-Point Open, which GB_full is derived from, with the Ordnance Survey, Royal Mail and National Statistics statements of its licence | OGL v3.0 | the dirs of `full`, `no-addresses` and `admin`, beside `geonames` where a GB centroid is there |
-  | `tiger` | US Census Bureau TIGER/Line: US address ranges and ZIPs, postcode centroids where OSM has none, and the postcode grid's votes of the ranges' ZIPs | Public domain, credited as a courtesy | the dirs of `full`, `no-addresses` and `admin`, and the admin-minimal dir, which holds the postcode grid |
+  | `tiger` | US Census Bureau TIGER/Line: US address ranges and ZIPs, postcode centroids where OSM has none, and the postcode grid's votes of the ranges' ZIPs | Public domain, credited as a courtesy | the dirs of `full`, `no-addresses` and `admin`, which hold the postcode grid |
   | `wikidata` | Wikidata: the sitelink counts of the POIs' items, which their importance takes (`--wikidata-sitelinks`, which the nightly passes) | CC0 1.0 | the POI tier dirs holding a POI whose importance took one |
   | `wikipedia-importance` | Nominatim's Wikipedia importance (`wikimedia-importance.csv.gz`, made by osm-search/wikipedia-wikidata from Wikimedia's dumps): the importance of the places, boundaries and POIs that link a Wikipedia article or Wikidata item (`--wikimedia-importance`, which the nightly passes), with the licences of the Wikipedia and Wikidata data it was made of and the changes the dataset made (CC BY-SA 4.0 section 3(a)(1)(B)). A notice names the secondary importance raster (`wikimedia-secondary-importance.sql.gz`, made by osm-search/secondary-importance from the Wikipedia importance of OpenStreetMap's areas), which a host build samples into its host files. Neither nominatim.org nor those projects state a licence for either file | CC BY-SA 4.0 | the dirs whose shipped importance files took a score from it, `full/`, `no-addresses/`, `admin/` and `poi/all/`, in a host build too; and in the template the everything tier, the host files and the full place search index |
   | `marine-regions` | Marine Regions (Flanders Marine Institute): the seas and oceans, its intersect of the EEZs and IHO sea areas, with the changes the dataset made (cut to OpenStreetMap's land, which makes them part of its ODbL derivative database) | CC BY 4.0 | the water dirs holding a sea or ocean (`--marine`, in builds that pin the marine areas) |
@@ -446,8 +447,7 @@ The data is owed credit, and the dataset carries it in two places:
   that did, or a postcode grid of a build whose TIGER ranges voted in it
   (so `europe/admin/` credits GeoNames and Code-Point Open,
   `north-america/full/` TIGER and GeoNames, and the admin-minimal dirs,
-  which hold no postcode centroids, OSM alone, and TIGER and GeoNames beside
-  it where they hold the grid and the postal cities); the Wikipedia
+  which hold no postcodes, OSM alone); the Wikipedia
   importance's where the mode dir's `place_imp.bin` or `admin_imp.bin` took
   a score from it (a host build's extra importance files, the admin-minimal
   dirs', leave their credit files as they are); Marine Regions' where

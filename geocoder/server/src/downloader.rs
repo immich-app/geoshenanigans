@@ -1393,7 +1393,7 @@ mod tests {
         let files = ["admin_cells.bin", "admin_entries.bin", "admin_own_names.bin", "admin_polygons.bin",
                      "admin_rings.bin", "admin_tags.bin", "arc_index.bin", "arc_vertices.bin", "attribution.json",
                      "place_cells.bin", "place_hidden.bin", "place_nodes.bin", "place_tags.bin",
-                     "postal_cities.bin", "postcode_grid.bin", "strings_core.bin", "strings_layout.json", "strings_tags_core.bin"];
+                     "strings_core.bin", "strings_layout.json", "strings_tags_core.bin"];
         let minimal: Vec<RegionSelection> = template_selections(&v).into_iter()
             .filter(|s| s.mode == "admin-minimal" && s.region == "europe" && s.names == "all")
             .collect();
@@ -1405,8 +1405,8 @@ mod tests {
             let mut in_dir: Vec<&str> = paths.iter().filter_map(|p| p.strip_prefix(dir)).map(basename).collect();
             in_dir.sort_unstable();
             assert_eq!(in_dir, files, "{:?}", s);
-            // A region of no grid has no postcode_grid.bin in its manifest: the dir's is optional.
-            assert!(optional.contains(&format!("{dir}postcode_grid.bin")), "{:?}", s);
+            // Cities ships no US postcode grid or postal cities.
+            assert!(!optional.iter().any(|p| p.starts_with(dir) && (p.ends_with("postcode_grid.bin") || p.ends_with("postal_cities.bin"))), "{:?}", s);
             let stray: Vec<&String> = paths.iter()
                 .filter(|p| p.starts_with("europe/quality/") || p.contains("/poi/"))
                 .collect();
@@ -1429,12 +1429,16 @@ mod tests {
                 _ => format!("{}/quality/{}/", s.region, s.quality),
             };
             // The postal cities, once, from the mode's own dir, and optional: a region of no US
-            // ZIP has none.
+            // ZIP has none. Cities (admin-minimal) ships none at all.
             let mode_dir = format!("{}/{}/", s.region, s.mode);
             let postal = format!("{mode_dir}postal_cities.bin");
             let tables: Vec<&String> = paths.iter().filter(|p| basename(p) == "postal_cities.bin").collect();
-            assert_eq!(tables, [&postal], "{:?}", s);
-            assert!(resolved.optional.contains(&postal), "{:?}", s);
+            if s.mode == "admin-minimal" {
+                assert!(tables.is_empty(), "{:?}", s);
+            } else {
+                assert_eq!(tables, [&postal], "{:?}", s);
+                assert!(resolved.optional.contains(&postal), "{:?}", s);
+            }
             let water_dir = match s.water.as_str() {
                 "none" => None,
                 "all-exact" => Some(format!("{}/water/all/exact/", s.region)),

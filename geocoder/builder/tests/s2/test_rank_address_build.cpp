@@ -328,9 +328,8 @@ TEST(an_admin_level_that_is_no_whole_number_of_1_to_15_makes_no_boundary) {
 TEST(the_ranks_are_the_same_in_every_dir_and_in_a_chained_build) {
     // Winsford's build with every region and variant, then a chained build of the same data:
     // each dir holding a level's records holds its rank, and each holding the village node of
-    // Clive its promotion. The town node, Winsford's label, is a place of its own in
-    // admin-minimal, which keeps no level 10, at its type's 16: Winsford, which it stands for
-    // there, promotes it nowhere.
+    // Clive its promotion. admin-minimal keeps Winsford, a town of rank 16 at level 10, so the
+    // town node it links is no place of its own there either.
     const ScratchDir root("rank-dirs");
     const std::string pbf = root.path() + "/fixture.osm.pbf", log = root.path() + "/build.log";
     write_test_pbf(pbf, winsford().objects(), 1000);
@@ -340,7 +339,6 @@ TEST(the_ranks_are_the_same_in_every_dir_and_in_a_chained_build) {
                          "--prev-output", first},
                         log));
     const std::multimap<uint8_t, uint8_t> levels = {{2, 4}, {4, 8}, {6, 12}, {10, 16}};
-    const std::multimap<uint8_t, uint8_t> minimal_levels = {{2, 4}, {4, 8}, {6, 12}};
     const uint8_t village = uint8_t(PlaceType::VILLAGE), town = uint8_t(PlaceType::TOWN);
     size_t dirs = 0;
     for (const std::string& out : {first, chained})
@@ -352,8 +350,9 @@ TEST(the_ranks_are_the_same_in_every_dir_and_in_a_chained_build) {
             }
             {
                 const DirRanks ranks = ranks_in(at + "admin-minimal");
-                CHECK(ranks.by_level == minimal_levels);
-                CHECK((ranks.by_place_type == std::multimap<uint8_t, uint8_t>{{village, 18}, {town, 16}}));
+                CHECK(ranks.by_level == levels);
+                CHECK((ranks.by_place_type == std::multimap<uint8_t, uint8_t>{{village, 18}}));
+                CHECK(ranks.hidden_types == std::multiset<uint8_t>{town});
                 dirs++;
             }
             for (const char* dir : {"full", "no-addresses", "admin"}) {
@@ -362,6 +361,73 @@ TEST(the_ranks_are_the_same_in_every_dir_and_in_a_chained_build) {
             }
         }
     CHECK_EQ(dirs, size_t(24));
+}
+
+TEST(admin_minimal_keeps_the_polygons_of_a_city_or_coarser_by_the_field_they_fill_once_ranked) {
+    // Cheshire's boundaries, ranked before admin-minimal picks its own. Bigtown (level 7, linked
+    // to its city node: 16) lifts the three of level 8 in it to 18: Hartford, linked to its town
+    // node, is a town of 18, which admin-minimal keeps, as Nominatim's address names it there;
+    // Leftwich, linked to its suburb node (20), and Witton, a city district of 18, it leaves out.
+    // Of level 10 it keeps Winsford, linked to its town node (16), whose node then answers in
+    // no dir, and leaves out Wharton, a suburb of 20.
+    Fixture f;
+    f.country(49, -8, 59, 2, "United Kingdom", "GB");
+    f.boundary(50, -6, 56, 2, 4, "England");
+    f.boundary(53.0, -3.0, 53.4, -2.4, 6, "Cheshire West and Chester");
+    const int64_t city = f.node(53.27, -2.85, {{"place", "city"}, {"name", "Bigtown"}});
+    f.boundary(53.25, -2.95, 53.35, -2.75, 7, "Bigtown", {}, {{OsmType::Node, city, "label"}});
+    const int64_t town = f.node(53.27, -2.93, {{"place", "town"}, {"name", "Hartford"}});
+    f.boundary(53.26, -2.94, 53.28, -2.92, 8, "Hartford", {}, {{OsmType::Node, town, "label"}});
+    const int64_t suburb = f.node(53.27, -2.89, {{"place", "suburb"}, {"name", "Leftwich"}});
+    f.boundary(53.26, -2.90, 53.28, -2.88, 8, "Leftwich", {}, {{OsmType::Node, suburb, "label"}});
+    f.boundary(53.30, -2.90, 53.32, -2.88, 8, "Witton");
+    const int64_t winsford = f.node(53.19, -2.52, {{"place", "town"}, {"name", "Winsford"}});
+    f.boundary(53.15, -2.55, 53.22, -2.48, 10, "Winsford", {}, {{OsmType::Node, winsford, "label"}});
+    f.boundary(53.05, -2.55, 53.10, -2.48, 10, "Wharton");
+    const ScratchDir root("minimal-fields");
+    const std::string pbf = root.path() + "/fixture.osm.pbf", log = root.path() + "/build.log", out = root.path() + "/out";
+    write_test_pbf(pbf, f.objects(), 1000);
+    REQUIRE(gctest::run({GEOCODER_BUILD_INDEX_BIN, out, pbf, "--multi-output", "--multi-quality"}, log));
+
+    // Each dir's records as (level, label, rank).
+    auto fields_in = [](const std::string& dir) {
+        std::multiset<std::tuple<int, int, int>> fields;
+        const std::vector<char> records = file_bytes(dir + "/admin_polygons.bin");
+        for (size_t at = 0; at + sizeof(AdminPolygonRecord) <= records.size(); at += sizeof(AdminPolygonRecord)) {
+            AdminPolygonRecord r;
+            std::memcpy(&r, records.data() + at, sizeof r);
+            if (r.name_id != NO_DATA) fields.insert({r.level_override >> 4, r.level_override & 15, r.rank_address});
+        }
+        return fields;
+    };
+    const int city_label = int(AdminPlaceType::CITY), town_label = int(AdminPlaceType::TOWN);
+    const std::multiset<std::tuple<int, int, int>> kept = {
+        {2, 0, 4}, {4, 0, 8}, {6, 0, 12}, {7, city_label, 16}, {8, town_label, 18}, {10, town_label, 16}};
+    std::multiset<std::tuple<int, int, int>> every = kept;
+    every.insert({{8, int(AdminPlaceType::SUBURB), 20}, {8, 0, 18}, {10, 0, 20}});
+    CHECK(fields_in(out + "/planet/quality/exact") == every);
+    CHECK(fields_in(out + "/planet/admin-minimal") == kept);
+    // Every settlement node is claimed by a polygon admin-minimal keeps: none answers of its own.
+    const DirRanks minimal = ranks_in(out + "/planet/admin-minimal");
+    CHECK(minimal.by_place_type.empty());
+    const uint8_t city_type = uint8_t(PlaceType::CITY), town_type = uint8_t(PlaceType::TOWN);
+    CHECK((minimal.hidden_types == std::multiset<uint8_t>{city_type, town_type, town_type}));
+
+    // Its answers in Witton, Leftwich, Hartford and Winsford: the city and the towns, nothing
+    // finer.
+    const std::vector<std::string> answers = server_answers(
+        out + "/planet/admin-minimal", {{53.31, -2.89}, {53.265, -2.895}, {53.265, -2.935}, {53.20, -2.50}},
+        root.path() + "/answers", log);
+    REQUIRE(answers.size() == 4);
+    for (const std::string& answer : answers) std::printf("    %s\n", answer.c_str());
+    for (size_t i = 0; i < 3; i++) {
+        CHECK(names(answers[i], "city", "Bigtown"));
+        CHECK(answers[i].find("\"suburb\"") == std::string::npos);
+        CHECK(answers[i].find("\"city_district\"") == std::string::npos);
+    }
+    CHECK(names(answers[2], "town", "Hartford"));
+    CHECK(names(answers[3], "town", "Winsford"));
+    CHECK(answers[3].find("\"suburb\"") == std::string::npos);
 }
 
 TEST(place_nodes_rank_by_their_type_in_an_extract_without_boundaries) {

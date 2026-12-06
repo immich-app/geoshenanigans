@@ -1259,6 +1259,14 @@ void build_minimal_admin_arcs(AdminArcs& arcs, const AdminExactRings& store, con
     std::cerr << line.str();
 }
 
+void permute_arc_polygons(AdminArcs& arcs, const std::vector<uint32_t>& order) {
+    if (arcs.nests_exact.empty()) return;
+    if (arcs.nests_exact.size() != order.size()) throw std::logic_error("arc polygons out of step with the order");
+    std::vector<bool> moved(order.size());
+    for (size_t i = 0; i < order.size(); i++) moved[i] = arcs.nests_exact[order[i]];
+    arcs.nests_exact = std::move(moved);
+}
+
 AdminArcs build_admin_arcs(const AdminExactRings& store, const std::vector<bool>& in_minimal,
                            const std::string& prev_planet_dir, unsigned threads) {
     return build_arc_stage(kAdminArcStage, store, in_minimal, prev_planet_dir, threads);

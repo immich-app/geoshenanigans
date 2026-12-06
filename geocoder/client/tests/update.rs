@@ -229,6 +229,159 @@ fn location_fields_follow_the_address_and_landmark_priority() {
 }
 
 #[test]
+fn the_place_lines_state_is_the_next_coarser_part_where_it_would_fall_back_to_the_city() {
+    use geocoder_client::location::immich_line;
+    let line = |address: Value, display_name: &str| {
+        let v = serde_json::to_value(immich_line(&json!({"address": address, "display_name": display_name})).unwrap()).unwrap();
+        (v["city"].clone(), v["state"].clone(), v["country"].clone())
+    };
+    let three = |city: &str, state: Option<&str>, country: &str| (json!(city), json!(state), json!(country));
+    // A district labelled city inside a city-labelled municipality: no state key, so the state was
+    // the district again. A part the address doesn't name before the city's is passed over too.
+    assert_eq!(
+        line(json!({"suburb":"Donghuamen Subdistrict","city":"Dongcheng District","country":"China","country_code":"cn"}),
+             "Donghuamen Subdistrict, 首都功能核心区, Dongcheng District, Beijing, China"),
+        three("Dongcheng District", Some("Beijing"), "China")
+    );
+    assert_eq!(
+        line(json!({"city":"Shinjuku","country":"Japan","country_code":"jp"}), "Shinjuku, Tokyo, Japan"),
+        three("Shinjuku", Some("Tokyo"), "Japan")
+    );
+    assert_eq!(
+        line(json!({"village":"Cijantung","suburb":"Pasar Rebo","city":"East Jakarta","country":"Indonesia","country_code":"id"}),
+             "Cijantung, Pasar Rebo, East Jakarta, Special Capital Region of Jakarta, Indonesia"),
+        three("East Jakarta", Some("Special Capital Region of Jakarta"), "Indonesia")
+    );
+    // The finer parts, the landmark and the road before the city, and the postcode after it are
+    // passed over.
+    assert_eq!(
+        line(
+            json!({"landmark":"Tokyo Metropolitan Government Main Building 1","road":"Tocho-dori","house_number":"8",
+                   "neighbourhood":"Nishi-Shinjuku 2","quarter":"Nishi-Shinjuku","city":"Shinjuku","postcode":"163-8001",
+                   "country":"Japan","country_code":"jp"}),
+            "Tokyo Metropolitan Government Main Building 1, 8 Tocho-dori, Nishi-Shinjuku 2, Nishi-Shinjuku, Shinjuku, Tokyo, 163-8001, Japan"
+        ),
+        three("Shinjuku", Some("Tokyo"), "Japan")
+    );
+    // A city-state with nothing between its city and its country gets no state, nor does one with
+    // only its postcode there.
+    assert_eq!(
+        line(json!({"city":"Singapore","country":"Singapore","country_code":"sg"}), "Singapore"),
+        three("Singapore", None, "Singapore")
+    );
+    assert_eq!(
+        line(json!({"neighbourhood":"One Tree Hill","suburb":"River Valley","borough":"Central Region","city":"Singapore",
+                    "country":"Singapore","country_code":"sg"}),
+             "One Tree Hill, River Valley, Central Region, Singapore"),
+        three("Singapore", None, "Singapore")
+    );
+    assert_eq!(
+        line(json!({"city":"Singapore","postcode":"238801","country":"Singapore","country_code":"sg"}), "Singapore, 238801, Singapore"),
+        three("Singapore", None, "Singapore")
+    );
+    assert_eq!(line(json!({"city":"Kyiv","country":"Ukraine","country_code":"ua"}), "Kyiv, Ukraine"), three("Kyiv", None, "Ukraine"));
+    // A state key that merely has the city's name stays, whatever display_name holds past it.
+    assert_eq!(
+        line(json!({"suburb":"Manhattan","city":"New York","county":"New York County","state":"New York","postcode":"10024",
+                    "country":"United States","country_code":"us"}),
+             "Manhattan, New York County, New York, 10024, United States"),
+        three("New York", Some("New York"), "United States")
+    );
+    assert_eq!(
+        line(json!({"city":"Rio de Janeiro","state":"Rio de Janeiro","region":"Southeast Region","country":"Brazil","country_code":"br"}),
+             "Rio de Janeiro, Southeast Region, Brazil"),
+        three("Rio de Janeiro", Some("Rio de Janeiro"), "Brazil")
+    );
+    assert_eq!(
+        line(json!({"suburb":"Ramenki District","city":"Moscow","state":"Moscow","region":"Central Federal District",
+                    "country":"Russia","country_code":"ru"}),
+             "Ramenki District, Moscow, Central Federal District, Russia"),
+        three("Moscow", Some("Moscow"), "Russia")
+    );
+    assert_eq!(
+        line(json!({"city":"Berlin","state":"Berlin","country":"Germany","country_code":"de"}), "Berlin, Germany"),
+        three("Berlin", Some("Berlin"), "Germany")
+    );
+    assert_eq!(
+        line(json!({"town":"Phalombe","state":"Phalombe","region":"Southern Region, Malawi","country":"Malawi","country_code":"mw"}),
+             "Phalombe, Southern Region, Malawi, Malawi"),
+        three("Phalombe", Some("Phalombe"), "Malawi")
+    );
+    // A landmark of the city's name, merged with it in display_name or before a finer place, and a
+    // finer place of its name.
+    assert_eq!(
+        line(json!({"landmark":"Bern","city":"Bern","state_district":"Bern-Mittelland","country":"Switzerland","country_code":"ch"}),
+             "Bern, Bern-Mittelland, Switzerland"),
+        three("Bern", Some("Bern-Mittelland"), "Switzerland")
+    );
+    assert_eq!(
+        line(json!({"landmark":"Bern","suburb":"Länggasse","city":"Bern","state_district":"Bern-Mittelland","country":"Switzerland",
+                    "country_code":"ch"}),
+             "Bern, Länggasse, Bern, Bern-Mittelland, Switzerland"),
+        three("Bern", Some("Bern-Mittelland"), "Switzerland")
+    );
+    // ...and an unrepresented finer row between the landmark and the city.
+    assert_eq!(
+        line(json!({"landmark":"Bern","suburb":"Länggasse","city":"Bern","state_district":"Bern-Mittelland","country":"Switzerland",
+                    "country_code":"ch"}),
+             "Bern, Länggasse, Extra district, Bern, Bern-Mittelland, Switzerland"),
+        three("Bern", Some("Bern-Mittelland"), "Switzerland")
+    );
+    assert_eq!(
+        line(json!({"suburb":"Paris","city_district":"Paris 4e Arrondissement","city":"Paris","country":"France","country_code":"fr"}),
+             "Paris, Paris 4e Arrondissement, Paris, Ile-de-France, France"),
+        three("Paris", Some("Ile-de-France"), "France")
+    );
+    // A road of the city's name.
+    assert_eq!(
+        line(json!({"road":"Tokyo","city":"Tokyo","country":"Japan","country_code":"jp"}), "Tokyo, Kanto, Japan"),
+        three("Tokyo", Some("Kanto"), "Japan")
+    );
+    // A state of its own, and a municipality that isn't the city, stay as they are.
+    assert_eq!(
+        line(json!({"village":"Kona","county":"Hawaii County","state":"Hawaii","country":"United States","country_code":"us"}),
+             "Kona, Hawaii County, Hawaii, United States"),
+        three("Kona", Some("Hawaii"), "United States")
+    );
+    assert_eq!(
+        line(json!({"town":"Monaco","municipality":"Monte Carlo","country":"Monaco","country_code":"mc"}), "Monte Carlo, Monaco"),
+        three("Monaco", Some("Monte Carlo"), "Monaco")
+    );
+    // A municipality is a state key: alone it is the city and the state, and beside a city of its
+    // name the state, as before.
+    assert_eq!(
+        line(json!({"municipality":"Gmina Kórnik","country":"Poland","country_code":"pl"}),
+             "Gmina Kórnik, powiat poznański, Poland"),
+        three("Gmina Kórnik", Some("Gmina Kórnik"), "Poland")
+    );
+    assert_eq!(
+        line(json!({"city":"Ljubljana","municipality":"Ljubljana","country":"Slovenia","country_code":"si"}),
+             "Ljubljana, Upravna Enota Ljubljana, Slovenia"),
+        three("Ljubljana", Some("Ljubljana"), "Slovenia")
+    );
+    // A state that would be none (a village, no city key to fall back to) stays so.
+    assert_eq!(
+        line(json!({"village":"Breg","country":"Slovenia","country_code":"si"}), "Breg, Majšperk, Slovenia"),
+        three("Breg", None, "Slovenia")
+    );
+    // The city key leads the town: the line's city, which the state falls back to, so the next part.
+    assert_eq!(
+        line(json!({"town":"Hartford","city":"Bigtown","country":"United Kingdom","country_code":"gb"}),
+             "Hartford, Bigtown, Cheshire, United Kingdom"),
+        three("Bigtown", Some("Cheshire"), "United Kingdom")
+    );
+    // A name of the address holding ", " is one part.
+    assert_eq!(
+        line(json!({"city":"Blantyre","state_district":"Southern Region, Malawi","country":"Malawi","country_code":"mw"}),
+             "Blantyre, Southern Region, Malawi, Malawi"),
+        three("Blantyre", Some("Southern Region, Malawi"), "Malawi")
+    );
+    // Without display_name a state that would fall back to the city is none.
+    assert!(serde_json::to_value(immich_line(&json!({"address":{"city":"Zürich","country":"Switzerland"}})).unwrap()).unwrap()["state"]
+        .is_null());
+}
+
+#[test]
 fn publish_flushes_a_generation_and_can_reconstruct_its_patch_base() {
     use geocoder_client::{stage::patch_base, verify::read_stamp};
     use sha2::{Digest, Sha256};

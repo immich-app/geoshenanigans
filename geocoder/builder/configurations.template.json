@@ -45,7 +45,6 @@
         "mode.full",
         "mode.no-addresses",
         "mode.admin",
-        "mode.admin-minimal",
         "full-search.*"
       ]
     },
@@ -80,7 +79,6 @@
         "mode.full",
         "mode.no-addresses",
         "mode.admin",
-        "mode.admin-minimal",
         "full-search.*"
       ]
     },
@@ -205,7 +203,7 @@
         },
         "admin-minimal": {
           "label": "Admin minimal",
-          "description": "Admin boundaries (within 37.5 m, on an 11 m grid) + place nodes + US postcodes from the postcode grid and their postal cities — no other postcodes, no postcode areas. Smallest possible deployable. Country/state/city + cities500-equivalent place names.",
+          "description": "Admin boundaries (within 37.5 m, on an 11 m grid) + place nodes, no postcodes. Smallest possible deployable. The boundaries of countries, states, counties and cities, none below a city, + city, town, village and hamlet place names.",
           "order": 4
         }
       }
@@ -398,10 +396,6 @@
         "{region}/admin-minimal/strings_core.bin",
         "{region}/admin-minimal/strings_layout.json",
         "{region}/admin-minimal/attribution.json"
-      ],
-      "optional_files": [
-        "{region}/admin-minimal/postcode_grid.bin",
-        "{region}/admin-minimal/postal_cities.bin"
       ],
       "replaces": [
         "{region}/quality/{quality}/admin_own_names.bin",
@@ -1143,7 +1137,7 @@
     {
       "id": "cities",
       "label": "Cities",
-      "description": "Admin boundaries + cities500-level place names, no POIs.",
+      "description": "Admin boundaries down to the city + city, town, village and hamlet names, no POIs.",
       "audience": ["host", "immich"],
       "default": true,
       "selections": {

@@ -129,11 +129,12 @@ inline void remap_place_parent(PlaceNode& pn, const std::vector<uint32_t>& remap
     if (pn.parent_poly_id == NO_DATA) pn._pad1 &= ~PLACE_FLAG_LABEL_OF;
 }
 
-// remap_place_parent for admin-minimal, which keeps boundaries by level
-// (admin_minimal_keeps: L2-L8 and the place areas down to rank 16): a node
-// whose claimant it leaves out (an orphan) is a place again, as if
-// unclaimed, so a city, town or village that an L9 or L10 boundary claims
-// still answers there. A node hidden for a claimant without a polygon (no
+// remap_place_parent for admin-minimal, which keeps polygons by the field
+// they fill (admin_minimal_keeps: none below a city, of levels 9 to 12 only
+// the settlements of rank 16 or coarser): a node whose claimant it leaves
+// out (an orphan) is a place again, as if unclaimed, so a city, town or
+// village that a boundary of level 9 to 12 finer than rank 16 claims still
+// answers there. A node hidden for a claimant without a polygon (no
 // PLACE_FLAG_LABEL_OF) stays hidden, as in every set.
 inline void remap_place_parent_unhiding_orphans(PlaceNode& pn, const std::vector<uint32_t>& remap) {
     const bool claimed = (pn._pad1 & PLACE_FLAG_LABEL_OF) != 0;

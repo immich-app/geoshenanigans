@@ -1,6 +1,6 @@
 // Unit tests for admin_minimal_keeps (admin_rank_config.h): which admin
-// polygons the smallest set carries; and mode_keeps_place: which place nodes
-// each mode dir carries.
+// polygons the smallest set carries, by the field each fills once ranked; and
+// mode_keeps_place: which place nodes each mode dir carries.
 #include "admin_rank_config.h"
 
 #include "test_framework.h"
@@ -9,29 +9,101 @@ namespace {
 uint8_t pt(AdminPlaceType t) { return static_cast<uint8_t>(t); }
 }
 
-TEST(admin_minimal_keeps_boundaries_down_to_level_8) {
-    for (uint8_t level = 2; level <= 8; level++) CHECK(admin_minimal_keeps(level, 0));
-    CHECK(!admin_minimal_keeps(9, 0));
-    CHECK(!admin_minimal_keeps(10, 0));
-    CHECK(!admin_minimal_keeps(11, 0));  // postal
+TEST(admin_minimal_keeps_boundaries_of_levels_2_to_8_down_to_the_city) {
+    for (uint8_t level = 3; level <= 8; level++)
+        for (uint8_t rank = 1; rank <= 17; rank++) CHECK(admin_minimal_keeps(level, 0, rank));
+    // A country whatever its rank.
+    CHECK(admin_minimal_keeps(2, 0, 4));
+    CHECK(admin_minimal_keeps(2, 0, 0));
+    CHECK(!admin_minimal_keeps(POSTAL_AREA_LEVEL, 0, 0));
+}
+
+TEST(admin_minimal_leaves_out_the_polygons_below_a_city_at_any_level) {
+    // A level-8 suburb: Indonesia's desa (20 by its level), a boundary labelled by its suburb
+    // node; a Russian city district (18), Seoul's dong (rank 20 at level 7).
+    CHECK(!admin_minimal_keeps(8, 0, 20));
+    CHECK(!admin_minimal_keeps(8, pt(AdminPlaceType::SUBURB), 20));
+    CHECK(!admin_minimal_keeps(8, pt(AdminPlaceType::SUBURB), 16));
+    CHECK(!admin_minimal_keeps(8, 0, 18));
+    CHECK(!admin_minimal_keeps(7, 0, 20));
+    CHECK(!admin_minimal_keeps(6, 0, 19));
+    for (AdminPlaceType t : {AdminPlaceType::SUBURB, AdminPlaceType::NEIGHBOURHOOD, AdminPlaceType::QUARTER,
+                             AdminPlaceType::BOROUGH}) {
+        CHECK(!admin_minimal_keeps(6, pt(t), 18));
+        CHECK(!admin_minimal_keeps(15, pt(t), 20));
+    }
+    // A neighbourhood and a city block by their ranks.
+    CHECK(!admin_minimal_keeps(8, 0, 22));
+    CHECK(!admin_minimal_keeps(8, 0, 24));
+    CHECK(fills_sub_city_field(0, 25));
+    CHECK(!fills_sub_city_field(0, 17));
+    CHECK(!fills_sub_city_field(pt(AdminPlaceType::DISTRICT), 18));
+}
+
+TEST(admin_minimal_keeps_settlement_labels_at_any_rank) {
+    // A level-8 boundary linked to its town or city node lifted to 18 by the city round it (as
+    // Shinjuku and Gongshu District are their answers' city): its answers' town or city.
+    CHECK(admin_minimal_keeps(8, pt(AdminPlaceType::CITY), 18));
+    CHECK(admin_minimal_keeps(8, pt(AdminPlaceType::TOWN), 18));
+    CHECK(admin_minimal_keeps(6, pt(AdminPlaceType::VILLAGE), 20));
+    CHECK(admin_minimal_keeps(6, pt(AdminPlaceType::MUNICIPALITY), 18));  // Russia's and Indonesia's
+    CHECK(admin_minimal_keeps(8, pt(AdminPlaceType::HAMLET), 20));
+    CHECK(admin_minimal_keeps(8, pt(AdminPlaceType::CITY), 24));
+    // A district label is no field below a city.
+    CHECK(admin_minimal_keeps(7, pt(AdminPlaceType::DISTRICT), 18));
+}
+
+TEST(admin_minimal_leaves_out_polygons_in_no_answer) {
+    // Rank 0 (a level its country leaves unranked, a boundary repeating its parent) and past 24
+    // (in an answer only beside a street), whatever the label.
+    CHECK(!admin_minimal_keeps(6, 0, 0));
+    CHECK(!admin_minimal_keeps(4, pt(AdminPlaceType::STATE), 0));
+    CHECK(!admin_minimal_keeps(8, pt(AdminPlaceType::CITY), 0));
+    CHECK(!admin_minimal_keeps(8, pt(AdminPlaceType::LOCALITY), 25));
+    CHECK(!admin_minimal_keeps(8, pt(AdminPlaceType::VILLAGE), 26));
+    CHECK(!admin_minimal_keeps(15, pt(AdminPlaceType::COUNTY), 0));  // a county area in Canada or Germany
+}
+
+TEST(admin_minimal_admits_the_settlements_of_levels_9_to_12_of_rank_16_or_coarser) {
+    // A level-10 boundary linked to its town node (Winsford), a Dutch woonplaats (16 by its level,
+    // Driemond), a Belgian deelgemeente of level 9, a municipality of rank 14.
+    CHECK(admin_minimal_keeps(10, pt(AdminPlaceType::TOWN), 16));
+    CHECK(admin_minimal_keeps(10, 0, 16));
+    CHECK(admin_minimal_keeps(9, 0, 16));
+    CHECK(admin_minimal_keeps(11, pt(AdminPlaceType::VILLAGE), 16));
+    CHECK(admin_minimal_keeps(12, pt(AdminPlaceType::CITY), 12));
+    CHECK(admin_minimal_keeps(9, 0, 14));
+    CHECK(admin_minimal_keeps(9, pt(AdminPlaceType::MUNICIPALITY), 15));
+    // Finer than 16, or no settlement.
+    CHECK(!admin_minimal_keeps(10, pt(AdminPlaceType::TOWN), 18));
+    CHECK(!admin_minimal_keeps(10, 0, 17));
+    CHECK(!admin_minimal_keeps(10, 0, 20));
+    CHECK(!admin_minimal_keeps(9, 0, 18));
+    CHECK(!admin_minimal_keeps(10, pt(AdminPlaceType::HAMLET), 16));
+    CHECK(!admin_minimal_keeps(9, pt(AdminPlaceType::COUNTY), 12));
+    CHECK(!admin_minimal_keeps(9, 0, 12));  // a county by its rank
+    CHECK(!admin_minimal_keeps(10, pt(AdminPlaceType::SUBURB), 16));
+    CHECK(!admin_minimal_keeps(13, pt(AdminPlaceType::TOWN), 16));
+    CHECK(fills_settlement_field(0, 14) && fills_settlement_field(0, 17));
+    CHECK(!fills_settlement_field(0, 13) && !fills_settlement_field(0, 18));
 }
 
 TEST(admin_minimal_keeps_place_areas_down_to_rank_16) {
-    CHECK(admin_minimal_keeps(15, pt(AdminPlaceType::CITY)));  // Singapore R17140517
-    CHECK(admin_minimal_keeps(15, pt(AdminPlaceType::TOWN)));
-    CHECK(admin_minimal_keeps(15, pt(AdminPlaceType::VILLAGE)));
-    CHECK(admin_minimal_keeps(15, pt(AdminPlaceType::MUNICIPALITY)));
-    CHECK(admin_minimal_keeps(15, pt(AdminPlaceType::COUNTY)));
-    CHECK(!admin_minimal_keeps(15, pt(AdminPlaceType::BOROUGH)));
-    CHECK(!admin_minimal_keeps(15, pt(AdminPlaceType::SUBURB)));
-    CHECK(!admin_minimal_keeps(15, pt(AdminPlaceType::HAMLET)));
-    CHECK(!admin_minimal_keeps(15, pt(AdminPlaceType::NEIGHBOURHOOD)));
-    CHECK(!admin_minimal_keeps(15, pt(AdminPlaceType::REGION)));  // rank 0
-    CHECK(!admin_minimal_keeps(15, pt(AdminPlaceType::NONE)));
-    // place=province ranks 10 in Spain and 12 in Saudi Arabia, 0 elsewhere,
-    // where the server leaves it out of addresses.
-    CHECK(admin_minimal_keeps(15, pt(AdminPlaceType::PROVINCE)));
-    CHECK(!admin_minimal_keeps(15, pt(AdminPlaceType::STATE)));
+    CHECK(admin_minimal_keeps(15, pt(AdminPlaceType::CITY), 16));  // Singapore R17140517
+    CHECK(admin_minimal_keeps(15, pt(AdminPlaceType::TOWN), 16));
+    CHECK(admin_minimal_keeps(15, pt(AdminPlaceType::TOWN), 20));  // Weesp, a suburb area its town node labels
+    CHECK(admin_minimal_keeps(15, pt(AdminPlaceType::VILLAGE), 18));  // inside a city of 16
+    CHECK(admin_minimal_keeps(15, pt(AdminPlaceType::MUNICIPALITY), 14));
+    CHECK(admin_minimal_keeps(15, pt(AdminPlaceType::COUNTY), 12));
+    CHECK(!admin_minimal_keeps(15, pt(AdminPlaceType::HAMLET), 20));
+    CHECK(!admin_minimal_keeps(15, pt(AdminPlaceType::REGION), 6));
+    CHECK(!admin_minimal_keeps(15, pt(AdminPlaceType::NONE), 16));
+    // place=province ranks 10 in Spain and 12 in Saudi Arabia, 0 elsewhere, where the server
+    // leaves it out of addresses.
+    CHECK(admin_minimal_keeps(15, pt(AdminPlaceType::PROVINCE), 10));
+    CHECK(admin_minimal_keeps(15, pt(AdminPlaceType::PROVINCE), 12));
+    CHECK(!admin_minimal_keeps(15, pt(AdminPlaceType::PROVINCE), 0));
+    CHECK(!admin_minimal_keeps(15, pt(AdminPlaceType::STATE), 8));
 }
 
 TEST(place_areas_of_rank_0_everywhere_are_no_address_areas) {
@@ -94,7 +166,7 @@ TEST(place_values_rank_as_address_levels_place_entries) {
     CHECK_EQ(labels, size_t(15));
     CHECK(place_label_of(PlaceValue::LOCALITY) == AdminPlaceType::LOCALITY);
     CHECK(place_ranks(fr, pt(AdminPlaceType::LOCALITY)) == (PlaceRanks{25, 25}));
-    CHECK(!admin_minimal_keeps(15, pt(AdminPlaceType::LOCALITY)));
+    CHECK(!admin_minimal_keeps(15, pt(AdminPlaceType::LOCALITY), 25));
 }
 
 TEST(place_area_ranks_follow_address_levels) {

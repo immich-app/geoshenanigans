@@ -159,7 +159,8 @@ struct Region {
 
     // A square 0.4 degrees wide at `lat`, its north edge bowing out; `own`
     // its own name where it goes by its node's English name.
-    void add_polygon(const char* name, uint8_t level, uint64_t relation, double lat, const char* own = nullptr) {
+    void add_polygon(const char* name, uint8_t level, uint8_t rank, uint64_t relation, double lat,
+                     const char* own = nullptr) {
         const int32_t south = static_cast<int32_t>(lat * 1e7), side = 4000000;
         data.admin_exact_rings.append({{south, 200000000}, {south, 204000000}, {south + side, 204000000},
                                        {south + side + 130567, 202000000}, {south + side, 200000000},
@@ -169,6 +170,7 @@ struct Region {
         ap.name_id = data.string_pool.intern(name);
         if (own) ap.own_name_id = data.string_pool.intern(own);
         ap.admin_level = level;
+        ap.rank_address = rank;
         ap.area = data.admin_exact_rings.area(static_cast<uint32_t>(data.admin_polygons.size()));
         data.admin_polygons.push_back(ap);
         data.admin_osm_ids.push_back((static_cast<uint64_t>(gc::id_alloc::ObjectType::OSM_RELATION) << 56) | (relation << 16));
@@ -199,15 +201,15 @@ struct Region {
 
     Region() {
         // Their slots once strategy-2's tombstone is in at 3:
-        add_polygon("Atlantis", 2, 11, 10.0);        // 0, kept
-        add_polygon("Old Town", 9, 12, 11.0, "Altstadt");  // 1, a borough: dropped
-        add_polygon("Harbour", 8, 13, 12.0, "Hafen");      // 2, kept
-        add_polygon("Quay", 10, 14, 13.0);           // 4, a quarter: dropped
-        add_polygon("Northern State", 4, 15, 14.0);  // 5, kept
-        add_polygon("1234", POSTAL_AREA_LEVEL, 16, 15.0);  // 6, a postcode area: dropped
+        add_polygon("Atlantis", 2, 4, 11, 10.0);        // 0, kept
+        add_polygon("Old Town", 9, 18, 12, 11.0, "Altstadt");  // 1, a borough: dropped
+        add_polygon("Harbour", 8, 16, 13, 12.0, "Hafen");      // 2, kept
+        add_polygon("Quay", 10, 20, 14, 13.0);           // 4, a quarter: dropped
+        add_polygon("Northern State", 4, 8, 15, 14.0);  // 5, kept
+        add_polygon("1234", POSTAL_AREA_LEVEL, 0, 16, 15.0);  // 6, a postcode area: dropped
         std::vector<bool> in_minimal;
         for (const AdminPolygon& p : data.admin_polygons)
-            in_minimal.push_back(admin_minimal_keeps(p.admin_level, p.place_type_override));
+            in_minimal.push_back(admin_minimal_keeps(p.admin_level, p.place_type_override, p.rank_address));
         data.admin_arcs = encode_admin_arcs(build_admin_arcs(data.admin_exact_rings, in_minimal, "", 1),
                                             data.admin_exact_rings, 1);
         // The tombstone strategy-2 leaves at slot 3.

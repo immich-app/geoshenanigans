@@ -413,7 +413,7 @@ class TemplateTest(unittest.TestCase):
     MINIMAL_FILES = ["admin_cells.bin", "admin_entries.bin", "admin_own_names.bin", "admin_polygons.bin",
                      "admin_rings.bin", "admin_tags.bin", "arc_index.bin", "arc_vertices.bin", "attribution.json",
                      "place_cells.bin", "place_hidden.bin", "place_nodes.bin", "place_tags.bin",
-                     "postal_cities.bin", "postcode_grid.bin", "strings_core.bin", "strings_layout.json", "strings_tags_core.bin"]
+                     "strings_core.bin", "strings_layout.json", "strings_tags_core.bin"]
 
     def test_admin_minimal_takes_its_own_dir_without_a_poi_tier(self):
         # admin-minimal/ holds polygon slots and strings of its own, which no POI tier's parent polygons

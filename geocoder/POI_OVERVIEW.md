@@ -121,7 +121,7 @@ Measured on planet-261018b; sizes are zstd downloads (`compress_index.py`).
 | Full | 9.2 GiB | Streets + addresses + interpolation + admin cells + place nodes + postcodes |
 | No-addresses | 4.0 GiB | Streets + admin cells + place nodes + postcodes (no address points or interpolation) |
 | Admin | 84 MiB | Admin boundary cell index + place nodes + postcodes |
-| Admin-minimal | 124 MiB | Admin levels 2-8 + place nodes, with its own simplified boundaries (no quality dir needed); without POIs |
+| Admin-minimal | 124 MiB | Admin polygons down to the city, none below it, + place nodes, with its own simplified boundaries (no quality dir needed); without POIs |
 
 Except for admin-minimal, a mode dir holds no boundary polygons: those come
 from the quality dir.

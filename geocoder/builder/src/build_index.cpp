@@ -952,6 +952,38 @@ static void rank_admin_polygons(ParsedData& data, const AdminRings& countries, u
     log_phase("Admin ranks", _pt, _cpu);
 }
 
+// The polygons admin-minimal keeps (admin_minimal_keeps), by the field each
+// fills once linked and ranked, logged with what it leaves out, and the
+// place nodes it keeps that are shown there for a claimant it leaves out
+// (remap_place_parent_unhiding_orphans).
+static std::vector<bool> pick_admin_minimal(const ParsedData& data) {
+    const size_t n = data.admin_polygons.size();
+    std::vector<bool> in_minimal(n);
+    size_t kept = 0, past_level_8 = 0, unranked = 0, sub_city = 0;
+    for (size_t p = 0; p < n; p++) {
+        const AdminPolygon& a = data.admin_polygons[p];
+        in_minimal[p] = admin_minimal_keeps(a.admin_level, a.place_type_override, a.rank_address);
+        if (in_minimal[p]) {
+            kept++;
+            past_level_8 += a.admin_level > 8 && a.admin_level <= kMaxBoundaryLevel;
+        } else if (a.rank_address == 0 || a.rank_address > land::kAddressAreaRankMax) {
+            unranked++;
+        } else if (fills_sub_city_field(a.place_type_override, a.rank_address)) {
+            sub_city++;
+        }
+    }
+    size_t orphans = 0;
+    for (const PlaceNode& pn : data.place_nodes)
+        orphans += admin_minimal_keeps_place(pn.place_type) && (pn._pad1 & PLACE_FLAG_LABEL_OF) &&
+                   pn.parent_poly_id < n && !in_minimal[pn.parent_poly_id];
+    std::cerr << "Admin-minimal: " << kept << " of " << n << " polygons (" << past_level_8
+              << " settlements of levels 9 to 12); left out " << unranked << " of rank 0 or past "
+              << int(land::kAddressAreaRankMax) << ", " << sub_city << " below a city, " << n - kept - unranked - sub_city
+              << " of other levels or place types; " << orphans
+              << " of its place nodes shown for a claimant it leaves out" << std::endl;
+    return in_minimal;
+}
+
 // S2 + POI cell computation: builds the street/interp cell index, then the POI
 // parent links (street/postcode/admin) and the POI/place cell index. Owns the
 // section running timer (_s2t); takes the outer _pt/_cpu only for the opening
@@ -4882,28 +4914,19 @@ static int run(int argc, char* argv[]) {
         wiki_tags = {};
         if (!wikimedia_importance_path.empty()) log_phase("    Wikimedia importance", _pt, _cpu);
 
-        // The arcs, which every admin dir's geometry is, and the admin cell
-        // index over their tiers, which the links read too: the full set's
-        // first, then admin-minimal's, which keeps place areas by the type
-        // that labels them.
+        // The arcs, which every admin dir's geometry is, and the full set's
+        // admin cell index over their tiers, which the links and the ranks
+        // read. Admin-minimal's set, which keeps polygons by the field they
+        // fill, waits for the ranks (below), and so does the arcs' encoding.
+        const std::string prev_planet = cfg.prev_output_dir.empty() ? "" : cfg.prev_output_dir + "/planet";
+        std::optional<AdminArcs> arcs;
         if (!data.admin_polygons.empty()) {
-            const std::string prev_planet = cfg.prev_output_dir.empty() ? "" : cfg.prev_output_dir + "/planet";
-            AdminArcs arcs = build_full_admin_arcs(data.admin_exact_rings, prev_planet, num_threads);
+            arcs = build_full_admin_arcs(data.admin_exact_rings, prev_planet, num_threads);
             data.admin_exact_rings.drop_way_runs();  // the topology was their last use
             log_phase("    Admin: full arcs", _pt, _cpu);
-            compute_full_admin_index_cells(data, arcs, num_threads);
+            compute_full_admin_index_cells(data, *arcs, num_threads);
             log_phase("    Admin: full index cells", _pt, _cpu);
             link_admin_polygons(data, num_threads, _pt, _cpu);
-
-            std::vector<bool> in_minimal(data.admin_polygons.size());
-            for (size_t p = 0; p < in_minimal.size(); p++)
-                in_minimal[p] = admin_minimal_keeps(data.admin_polygons[p].admin_level,
-                                                    data.admin_polygons[p].place_type_override);
-            build_minimal_admin_arcs(arcs, data.admin_exact_rings, in_minimal, prev_planet, num_threads);
-            data.admin_arcs = encode_admin_arcs(arcs, data.admin_exact_rings, num_threads);
-            log_phase("    Admin: minimal arcs", _pt, _cpu);
-            compute_minimal_admin_index_cells(data, arcs, num_threads);
-            log_phase("    Admin: minimal index cells", _pt, _cpu);
         }
 
         // The water layer (water_layer.h): its objects and names, arcs, cells
@@ -4949,8 +4972,9 @@ static int run(int argc, char* argv[]) {
             std::iota(order.begin(), order.end(), 0u);
             std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return occurrences[a] > occurrences[b]; });
 
-            // Reorder polygons, their exact and arc rings, cell index entries
-            // and admin_osm_ids in lockstep. admin_osm_ids is a parallel array
+            // Reorder polygons, their exact rings, cell index entries, the
+            // arcs' polygon state (their rings keep their numbers) and
+            // admin_osm_ids in lockstep. admin_osm_ids is a parallel array
             // (slot i is the stable osm-id of admin_polygons[i]); failing to
             // permute it here leaves the sidecar misaligned from the polygon
             // array, so the canonical sort below and strategy-2 (which match by
@@ -4959,6 +4983,7 @@ static int run(int argc, char* argv[]) {
             // (admin_parent_ids / way_parent_ids / poi+place parent_poly_id
             // are all computed AFTER this sort, so they need no remap here.)
             permute_admin_polygons(data, order, num_threads);
+            if (arcs) permute_arc_polygons(*arcs, order);
             std::cerr << "Sorted admin polygons largest-first (" << n << " polygons)." << std::endl;
         }
 
@@ -4968,6 +4993,17 @@ static int run(int argc, char* argv[]) {
             const AdminRings countries = border_country_rings(data, num_threads);
             hide_linked_place_nodes(data, countries, num_threads);
             rank_admin_polygons(data, countries, num_threads, cfg.rank_dump, cfg.rank_dump_fd, _pt, _cpu);
+
+            // Admin-minimal's set, picked by the field each polygon fills
+            // now that they are linked and ranked, its arcs, both sets'
+            // encoding and its admin cell index.
+            const std::vector<bool> in_minimal = pick_admin_minimal(data);
+            build_minimal_admin_arcs(*arcs, data.admin_exact_rings, in_minimal, prev_planet, num_threads);
+            data.admin_arcs = encode_admin_arcs(*arcs, data.admin_exact_rings, num_threads);
+            log_phase("    Admin: minimal arcs", _pt, _cpu);
+            compute_minimal_admin_index_cells(data, *arcs, num_threads);
+            arcs.reset();
+            log_phase("    Admin: minimal index cells", _pt, _cpu);
         } else if (cfg.rank_dump_fd >= 0) {
             write_rank_dump(cfg.rank_dump_fd, cfg.rank_dump, {});
             std::cerr << "Ranks: wrote 0 rows to " << cfg.rank_dump << std::endl;
