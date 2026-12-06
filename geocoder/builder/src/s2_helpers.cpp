@@ -1,8 +1,11 @@
 #include "s2_helpers.h"
+#include "admin_cover.h"
 #include "geometry.h"
 #include "country_code.h"
+#include "exact_pip.h"
 #include "parallel.h"
 #include "segment_rect.h"
+#include "vertex_pack.h"
 
 #include <algorithm>
 #include <cmath>
@@ -140,9 +143,41 @@ static std::unique_ptr<S2Loop> ring_loop(const std::pair<double,double>* ring, s
     return loop;
 }
 
-std::vector<std::pair<S2CellId, bool>> cover_polygon(const std::vector<std::pair<double,double>>& vertices, int level) {
+// The cells of the ring as the server's ray cast takes it (lib.rs
+// point_in_polygon: straight lat/lng edges, even-odd), for a ring S2 refuses:
+// one that crosses or touches itself, or has under 3 distinct vertices. The
+// admin index's covering (admin_cover.h) of the vertices as the POI files
+// store them (vertex_pack.h): every cell within reach of an edge, and every
+// cell the ray cast holds whole, flagged. The stored outline is unchanged.
+static std::vector<std::pair<S2CellId, bool>> straight_edge_cells(const std::vector<std::pair<double,double>>& vertices,
+                                                                  int level) {
+    if (vertices.empty()) return {};
+    std::vector<uint8_t> packed(plan_polygon(vertices.data(), vertices.size()).bytes);
+    pack_polygon_at(packed.data(), vertices.data(), vertices.size());
+    std::vector<PackedLocation> ring;
+    ring.reserve(vertices.size() + 1);
+    for (const NodeCoord& v : unpack_polygon(packed.data(), vertices.size())) ring.push_back(point_e7(v.lat, v.lng));
+    if (ring.back() != ring.front()) ring.push_back(ring.front());
+    std::vector<uint64_t> boundary;
+    admin_arc_cells(ring.data(), static_cast<uint32_t>(ring.size()), level, ADMIN_COVER_REACH_RAD, boundary);
+    const RingSpan span{0, static_cast<uint32_t>(ring.size())};
+    std::vector<std::pair<S2CellId, bool>> out;
+    for (const auto& [cell, interior] : admin_polygon_cells(boundary, ring.data(), &span, 1, level))
+        out.emplace_back(S2CellId(cell), interior);
+    // Every vertex one point on the files' grid: the point's cell, as a point POI's.
+    if (out.empty()) out.emplace_back(S2CellId(S2LatLng::FromE7(ring[0].lat_e7, ring[0].lon_e7)).parent(level), false);
+    return out;
+}
+
+std::vector<std::pair<S2CellId, bool>> cover_polygon(const std::vector<std::pair<double,double>>& vertices, int level,
+                                                     bool* by_edges) {
+    if (by_edges) *by_edges = false;
+    const auto refused = [&] {
+        if (by_edges) *by_edges = true;
+        return straight_edge_cells(vertices, level);
+    };
     auto outer = ring_loop(vertices.data(), vertices.size());
-    if (!outer) return {};
+    if (!outer) return refused();
 
     S2Error error;
     // Validate through the polygon: for one loop of 3+ vertices
@@ -150,7 +185,7 @@ std::vector<std::pair<S2CellId, bool>> cover_polygon(const std::vector<std::pair
     // empty-loop, orientation and nesting checks cannot fire), on the shape
     // index the coverer reuses instead of a second index for the loop alone.
     const S2Polygon polygon(std::move(outer), S2Debug::DISABLE);
-    if (polygon.FindValidationError(&error)) return {};
+    if (polygon.FindValidationError(&error)) return refused();
 
     S2RegionCoverer::Options options;
     options.set_max_level(level);
