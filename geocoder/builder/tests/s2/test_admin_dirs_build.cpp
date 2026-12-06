@@ -179,6 +179,9 @@ std::map<std::string, std::vector<char>> tree(const std::string& dir) {
     std::map<std::string, std::vector<char>> files;
     for (const auto& e : fs::recursive_directory_iterator(dir))
         if (e.is_regular_file()) files[fs::relative(e.path(), dir).string()] = bytes_of(e.path());
+    // But the boundary carry-over's report (admin_carry.h), which says
+    // whether the build had a previous one to carry from.
+    files.erase("carried.json");
     return files;
 }
 
