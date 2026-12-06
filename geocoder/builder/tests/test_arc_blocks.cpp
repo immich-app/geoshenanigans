@@ -29,11 +29,23 @@ std::vector<uint8_t> arc_block(const std::vector<PackedLocation>& v, uint8_t k) 
 
 std::vector<uint8_t> ring_block(const std::vector<std::vector<RingRef>>& rings) {
     size_t bytes = 0;
-    for (const auto& r : rings) bytes += encode_ring(r.size(), [&](size_t i) { return r[i]; }, nullptr);
+    RingBlockWriter sizing, writing;
+    for (const auto& r : rings) bytes += encode_ring(r.size(), [&](size_t i) { return r[i]; }, sizing, nullptr);
     std::vector<uint8_t> out(bytes);
     uint8_t* at = out.data();
-    for (const auto& r : rings) at += encode_ring(r.size(), [&](size_t i) { return r[i]; }, at);
+    for (const auto& r : rings) at += encode_ring(r.size(), [&](size_t i) { return r[i]; }, writing, at);
+    CHECK_EQ(size_t(at - out.data()), bytes);
     return out;
+}
+
+// Where a boxed chunk at `p` keeps its body length: past its head, its box's
+// three varints and its first ref.
+size_t body_length_at(const std::vector<uint8_t>& block, size_t p) {
+    const uint8_t* at = block.data() + p;
+    const uint8_t* end = block.data() + block.size();
+    uint64_t v;
+    for (int i = 0; i < 5; i++) REQUIRE(get_varint(at, end, v));
+    return static_cast<size_t>(at - block.data());
 }
 
 ArcBox box(int32_t min_lng, int32_t max_lng, int32_t max_lat) {
@@ -317,7 +329,10 @@ TEST(a_longer_ring_is_cut_where_its_planet_slots_say_and_each_chunk_carries_its_
             // No cut before the chunk's last ref.
             if (i + 1 < n) CHECK(!cuts_after(static_cast<uint32_t>(i + 1), ring[at + i].planet_slot));
         }
-        CHECK(chunk.box == want);
+        // The box rounded outward to 1024 e7 units: it holds the arcs' box.
+        CHECK(chunk.box == rounded_box(want));
+        CHECK(chunk.box.min_lng <= want.min_lng && chunk.box.max_lng >= want.max_lng && chunk.box.max_lat >= want.max_lat);
+        CHECK(chunk.box.min_lng % 1024 == 0 && chunk.box.max_lng % 1024 == 0 && chunk.box.max_lat % 1024 == 0);
         if (c + 1 < chunks.size()) {
             CHECK(cuts_after(static_cast<uint32_t>(n), ring[at + n - 1].planet_slot));
             CHECK(n >= kRefChunkMin && n <= kRefChunkMax);
@@ -369,6 +384,59 @@ TEST(a_ref_put_into_a_ring_changes_only_its_own_chunk) {
         }
     }
     CHECK_EQ(changed, size_t(1));
+    // In the bytes, the chunk after it changes too: its box is coded against
+    // the changed chunk's; the rest are the same.
+    auto chunk_bytes = [](const std::vector<uint8_t>& block, std::vector<std::vector<uint8_t>>& out) {
+        out.clear();
+        const uint8_t* p = block.data();
+        const uint8_t* end = p + block.size();
+        while (p != end) {
+            const uint8_t* start = p;
+            uint64_t head, v, body;
+            REQUIRE(get_varint(p, end, head));
+            for (int i = 0; i < 4; i++) REQUIRE(get_varint(p, end, v));
+            REQUIRE(get_varint(p, end, body));
+            p += body;
+            out.emplace_back(start, p);
+        }
+    };
+    std::vector<std::vector<uint8_t>> x, y;
+    chunk_bytes(a, x);
+    chunk_bytes(b, y);
+    REQUIRE(x.size() == y.size());
+    for (size_t c = 0; c < x.size(); c++) CHECK_EQ(x[c] != y[c], c == 3 || c == 4);
+}
+
+TEST(a_chunks_box_and_first_ref_are_coded_against_the_chunk_before_it_in_its_ring_block) {
+    // Two rings in a block: the second's first chunk carries on from the
+    // first ring's last; the same ring alone in a block starts from 0.
+    const std::vector<RingRef> outer = ring_of(30, identity_planet), hole = ring_of(20, [](size_t i) { return uint32_t(i + 7); });
+    const std::vector<uint8_t> two = ring_block({outer, hole}), one = ring_block({hole});
+    std::vector<RingChunk> both, alone;
+    REQUIRE(decode_ring_block(two.data(), two.size(), both));
+    REQUIRE(decode_ring_block(one.data(), one.size(), alone));
+    REQUIRE(both.size() > alone.size());
+    for (size_t c = 0; c < alone.size(); c++) {
+        const RingChunk &x = both[both.size() - alone.size() + c], &y = alone[c];
+        CHECK(x.refs == y.refs && x.box == y.box && x.has_box == y.has_box && x.last_in_ring == y.last_in_ring);
+    }
+    CHECK(!std::equal(one.begin(), one.end(), two.end() - static_cast<std::ptrdiff_t>(one.size())));
+    // A first chunk's box and first ref are absolute: steps of 1024 e7 units
+    // and the slot.
+    std::vector<RingRef> far = ring_of(9, [](size_t) { return uint32_t(0); });
+    for (RingRef& r : far) r.box = box(-1800000000, 1800000000, 900000000);
+    const std::vector<uint8_t> block = ring_block({far});
+    const uint8_t* p = block.data() + 1;
+    uint64_t west, east, north, first;
+    REQUIRE(get_varint(p, block.data() + block.size(), west) && get_varint(p, block.data() + block.size(), east) &&
+            get_varint(p, block.data() + block.size(), north) && get_varint(p, block.data() + block.size(), first));
+    CHECK_EQ(unzigzag(west), floor_div(-1800000000, 1024));
+    CHECK_EQ(unzigzag(east), ceil_div(1800000000, 1024));
+    CHECK_EQ(unzigzag(north), ceil_div(900000000, 1024));
+    CHECK_EQ(first, zigzag(far[0].slot) << 1 | 1);
+    std::vector<RingChunk> chunks;
+    REQUIRE(decode_ring_block(block.data(), block.size(), chunks));
+    CHECK(chunks[0].box == box(-1800000512, 1800000512, 900000768));
 }
 
 TEST(a_ring_block_that_isnt_well_formed_decodes_to_nothing) {
@@ -382,9 +450,19 @@ TEST(a_ring_block_that_isnt_well_formed_decodes_to_nothing) {
         const std::vector<uint8_t> bad = varint(head);
         CHECK(!decode_ring_block(bad.data(), bad.size(), chunks));
     }
-    // A box whose byte count runs past its refs.
+    // A body whose byte count runs past its refs.
     std::vector<uint8_t> boxed = ring_block({ring_of(9, [](size_t) { return uint32_t(0); })});
     REQUIRE(decode_ring_block(boxed.data(), boxed.size(), chunks));
-    boxed[1 + 12] += 1;
+    boxed[body_length_at(boxed, 0)] += 1;
     CHECK(!decode_ring_block(boxed.data(), boxed.size(), chunks));
+    // A box side past i32 in e7 units: 2^31 / 1024 steps east.
+    std::vector<uint8_t> wide = varint(1 << 2 | 3);
+    for (uint64_t z : {uint64_t(0), zigzag(int64_t(1) << 21), uint64_t(0), uint64_t(0), uint64_t(0)})
+        for (uint8_t byte : varint(z)) wide.push_back(byte);
+    CHECK(!decode_ring_block(wide.data(), wide.size(), chunks));
+    wide = varint(1 << 2 | 3);
+    for (uint64_t z : {uint64_t(0), zigzag((int64_t(1) << 21) - 1), uint64_t(0), uint64_t(0), uint64_t(0)})
+        for (uint8_t byte : varint(z)) wide.push_back(byte);
+    REQUIRE(decode_ring_block(wide.data(), wide.size(), chunks));
+    CHECK_EQ(chunks[0].box.max_lng, int32_t(((int64_t(1) << 21) - 1) * 1024));
 }

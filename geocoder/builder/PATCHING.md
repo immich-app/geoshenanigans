@@ -928,12 +928,16 @@ them, whichever way a client got them.
   vertices' extent rounded outward from the first vertex in steps of 16 grid
   units, in the fewest bytes (`builder/src/arc_blocks.h`). The stream still
   carries the first vertex as grid-unit deltas. Version 5 (build 34) puts
-  admin_rings.bin in the arcs unit: a ring chunk's box is the exact extent
-  of its arcs' vertices as the dir's tier stores them (no reader slack), so
-  the decoder computes it from the arcs it just wrote (each slot's extent
-  spilled to its scratch dir, 12 bytes a slot, and read back a page at a
-  time) and the stream sends only each chunk's head and refs, its first ref
-  as a difference from the chunk before it's.
+  admin_rings.bin in the arcs unit: a ring chunk's box is the extent of its
+  arcs' vertices as the dir's tier stores them rounded outward to 1024 e7
+  units (no reader slack), stored as deltas from the box of the chunk before
+  it in its ring block, and its first ref is coded against that chunk's, so
+  the decoder computes the box from the arcs it just wrote (each slot's
+  extent spilled to its scratch dir, 12 bytes a slot, and read back a page
+  at a time) and the stream sends only each chunk's head and refs, its first
+  ref as a difference from the chunk before it's, and with the head a bit
+  that marks a ring block's first chunk, which the encoder takes from the
+  dir's ring offsets beside the unit's members.
 - **The stream**: `GTT1`, the transport version, the kind and the members'
   names and sizes, then each member's section: chunks of byte-aligned
   columns (at most 1 MiB, or one polygon or arc larger than that alone), each

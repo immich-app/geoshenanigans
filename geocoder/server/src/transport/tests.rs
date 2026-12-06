@@ -86,6 +86,12 @@ fn refusal(unit: &[u8]) -> String {
     }
 }
 
+/// The files of `files` a unit of `kind` holds: all of them for cols, else the kind's members
+/// (an arcs unit's dir holds admin_polygons.bin beside them, which the encoder reads).
+fn members_in<'a>(kind: Kind, files: &'a [(&str, Vec<u8>)]) -> Vec<&'a (&'a str, Vec<u8>)> {
+    files.iter().filter(|(n, _)| kind == Kind::Cols || kind.members().contains(n)).collect()
+}
+
 /// The unit of kind (of `file`, for cols) holding `files`, whose members decode as they went.
 fn round_trip(kind: Kind, file: Option<&str>, files: &[(&str, Vec<u8>)]) -> Vec<u8> {
     let dir = dir_of(files);
@@ -93,6 +99,7 @@ fn round_trip(kind: Kind, file: Option<&str>, files: &[(&str, Vec<u8>)]) -> Vec<
     let (k, members) = decoded(&unit).unwrap_or_else(|(e, _)| panic!("decode {}: {e}", kind.name()));
     assert_eq!(k, kind);
     let names: Vec<&str> = members.iter().map(|(n, _)| n.as_str()).collect();
+    let files = members_in(kind, files);
     assert_eq!(names, files.iter().map(|(n, _)| *n).collect::<Vec<_>>());
     for ((name, got), (_, want)) in members.iter().zip(files) {
         let first = got.iter().zip(want).position(|(a, b)| a != b);
@@ -105,8 +112,12 @@ fn members_of(kind: Kind, bytes: Vec<Vec<u8>>) -> Files {
     kind.members().iter().copied().zip(bytes).collect()
 }
 
+/// An arcs unit's members of the fixture and, beside them, its admin_polygons.bin, whose ring
+/// offsets say where its ring blocks start.
 fn arc_files(fx: &ArcFixture) -> Files {
-    members_of(Kind::Arcs, vec![fx.arc_index(), fx.arc_vertices(), fx.ring_blocks().concat()])
+    let mut files = members_of(Kind::Arcs, vec![fx.arc_index(), fx.arc_vertices(), fx.ring_blocks().concat()]);
+    files.push(("admin_polygons.bin", fx.files()[0].1.clone()));
+    files
 }
 
 /// A unit's sections: each one's chunks, as the units they hold and the bytes their columns take
@@ -574,37 +585,47 @@ const GOLDEN: &str = "transport_units.tsv";
 fn write_golden_units() {
     let mut out = String::from(
         "# Transport units of a few hundred bytes, a kind each: what the case covers, its kind, its cols\n\
-         # file (- for the other kinds), its members (name:hex, joined by ;) and the unit as hex (the\n\
-         # stream before zstd, transport.rs). The server's transport tests decode each unit to its\n\
-         # members and encode the members back to it, which pins the stream: a change to these is a\n\
-         # change of TRANSPORT_VERSION. Written by the transport tests' write_golden_units.\n\
-         case\tkind\tfile\tmembers\tunit\n",
+         # file (- for the other kinds), its members (name:hex, joined by ;), the unit as hex (the\n\
+         # stream before zstd, transport.rs) and the files beside the members the encoder reads (an\n\
+         # arcs unit's admin_polygons.bin; - for none). The server's transport tests decode each unit\n\
+         # to its members and encode the members back to it, which pins the stream: a change to these\n\
+         # is a change of TRANSPORT_VERSION. Written by the transport tests' write_golden_units.\n\
+         case\tkind\tfile\tmembers\tunit\tbeside\n",
     );
-    for (case, kind, file, members) in golden_sets() {
-        let dir = dir_of(&members);
+    for (case, kind, file, files) in golden_sets() {
+        let dir = dir_of(&files);
         let unit = unit_of(kind, dir.path(), file);
-        let m: Vec<String> = members.iter().map(|(n, b)| format!("{n}:{}", to_hex(b))).collect();
-        out += &format!("{case}\t{}\t{}\t{}\t{}\n", kind.name(), file.unwrap_or("-"), m.join(";"), to_hex(&unit));
+        let hexes = |want: bool| -> Vec<String> {
+            let held = members_in(kind, &files);
+            files.iter().filter(|f| held.iter().any(|h| h.0 == f.0) == want).map(|(n, b)| format!("{n}:{}", to_hex(b))).collect()
+        };
+        let beside = hexes(false);
+        let beside = if beside.is_empty() { "-".to_string() } else { beside.join(";") };
+        out += &format!("{case}\t{}\t{}\t{}\t{}\t{beside}\n", kind.name(), file.unwrap_or("-"), hexes(true).join(";"), to_hex(&unit));
     }
     std::fs::write(format!("{}/../testdata/{GOLDEN}", env!("CARGO_MANIFEST_DIR")), out).unwrap();
 }
 
-/// The golden units, as (kind, file, members, unit).
-fn golden_units() -> Vec<(Kind, Option<String>, Files, Vec<u8>)> {
+/// The golden units, as (kind, file, members, unit, the files beside the members).
+fn golden_units() -> Vec<(Kind, Option<String>, Files, Vec<u8>, Files)> {
+    let files = |list: &str| -> Files {
+        if list == "-" {
+            return Vec::new();
+        }
+        list.split(';')
+            .map(|m| {
+                let (name, bytes) = m.split_once(':').unwrap();
+                let name = Kind::ALL.iter().flat_map(|k| k.members()).chain(&COLS_FILES).find(|&&n| n == name).unwrap();
+                (*name, hex(bytes))
+            })
+            .collect()
+    };
     testdata_rows(GOLDEN)
         .into_iter()
         .map(|r| {
             let kind = Kind::from_name(&r[1]).unwrap();
             let file = (r[2] != "-").then(|| r[2].clone());
-            let members: Files = r[3]
-                .split(';')
-                .map(|m| {
-                    let (name, bytes) = m.split_once(':').unwrap();
-                    let name = Kind::ALL.iter().flat_map(|k| k.members()).chain(&COLS_FILES).find(|&&n| n == name).unwrap();
-                    (*name, hex(bytes))
-                })
-                .collect();
-            (kind, file, members, hex(&r[4]))
+            (kind, file, files(&r[3]), hex(&r[4]), files(&r[5]))
         })
         .collect()
 }
@@ -613,18 +634,18 @@ fn golden_units() -> Vec<(Kind, Option<String>, Files, Vec<u8>)> {
 fn the_golden_units_decode_to_their_members_and_encode_back() {
     let units = golden_units();
     assert_eq!(units.iter().map(|u| u.0).collect::<Vec<_>>(), Kind::ALL);
-    for (kind, file, members, unit) in &units {
+    for (kind, file, members, unit, beside) in &units {
         assert!(unit.len() < 1024, "{}: {} bytes", kind.name(), unit.len());
         let (k, got) = decoded(unit).unwrap_or_else(|(e, _)| panic!("{e}"));
         assert_eq!(k, *kind);
         assert_eq!(got, members.iter().map(|(n, b)| (n.to_string(), b.clone())).collect::<Vec<_>>());
-        let dir = dir_of(members);
+        let dir = dir_of(&[members.clone(), beside.clone()].concat());
         assert!(unit_of(*kind, dir.path(), file.as_deref()) == *unit, "{} encodes to another unit", kind.name());
     }
     // The sets they hold are the sets the golden writer takes.
     let sets = golden_sets();
-    for ((_, _, members, _), (case, _, _, want)) in units.iter().zip(&sets) {
-        assert!(members == want, "{case}");
+    for ((_, _, members, _, beside), (case, _, _, want)) in units.iter().zip(&sets) {
+        assert!([members.clone(), beside.clone()].concat() == *want, "{case}");
     }
 }
 
@@ -632,7 +653,7 @@ fn the_golden_units_decode_to_their_members_and_encode_back() {
 
 #[test]
 fn a_truncated_unit_is_refused_and_its_members_get_only_what_came_before() {
-    for (kind, _, members, unit) in golden_units() {
+    for (kind, _, members, unit, _) in golden_units() {
         for len in 0..unit.len() {
             let (e, got) = decoded(&unit[..len]).err().unwrap_or_else(|| panic!("{} decoded from {len} bytes", kind.name()));
             assert!(e.to_string().contains("ends early"), "{}: {e}", kind.name());
@@ -958,25 +979,74 @@ fn rings_whose_boxes_or_lengths_are_not_their_arcs_are_refused_by_encode() {
     let files = arc_files(&fx);
     round_trip(Kind::Arcs, None, &files);
     let rings = files[2].1.clone();
-    // The first chunk is boxed: its head, then its box (bytes 1 to 12), its body length.
+    // The first chunk is boxed: its head, its box's three varints, its first ref, its body length.
     assert_eq!(rings[0] & 2, 2);
-    let with = |rings: Vec<u8>| members_of(Kind::Arcs, vec![files[0].1.clone(), files[1].1.clone(), rings]);
+    let mut at = 1;
+    for _ in 0..4 {
+        crate::arc_blocks::varint(&rings, &mut at).unwrap();
+    }
+    let body_at = at;
+    // One block at byte 0: one record.
+    let one_block = record(1, 2, 1.0).record_bytes().to_vec();
+    let with = |rings: Vec<u8>, polygons: Vec<u8>| -> Files {
+        vec![("arc_index.bin", files[0].1.clone()), ("arc_vertices.bin", files[1].1.clone()), ("admin_rings.bin", rings), ("admin_polygons.bin", polygons)]
+    };
     let widened = {
         let mut r = rings.clone();
-        r[1] = r[1].wrapping_sub(1);
+        r[1] ^= 2;
         r
     };
-    assert!(refused(&with(widened)).contains("admin_rings.bin: the chunk at byte 0: not as decode writes it back"));
+    assert!(refused(&with(widened, one_block.clone())).contains("admin_rings.bin: the chunk at byte 0: not as decode writes it back"));
     let mut long = rings.clone();
-    long[13] += 1;
-    assert!(refused(&with(long)).starts_with("transport: admin_rings.bin: the chunk at byte 0: "));
+    long[body_at] += 1;
+    assert!(refused(&with(long, one_block.clone())).starts_with("transport: admin_rings.bin: the chunk at byte 0: "));
     // A ref past the slots, a chunk of no refs, one cut short.
     let mut past = Vec::new();
     crate::arc_fixture::put_varint(1 << 2 | 1, &mut past);
     crate::arc_fixture::put_varint(crate::arc_fixture::zigzag(12) << 1, &mut past);
-    assert_eq!(refused(&with(past)), "transport: admin_rings.bin: the chunk at byte 0: a ref to slot 12, past the 12 arc slots");
-    assert_eq!(refused(&with(vec![1])), "transport: admin_rings.bin: the chunk at byte 0: 0 refs");
-    assert_eq!(refused(&with(vec![2 << 2 | 1, 0])), "transport: admin_rings.bin: the chunk at byte 0: a ref cut short or past 64 bits");
+    assert_eq!(refused(&with(past, one_block.clone())), "transport: admin_rings.bin: the chunk at byte 0: a ref to slot 12, past the 12 arc slots");
+    assert_eq!(refused(&with(vec![1], one_block.clone())), "transport: admin_rings.bin: the chunk at byte 0: 0 refs");
+    assert_eq!(refused(&with(vec![2 << 2 | 1, 0], one_block.clone())), "transport: admin_rings.bin: the chunk at byte 0: a ref cut short or past 64 bits");
+    // Ring offsets that start a block inside a chunk, past the file, or where no chunk does; and
+    // rings without the records beside them.
+    let at = |offsets: &[u32]| -> Vec<u8> {
+        offsets.iter().flat_map(|&o| AdminPolygon { ring_offset: o, ..record(1, 2, 1.0) }.record_bytes()).collect()
+    };
+    assert_eq!(refused(&with(rings.clone(), at(&[0, 3]))), "transport: admin_rings.bin: the chunk at byte 0: a ring block starts inside it");
+    assert_eq!(refused(&with(rings.clone(), at(&[0, rings.len() as u32 + 1]))), "transport: admin_polygons.bin: record 0's ring block runs back or past admin_rings.bin");
+    assert!(refused(&with(rings.clone(), at(&[5, 0]))).contains("record 0's ring block runs back or past admin_rings.bin"));
+    assert!(refused(&members_of(Kind::Arcs, vec![files[0].1.clone(), files[1].1.clone(), rings.clone()])).contains("admin_polygons.bin"));
+}
+
+#[test]
+fn a_chunks_box_and_first_ref_are_coded_against_its_ring_blocks_chunks_only() {
+    // Polygons of several rings each, the second ring's chunks going on from the first's, every
+    // polygon's block starting afresh: decode marks each block's first chunk as the file says.
+    use crate::arc_fixture::{record, Ref};
+    let mut rng = Rng::new(7);
+    let mut fx = ring_fixture(&mut rng, 300, 0);
+    for p in 0..60u32 {
+        let ring = |n: u32| -> Vec<Ref> { (0..n).map(|i| Ref { slot: (p * 13 + i * 7) % 290 / 13 * 13, reversed: i % 2 == 0 }).collect() };
+        fx.polygon(record(p, 6, 1.0), &[ring(10 + p % 30), ring(3), ring(20)]);
+    }
+    let files = arc_files(&fx);
+    let unit = round_trip(Kind::Arcs, None, &files);
+    // A block's first chunk is marked: as many marks as polygons with rings.
+    let mut input = Input::new(&unit[..]);
+    container::read_head(&mut input).unwrap();
+    let mut chunk = Chunk::default();
+    while chunk.read(&mut input, &arcs::SLOTS).unwrap().is_some() {}
+    input.u32().unwrap();
+    let (mut marks, mut chunks) = (0, 0);
+    while let Some(units) = chunk.read(&mut input, &arcs::RINGS).unwrap() {
+        let mut heads = chunk.col(0);
+        for _ in 0..units {
+            marks += heads.next(&chunk.buf) & 1;
+            chunks += 1;
+        }
+    }
+    assert_eq!(marks, 60);
+    assert!(chunks > 3 * 60);
 }
 
 #[test]
@@ -994,17 +1064,23 @@ fn a_ring_chunk_of_no_refs_or_a_ref_past_the_slots_is_refused_by_decode() {
             .end(&[])
             .0
     };
+    // A head marked as a block's first chunk.
+    let start = |head: u64| head << 1 | 1;
     // A chunk of one ref to slot 0, reversed: two bytes.
-    let (_, m) = decoded(&unit(2, &[1 << 2 | 1], &[1], &[])).unwrap_or_else(|(e, _)| panic!("{e}"));
+    let (_, m) = decoded(&unit(2, &[start(1 << 2 | 1)], &[1], &[])).unwrap_or_else(|(e, _)| panic!("{e}"));
     assert_eq!(m[2].1, [5, 1]);
-    // Boxed: the head, the arc's extent, a body of one byte, the ref.
-    let (_, m) = decoded(&unit(15, &[1 << 2 | 3], &[0], &[])).unwrap_or_else(|(e, _)| panic!("{e}"));
-    assert_eq!(m[2].1, [vec![7], 0i32.to_le_bytes().to_vec(), 0i32.to_le_bytes().to_vec(), 0i32.to_le_bytes().to_vec(), vec![1, 0]].concat());
-    assert_eq!(refusal(&unit(2, &[1], &[0], &[])), "transport: a ring chunk of 0 refs");
-    assert_eq!(refusal(&unit(2, &[17 << 2 | 1], &[0], &[0; 16])), "transport: a ring chunk of 17 refs");
-    assert_eq!(refusal(&unit(2, &[1 << 2 | 1], &[4], &[])), "transport: a ring ref to slot 1, past the unit's 1 arc slots");
-    assert_eq!(refusal(&unit(2, &[2 << 2 | 1], &[0], &[])), "transport: a ring chunk's refs: 0 values where the chunk's units have 1");
-    assert_eq!(refusal(&unit(2, &[1 << 2 | 1], &[3], &[])), "transport: a ring ref to a slot outside u32");
+    // Boxed: the head, the arc's extent in steps of 1024 e7 (all 0), the ref, a body of no bytes.
+    let (_, m) = decoded(&unit(6, &[start(1 << 2 | 3)], &[0], &[])).unwrap_or_else(|(e, _)| panic!("{e}"));
+    assert_eq!(m[2].1, [7, 0, 0, 0, 0, 0]);
+    // Two chunks of the slot: the second, unmarked, codes its first ref against the first's; marked,
+    // from 0 again.
+    let (_, m) = decoded(&unit(4, &[start(1 << 2 | 1), 1 << 3 | 1 << 1], &[0, 0], &[])).unwrap_or_else(|(e, _)| panic!("{e}"));
+    assert_eq!(m[2].1, [5, 0, 5, 0]);
+    assert_eq!(refusal(&unit(2, &[start(1)], &[0], &[])), "transport: a ring chunk of 0 refs");
+    assert_eq!(refusal(&unit(2, &[start(17 << 2 | 1)], &[0], &[0; 16])), "transport: a ring chunk of 17 refs");
+    assert_eq!(refusal(&unit(2, &[start(1 << 2 | 1)], &[4], &[])), "transport: a ring ref to slot 1, past the unit's 1 arc slots");
+    assert_eq!(refusal(&unit(2, &[start(2 << 2 | 1)], &[0], &[])), "transport: a ring chunk's refs: 0 values where the chunk's units have 1");
+    assert_eq!(refusal(&unit(2, &[start(1 << 2 | 1)], &[3], &[])), "transport: a ring ref to a slot outside u32");
 }
 
 #[test]
@@ -1108,7 +1184,7 @@ fn files_the_stream_cant_give_back_are_refused_by_encode() {
 #[test]
 fn a_places_unit_refused_part_way_leaves_no_scratch_file() {
     // decoded() checks the scratch dir is empty after an error too: a unit cut in its nodes.
-    let (_, _, _, unit) = golden_units().into_iter().next().unwrap();
+    let (_, _, _, unit, _) = golden_units().into_iter().next().unwrap();
     let s = sections_of(&unit);
     let cut = s.0[1].0[0].2.start + 20;
     assert!(decoded(&unit[..cut]).is_err());
@@ -1248,7 +1324,7 @@ fn dir_files(dir: &Path) -> Vec<(String, Vec<u8>)> {
 /// The golden places unit as published, its members, and a dir holding other bytes under their
 /// names.
 fn published_places() -> (Vec<u8>, Files, ScratchDir) {
-    let (_, _, members, unit) = golden_units().into_iter().next().unwrap();
+    let (_, _, members, unit, _) = golden_units().into_iter().next().unwrap();
     let dir = dir_of(&members.iter().map(|(n, _)| (*n, b"an older build's".to_vec())).collect::<Vec<_>>());
     (zstd::encode_all(&unit[..], 3).unwrap(), members, dir)
 }
@@ -1549,7 +1625,7 @@ fn a_decode_killed_once_its_members_were_in_leaves_its_dir_marked_and_they_stay(
     // its members are in place, before it removes the files they replaced: its dir holds those
     // files and INSTALLED. A decode of a places unit into the dir then removes them, and the
     // pois members stay.
-    let (_, _, pois, pois_unit) = golden_units().swap_remove(1);
+    let (_, _, pois, pois_unit, _) = golden_units().swap_remove(1);
     let pois_unit = zstd::encode_all(&pois_unit[..], 3).unwrap();
     let (unit, members, dir) = published_places();
     put_tree(dir.path(), OLDER_POIS);
@@ -1647,7 +1723,7 @@ fn a_decode_puts_no_member_in_while_a_leftover_it_cant_finish_would_put_back_the
     // uid is nobody's (a_dir_the_decode_cant_open_fails_the_decode).
     use std::os::unix::fs::PermissionsExt;
     const NOBODY: u32 = 65534;
-    let (_, _, pois, pois_unit) = golden_units().swap_remove(1);
+    let (_, _, pois, pois_unit, _) = golden_units().swap_remove(1);
     let pois_unit = zstd::encode_all(&pois_unit[..], 3).unwrap();
     let killed_before_all_in: &[(&str, &[u8])] = &[(".transport.9.0/.earlier.poi_records.bin", b"an older build's records"), ("poi_records.bin", b"a member"), ("poi_vertices.bin", b"an older build's vertices")];
     let killed_once_all_in: &[(&str, &[u8])] = &[(".transport.9.0/.installed", b""), (".transport.9.0/.earlier.poi_records.bin", b"an older build's records"), ("poi_records.bin", b"a member"), ("poi_vertices.bin", b"a member")];
@@ -1814,7 +1890,7 @@ fn a_decode_killed_while_putting_its_members_in_is_undone_before_another_puts_it
     // file its first member replaces into its dir. The second undoes it, that file back in its
     // place, before it puts its own members in; a decode of the pois unit into the dir then
     // leaves them as they are.
-    let (_, _, pois, pois_unit) = golden_units().swap_remove(1);
+    let (_, _, pois, pois_unit, _) = golden_units().swap_remove(1);
     let pois_unit = zstd::encode_all(&pois_unit[..], 3).unwrap();
     let (unit, members, dir) = published_places();
     let (path, expect) = (dir.path(), &expected(&members));

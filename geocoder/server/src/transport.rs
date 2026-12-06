@@ -60,11 +60,13 @@
 //!   deltas zl, zg B B (u64), as their blocks hold them; then the chunk's header exceptions, each
 //!   its group's place among the chunk's groups D (u32) and its header byte R. Every other
 //!   group's header is the one the builder's rule gives its deltas, which decode works out. rings,
-//!   a ring chunk a unit: its head varint's value R (u8), its first ref as zz(slot - the first slot
-//!   of the chunk before it in the transport chunk, 0 for the first) << 1 | reversed B (u64), its
-//!   other refs as the chunk stores them B (u64); decode writes a boxed chunk's box (the extent of
-//!   its arcs, each slot's from the arc section, kept in a scratch file of 12 bytes a slot and read
-//!   back a page at a time) and the bytes its refs take.
+//!   a ring chunk a unit: its head varint's value << 1 | whether a ring block starts at it R (u8),
+//!   its first ref as zz(slot - the first slot of the chunk before it in the transport chunk, 0 for
+//!   the first) << 1 | reversed B (u64), its other refs as the chunk stores them B (u64); decode
+//!   writes a boxed chunk's box (the extent of its arcs rounded outward, each slot's from the arc
+//!   section, kept in a scratch file of 12 bytes a slot and read back a page at a time) and the
+//!   bytes its other refs take, its box and first ref coded against the chunk before it in its
+//!   ring block.
 //! - cols: a row a unit, each field in its column, a column holding one field or one the row
 //!   repeats (cols.rs gives each file's columns and their encodings); the tail is the bytes after
 //!   the last whole row.
@@ -158,8 +160,9 @@ pub struct Decoded<W> {
 }
 
 /// Writes the unit of `kind` for the member files in `dir` to `out`: the stream before zstd. A
-/// cols unit is of `file` (one of COLS_FILES); the other kinds take none. An error for a file
-/// the stream can't give back byte for byte.
+/// cols unit is of `file` (one of COLS_FILES); the other kinds take none. An arcs unit reads where
+/// the ring blocks start from the dir's admin_polygons.bin too, when admin_rings.bin holds any.
+/// An error for a file the stream can't give back byte for byte.
 pub fn encode(kind: Kind, dir: &Path, file: Option<&str>, out: impl Write) -> io::Result<()> {
     let names: Vec<&str> = match (kind, file) {
         (Kind::Cols, Some(f)) => vec![cols::layout_of(f)?.0],
@@ -180,8 +183,15 @@ pub fn encode(kind: Kind, dir: &Path, file: Option<&str>, out: impl Write) -> io
             pois::encode(&mut w, &files[0], &files[1])?
         }
         Kind::Arcs => {
+            // Where admin_rings.bin's ring blocks start, from the ring offsets beside it: no
+            // member, as decode needs only a bit per chunk of them.
+            let starts = if files[2].len() == 0 {
+                Vec::new()
+            } else {
+                arcs::ring_block_starts(&container::Source::open(&dir.join("admin_polygons.bin"))?, files[2].len())?
+            };
             container::write_head(&mut w, kind, &members, None)?;
-            arcs::encode(&mut w, &files[0], &files[1], &files[2])?
+            arcs::encode(&mut w, &files[0], &files[1], &files[2], &starts)?
         }
         Kind::Cols => {
             let layout = cols::layout_of(names[0])?.1;

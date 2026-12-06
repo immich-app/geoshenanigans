@@ -89,8 +89,9 @@ fn fixture_dir() -> TempDir {
     // Rings of refs to the first slots: one short, one of boxed chunks.
     use query_server::arc_fixture::{record, Ref};
     fx.polygon(record(1, 2, 1.0), &[vec![Ref::fwd(0), Ref::rev(1)]]);
-    fx.polygon(record(2, 4, 1.0), &[(0..20).filter(|s| s % 10 != 4).map(Ref::fwd).collect()]);
-    let polygons: Vec<u8> = (0..100u32).flat_map(|i| [i * 48, i * 3, (0.25 * i as f32).to_bits(), 528 | 8 << 20].into_iter().flat_map(u32::to_le_bytes)).collect();
+    fx.polygon(record(2, 4, 1.0), &[(0..20).filter(|s| s % 10 != 4).map(Ref::fwd).collect(), vec![Ref::fwd(3)]]);
+    // The records of those rings (an arcs unit's encoder reads their ring offsets).
+    let polygons = fx.files()[0].1.clone();
     for (name, bytes) in [
         ("place_cells.bin", places.cells),
         ("place_nodes.bin", places.nodes),

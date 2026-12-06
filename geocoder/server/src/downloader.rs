@@ -3009,12 +3009,14 @@ mod tests {
     async fn a_unit_with_one_bad_byte_fails_its_download_and_leaves_none_of_its_files() {
         let s = sel("europe", "admin", "simplified", "none");
         for (unit, at_end, why) in [
+            // The last record's rank, before the section's end and its empty tail: its file's bytes,
+            // not the stream's.
             ("europe/quality/simplified/admin_polygons.tt.zst", true, "admin_polygons.bin's sha256 is "),
             ("europe/admin/places.tt.zst", false, "a unit of transport version "),
         ] {
             let bucket = test_bucket::serve_tampered(test_bucket::template_components(), |path, bytes| {
                 if path == unit {
-                    let at = if at_end { bytes.len() - 1 } else { 5 };
+                    let at = if at_end { bytes.len() - 9 } else { 5 };
                     bytes[at] ^= 0x10;
                 }
             }).await;
