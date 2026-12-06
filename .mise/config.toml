@@ -1,6 +1,6 @@
 [tools]
 "1password-cli" = "2.42.0"
-opentofu = "1.13.9"
+opentofu = "1.13.11"
 rclone = "1.76.0"
 terragrunt = "1.2.2"
 
