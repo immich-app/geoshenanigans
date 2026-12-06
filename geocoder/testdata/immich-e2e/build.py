@@ -124,10 +124,12 @@ def build_seed(raw, day, manifest, seed, scratch):
     sources = copy_selection(raw, seed, manifest, cities)
     run("place-search", "build", seed, seed / "search", "--threads", "1",
         "--mem-mb", str(SORT_MEMORY_MIB), "--tmp", scratch / "v2-sort")
-    # The CLI records build duration and RSS in this diagnostics block.
+    # The CLI records build duration and RSS in these diagnostics blocks: the
+    # places' and, with Cities' landmarks, the POIs'.
     meta_path = seed / "search/search_meta.json"
     meta = read_json(meta_path)
     del meta["places"]
+    meta.pop("poi", None)
     write_json(meta_path, meta)
     shutil.copyfile(HERE / "ODbL-1.0.txt", seed / "ODbL-1.0.txt")
     files = {

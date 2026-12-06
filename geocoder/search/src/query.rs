@@ -1275,6 +1275,38 @@ mod tests {
         }
     }
 
+    // Cities' landmarks: points (no outline in poi_vertices.bin) with a radius byte beside each in
+    // poi_radius.bin. The set builds the poi sub-index as any with poi_records.bin, and a search
+    // finds a landmark at its point (the pole Cities stores) in its country.
+    #[test]
+    fn a_dir_of_landmark_points_with_their_radius_bytes_builds_the_poi_index_and_finds_them_at_their_points() {
+        use crate::fixture::{build_search, Geo, TempDir};
+        let mut g = Geo::default();
+        let land = g.boundary("Testland", 2, [10.0, 20.0, 11.0, 21.0]);
+        g.country(land, *b"tl");
+        let tower = g.poi("Testtower", 10.25, 20.75, 200);
+        let gate = g.poi("Old Gate", 10.5, 20.5, 100);
+        g.poi_radius(tower, 110);
+        g.poi_radius(gate, 0);
+        let dir = TempDir::new("landmark-points");
+        let geo = g.load(&dir.0.join("geo"));
+        let out = dir.0.join("idx");
+        build_search(&geo, &out, None);
+        let idx = SearchIndex::open(&geo, &out, None, None).unwrap();
+        let radius = geo.poi_radius.as_ref().unwrap();
+        assert_eq!((radius.get(tower), radius.get(gate)), (Some(110), Some(0)));
+        assert!(out.join("poi.fst").exists());
+
+        for (q, poi, (lat, lng)) in [("testtower", tower, (10.25, 20.75)), ("old gate", gate, (10.5, 20.5)), ("testtower, testland", tower, (10.25, 20.75))] {
+            let (found, _) = Searcher::new(&idx).search(q, 5);
+
+            assert_eq!(found.iter().map(|f| f.hit.entity).collect::<Vec<_>>(), [poi | POI_BIT], "{q}");
+            assert_eq!((found[0].lat, found[0].lng), (lat, lng), "{q}");
+            assert!(geo.poi_verts(&geo.poi_record(poi).unwrap()).is_none(), "{q}: a point, no outline");
+            assert_eq!((&*found[0].ctx.country, found[0].ctx.cc), ("Testland", *b"TL"), "{q}");
+        }
+    }
+
     #[test]
     fn a_county_is_the_context_where_a_place_area_of_its_rank_is_the_address_row() {
         use crate::fixture::{build_search, Geo, TempDir};
