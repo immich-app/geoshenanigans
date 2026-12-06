@@ -20,8 +20,12 @@
 #include "admin_arcs.h"
 #include "admin_rank_config.h"
 #include "cell_index.h"
+#include "landmark_circles.h"
 #include "parsed_data.h"
 #include "place_files.h"
+#include "poi_files.h"
+#include "poi_outlines.h"
+#include "side_blocks.h"
 #include "string_files.h"
 #include "test_framework.h"
 #include "types.h"
@@ -199,7 +203,21 @@ struct Region {
         data.poi_records.push_back(pr);
     }
 
-    Region() {
+    // The lighthouse's outline when it is a landmark: an L in the harbour,
+    // a 400 m square arm and a 40 m wide, 1 km long one.
+    static std::vector<NodeCoord> lighthouse_outline() {
+        const landmark_circles::Frame f(12.2, 20.2);
+        std::vector<NodeCoord> ring;
+        for (const auto& [x, y] : std::vector<std::pair<double, double>>{
+                 {0, 0}, {1400, 0}, {1400, 40}, {400, 40}, {400, 400}, {0, 400}, {0, 0}})
+            ring.push_back({static_cast<float>(f.lat_at(y)), static_cast<float>(f.lng_at(x))});
+        return ring;
+    }
+
+    // `landmarks`: both POIs are Cities landmarks (admin-minimal/poi/), the
+    // borough's parent the city; the lighthouse a polygon (its record point
+    // its vertices' mean, as the builder's), the market a point.
+    explicit Region(bool landmarks = false) {
         // Their slots once strategy-2's tombstone is in at 3:
         add_polygon("Atlantis", 2, 4, 11, 10.0);        // 0, kept
         add_polygon("Old Town", 9, 18, 12, 11.0, "Altstadt");  // 1, a borough: dropped
@@ -225,6 +243,25 @@ struct Region {
 
         add_poi("Lighthouse", nullptr, 2);
         add_poi("Market", "Market", 1);
+        if (landmarks) {
+            data.poi_cities = {1, 1};
+            data.poi_osm_ids = {(static_cast<uint64_t>(gc::id_alloc::ObjectType::OSM_NODE) << 56) | 101,
+                                (static_cast<uint64_t>(gc::id_alloc::ObjectType::OSM_NODE) << 56) | 102};
+            data.admin_parent_ids = {NO_DATA, 2, 0, NO_DATA, 2, 0, NO_DATA};
+            data.poi_vertices = lighthouse_outline();
+            PoiRecord& lighthouse = data.poi_records[0];
+            lighthouse.vertex_offset = 0;
+            lighthouse.vertex_count = static_cast<uint32_t>(data.poi_vertices.size());
+            double lat = 0, lng = 0;
+            for (const NodeCoord& v : data.poi_vertices) {
+                lat += v.lat;
+                lng += v.lng;
+            }
+            lighthouse.lat = static_cast<float>(lat / data.poi_vertices.size());
+            lighthouse.lng = static_cast<float>(lng / data.poi_vertices.size());
+            data.poi_records[1].lat = 12.25f;
+            data.poi_records[1].lng = 20.25f;
+        }
 
         // As compute_admin_index_cells leaves them: the kept polygons'
         // cells, in canonical order.
@@ -351,4 +388,101 @@ TEST(each_dir_of_polygons_holds_the_own_names_of_those_named_by_their_nodes) {
     CHECK_EQ(own[0].first, 1u);
     CHECK_EQ(name_in(r.own_dir, own[0].second), std::string("Hafen"));
     CHECK_EQ(name_in(r.own_dir, polygons_of(r.own_dir)[1].name_id), std::string("Harbour"));
+}
+
+namespace {
+
+// What the server reads at a name offset of a dataset holding admin-minimal's
+// and its landmarks' strings (StringPool::get): the core's or the POI tier's.
+std::string name_through(const std::string& own_dir, uint32_t offset) {
+    const auto tiers = layout_of(own_dir);
+    REQUIRE(tiers.size() > STR_TIER_POI);
+    if (offset == NO_DATA) return "";
+    if (offset >= tiers[0].first && offset < tiers[0].second) return name_in(own_dir, offset);
+    if (offset < tiers[STR_TIER_POI].first || offset >= tiers[STR_TIER_POI].second) return "";
+    const std::vector<char> poi = pool_bytes(own_dir + "/poi/strings_poi.bin");
+    REQUIRE(offset - tiers[STR_TIER_POI].first < poi.size());
+    return std::string(poi.data() + (offset - tiers[STR_TIER_POI].first));
+}
+
+std::vector<PoiRecord> landmarks_of(const std::string& dir) {
+    const std::vector<char> r = file_bytes(dir + "/poi_records.bin"), v = file_bytes(dir + "/poi_vertices.bin");
+    const poi_files::Logical l = poi_files::decode(reinterpret_cast<const uint8_t*>(r.data()), r.size(),
+                                                   reinterpret_cast<const uint8_t*>(v.data()), v.size());
+    std::vector<PoiRecord> out(l.records.size() / sizeof(PoiRecord));
+    if (!out.empty()) std::memcpy(out.data(), l.records.data(), l.records.size());
+    return out;
+}
+
+std::vector<uint32_t> side_values(const std::string& path, const char* name) {
+    const std::vector<char> bytes = file_bytes(path);
+    std::vector<uint32_t> out;
+    side_blocks::decode(name, reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(),
+                        [&](const uint32_t* values, size_t count) { out.insert(out.end(), values, values + count); });
+    return out;
+}
+
+uint64_t side_count(const std::string& path, const char* name) { return side_values(path, name).size(); }
+
+}  // namespace
+
+TEST(cities_landmarks_are_written_beside_admin_minimal_in_one_layout) {
+    const Region r(true);
+    const std::string poi_dir = r.own_dir + "/poi";
+    // One layout in both dirs: admin-minimal's core, then the landmarks' POI
+    // names; the street name a landmark goes by is in the core now.
+    CHECK(file_bytes(r.own_dir + "/strings_layout.json") == file_bytes(poi_dir + "/strings_layout.json"));
+    CHECK(strings_of(pool_bytes(r.own_dir + "/strings_core.bin")) ==
+          (std::vector<std::string>{"Atlantis", "Ford", "Hafen", "Harbour", "Market", "Mill", "Northern State"}));
+    CHECK(strings_of(pool_bytes(poi_dir + "/strings_poi.bin")) == (std::vector<std::string>{"Lighthouse"}));
+    const auto tiers = layout_of(r.own_dir);
+    const uint32_t core = static_cast<uint32_t>(pool_bytes(r.own_dir + "/strings_core.bin").size());
+    REQUIRE(tiers.size() == 7u);
+    CHECK(tiers[0] == (std::pair<uint32_t, uint32_t>{0, core}));
+    CHECK(tiers[STR_TIER_POI] == (std::pair<uint32_t, uint32_t>{core, core + 11}));
+    CHECK_EQ(tiers[STR_TIER_TAGS_CORE].first, core + 11);
+
+    // Every landmark reads its shared name through that layout, as a point.
+    const std::vector<PoiRecord> landmarks = landmarks_of(poi_dir);
+    REQUIRE(landmarks.size() == 2u);
+    for (size_t k = 0; k < 2; k++) {
+        CHECK(name_through(r.own_dir, landmarks[k].name_id) == r.shared_name(r.data.poi_records[k].name_id));
+        CHECK_EQ(landmarks[k].vertex_count, 0u);
+        CHECK_EQ(landmarks[k].parent_street_id, NO_DATA);
+    }
+    // Their parents in admin-minimal's slots: the city's (slot 1), the
+    // dropped borough's parent's for the market.
+    CHECK_EQ(landmarks[0].parent_poly_id, 1u);
+    CHECK_EQ(landmarks[1].parent_poly_id, 1u);
+    // The lighthouse at its outline's pole, with the circle of that outline
+    // as the files store it: in its square arm, fitting it. The market at
+    // its own point, a true point.
+    namespace lc = landmark_circles;
+    const PoiRecord& lighthouse = r.data.poi_records[0];
+    const lc::Circle circle = lc::circle_of(poi_outlines::stored(Region::lighthouse_outline()), lighthouse.lat, lighthouse.lng);
+    REQUIRE(circle.byte >= lc::kFirstCircle);
+    CHECK(lc::radius_of(circle.byte) > 150 && lc::radius_of(circle.byte) < 260);
+    const lc::Frame corner(12.2, 20.2);
+    CHECK(corner.x(circle.lng) > 150 && corner.x(circle.lng) < 250);
+    CHECK(corner.y(circle.lat) > 150 && corner.y(circle.lat) < 250);
+    CHECK(landmarks[0].lat == circle.lat && landmarks[0].lng == circle.lng);
+    CHECK(landmarks[1].lat == 12.25f && landmarks[1].lng == 20.25f);
+    // A radius byte a record, no vertices but the pad, a tag row a record.
+    CHECK(side_values(poi_dir + "/poi_radius.bin", "poi_radius.bin") ==
+          (std::vector<uint32_t>{circle.byte, lc::kPoint}));
+    CHECK_EQ(file_bytes(poi_dir + "/poi_vertices.bin").size(), poi_files::VERTEX_PAD);
+    for (const char* names : {"/names-en", "/names-all"})
+        CHECK_EQ(side_count(poi_dir + names + "/poi_tags.bin", "poi_tags.bin"), 2u);
+    CHECK(std::filesystem::exists(poi_dir + "/poi_meta.json"));
+    CHECK(std::filesystem::exists(poi_dir + "/cities_landmarks.osm_ids"));
+    CHECK(!std::filesystem::exists(poi_dir + "/poi_imp.bin"));
+}
+
+TEST(admin_minimal_without_landmarks_writes_an_empty_landmarks_dir_and_its_old_layout) {
+    const Region r;
+    const std::string poi_dir = r.own_dir + "/poi";
+    CHECK(file_bytes(r.own_dir + "/strings_layout.json") == file_bytes(poi_dir + "/strings_layout.json"));
+    CHECK(landmarks_of(poi_dir).empty());
+    CHECK_EQ(side_count(poi_dir + "/poi_radius.bin", "poi_radius.bin"), 0u);
+    CHECK(pool_bytes(poi_dir + "/strings_poi.bin").empty());
 }

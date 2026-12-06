@@ -266,7 +266,8 @@ TEST(region_peak_holds_the_arc_geometry_stages_beside_the_steps_at_once_or_as_on
     // The boundary tiers and the admin-minimal dir, which write the arcs;
     // an admin-minimal dir also holds its place nodes and their writer's.
     CHECK_EQ(stages.admin_tiers, 24 * kGiB / kAdminTierAdminDivisor);
-    CHECK_EQ(stages.admin_minimal, 24 * kGiB / kAdminMinimalAdminDivisor + kGiB / 8 * (1 + kPlaceWriterTimes));
+    CHECK_EQ(stages.admin_minimal, 24 * kGiB / kAdminMinimalAdminDivisor + kGiB / 8 * (1 + kPlaceWriterTimes) +
+                                       kCitiesLandmarksStay * kCitiesLandmarkBytes);
     REQUIRE(stages.admin_minimal > std::max({stages.modes, stages.admin_tiers, stages.places, stages.poi_tiers}));
     // At once: beside every other stage.
     CHECK_EQ(region_peak(bytes, counts, 0, RunOrder::Concurrent),
@@ -285,7 +286,8 @@ TEST(a_continents_reservation_holds_its_share_of_the_arc_geometry_stages_in_eith
     const StageCosts stages = stage_costs(bytes);
     CHECK_EQ(stages.admin_tiers, at(bytes, RecordKind::Admins) / kAdminTierAdminDivisor);
     CHECK_EQ(stages.admin_minimal, at(bytes, RecordKind::Admins) / kAdminMinimalAdminDivisor +
-                                       at(bytes, RecordKind::Places) * (1 + kPlaceWriterTimes));
+                                       at(bytes, RecordKind::Places) * (1 + kPlaceWriterTimes) +
+                                       kCitiesLandmarksStay * kCitiesLandmarkBytes);
     // Its write takes no stage leases: with room for every stage at once,
     // all are reserved, the arc geometry stages among them.
     const uint64_t at_once =
@@ -320,6 +322,18 @@ TEST(the_place_writers_working_set_is_in_the_place_stage_and_in_admin_minimal) {
     const KindValues only = kinds(0, 0, 0, 0, 4 * kGiB, 0);
     CHECK_EQ(stage_costs(only).places, 4 * kGiB * kPlaceWriterTimes);
     CHECK_EQ(stage_costs(only).largest(), 4 * kGiB * (1 + kPlaceWriterTimes));
+}
+
+TEST(admin_minimal_holds_its_landmarks_up_to_the_floating_cut_and_one_a_poi_record) {
+    const KindValues none = kinds(0, 0, 0, 0, 0, kGiB);
+    // A region of 1,000 POI records holds at most 1,000 landmarks.
+    const KindValues few = kinds(0, 0, 0, 1000 * sizeof(PoiRecord), 0, kGiB);
+    CHECK_EQ(stage_costs(few).admin_minimal - stage_costs(none).admin_minimal, 1000 * kCitiesLandmarkBytes);
+    // The planet's POIs: the cut's most, the 275,000 it keeps while they stay.
+    const KindValues planet = kinds(0, 0, 0, 8 * kGiB, 0, kGiB);
+    CHECK_EQ(stage_costs(planet).admin_minimal - stage_costs(none).admin_minimal,
+             kCitiesLandmarksStay * kCitiesLandmarkBytes);
+    CHECK_EQ(kCitiesLandmarksStay, size_t(275000));
 }
 
 TEST(region_peak_counts_the_records_and_the_largest_step) {

@@ -137,6 +137,16 @@ constexpr uint64_t kAdminTierAdminDivisor = 16;
 constexpr uint64_t kAdminMinimalAdminDivisor = 3;
 constexpr uint64_t kPoiTierPoiTenths = 4;
 
+// Admin-minimal's landmarks (admin-minimal/poi/, cities_landmarks.h), each
+// with its row, record, radius, cell list and pairs, tag bundles and name,
+// and its share of the bitmap over the POI strings: under 1 KiB each, for at
+// most the floating cut's kCitiesLandmarksStay and at most one a POI record.
+constexpr uint64_t kCitiesLandmarkBytes = 1024;
+
+inline uint64_t cities_landmarks_cost(uint64_t poi_bytes) {
+    return std::min<uint64_t>(kCitiesLandmarksStay, poi_bytes / sizeof(PoiRecord)) * kCitiesLandmarkBytes;
+}
+
 // The water stage's working set against the layer it reads: the records in
 // their slots for each set, the names a set uses, and the major tier's
 // share of the arcs and ring blocks, its slots and the sidecars (planet
@@ -273,7 +283,7 @@ struct StageCosts {
 
 // The place stage writes its dirs one after another, each through the place
 // writer; an admin-minimal dir writes the nodes it keeps, a copy of at most
-// all of them, through the same writer. `water_pairs` are the water cell
+// all of them, through the same writer, and its landmarks. `water_pairs` are the water cell
 // index's entries, among the waters' bytes; `water_slots` the previous
 // build's slots of the water dirs (water::previous_slots), each of which
 // the slot allocation loads and the write keeps; `water_arc_slots` the
@@ -286,7 +296,8 @@ inline StageCosts stage_costs(const KindValues& bytes, uint64_t water_pairs = 0,
     c.modes = 3 * kModeBytes;
     c.admin_tiers = admins / kAdminTierAdminDivisor;
     c.places = places * kPlaceWriterTimes;
-    c.admin_minimal = admins / kAdminMinimalAdminDivisor + places * (1 + kPlaceWriterTimes);
+    c.admin_minimal = admins / kAdminMinimalAdminDivisor + places * (1 + kPlaceWriterTimes) +
+                      cities_landmarks_cost(at(bytes, RecordKind::Pois));
     c.poi_tiers = at(bytes, RecordKind::Pois) * kPoiTierPoiTenths / 10;
     const uint64_t waters = at(bytes, RecordKind::Waters);
     const uint64_t cells = std::min<uint64_t>(waters, water_pairs * sizeof(CellItemPair));

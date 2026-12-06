@@ -25,6 +25,7 @@
 
 #include "admin_cover.h"
 #include "admin_rank_config.h"
+#include "cities_landmarks.h"
 #include "attribution.h"
 #include "geometry.h"
 #include "id_allocator.h"
@@ -1497,8 +1498,10 @@ struct AdminMinimalStrings {
 };
 
 // The core strings admin-minimal's records name: its polygons' (their own
-// names among them) and its place nodes', in the order of the shared core.
-static StringSubset admin_minimal_names(const ParsedData& data, const std::vector<uint32_t>& kept) {
+// names among them), its place nodes' and its landmarks' (`landmarks`, POI
+// records) of the shared core, in the order of the shared core.
+static StringSubset admin_minimal_names(const ParsedData& data, const std::vector<uint32_t>& kept,
+                                        const std::vector<uint32_t>& landmarks) {
     const std::vector<char>& core = data.strings_tiers[0];
     std::vector<std::atomic<uint64_t>> used(core.size() / 64 + 1);
     auto use = [&](uint32_t name) {
@@ -1517,6 +1520,12 @@ static StringSubset admin_minimal_names(const ParsedData& data, const std::vecto
     parallel_for(data.place_nodes.size(), [&](size_t b, size_t e, unsigned) {
         for (size_t i = b; i < e; i++)
             if (admin_minimal_keeps_place(data.place_nodes[i].place_type)) use(data.place_nodes[i].name_id);
+    });
+    parallel_for(landmarks.size(), [&](size_t b, size_t e, unsigned) {
+        for (size_t k = b; k < e; k++) {
+            const uint32_t name = data.poi_records[landmarks[k]].name_id;
+            if (name != NO_DATA && name < core.size()) use(name);
+        }
     });
     return StringSubset(core, used);
 }
@@ -1592,9 +1601,12 @@ size_t minimal_tier() {
 
 // One admin-minimal dir: the minimal set's polygons at their slots with
 // their ring blocks and its arcs, the place nodes it keeps with parents in
-// those slots, the admin cell index over them, and its core strings.
-void write_admin_minimal_dir(const ParsedData& data, const std::string& dir, const AdminMinimalSlots& slots,
-                             const AdminMinimalStrings& strings) {
+// those slots, the admin cell index over them, and its core strings. Its
+// layout is `strings.bases` with its tag tiers after them, the POI one
+// `poi_tags` bytes long (its landmarks', admin-minimal/poi/): returned.
+std::array<uint32_t, STR_TIER_COUNT + 1> write_admin_minimal_dir(const ParsedData& data, const std::string& dir,
+                                                                 const AdminMinimalSlots& slots,
+                                                                 const AdminMinimalStrings& strings, size_t poi_tags) {
     const AdminArcBlocks& arcs = data.admin_arcs;
     const size_t t = minimal_tier();
     const SlotRecords records = records_at(data, slots, [&](uint32_t name) { return strings.name(name); });
@@ -1641,7 +1653,7 @@ void write_admin_minimal_dir(const ParsedData& data, const std::string& dir, con
     const auto en = search_files::core<tag_bundles::Use::CoreEn>(data, places.size(), place, slots.count, admin);
     auto bases = strings.bases;
     bases[STR_TIER_TAGS_POI] = search_files::tier_end(bases[STR_TIER_TAGS_CORE], tags.bytes.size());
-    bases[STR_TIER_POI_EVERYTHING] = bases.back() = bases[STR_TIER_TAGS_POI];
+    bases[STR_TIER_POI_EVERYTHING] = bases.back() = search_files::tier_end(bases[STR_TIER_TAGS_POI], poi_tags);
     search_files::write_core(search_files::names_dir(dir, ALL_NAMES_DIR), tags, places.size());
     search_files::write_core(search_files::names_dir(dir, EN_NAMES_DIR), en, places.size());
     if (data.search_tags->host) search_files::write_core_importance(data, dir, places.size(), place, slots.count, admin);
@@ -1663,6 +1675,7 @@ void write_admin_minimal_dir(const ParsedData& data, const std::string& dir, con
               << data.place_nodes.size() << "), " << count_cells(cells) << " cells (of "
               << count_cells(data.admin_index_cells) << "), " << strings.core.size() << " bytes of core strings"
               << std::endl;
+    return bases;
 }
 
 }  // namespace
@@ -1673,9 +1686,19 @@ void write_admin_minimal(const ParsedData& data, const std::string& region_dir, 
 
     const std::string own_dir = region_dir + "/admin-minimal";
     ensure_dir(own_dir);
-    const StringSubset names = admin_minimal_names(data, kept);
-    write_admin_minimal_dir(data, own_dir, own_admin_minimal_slots(data, kept, region_prev, own_dir),
-                            {names.bytes(), core_only_strings_layout(names.bytes().size()), names});
+    // Its landmarks (admin-minimal/poi/) name strings of its own core and of
+    // a POI tier right after it, both in one layout, which the two dirs
+    // write alike: a client holds both dirs' files in one dataset.
+    const CitiesLandmarks landmarks = cities_landmarks(data);
+    const StringSubset names = admin_minimal_names(data, kept, landmarks.rows);
+    auto layout = core_only_strings_layout(names.bytes().size());
+    for (size_t t = STR_TIER_POI + 1; t <= STR_TIER_COUNT; t++)
+        layout[t] = search_files::tier_end(layout[STR_TIER_POI], landmarks.poi_names.bytes().size());
+    const AdminMinimalSlots slots = own_admin_minimal_slots(data, kept, region_prev, own_dir);
+    layout = write_admin_minimal_dir(data, own_dir, slots, {names.bytes(), layout, names}, landmarks.tags.bytes.size());
+    std::cerr << write_cities_landmarks_dir(data, own_dir + "/poi", landmarks, slots.slot_of,
+                                            [&](uint32_t name) { return names.offset_of(name); }, layout)
+              << std::endl;
     gc::id_alloc::IdAllocator::write_sidecar(arc_sidecar_path(region_dir, ArcSet::Minimal),
                                              data.admin_arcs.set(ArcSet::Minimal).sidecar);
     write_arc_fallback_sidecar(arc_fallback_sidecar_path(region_dir, ArcSet::Minimal), data.admin_arcs.set(ArcSet::Minimal));
