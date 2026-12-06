@@ -694,7 +694,7 @@ async fn the_everything_tier_is_served_only_by_a_build_that_made_it() {
         .find(|a| a["id"] == "poi_tier").unwrap()["values"].as_array().unwrap().iter()
         .map(|v| v["id"].as_str().unwrap().to_string())
         .collect();
-    assert_eq!(tiers, ["none", "major", "notable", "all"]);
+    assert_eq!(tiers, ["none", "landmarks", "major", "notable", "all"]);
     assert_eq!(nightly.datasets.len() + 1, built.datasets.len());
 }
 
@@ -936,6 +936,7 @@ async fn a_manifest_whose_constraints_or_presets_name_what_it_lacks_or_shares_ca
     let twice = plan_edited(&bucket, |m| {
         let mut again = m["presets"][0].clone();
         again["selections"]["mode"] = "full".into();
+        again["selections"]["poi_tier"] = "none".into();
         m["presets"].as_array_mut().unwrap().push(again);
     })
     .await
@@ -1870,7 +1871,7 @@ async fn datasets_lists_the_offered_and_the_combinations_the_constraints_exclude
     assert_eq!(datasets.iter().map(|d| d["id"].as_str().unwrap()).collect::<Vec<_>>(), template_ids());
     assert_eq!(datasets.len(), TEMPLATE_DATASETS);
     let presets: Vec<(&str, &str)> = json["presets"].as_array().unwrap().iter().map(|p| (p["id"].as_str().unwrap(), p["dataset"].as_str().unwrap())).collect();
-    assert_eq!(presets, [("cities", "admin-minimal.simplified.none.en"), ("standard", "admin.simplified.major.all"),
+    assert_eq!(presets, [("cities", "admin-minimal.simplified.landmarks.en"), ("standard", "admin.simplified.major.all"),
                          ("streets", "no-addresses.simplified.major.all"), ("addresses", "full.simplified.all.all"),
                          ("max", "full.exact.all.all"),
                          ("everything", "full.exact.everything.all")]);
@@ -1927,7 +1928,7 @@ async fn datasets_lists_the_offered_and_the_combinations_the_constraints_exclude
             })
         })
         .collect();
-    assert_eq!(excluded.len(), 29);
+    assert_eq!(excluded.len(), 45);
     assert_eq!(json["excluded"].as_array().unwrap(), &excluded);
 
     let axes: Vec<(&str, Vec<&str>)> = json["axes"].as_array().unwrap().iter()
@@ -2083,7 +2084,7 @@ async fn a_request_without_a_dataset_answers_with_addresses() {
 
     for route in ["reverse", "polygons"] {
         for (dataset, id) in [("", "full.simplified.all.all"), ("&dataset=addresses", "full.simplified.all.all"),
-                              ("&dataset=cities", "admin-minimal.simplified.none.en"), ("&dataset=admin.simplified.major.en", "admin.simplified.major.en")] {
+                              ("&dataset=cities", "admin-minimal.simplified.landmarks.en"), ("&dataset=admin.simplified.major.en", "admin.simplified.major.en")] {
             let got = fetch(&format!("{url}/{route}?lat=10.5&lon=20.5&key=test{dataset}")).await;
             assert_eq!(got.status, 200, "{route} {dataset}");
             assert!(got.body.contains(&format!("\"{id}\"")), "{route} {dataset}: {}", got.body);

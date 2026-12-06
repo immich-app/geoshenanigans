@@ -353,6 +353,36 @@ class CompressIndexTest(OutputTest):
         expected = [f"cp {self.path(rel)} s3://bucket/day/{rel}" for rel in sent_rel]
         self.assertEqual(sorted(sent), sorted(expected))
 
+    def test_cities_landmarks_dir_publishes_its_pois_unit_and_its_radius_bytes(self):
+        # admin-minimal/poi/: points alone, an empty vertex file (the pad), which the pois unit takes like any POI
+        # dir's; the radius bytes and the rest as .zst; the strategy-2 sidecar not at all.
+        poi = "planet/admin-minimal/poi"
+        landmarks = {f"{poi}/poi_records.bin": content(30), f"{poi}/poi_vertices.bin": b"\0" * 8,
+                     f"{poi}/poi_cells.bin": content(31, 300), f"{poi}/poi_entries.bin": content(32, 300),
+                     f"{poi}/poi_radius.bin": content(33, 200), f"{poi}/strings_poi.bin": content(34, 200),
+                     f"{poi}/poi_meta.json": b'{"categories": []}', f"{poi}/strings_layout.json": b'{"tiers": []}',
+                     f"{poi}/names-en/poi_tags.bin": content(35, 100)}
+        for rel, data in landmarks.items():
+            write(self.path(rel), data)
+        write(self.path(f"{poi}/cities_landmarks.osm_ids"), content(36, 64))
+
+        cfg = self.run_main()
+
+        self.assertEqual(self.status, 0)
+        unit = f"{poi}/pois.tt.zst"
+        self.assertEqual(cfg["units"][unit]["kind"], "pois")
+        self.assertEqual(cfg["units"][unit]["files"], [f"{poi}/poi_records.bin", f"{poi}/poi_vertices.bin"])
+        self.assertIn(["pois", self.path(poi)], self.transport_calls("encode"))
+        for rel, data in landmarks.items():
+            if rel in cfg["units"][unit]["files"]:
+                self.assertEqual(cfg["files"][rel]["unit"], unit, rel)
+                self.assertFalse(os.path.exists(self.path(rel) + ".zst"), rel)
+            else:
+                self.assertEqual(unzstd(self.path(rel) + ".zst"), data, rel)
+                self.assertEqual(cfg["files"][rel]["sha256"], sha(data), rel)
+        self.assertNotIn(f"{poi}/cities_landmarks.osm_ids", cfg["files"])
+        self.assertFalse(os.path.exists(self.path(f"{poi}/cities_landmarks.osm_ids.zst")))
+
     def test_a_water_dirs_json_files_are_published_with_its_index_files(self):
         water = {"planet/water/all/exact/water_meta.json": b'{"types": []}',
                  "planet/water/all/exact/attribution.json": b'[{"id": "osm"}]',
@@ -1123,10 +1153,10 @@ class TemplateAttributionTest(unittest.TestCase):
         self.assertEqual(grids, ["mode.admin", "mode.full", "mode.no-addresses"])
         self.assertEqual(self.applies(self.entries[3]), sorted(grids + index))
         # Wikidata's sitelinks rank the POIs of the tiers that hold any (their exact dirs too), and of the index of
-        # the everything tier.
+        # the everything tier, and pick Cities' landmarks.
         self.assertEqual(self.applies(self.entries[4]),
                          index + ["poi-exact.all", "poi-exact.major", "poi-exact.notable", "poi_tier.all",
-                                  "poi_tier.everything", "poi_tier.major", "poi_tier.notable"])
+                                  "poi_tier.everything", "poi_tier.landmarks", "poi_tier.major", "poi_tier.notable"])
         # Nominatim's Wikipedia importance is in the importance files, its secondary importance raster in the
         # host files, and both in the index of the everything tier.
         importance = sorted(set().union(*(holding(f) for f in ("place_imp.bin", "poi_imp.bin", "street_imp.host",
@@ -1141,12 +1171,14 @@ class TemplateAttributionTest(unittest.TestCase):
         files, expected = {}, {}
         for names in ("en", "all"):
             for folder in ("admin-minimal", "admin", "no-addresses", "full", "poi/major", "poi/notable", "poi/all",
-                           "poi/everything"):
+                           "poi/everything", "admin-minimal/poi"):
                 # The everything tier takes all names alone.
                 if (names, folder) == ("en", "poi/everything"):
                     continue
-                leaf = f"name-files.{names}-{folder.replace('/', '-')}"
-                columns = ("strings_tags_poi", "poi_tags") if folder.startswith("poi/") else (
+                # The landmarks tier's names are in admin-minimal's POI dir.
+                tier = "poi/landmarks" if folder == "admin-minimal/poi" else folder
+                leaf = f"name-files.{names}-{tier.replace('/', '-')}"
+                columns = ("strings_tags_poi", "poi_tags") if tier.startswith("poi/") else (
                     "strings_tags_core", "place_tags", "admin_tags")
                 for column in columns:
                     files[f"planet/{folder}/names-{names}/{column}.bin"] = {"size_raw": 40, "size_zst": 20}
@@ -1159,10 +1191,11 @@ class TemplateAttributionTest(unittest.TestCase):
         # importance (--wikimedia-importance) ranked the POIs, by a name of its own: downloads land flat by name,
         # beside the mode dir's attribution.json. The everything tier's curated POIs are poi/all's, whose credit it
         # takes.
-        for tier, dir_ in (("major", "major"), ("notable", "notable"), ("all", "all"), ("everything", "all")):
+        for tier, dir_ in (("major", "poi/major"), ("notable", "poi/notable"), ("all", "poi/all"),
+                           ("everything", "poi/all"), ("landmarks", "admin-minimal/poi")):
             comp = self.components["poi_tier." + tier]
             self.assertEqual([f for f in comp["optional_files"] if f.endswith("attribution.json")],
-                             ["{region}/poi/%s/poi_attribution.json" % dir_], tier)
+                             ["{region}/%s/poi_attribution.json" % dir_], tier)
             self.assertEqual([f for f in comp["files"] if f.endswith("attribution.json")], [], tier)
         self.assertEqual(self.components["poi_tier.none"].get("optional_files", []), [])
 

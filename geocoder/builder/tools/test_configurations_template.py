@@ -109,7 +109,7 @@ class WaterAxisTest(unittest.TestCase):
         self.assertNotIn("dir", chooser)
         land_files = [name for name in WATER_DIR_FILES if name not in ("water_meta.json", "water_cut_arcs.bin")]
         # admin's islands are those its answers beside the major POI tier name: without POIs it takes every island.
-        expected = {("admin-minimal", "none"): "admin-minimal",
+        expected = {("admin-minimal", "landmarks"): "admin-minimal",
                     ("admin", "major"): "admin", ("admin", "all"): "admin", ("admin", "none"): "simplified",
                     ("full", "all"): "simplified", ("no-addresses", "none"): "simplified"}
         for (mode, poi), d in expected.items():
@@ -235,7 +235,8 @@ class ConstraintsTest(unittest.TestCase):
     def test_exact_boundaries_stay_open_to_every_mode_but_admin_minimal(self):
         cfg = load_template()
         self.assertEqual([c["id"] for c in cfg["constraints"]], [
-            "admin-minimal-needs-simplified", "admin-minimal-needs-no-poi", "everything-needs-planet",
+            "admin-minimal-needs-simplified", "admin-minimal-needs-landmarks", "landmarks-needs-admin-minimal",
+            "everything-needs-planet",
             "everything-needs-full", "everything-needs-exact", "everything-needs-all-names",
             "all-exact-water-needs-exact",
         ])
@@ -247,15 +248,39 @@ class ConstraintsTest(unittest.TestCase):
         used = set().union(*(taken(cfg, sel) for sel in selections(cfg)))
         self.assertEqual(sorted(set(cfg["components"]) - used), [])
 
-    def test_admin_minimal_takes_no_poi_tier_and_one_dir_of_its_own(self):
+    def test_admin_minimal_takes_the_landmarks_tier_and_dirs_of_its_own(self):
+        # admin-minimal and the landmarks tier go together, and nothing else takes either: the tier's dir is
+        # admin-minimal/poi/, in its slots and strings.
         cfg = load_template()
         minimal = [sel for sel in selections(cfg) if sel["mode"] == "admin-minimal"]
         self.assertTrue(minimal)
-        self.assertEqual({(sel["quality"], sel["poi_tier"]) for sel in minimal}, {("simplified", "none")})
+        self.assertEqual({(sel["quality"], sel["poi_tier"]) for sel in minimal}, {("simplified", "landmarks")})
+        self.assertEqual([sel for sel in selections(cfg) if sel["poi_tier"] == "landmarks"], minimal)
         for sel in minimal:
-            dirs = {os.path.dirname(p) for p in resolve(cfg, sel) if "/admin-minimal" in p}
-            self.assertEqual(dirs, {f"{sel['region']}/{d}" for d in ("admin-minimal", f"admin-minimal/names-{sel['names']}",
+            files = resolve(cfg, sel)
+            dirs = {os.path.dirname(p) for p in files if "/admin-minimal" in p}
+            names = sel["names"]
+            self.assertEqual(dirs, {f"{sel['region']}/{d}" for d in ("admin-minimal", f"admin-minimal/names-{names}",
+                                                                      "admin-minimal/poi", f"admin-minimal/poi/names-{names}",
                                                                       "islands/admin-minimal")}, sel)
+            self.assertFalse([p for p in files if "/poi/" in p and "/admin-minimal/poi/" not in p], sel)
+            # Flat in the dataset dir: admin-minimal/'s strings_layout.json serves both dirs.
+            self.assertEqual(len(set(files.values())), len(files), sel)
+            poi = sorted(os.path.basename(p) for p in files if os.path.dirname(p) == f"{sel['region']}/admin-minimal/poi")
+            self.assertEqual(poi, ["poi_attribution.json", "poi_cells.bin", "poi_entries.bin", "poi_meta.json",
+                                   "poi_radius.bin", "poi_records.bin", "poi_vertices.bin", "strings_poi.bin"], sel)
+
+    def test_the_cities_preset_resolves_to_admin_minimal_with_its_landmarks(self):
+        cfg = load_template()
+        cities = next(p for p in cfg["presets"] if p["id"] == "cities")
+        sel = cities["selections"]
+        self.assertEqual((sel["mode"], sel["quality"], sel["poi_tier"]), ("admin-minimal", "simplified", "landmarks"))
+        self.assertTrue(allowed(cfg, sel))
+        self.assertIn("landmarks", cities["description"])
+        self.assertIn("planet/admin-minimal/poi/poi_radius.bin", resolve(cfg, sel))
+        # Its POI data is credited to Wikidata, whose sitelinks pick the landmarks.
+        wikidata = next(a for a in cfg["attribution"] if a["id"] == "wikidata")
+        self.assertIn("poi_tier.landmarks", wikidata["applies_to"])
 
     def test_each_constraint_rules_out_what_it_names_and_nothing_else(self):
         cfg = load_template()
@@ -377,7 +402,8 @@ class PatchedDirsTest(unittest.TestCase):
     def test_exact_boundaries_take_a_poi_tiers_exact_dir_in_place_of_the_tier_dir(self):
         cfg = load_template()
         for sel in self.patched(cfg):
-            if sel["poi_tier"] == "none":
+            # Cities' landmarks are admin-minimal/poi/, of simplified boundaries alone (its own test).
+            if sel["poi_tier"] in ("none", "landmarks"):
                 continue
             dirs = by_dir(resolve(cfg, sel))
             tier, exact = f"{sel['region']}/poi/{sel['poi_tier']}", f"{sel['region']}/poi/{sel['poi_tier']}/exact"

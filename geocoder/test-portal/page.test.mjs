@@ -113,9 +113,9 @@ const ID = '2026-11-20-9bc04e7d1a25';
 const AGAIN = '2026-11-20-3fa2b1c4d5e6';
 
 const MESSAGE = template.constraints[0].message;
-// The message of the constraint admin-minimal breaks next: it takes no POI tier.
-const NO_POI_MESSAGE = template.constraints.find((c) => c.id === 'admin-minimal-needs-no-poi').message;
-const ADMIN_MINIMAL = { region: 'planet', mode: 'admin-minimal', quality: 'simplified', poi_tier: 'none', names: 'en' };
+// The message of the constraint admin-minimal breaks next: it takes the landmarks POI tier alone.
+const LANDMARKS_MESSAGE = template.constraints.find((c) => c.id === 'admin-minimal-needs-landmarks').message;
+const ADMIN_MINIMAL = { region: 'planet', mode: 'admin-minimal', quality: 'simplified', poi_tier: 'landmarks', names: 'en' };
 const FULL_EXACT = { region: 'planet', mode: 'full', quality: 'exact', poi_tier: 'all', names: 'all' };
 
 // A template whose every string the page shows is markup: labels,
@@ -268,7 +268,7 @@ test('a column added shows a preset whose dataset no column shows', () => {
   const { addedToken, resolveColumn } = core();
   const c = catalog();
   const columns = (tokens) => tokens.map((token) => resolveColumn(c, token));
-  assert.equal(addedToken(c, columns(['addresses', 'admin-minimal.simplified.none.en'])), 'standard');
+  assert.equal(addedToken(c, columns(['addresses', 'admin-minimal.simplified.landmarks.en'])), 'standard');
   assert.equal(addedToken(c, columns(['cities', 'admin.simplified.major.all', 'full.simplified.all.all'])), 'streets');
   assert.equal(addedToken(c, columns(['cities', 'standard', 'no-addresses.simplified.major.all', 'full.simplified.all.all'])), 'max');
   assert.equal(addedToken(c, columns(['cities', 'standard', 'streets', 'addresses', 'max'])), 'full.exact.none.en');
@@ -314,19 +314,19 @@ test('a custom pick greys out a value the constraints exclude, with its message'
   assert.deepEqual(plain(quality.map((v) => [v.id, v.state, v.message])), [['exact', 'excluded', MESSAGE], ['simplified', 'offered', null]]);
   const mode = axisChoices(c, FULL_EXACT, 'mode');
   assert.deepEqual(plain(mode.map((v) => [v.id, v.state])), [['full', 'offered'], ['no-addresses', 'offered'], ['admin', 'offered'], ['admin-minimal', 'moves']]);
-  assert.equal(mode[3].message, `${MESSAGE} ${NO_POI_MESSAGE}`);
-  assert.deepEqual([mode[3].selection.quality, mode[3].selection.poi_tier], ['simplified', 'none']);
+  assert.equal(mode[3].message, `${MESSAGE} ${LANDMARKS_MESSAGE}`);
+  assert.deepEqual([mode[3].selection.quality, mode[3].selection.poi_tier], ['simplified', 'landmarks']);
 });
 
 test('a value whose constraint requires another moves that axis and says why', () => {
   const { pick } = core();
   const c = catalog();
   const moved = pick(c, FULL_EXACT, 'mode', 'admin-minimal');
-  assert.equal(moved.dataset.id, 'admin-minimal.simplified.none.all');
-  assert.equal(moved.note, `Boundary precision moves to Simplified, Points of interest moves to None: ${MESSAGE} ${NO_POI_MESSAGE}`);
-  const once = pick(c, { ...FULL_EXACT, poi_tier: 'none' }, 'mode', 'admin-minimal');
-  assert.equal(once.dataset.id, 'admin-minimal.simplified.none.all');
-  assert.equal(once.note, `Boundary precision moves to Simplified: ${MESSAGE}`);
+  assert.equal(moved.dataset.id, 'admin-minimal.simplified.landmarks.all');
+  assert.equal(moved.note, `Boundary precision moves to Simplified, Points of interest moves to Landmarks: ${MESSAGE} ${LANDMARKS_MESSAGE}`);
+  const once = pick(c, { ...FULL_EXACT, quality: 'simplified' }, 'mode', 'admin-minimal');
+  assert.equal(once.dataset.id, 'admin-minimal.simplified.landmarks.all');
+  assert.equal(once.note, `Points of interest moves to Landmarks: ${LANDMARKS_MESSAGE}`);
   const plain = pick(c, FULL_EXACT, 'poi_tier', 'none');
   assert.equal(plain.dataset.id, 'full.exact.none.all');
   assert.equal(plain.note, null);
@@ -348,7 +348,7 @@ test('the picker offers the presets with their sizes, and the axes of a custom p
   assert.ok(!preset.includes('data-axis='));
   assert.ok(!pickerHtml(c, resolveColumn(c, 'cities'), 0, 1).includes('data-action="remove"'));
 
-  const custom = pickerHtml(c, resolveColumn(c, 'admin-minimal.simplified.none.all'), 1, 2);
+  const custom = pickerHtml(c, resolveColumn(c, 'admin-minimal.simplified.landmarks.all'), 1, 2);
   assert.match(custom, /<option value="" selected>Custom/);
   for (const axis of ['mode', 'quality', 'poi_tier', 'names']) {
     assert.ok(custom.includes(`data-axis="${axis}"`), axis);
@@ -373,7 +373,7 @@ test('each control of the pickers has a key of its own, which finds it once they
   assert.ok(drawn.every((key) => key !== null));
   assert.equal(new Set(drawn).size, drawn.length);
   // The second column's mode moved to admin-minimal: its controls keep their keys.
-  const moved = keys([columns[0], resolveColumn(c, 'admin-minimal.simplified.none.all')]);
+  const moved = keys([columns[0], resolveColumn(c, 'admin-minimal.simplified.landmarks.all')]);
   assert.deepEqual(moved, drawn);
   assert.equal(controlKey({}), null);
 });
@@ -392,14 +392,14 @@ test('every string and id of the manifest, and a link\'s dataset, is escaped whe
   assertEscaped(picker);
   assert.ok(picker.includes('&lt;img src=x onerror=alert(1)&gt;'));
   assert.ok(picker.includes('&lt;em&gt;no&lt;/em&gt; &amp; &quot;quotes&quot;'));
-  assert.ok(picker.includes('<div class="picker-note">Boundary precision moves to Simplified: &lt;em&gt;no&lt;/em&gt;'), 'the note of a pick');
+  assert.ok(picker.includes('<div class="picker-note">Boundary precision moves to Simplified, Points of interest moves to Landmarks: &lt;em&gt;no&lt;/em&gt;'), 'the note of a pick');
   assert.ok(picker.includes('<option value="&quot;&gt;&lt;img src=x onerror=alert(4)&gt;"'), 'a preset id');
   assert.ok(picker.includes('data-axis="poi&quot;&gt;&lt;b&gt;"'), 'an axis id');
   assert.ok(picker.includes('<option value="major&quot;&gt;&lt;u&gt;"'), 'a value id');
   assert.ok(picker.includes(' · admin.simplified.major&quot;&gt;&lt;u&gt;.en</div>'), 'a dataset id');
   assert.ok(picker.includes('unknown dataset &quot;&lt;script&gt;alert(5)&lt;/script&gt;&quot;'), "a link's dataset");
 
-  const dataset = c.datasets.find((d) => d.id === 'admin-minimal.simplified.none.en');
+  const dataset = c.datasets.find((d) => d.id === 'admin-minimal.simplified.landmarks.en');
   const answer = { data: { display_name: '<img src=y>', address: { road: '<b>x</b>' }, places: [{ name: '<i>p</i>', category: '<u>c</u>', distance_m: 3 }] }, build: '<s>', ms: 3 };
   const views = [{ label: dataset.label, color: '#fff', dataset, answer }, { label: linked.token, color: '#000', dataset: null, answer: { error: linked.error } }];
   const detail = detailHtml(views, '2026-11-20');
@@ -550,11 +550,11 @@ test('a link to a result names the oldest build other than the one served that a
   const { linkBuild } = core();
   const answers = {
     'full.simplified.all.all': { data: {}, build: '2026-11-20' },
-    'admin-minimal.simplified.none.en': { data: {}, build: '2026-11-19' },
+    'admin-minimal.simplified.landmarks.en': { data: {}, build: '2026-11-19' },
     'admin.simplified.major.en': { loading: true },
     'full.exact.all.all': { data: {}, build: '2026-11-18' },
   };
-  assert.equal(linkBuild(answers, ['full.simplified.all.all', 'admin-minimal.simplified.none.en', 'admin.simplified.major.en'], '2026-11-21'), '2026-11-19');
+  assert.equal(linkBuild(answers, ['full.simplified.all.all', 'admin-minimal.simplified.landmarks.en', 'admin.simplified.major.en'], '2026-11-21'), '2026-11-19');
   assert.equal(linkBuild(answers, ['full.simplified.all.all'], '2026-11-21'), '2026-11-20');
   assert.equal(linkBuild(answers, ['admin.simplified.major.en', 'no-addresses.exact.none.all'], '2026-11-21'), '2026-11-21');
   assert.equal(linkBuild({ '': { data: {} } }, [''], null), null);
@@ -877,7 +877,7 @@ test('a result is saved with every answer it has but those being asked, and read
     answers: {
       'full.simplified.all.all': { data: { display_name: 'Paris' }, build: '2026-11-20-1', dataset: 'full.simplified.all.all', ms: 3 },
       'admin.simplified.major.en': { data: { display_name: 'Paris' }, build: '2026-11-19-1', dataset: 'admin.simplified.major.en', ms: 4 },
-      'admin-minimal.simplified.none.en': { error: 'HTTP 502: Bad Gateway', build: null, dataset: null, ms: 1 },
+      'admin-minimal.simplified.landmarks.en': { error: 'HTTP 502: Bad Gateway', build: null, dataset: null, ms: 1 },
       'no-addresses.exact.none.all': { loading: true, pending: Promise.resolve() },
     } };
   const saved = JSON.parse(JSON.stringify(savedResult(entry)));
@@ -1222,8 +1222,8 @@ test('a search answer keeps its results and timings, or the state of the index, 
   const paris = hit('Paris', 48.8566, 2.3522);
   assert.deepEqual(plain(searchAnswerOf(200, header, debugBody([paris]), 12.4)),
     { results: [paris], us: 1104.5, index: 'full.simplified.all.all', build: ID, dataset: 'full.simplified.all.all', ms: 12.4 });
-  const building = searchAnswerOf(503, header, '{"dataset":"cities","index":"admin-minimal.simplified.none.en","since":"2026-11-21T18:57:07Z","status":"building"}', 1);
-  assert.deepEqual(plain(building), { building: { index: 'admin-minimal.simplified.none.en', since: '2026-11-21T18:57:07Z' }, retry: 5, dataset: 'cities', ms: 1 });
+  const building = searchAnswerOf(503, header, '{"dataset":"cities","index":"admin-minimal.simplified.landmarks.en","since":"2026-11-21T18:57:07Z","status":"building"}', 1);
+  assert.deepEqual(plain(building), { building: { index: 'admin-minimal.simplified.landmarks.en', since: '2026-11-21T18:57:07Z' }, retry: 5, dataset: 'cities', ms: 1 });
   assert.equal(searchAnswerOf(503, () => null, '{"dataset":"x","index":"x","since":"t","status":"building"}', 1).retry, 5, 'Retry-After or 5 s');
   const failed = searchAnswerOf(503, () => null, '{"dataset":"x","index":"full.exact.all.all","reason":"dataset x: no room","since":"2026-11-21T19:00:00Z","status":"failed"}', 1);
   assert.deepEqual(plain(failed), { failed: { index: 'full.exact.all.all', since: '2026-11-21T19:00:00Z', reason: 'dataset x: no room' }, dataset: 'x', ms: 1 });
@@ -1387,21 +1387,21 @@ test('each column\'s head tells its search: its time and index, or its index bui
   const { searchHeadsHtml } = core();
   const health = { search: { ready: 6, datasets: 28, groups: [
     { index: 'full.simplified.all.all', state: 'ready' }, { index: 'full.exact.all.all', state: 'building', since: '2026-11-21T18:57:07Z' },
-    { index: 'admin-minimal.simplified.none.en', state: 'queued', since: '2026-11-21T18:57:00Z' }, { index: 'full.exact.none.en', state: 'failed' },
+    { index: 'admin-minimal.simplified.landmarks.en', state: 'queued', since: '2026-11-21T18:57:00Z' }, { index: 'full.exact.none.en', state: 'failed' },
   ] } };
   const results = { results: [hit('Paris', 1, 2), hit('Paris', 3, 4)], us: 1104.5, ms: 12.4, index: 'full.simplified.all.all' };
   const out = searchHeadsHtml([
     searchView('With addresses', '#6c8cff', results),
     searchView('No addresses', '#d9944a', { ...results, results: [hit('Paris', 1, 2)] }),
     searchView('Max quality', '#c77dff', { building: { since: '2026-11-21T18:57:07Z', index: 'full.exact.all.all' } }),
-    searchView('Smallest', '#4ac9d9', { building: { since: '2026-11-21T18:57:00Z', index: 'admin-minimal.simplified.none.en' } }),
+    searchView('Smallest', '#4ac9d9', { building: { since: '2026-11-21T18:57:00Z', index: 'admin-minimal.simplified.landmarks.en' } }),
   ], health);
   const heads = [...out.matchAll(/<div class="search-head" style="border-left-color:([^"]+)">([\s\S]*?)<\/div>/g)].map((m) => [m[1], m[2]]);
   assert.equal(heads.length, 4, out);
   assert.equal(heads[0][1], '<span style="color:#6c8cff">1</span> With addresses: 2 results · 12 ms, 1.10 ms in the search · index full.simplified.all.all');
   assert.equal(heads[1][1], '<span style="color:#d9944a">2</span> No addresses: 1 result · 12 ms, 1.10 ms in the search · index full.simplified.all.all, as 1\'s');
   assert.equal(heads[2][1], '<span style="color:#c77dff">3</span> Max quality: <span class="loading-spinner"></span>index full.exact.all.all building since 2026-11-21 18:57:07 UTC · 1 of 4 indexes ready');
-  assert.equal(heads[3][1], '<span style="color:#4ac9d9">4</span> Smallest: <span class="loading-spinner"></span>index admin-minimal.simplified.none.en queued since 2026-11-21 18:57:00 UTC · 1 of 4 indexes ready');
+  assert.equal(heads[3][1], '<span style="color:#4ac9d9">4</span> Smallest: <span class="loading-spinner"></span>index admin-minimal.simplified.landmarks.en queued since 2026-11-21 18:57:00 UTC · 1 of 4 indexes ready');
 
   const others = searchHeadsHtml([
     searchView('Max quality', '#6c8cff', { failed: { since: '2026-11-21T19:00:00Z', index: 'full.exact.all.all', reason: 'dataset full.exact.all.all: no room' } }),
@@ -1468,7 +1468,7 @@ test('a result picked from the matrix is looked up as a search of its best colum
 test('a search waits for 250 ms of quiet in the box, and Enter searches at once', () => {
   const { PlaceSearch } = core();
   const timers = handTimers();
-  const { search, sent } = handSearch(PlaceSearch, timers, () => ['full.simplified.all.all', 'admin-minimal.simplified.none.en']);
+  const { search, sent } = handSearch(PlaceSearch, timers, () => ['full.simplified.all.all', 'admin-minimal.simplified.landmarks.en']);
   search.typed('p');
   timers.advance(100);
   search.typed('pa');
@@ -1478,7 +1478,7 @@ test('a search waits for 250 ms of quiet in the box, and Enter searches at once'
   assert.deepEqual(sent, []);
   assert.equal(search.q, '');
   timers.advance(1);
-  assert.deepEqual(sent.map((s) => [s.q, s.dataset]), [['par', 'full.simplified.all.all'], ['par', 'admin-minimal.simplified.none.en']]);
+  assert.deepEqual(sent.map((s) => [s.q, s.dataset]), [['par', 'full.simplified.all.all'], ['par', 'admin-minimal.simplified.landmarks.en']]);
   assert.equal(search.q, 'par');
   assert.equal(sent[0].url, '/search?q=par&dataset=full.simplified.all.all&limit=10&key=test&debug=1');
 
@@ -1937,7 +1937,7 @@ test('the Immich column has no search and no polygons, and says so in its search
   const { resolveColumn, searchDatasets, searchHeadsHtml, searchMatrixHtml, searchRows, overlayTarget, polygonKey } = core();
   const c = withImmich();
   const columns = ['addresses', 'immich-cities500', 'cities'].map((token) => resolveColumn(c, token));
-  assert.deepEqual(plain(searchDatasets(columns)), ['full.simplified.all.all', 'admin-minimal.simplified.none.en']);
+  assert.deepEqual(plain(searchDatasets(columns)), ['full.simplified.all.all', 'admin-minimal.simplified.landmarks.en']);
 
   const results = { results: [hit('Paris', 48.85, 2.35)], us: 900, ms: 5, index: 'full.simplified.all.all' };
   const views = [searchView('With addresses', '#111', results, columns[0].dataset), searchView(IMMICH.label, '#222', null, IMMICH)];
@@ -1949,7 +1949,7 @@ test('the Immich column has no search and no polygons, and says so in its search
 
   assert.equal(polygonKey(columns[1]), null);
   assert.equal(overlayTarget(1, columns, ID), null);
-  assert.deepEqual(plain(overlayTarget(2, columns, ID)), { key: 'admin-minimal.simplified.none.en', build: ID });
+  assert.deepEqual(plain(overlayTarget(2, columns, ID)), { key: 'admin-minimal.simplified.landmarks.en', build: ID });
 });
 
 test("a report of the Immich column's answer names its dataset and no build", () => {

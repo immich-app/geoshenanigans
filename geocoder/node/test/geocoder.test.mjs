@@ -1193,7 +1193,10 @@ test('resolveSelection uses the published audiences, axes and constraints', () =
     assert.deepEqual(api.resolveSelection(manifest, 'cities', { region: 'oceania' }, audience),
       { ...selections, region: 'oceania' });
   }
+  assert.equal(api.resolveSelection(manifest, 'cities', {}, 'immich').poi_tier, 'landmarks');
   assert.equal(api.resolveSelection(manifest, 'standard', {}, 'immich').poi_tier, 'major');
+  assert.throws(() => api.resolveSelection(manifest, 'cities', { poi_tier: 'none' }, 'immich'), /admin-minimal-needs-landmarks/);
+  assert.throws(() => api.resolveSelection(manifest, 'standard', { poi_tier: 'landmarks' }, 'immich'), /landmarks-needs-admin-minimal/);
   assert.throws(() => api.resolveSelection(manifest, 'everything', {}, 'immich'), /unavailable.*everything/i);
   assert.throws(() => api.resolveSelection(manifest, 'cities', { region: 'atlantis' }, 'host'), /region.*atlantis/i);
   assert.throws(() => api.resolveSelection(manifest, 'cities', { quality: 'exact' }, 'immich'), /admin-minimal-needs-simplified/);

@@ -133,8 +133,8 @@ TEST(attribution_of_wikidata_is_its_cc0_entry_alone) {
     for (const char* line : {
              R"("id": "wikidata")", R"("text": "Wikidata")", R"("url": "https://www.wikidata.org/")",
              R"("licence": "CC0 1.0")", R"("licence_url": "https://creativecommons.org/publicdomain/zero/1.0/")",
-             R"("POI importance from the sitelink counts of the POIs' Wikidata items; Wikidata's structured data is )"
-             R"(available under CC0 1.0.")"}) {
+             R"("POI importance from the sitelink counts of the POIs' Wikidata items, and the landmarks tier's cut, )"
+             R"(the 250,000 landmarks with the most; Wikidata's structured data is available under CC0 1.0.")"}) {
         if (wikidata.find(line) == std::string::npos) std::printf("    %s\n", line);
         CHECK(wikidata.find(line) != std::string::npos);
     }

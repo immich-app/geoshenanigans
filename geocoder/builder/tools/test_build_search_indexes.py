@@ -417,19 +417,29 @@ class TemplateTest(unittest.TestCase):
                      "place_cells.bin", "place_hidden.bin", "place_nodes.bin", "place_tags.bin",
                      "strings_core.bin", "strings_layout.json", "strings_tags_core.bin"]
 
-    def test_admin_minimal_takes_its_own_dir_without_a_poi_tier(self):
-        # admin-minimal/ holds polygon slots and strings of its own, which no POI tier's parent polygons
-        # and names point into: the mode takes no POI tier.
+    # The landmarks tier's, in admin-minimal/poi/: admin-minimal's strings_layout.json serves it.
+    LANDMARKS_FILES = ["poi_attribution.json", "poi_cells.bin", "poi_entries.bin", "poi_meta.json", "poi_radius.bin",
+                       "poi_records.bin", "poi_tags.bin", "poi_vertices.bin", "strings_poi.bin", "strings_tags_poi.bin"]
+
+    def test_admin_minimal_takes_its_own_dir_with_the_landmarks_tier(self):
+        # admin-minimal/ holds polygon slots and strings of its own, which no shared POI tier's parent polygons
+        # and names point into: the mode takes the landmarks tier, admin-minimal/poi/, whose do.
         cfg = load_template()
         minimal = [sel for sel in selections(cfg) if sel["mode"] == "admin-minimal"]
         self.assertEqual(len(minimal), len(cfg["axes"]["names"]["values"]))
         for sel in minimal:
             paths, _ = sut.resolve(cfg, sel)
 
-            self.assertEqual(sel["poi_tier"], "none")
-            self.assertEqual(sorted(os.path.basename(p) for p in paths if p.startswith("planet/admin-minimal/")),
-                             self.MINIMAL_FILES, sel)
-            self.assertEqual([p for p in paths if p.startswith("planet/quality/") or "/poi/" in p], [], sel)
+            self.assertEqual(sel["poi_tier"], "landmarks")
+            own = [p for p in paths if p.startswith("planet/admin-minimal/") and "/poi/" not in p]
+            self.assertEqual(sorted(os.path.basename(p) for p in own), self.MINIMAL_FILES, sel)
+            landmarks = [p for p in paths if p.startswith("planet/admin-minimal/poi/")]
+            self.assertEqual(sorted(os.path.basename(p) for p in landmarks), self.LANDMARKS_FILES, sel)
+            self.assertEqual([p for p in paths if p.startswith("planet/quality/") or
+                              ("/poi/" in p and not p.startswith("planet/admin-minimal/poi/"))], [], sel)
+            # Downloads land flat by name: none of the two dirs' names twice.
+            names = [os.path.basename(p) for p in paths]
+            self.assertEqual(len(names), len(set(names)), sel)
 
     def test_every_selection_takes_each_admin_geometry_file_once_from_its_dir(self):
         # Downloads land flat by name: a second copy of an admin geometry file, or a .bin name twice,

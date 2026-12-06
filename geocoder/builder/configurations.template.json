@@ -90,9 +90,10 @@
       "licence": "CC0 1.0",
       "licence_url": "https://creativecommons.org/publicdomain/zero/1.0/",
       "notices": [
-        "POI importance from the sitelink counts of the POIs' Wikidata items; Wikidata's structured data is available under CC0 1.0."
+        "POI importance from the sitelink counts of the POIs' Wikidata items, and the landmarks tier's cut, the 250,000 landmarks with the most; Wikidata's structured data is available under CC0 1.0."
       ],
       "applies_to": [
+        "poi_tier.landmarks",
         "poi_tier.major",
         "poi_tier.notable",
         "poi_tier.all",
@@ -206,7 +207,7 @@
         },
         "admin-minimal": {
           "label": "Admin minimal",
-          "description": "Admin boundaries (within 37.5 m, on an 11 m grid) + place nodes, no postcodes. Smallest possible deployable. The boundaries of countries, states, counties and cities, none below a city, + city, town, village and hamlet place names.",
+          "description": "Admin boundaries (within 37.5 m, on an 11 m grid) + place nodes + the landmarks tier, no postcodes. Smallest possible deployable. The boundaries of countries, states, counties and cities, none below a city, + city, town, village and hamlet place names, + the 250,000 landmarks with the most sitelinks as points with a radius.",
           "order": 4
         }
       }
@@ -240,25 +241,30 @@
           "description": "No POI data.",
           "order": 1
         },
+        "landmarks": {
+          "label": "Landmarks",
+          "description": "The 250,000 landmarks of the major tier with the most Wikipedia and Wikidata sitelinks, as points, each with the radius of the circle that best fits its outline: a photo inside the circle, or within 25 m of a landmark that is a point, names it. Cities only; a continent holds those of the planet's that lie in it.",
+          "order": 2
+        },
         "major": {
           "label": "Major (~900K POIs)",
           "description": "Airports, national parks, palaces, train stations, UNESCO sites, volcanoes.",
-          "order": 2
+          "order": 3
         },
         "notable": {
           "label": "Notable (~3.8M POIs)",
           "description": "+ museums, castles, stadiums, beaches, waterfalls, universities, viewpoints.",
-          "order": 3
+          "order": 4
         },
         "all": {
           "label": "All (~24.5M POIs)",
           "description": "Every named POI (places of worship, peaks, memorials, artwork, gardens).",
-          "order": 4
+          "order": 5
         },
         "everything": {
           "label": "Everything (~77.6M features)",
           "description": "+ every feature of Nominatim's POI lane, named or not (generic classes, buildings, open lines and features below rank 30), with its full geometry. Planet only, with full coverage.",
-          "order": 5
+          "order": 6
         }
       }
     },
@@ -322,14 +328,24 @@
       "message": "Admin minimal mode is only built with simplified boundaries — the whole point is the smallest possible deployable."
     },
     {
-      "id": "admin-minimal-needs-no-poi",
+      "id": "admin-minimal-needs-landmarks",
       "when": {
         "mode": "admin-minimal"
       },
       "requires": {
-        "poi_tier": "none"
+        "poi_tier": "landmarks"
       },
-      "message": "Admin minimal is the smallest set, without POIs; for landmarks, admin mode adds postcodes and suburbs too."
+      "message": "Admin minimal is the smallest set: its POIs are the landmarks tier, its own; for more POIs, admin mode takes the major tier and up, with postcodes and suburbs too."
+    },
+    {
+      "id": "landmarks-needs-admin-minimal",
+      "when": {
+        "poi_tier": "landmarks"
+      },
+      "requires": {
+        "mode": "admin-minimal"
+      },
+      "message": "The landmarks tier is admin minimal's own, in its slots and strings; other modes take the major tier and up."
     },
     {
       "id": "everything-needs-planet",
@@ -384,7 +400,7 @@
   ],
   "components": {
     "mode.admin-minimal": {
-      "description": "Its own polygon slots and only the core strings its records name.",
+      "description": "Its own polygon slots and only the core strings its records and its landmarks (poi_tier landmarks) name.",
       "files": [
         "{region}/admin-minimal/admin_cells.bin",
         "{region}/admin-minimal/admin_entries.bin",
@@ -518,6 +534,21 @@
     },
     "poi_tier.none": {
       "files": []
+    },
+    "poi_tier.landmarks": {
+      "description": "Admin minimal's landmarks, beside its files: points, each with its radius byte (poi_radius.bin), in admin-minimal's polygon slots, their names in its core strings or in a POI tier of their own after it.",
+      "files": [
+        "{region}/admin-minimal/poi/poi_records.bin",
+        "{region}/admin-minimal/poi/poi_vertices.bin",
+        "{region}/admin-minimal/poi/poi_cells.bin",
+        "{region}/admin-minimal/poi/poi_entries.bin",
+        "{region}/admin-minimal/poi/poi_radius.bin",
+        "{region}/admin-minimal/poi/strings_poi.bin",
+        "{region}/admin-minimal/poi/poi_meta.json"
+      ],
+      "optional_files": [
+        "{region}/admin-minimal/poi/poi_attribution.json"
+      ]
     },
     "poi_tier.major": {
       "files": [
@@ -1054,6 +1085,12 @@
       "variants": [
         {
           "when": {
+            "poi_tier": "landmarks"
+          },
+          "component": "name-files.en-poi-landmarks"
+        },
+        {
+          "when": {
             "poi_tier": "major"
           },
           "component": "name-files.en-poi-major"
@@ -1098,6 +1135,12 @@
         "{region}/full/names-en/strings_tags_core.bin",
         "{region}/full/names-en/place_tags.bin",
         "{region}/full/names-en/admin_tags.bin"
+      ]
+    },
+    "name-files.en-poi-landmarks": {
+      "optional_files": [
+        "{region}/admin-minimal/poi/names-en/strings_tags_poi.bin",
+        "{region}/admin-minimal/poi/names-en/poi_tags.bin"
       ]
     },
     "name-files.en-poi-major": {
@@ -1149,6 +1192,12 @@
     },
     "name-files.all-poi": {
       "variants": [
+        {
+          "when": {
+            "poi_tier": "landmarks"
+          },
+          "component": "name-files.all-poi-landmarks"
+        },
         {
           "when": {
             "poi_tier": "major"
@@ -1203,6 +1252,12 @@
         "{region}/full/names-all/admin_tags.bin"
       ]
     },
+    "name-files.all-poi-landmarks": {
+      "optional_files": [
+        "{region}/admin-minimal/poi/names-all/strings_tags_poi.bin",
+        "{region}/admin-minimal/poi/names-all/poi_tags.bin"
+      ]
+    },
     "name-files.all-poi-major": {
       "optional_files": [
         "{region}/poi/major/names-all/strings_tags_poi.bin",
@@ -1232,14 +1287,14 @@
     {
       "id": "cities",
       "label": "Cities",
-      "description": "Admin boundaries down to the city + city, town, village and hamlet names, no POIs.",
+      "description": "Admin boundaries down to the city + city, town, village and hamlet names + the 250,000 landmarks with the most sitelinks.",
       "audience": ["host", "immich"],
       "default": true,
       "selections": {
         "region": "planet",
         "mode": "admin-minimal",
         "quality": "simplified",
-        "poi_tier": "none",
+        "poi_tier": "landmarks",
         "water": "none",
         "names": "en"
       }
