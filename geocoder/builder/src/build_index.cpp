@@ -1102,16 +1102,29 @@ static void compute_poi_s2_cells(ParsedData& data, const BuildConfig& cfg,
         std::cerr << "  " << by_edges_count.load() << " POI outlines covered by their straight edges" << std::endl;
         log_phase("  S2: POI cells (parallel)", _s2t, _s2cpu);
 
-        // The simplified outlines' cells.
+        // The simplified outlines' cells, each of the outline before the
+        // store's rounding, as every other outline's, or where S2 refuses
+        // that, of the outline as the files store it (poi_outlines::stored):
+        // the vertices the repair kept clear of crossings, which the server
+        // reads. S2's covering of that one where S2 takes it, else its
+        // straight edges'.
         auto simplified_pairs = emit_item_cells<std::vector<std::pair<double, double>>>(
             data.poi_records.size(), kItemGrain, num_threads,
             [&](size_t i, std::vector<std::pair<double, double>>& verts, std::vector<CellItemPair>& out) {
                 if (!data.poi_simplified_count(i)) return;
                 const auto [at, count] = data.poi_outline(i, false);
+                const auto first = data.poi_vertices.begin() + static_cast<std::ptrdiff_t>(at);
                 verts.clear();
-                for (uint32_t j = 0; j < count; j++)
-                    verts.emplace_back(data.poi_vertices[at + j].lat, data.poi_vertices[at + j].lng);
-                for (const auto& [cell_id, is_interior] : cover_polygon(verts))
+                for (auto v = first; v != first + count; ++v) verts.emplace_back(v->lat, v->lng);
+                bool by_edges = false;
+                auto cells = cover_polygon(verts, kAdminCellLevel, &by_edges);
+                if (by_edges) {
+                    verts.clear();
+                    for (const NodeCoord& v : poi_outlines::stored(std::vector<NodeCoord>(first, first + count)))
+                        verts.emplace_back(v.lat, v.lng);
+                    cells = cover_polygon(verts);
+                }
+                for (const auto& [cell_id, is_interior] : cells)
                     out.push_back({cell_id.id(), static_cast<uint32_t>(i) | (is_interior ? INTERIOR_FLAG : 0)});
             });
         std::cerr << "  POI outlines: " << parallel_count(data.poi_records.size(), [&](size_t i) {
