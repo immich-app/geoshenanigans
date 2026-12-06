@@ -966,23 +966,36 @@ pub fn poi_category_to_osm_class(cat: u8) -> Option<&'static str> {
     }
 }
 
-/// Whether a POI of `category` is of a rank-30 row of placex, which reverse.py takes as a feature
-/// near the point (_find_closest_street_or_pois: rank_search 30, a class other than place and
-/// building): no building, and none of a tag address-levels.json ranks below 30 (natural=* but
-/// trees, springs, cave entrances, geysers, hot springs, rocks and stones; landuse=*;
-/// leisure=park, nature_reserve and garden; boundary=*; place=island; waterway=*), nor
-/// power=plant, no placex row. A cemetery is taken as landuse=cemetery, its usual tag. A generic
-/// one (GENERIC_RANK30) is taken as of a rank-30 tag, but one the builder flags
-/// POI_FLAG_BELOW_RANK30 (`flags`): a waterway=* or natural=* one, of a lower rank.
-pub fn poi_is_reverse_feature(category: u8, flags: u8) -> bool {
-    flags & (POI_FLAG_BELOW_RANK30 | POI_FLAG_LINE) == 0 && !matches!(category,
-        51 | 60 | 61 | 63 // cemetery (landuse, [24, 0]), park, nature_reserve [24, 0], garden [25, 0]
+/// Whether a POI of `category` is of a tag Nominatim ranks below 30, which is no rank-30 row of
+/// placex, so none of the features near the point reverse.py takes (_find_closest_street_or_pois:
+/// streets of rank_address 26 to 29, address points, and rows of rank_search 30 of a class other
+/// than place and building): natural=* but trees, springs, cave entrances, geysers, hot springs,
+/// rocks and stones; waterway=*; place=island; leisure=park, nature_reserve and garden;
+/// boundary=* (settings/address-levels.json); and landuse=* on an area, where a landuse node
+/// ranks 30 (ranking.sql compute_place_rank), `area` false. A cemetery is taken as
+/// landuse=cemetery, its usual tag. Nor power=plant, no main tag of Nominatim's style
+/// (presets.lua), so of no placex row at all. A generic one (GENERIC_RANK30) is taken as of a
+/// rank-30 tag, but one the builder flags POI_FLAG_BELOW_RANK30 (`flags`): a waterway=* or
+/// natural=* one, of a lower rank.
+pub fn poi_ranks_below_thirty(category: u8, flags: u8, area: bool) -> bool {
+    flags & POI_FLAG_BELOW_RANK30 != 0 || match category {
+        60 | 61 | 63 // park, nature_reserve [24, 0], garden [25, 0]
         | 80 | 81 // peak, volcano [18, 0]
         | 82 | 85..=88 | 91..=99 // beach, waterfall, glacier, cliff, arch, bay, cape, island, wood .. water
-        | 120 | 121 | POI_BUILDING // building
         | 130..=136 // boundary [25, 0]; valley .. bare_rock [22, 0]
-        | 142..=152 // landuse [24, 0]; power=plant
-        | 255)
+        | 150 => true, // power=plant
+        51 | 142..=149 | 151 | 152 => area, // cemetery and landuse [24, 0], 30 on a node
+        _ => false,
+    }
+}
+
+/// Whether a POI of `category` is of a rank-30 row of placex, which reverse.py takes as a feature
+/// near the point (_find_closest_street_or_pois: rank_search 30, a class other than place and
+/// building, not line-like): no building, no line, and none of a lower rank
+/// (poi_ranks_below_thirty), a landuse kind taken as an area.
+pub fn poi_is_reverse_feature(category: u8, flags: u8) -> bool {
+    flags & POI_FLAG_LINE == 0 && !matches!(category, 120 | 121 | POI_BUILDING | 255) // building
+        && !poi_ranks_below_thirty(category, flags, true)
 }
 
 pub fn rank_to_field(rank: u8) -> Option<&'static str> {
@@ -3203,8 +3216,31 @@ impl Index {
             (poi.flags & (POI_FLAG_LINE | POI_FLAG_BELOW_RANK30) != 0 || poi.category == POI_BUILDING)
     }
 
-    pub fn is_out_of_the_primary_lanes(poi: &PoiRecord) -> bool {
-        Self::everything_excludes_primary(poi) || (Self::is_below_poi_rank(poi.category, poi.is_polygon()) && !Self::is_water_street(poi))
+    // Whether `poi` stays out of both primary lanes, so never sets the
+    // answer's `road` nor its postcode: a record the everything dir keeps out
+    // (everything_excludes_primary); water below the POI rank
+    // (is_below_poi_rank), but a water street; and any POI of a tag Nominatim
+    // ranks below 30 (poi_ranks_below_thirty; `area` whether it is an area
+    // there, poi_is_area), an island, a park, a nature reserve, a national
+    // park, a protected area, a peak, a beach or a cape, which reverse.py
+    // never takes as the feature near the point
+    // (_find_closest_street_or_pois: streets of rank_address 26 to 29,
+    // address points, rows of rank_search 30). Such an area label, linked to
+    // the street nearest its centroid, often km off, would otherwise give
+    // that street as the road wherever nothing else is near. One the builder
+    // flags a street (POI_FLAG_HIGHWAY: a highway=pedestrian area, a street
+    // row of rank 26 or 27 in Nominatim) stays in, as a water street does.
+    pub fn is_out_of_the_primary_lanes(poi: &PoiRecord, area: bool) -> bool {
+        Self::everything_excludes_primary(poi)
+            || (Self::is_below_poi_rank(poi.category, poi.is_polygon()) && !Self::is_water_street(poi))
+            || (poi.flags & POI_FLAG_HIGHWAY == 0 && poi_ranks_below_thirty(poi.category, poi.flags, area))
+    }
+
+    /// Whether POI record `row` is an area as Nominatim ranks it (poi_ranks_below_thirty): an
+    /// outline, or a point that stands for one (poi_radius.bin: a circle, or POI_RADIUS_NONE), as
+    /// a dir that stores its POIs as points alone has them.
+    fn poi_is_area(&self, row: u32, poi: &PoiRecord) -> bool {
+        poi.is_polygon() || self.poi_radius_byte(row) != POI_RADIUS_POINT
     }
 
     // Chain-containment check for a POI primary candidate.
@@ -3243,9 +3279,10 @@ impl Index {
         self.nearest_linked_poi(lat, lng, false).map(|(d, _, p)| (d, p))
     }
 
-    /// The POI find_nearest_poi_with_parent would find if the primary lanes took the water they
-    /// leave out (is_out_of_the_primary_lanes) too. A glacier or bay labels an area there, as an
-    /// island does: it wins only where no specific POI is found, however far.
+    /// The POI find_nearest_poi_with_parent would find if the primary lanes took the water and
+    /// the POIs of a lower rank they leave out (is_out_of_the_primary_lanes) too. A glacier or bay
+    /// labels an area there, as an island does: it wins only where no specific POI is found,
+    /// however far.
     pub fn find_nearest_poi_or_water_with_parent(&self, lat: f64, lng: f64) -> Option<(f64, PoiRecord)> {
         self.nearest_linked_poi(lat, lng, true).map(|(d, _, p)| (d, p))
     }
@@ -3261,11 +3298,12 @@ impl Index {
         let cos_lat = lat.to_radians().cos();
         let mut best_dist_sq = f64::MAX;
         let mut best_idx: Option<u32> = None;
-        // Fallback tier: the closest area-label POI (national park,
-        // island, cape, campus). Only wins primary if no specific
-        // POI qualifies — so "middle of Yosemite with no roads" can
-        // surface the park, while urban queries never get "Manhattan
-        // Island" as the primary feature.
+        // Fallback tier: the closest area-label POI (campus, hospital,
+        // stadium, airport). Only wins primary if no specific POI
+        // qualifies. The area labels of a lower rank (national park,
+        // island, cape) never take the primary lanes
+        // (is_out_of_the_primary_lanes): they compete here only where
+        // `water` lets in what the lanes leave out.
         let mut fallback_dist_sq = f64::MAX;
         let mut fallback_idx: Option<u32> = None;
 
@@ -3287,7 +3325,7 @@ impl Index {
                 // surface as the road name; a water street's own name is
                 // its road.
                 if Self::everything_excludes_primary(&poi) || (poi.parent_street_id == NO_DATA && !Self::is_water_street(&poi))
-                    || (!water && Self::is_out_of_the_primary_lanes(&poi)) {
+                    || (!water && Self::is_out_of_the_primary_lanes(&poi, self.poi_is_area(poi_id, &poi))) {
                     return;
                 }
 
@@ -3311,12 +3349,11 @@ impl Index {
                 // Glaciers and bays (86, 91) label an area too where
                 // the lanes take water.
                 if Self::is_area_label_category(poi.category) || (water && matches!(poi.category, 86 | 91)) {
-                    // Split lane: area labels (islands, parks, capes,
-                    // campuses) only win primary when nothing more
-                    // specific competes. Track them separately so a
-                    // "middle-of-nowhere in Yosemite" query still has
-                    // a useful primary, without letting Manhattan
-                    // Island claim every NYC query.
+                    // Split lane: area labels (campuses, hospitals;
+                    // islands and parks where `water` lets them in)
+                    // only win primary when nothing more specific
+                    // competes. Track them separately so a campus
+                    // never claims the queries round its buildings.
                     if dist_sq_val < fallback_dist_sq {
                         fallback_dist_sq = dist_sq_val;
                         fallback_idx = Some(poi_id);
@@ -4175,7 +4212,11 @@ impl Index {
         // tourism / historic / building / craft) in addition to roads.
         // We look up the nearest POI with a pre-computed parent_street_id
         // and treat it as a 4th candidate alongside address / interp /
-        // street.
+        // street. A POI of a tag Nominatim ranks below 30 (an island, a
+        // park, a protected area, a peak) is none of its features, and the
+        // lookup never returns one (is_out_of_the_primary_lanes): its
+        // parent street, the street nearest its centroid, never answers as
+        // the road.
         //
         // Gated to ~100m: we don't index unnamed residential ways, so
         // without a radius cap the nearest named POI wins on queries
@@ -4579,21 +4620,24 @@ impl Index {
         let anchored = road.is_some() || area_result.is_some()
             || ["country", "city", "state"].iter().any(|label| admin.row(label).is_some());
         let place_nodes_only = admin.is_empty() && !place.rows.is_empty();
-        // Water the primary lanes leave out gives no road nor postcode, but a
-        // point where it would win the slot keeps its landmark and `places`
-        // where nothing else anchors the address (a glacier on a coast no
-        // boundary holds): where it is the POI the lanes would find if they
-        // took it too, within reach of the slot as poi_primary is. A glacier
-        // or bay is an area label there: a specific POI found near takes the
-        // lane from it, and one too far for the slot leaves the point nothing.
-        let water_holds = || {
-            self.find_nearest_poi_or_water_with_parent(lat, lng)
-                .filter(|(d, p)| {
-                    Self::is_out_of_the_primary_lanes(p) && *d <= poi_max_sq && self.poi_chain_contains_query(p, lat, lng)
+        // Water and the POIs of a lower rank the primary lanes leave out
+        // (is_out_of_the_primary_lanes) give no road nor postcode, but a
+        // point where one would win the slot keeps its landmark and `places`
+        // where nothing else anchors the address (a glacier or an islet on a
+        // coast no boundary holds): where it is the POI the lanes would find
+        // if they took it too, within reach of the slot as poi_primary is. A
+        // glacier, bay or island is an area label there: a specific POI found
+        // near takes the lane from it, and one too far for the slot leaves the
+        // point nothing.
+        let left_out_holds = || {
+            self.nearest_linked_poi(lat, lng, true)
+                .filter(|(d, row, p)| {
+                    Self::is_out_of_the_primary_lanes(p, self.poi_is_area(*row, p)) && *d <= poi_max_sq
+                        && self.poi_chain_contains_query(p, lat, lng)
                 })
                 .is_some()
         };
-        if !anchored && !place_nodes_only && !water_holds() {
+        if !anchored && !place_nodes_only && !left_out_holds() {
             return Address { water, ..Address::default() };
         }
         // A place node that answers is the result, of its own address (_place_inside_area_query):
@@ -12192,8 +12236,8 @@ mod query_path_tests {
                 lat: 0.0, lng: 0.0, vertex_offset: 0, name_id: 0, category, tier: 0, flags: POI_FLAG_HIGHWAY,
                 importance: 0, parent_street_id: 0, parent_postcode_id: NO_DATA, parent_poly_id: NO_DATA,
             };
-            assert!(!Index::is_out_of_the_primary_lanes(&record), "category {category}");
-            assert!(Index::is_out_of_the_primary_lanes(&PoiRecord { flags: 0, ..record }), "category {category}");
+            assert!(!Index::is_out_of_the_primary_lanes(&record, true), "category {category}");
+            assert!(Index::is_out_of_the_primary_lanes(&PoiRecord { flags: 0, ..record }, true), "category {category}");
         }
     }
 
@@ -12347,6 +12391,130 @@ mod query_path_tests {
             let held = answer(water, other);
             assert_eq!(held["address"], serde_json::json!({"landmark": "Coast Water"}), "category {water}, {other:?}: {held}");
         }
+    }
+
+    /// The road, postcode and primary POI's category at (north_m, east_m) of a dataset of one POI
+    /// of `kind` (category, flags), the rectangle 40 m by 60 m north-east of the origin or, where
+    /// `polygon` is false, a point at its middle, named Feature: its parent street Ferry Road, 3 km
+    /// north, of postcode 2020, and its own postcode 4510. `street_north_m` puts Harbour Road, of
+    /// postcode 3030, that far north.
+    fn lower_rank_answer(kind: (u8, u8), polygon: bool, street_north_m: Option<f64>, point: (f64, f64))
+                         -> (Option<String>, Option<String>, Option<u64>) {
+        lower_rank_answer_of_radius(kind, polygon, street_north_m, None, point)
+    }
+
+    /// lower_rank_answer, the POI's value in poi_radius.bin `radius` where it is some, as a
+    /// dataset that stores outlines as points (Cities' landmarks) gives one.
+    fn lower_rank_answer_of_radius(kind: (u8, u8), polygon: bool, street_north_m: Option<f64>, radius: Option<u32>,
+                                   (north_m, east_m): (f64, f64)) -> (Option<String>, Option<String>, Option<u64>) {
+        let mut dataset = TestIndex::new();
+        dataset.street("Ferry Road", &parallel(3000.0, 500.0)).way_postcode("2020");
+        if let Some(north) = street_north_m {
+            dataset.street("Harbour Road", &parallel(north, 500.0)).way_postcode("3030");
+        }
+        let (name, ferry_road, postcode) = (dataset.string("Feature"), dataset.string("Ferry Road"), dataset.string("4510"));
+        let mut index = with_poi(dataset.load(), kind, name, (ferry_road, postcode), (0.0, 0.0, 40.0, 60.0), polygon);
+        if let Some(radius) = radius {
+            index.poi_radius = Some(SideBlocks::open(FileBytes::Owned(side_blocks::encode(&[radius])), POI_RADIUS_FILE).unwrap());
+        }
+        let address = address_at(&index, north_m, east_m);
+        assert_eq!(address["country"], "Testland", "{kind:?} {polygon}: {address}");
+        (address["road"].as_str().map(str::to_owned), address["postcode"].as_str().map(str::to_owned),
+         primary_at(&index, north_m, east_m)["poi"]["category"].as_u64())
+    }
+
+    #[test]
+    fn a_poi_of_a_lower_rank_never_gives_its_parent_street_as_the_road() {
+        // Nominatim's reverse lookup takes as the feature near the point a street of
+        // rank_address 26 to 29, an address point, or a row of rank_search 30 of a class other
+        // than place and building (reverse.py _find_closest_street_or_pois). An island
+        // (place=island, [17, 0]), a park or nature reserve ([24, 0]), a garden ([25, 0]), a peak
+        // or volcano ([18, 0]), a beach or cape ([22, 0]), a national park or protected area
+        // (boundary, [25, 0]) is none (settings/address-levels.json), nor are a cemetery or
+        // meadow area (landuse, [24, 0]), a power plant (no placex row) or a generic feature of a
+        // lower rank (POI_FLAG_BELOW_RANK30). Its parent street, Ferry Road, 3 km north, the
+        // street nearest its centroid, is never the road, nor its postcode the answer's: not
+        // inside it, nor 50 m west of it, where no street is within reach; and where Harbour Road
+        // runs 120 m north of the point inside it, Harbour Road answers, with its postcode.
+        let kinds = [(93, 0), (60, 0), (61, 0), (63, 0), (80, 0), (81, 0), (82, 0), (92, 0), (130, 0), (131, 0),
+                     (51, 0), (142, 0), (150, 0), (170, POI_FLAG_BELOW_RANK30)];
+        let (inside, west) = ((30.0, 10.0), (30.0, -50.0));
+        for kind in kinds {
+            for point in [inside, west] {
+                let (road, postcode, poi) = lower_rank_answer(kind, true, None, point);
+                assert_eq!((road, poi), (None, None), "{kind:?} at {point:?}");
+                assert_ne!(postcode.as_deref(), Some("4510"), "{kind:?} at {point:?}");
+            }
+            let street = lower_rank_answer(kind, true, Some(150.0), inside);
+            assert_eq!(street, (Some("Harbour Road".to_owned()), Some("3030".to_owned()), None), "{kind:?}");
+        }
+        // A peak and a volcano node rank 18 too.
+        for kind in [(80, 0), (81, 0)] {
+            assert_eq!(lower_rank_answer(kind, false, None, inside).0, None, "{kind:?}, a point");
+        }
+    }
+
+    #[test]
+    fn a_poi_of_rank_30_still_gives_its_parent_street_as_the_road() {
+        // A museum, and the area labels of rank 30, a university, a hospital, a stadium and an
+        // aerodrome, are rows of rank_search 30: inside one, and 50 m west of one, with no street
+        // within reach, it answers on its parent street, with its own postcode, as it does inside
+        // one 120 m from Harbour Road. So does a cemetery or meadow node, as a landuse node ranks
+        // 30 (ranking.sql compute_place_rank). A park of the highway flag (highway=pedestrian, a
+        // street of rank 26) stays a street: inside it, its own name answers.
+        let ferry_road = |category: u8| (Some("Ferry Road".to_owned()), Some("4510".to_owned()), Some(u64::from(category)));
+        let (inside, west) = ((30.0, 10.0), (30.0, -50.0));
+        for category in [0, 41, 43, 62, 100] {
+            for point in [inside, west] {
+                assert_eq!(lower_rank_answer((category, 0), true, None, point), ferry_road(category), "{category} at {point:?}");
+            }
+            assert_eq!(lower_rank_answer((category, 0), true, Some(150.0), inside), ferry_road(category), "{category}");
+        }
+        for category in [51, 142] {
+            assert_eq!(lower_rank_answer((category, 0), false, None, inside), ferry_road(category), "{category}, a point");
+        }
+        assert_eq!(lower_rank_answer((60, POI_FLAG_HIGHWAY), true, None, inside).0.as_deref(), Some("Feature"));
+    }
+
+    #[test]
+    fn a_landuse_area_stored_as_a_point_never_gives_its_parent_street_as_the_road() {
+        // Where outlines are stored as points (poi_radius.bin), a cemetery or meadow record of no
+        // vertices is an area by its radius byte, not by is_polygon: as a circle (byte 74, 32 m,
+        // round its point 22 m from the point inside) or a record that names nothing
+        // (POI_RADIUS_NONE), its parent street, Ferry Road, is never the road, nor its postcode the
+        // answer's. Only a true point (POI_RADIUS_POINT), a landuse node of rank 30, answers on it.
+        let (inside, west) = ((30.0, 10.0), (30.0, -50.0));
+        for category in [51, 142] {
+            for radius in [74, u32::from(POI_RADIUS_NONE)] {
+                for point in [inside, west] {
+                    let (road, postcode, poi) = lower_rank_answer_of_radius((category, 0), false, None, Some(radius), point);
+                    assert_eq!((road, poi), (None, None), "{category}, radius {radius}, at {point:?}");
+                    assert_ne!(postcode.as_deref(), Some("4510"), "{category}, radius {radius}, at {point:?}");
+                }
+            }
+            let node = lower_rank_answer_of_radius((category, 0), false, None, Some(u32::from(POI_RADIUS_POINT)), inside);
+            assert_eq!(node, (Some("Ferry Road".to_owned()), Some("4510".to_owned()), Some(u64::from(category))), "{category}");
+        }
+    }
+
+    #[test]
+    fn a_national_park_no_address_anchors_keeps_its_landmark_but_gives_no_road() {
+        // A national park 60 km north, outside Testland, holds the query, its parent street
+        // Coast Road; no boundary holds the point and no street is near. It never takes the
+        // primary slot, so Coast Road is no road, but as water does it keeps the point's answer
+        // where it would have taken the slot: its name answers as the landmark. One of no linked
+        // parent street never could, and the point finds nothing.
+        let answer = |linked: bool| {
+            let mut dataset = TestIndex::new();
+            let (name, road) = (dataset.string("Coast National Park"), dataset.string("Coast Road"));
+            let index = with_poi(dataset.load(), (130, 0), name, (if linked { road } else { NO_DATA }, NO_DATA),
+                                 (60_000.0, 0.0, 60_040.0, 60.0), true);
+            let (lat, lng) = query_point(60_030.0, 10.0);
+            serde_json::to_value(index.query(lat, lng)).unwrap()
+        };
+        let linked = answer(true);
+        assert_eq!(linked["address"], serde_json::json!({"landmark": "Coast National Park"}), "{linked}");
+        assert_eq!(answer(false), serde_json::from_str::<serde_json::Value>(NOTHING_FOUND).unwrap());
     }
 
     #[test]
