@@ -114,9 +114,10 @@ class FetchPreviousIndexTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def fetch(self, **env):
+    def fetch(self, *options, **env):
         run = subprocess.run(
-            ["bash", SCRIPT, PREFIX, self.dest, self.status, os.path.join(self.tmp.name, "bin", "geocoder-transport"), self.built],
+            ["bash", SCRIPT, PREFIX, self.dest, self.status, os.path.join(self.tmp.name, "bin", "geocoder-transport"), self.built,
+             *options],
             env={"PATH": os.path.join(self.tmp.name, "bin") + os.pathsep + os.environ["PATH"], "S3_ENDPOINT": "http://bucket",
                  "FAKE_BUCKET": self.bucket, "FAKE_TRANSPORT_LOG": self.log, **env},
             capture_output=True, text=True, timeout=120)
@@ -213,6 +214,43 @@ class FetchPreviousIndexTest(unittest.TestCase):
 
         self.assertEqual(status, "0", out)
         self.assertEqual(self.held("planet/admin/place_nodes.bin"), self.places["place_nodes.bin"])
+
+    def keys_file(self, *keys):
+        path = os.path.join(self.tmp.name, "keys")
+        with open(path, "w") as f:
+            f.write("".join(k + "\n" for k in keys))
+        return path
+
+    # The exact boundary tier the build reads comes down first, alone (--only); the rest beside the build skips it.
+    def test_only_fetches_the_keys_listed_and_skip_the_others(self):
+        self.built_with(0)
+        listed = self.keys_file("planet/admin/places.tt.zst", "planet/admin/strings_core.bin.zst")
+
+        status, out = self.fetch("--only", listed)
+
+        self.assertEqual(status, "0", out)
+        self.assertEqual(self.held("planet/admin/place_nodes.bin"), self.places["place_nodes.bin"])
+        self.assertEqual(self.held("planet/admin/strings_core.bin"), self.strings)
+        for rel in ("planet/admin/strings_layout.json", "planet/admin/patch.gcpatch", "configurations.json"):
+            self.assertIsNone(self.held(rel), rel)
+        self.assertIn("Fetched 2 files", out)
+
+        status, out = self.fetch("--skip", listed)
+
+        self.assertEqual(status, "0", out)
+        self.assertEqual(self.held("planet/admin/strings_layout.json"), b'{"tiers": []}')
+        self.assertEqual(self.held("planet/admin/patch.gcpatch"), b"GCPATCH")
+        self.assertIn("Fetched 3 files", out)
+        with open(self.log) as f:
+            self.assertEqual(f.read().splitlines(), [f"decode - {self.dest}/planet/admin"])
+
+    def test_only_keys_the_build_lacks_fail_the_fetch(self):
+        self.built_with(0)
+
+        status, out = self.fetch("--only", self.keys_file("planet/quality/exact/arcs.tt.zst"))
+
+        self.assertNotEqual(status, "0", out)
+        self.assertIsNone(self.held("planet/admin/place_nodes.bin"))
 
     def test_a_failed_build_of_geocoder_transport_fails_the_fetch(self):
         self.built_with(101)

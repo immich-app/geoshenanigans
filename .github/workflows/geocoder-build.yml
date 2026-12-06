@@ -47,6 +47,11 @@ on:
         required: false
         type: boolean
         default: false
+      accept_lost_relations:
+        description: 'Relation ids (comma-separated) of level 2-4 boundaries whose loss since the last published build the publish gate accepts'
+        required: false
+        type: string
+        default: ''
 
 env:
   S3_BUCKET: geoshenanigans-reverse-geocoding
@@ -417,6 +422,7 @@ jobs:
           HAS_PREVIOUS: ${{ steps.setup.outputs.has_previous }}
           PBF_CACHE: ${{ steps.setup.outputs.pbf_cache }}
           SEED_PREVIOUS: ${{ inputs.seed_previous }}
+          RUNNER_TEMP: ${{ runner.temp }}
         run: |
           CACHE="env AWS_ACCESS_KEY_ID=$CACHE_AWS_KEY AWS_SECRET_ACCESS_KEY=$CACHE_AWS_SECRET s5cmd --endpoint-url $CACHE_ENDPOINT --retry-count 5 --numworkers 15"
           S5="s5cmd --endpoint-url $S3_ENDPOINT --retry-count 5 --numworkers 32"
@@ -480,6 +486,29 @@ jobs:
               if [ "$COUNT" -eq 0 ]; then echo "::error::No strategy-2 sidecars for $YESTERDAY"; exit 1; fi
             ) &
             IDX_PID=$!
+          fi
+
+          # ── Background: yesterday's exact boundary tier ──
+          # A boundary that builds no area tonight keeps yesterday's
+          # polygons (the carry-over, geocoder/builder/src/admin_carry.h),
+          # which the build reads from yesterday's planet/quality/exact:
+          # its records and arcs as transport units, decoded once
+          # geocoder-transport is built (Build place search), and its
+          # rings (~150 MB down, ~625 MB decoded). Detached so it outlives
+          # this step: Build geocoder index waits for exact.status before
+          # build-index starts, and the fetch of the rest of yesterday's
+          # files beside the build skips these. A unit that failed to encode
+          # went up as its files' .zst: those count too.
+          if [ "$HAS_PREVIOUS" = "true" ]; then
+            printf 'planet/quality/exact/%s\n' admin_polygons.tt.zst arcs.tt.zst admin_rings.bin.zst \
+              admin_polygons.bin.zst arc_index.bin.zst arc_vertices.bin.zst > "$WORKDIR/exact.keys"
+            setsid nohup "$GITHUB_WORKSPACE/geocoder/builder/tools/fetch_previous_index.sh" \
+              "s3://$S3_BUCKET/$S3_PREFIX/builds/$YESTERDAY" "$WORKDIR/old-output" "$WORKDIR/exact.status" \
+              "$GITHUB_WORKSPACE/geocoder/search/target/release/geocoder-transport" "$RUNNER_TEMP/search.status" \
+              --only "$WORKDIR/exact.keys" > "$WORKDIR/exact.log" 2>&1 < /dev/null &
+            # Its session, for Build geocoder index to stop a fetch still
+            # running when it gives up on it.
+            echo "$!" > "$WORKDIR/exact.pid"
           fi
 
           # ── Background: wikidata sitelinks, GeoNames postcodes, TIGER,
@@ -1094,6 +1123,31 @@ jobs:
             # before it deletes the key.
             echo "$!" > "$WORKDIR/pbf-cache.pid"
           fi
+          # Yesterday's exact boundary tier, which the carry-over reads
+          # (Download PBF and previous indexes fetches it first), waited for
+          # at most 20 minutes more. Without it whole the build carries no
+          # boundary (its ADMIN_CHECK lines say so) and Check admin
+          # boundaries holds the publish where one is lost: a fetch still
+          # running is stopped and what it left goes, and the fetch beside the
+          # build brings those files too, for the patches.
+          SKIP_EXACT=()
+          if [ "$HAS_PREVIOUS" = "true" ]; then
+            WAIT_START=$(date +%s)
+            until [ -s "$WORKDIR/exact.status" ] || [ $(( $(date +%s) - WAIT_START )) -gt 1200 ]; do sleep 2; done
+            if [ "$(cat "$WORKDIR/exact.status" 2> /dev/null)" = 0 ]; then
+              echo "Yesterday's exact boundary tier is down (waited $(( $(date +%s) - WAIT_START ))s): a boundary that builds no area keeps yesterday's polygons"
+              SKIP_EXACT=(--skip "$WORKDIR/exact.keys")
+            else
+              echo "::warning::Yesterday's exact boundary tier did not come down (exact.log below): this build carries no boundary"
+              SESSION=$(cat "$WORKDIR/exact.pid" 2> /dev/null || true)
+              if ! [ -s "$WORKDIR/exact.status" ] && [ -n "$SESSION" ]; then
+                pkill -KILL -s "$SESSION" 2> /dev/null || true
+                while ps -o stat= -s "$SESSION" | grep -q '^[^Z]'; do sleep 1; done
+              fi
+              cat "$WORKDIR/exact.log" 2> /dev/null || true
+              rm -f "$WORKDIR"/old-output/planet/quality/exact/{admin_polygons,admin_rings,arc_index,arc_vertices}.bin
+            fi
+          fi
           if [ "$HAS_PREVIOUS" = "true" ]; then
             echo "Fetching yesterday's index in background..."
             # Idle I/O class: the build's write phase is disk-bound on the
@@ -1101,11 +1155,13 @@ jobs:
             setsid nohup ionice -c3 nice -n 10 "$GITHUB_WORKSPACE/geocoder/builder/tools/fetch_previous_index.sh" \
               "s3://$S3_BUCKET/$S3_PREFIX/builds/$YESTERDAY" "$WORKDIR/old-output" "$WORKDIR/old-output.status" \
               "$GITHUB_WORKSPACE/geocoder/search/target/release/geocoder-transport" "$RUNNER_TEMP/search.status" \
-              > "$WORKDIR/old-output.log" 2>&1 < /dev/null &
+              "${SKIP_EXACT[@]}" > "$WORKDIR/old-output.log" 2>&1 < /dev/null &
           fi
 
           # Build args
-          BUILD_ARGS="--continents --multi-output --multi-quality"
+          # --build-date: the date the carry record and carried.json give a
+          # boundary first carried tonight (admin_carry.h).
+          BUILD_ARGS="--continents --multi-output --multi-quality --build-date $TODAY"
           if [ -n "$WIKIDATA_FILE" ] && [ -f "$WIKIDATA_FILE" ]; then
             BUILD_ARGS="$BUILD_ARGS --wikidata-sitelinks $WIKIDATA_FILE"
             echo "Using wikidata sitelinks from $WIKIDATA_DATE"
@@ -1561,6 +1617,45 @@ jobs:
           echo "$ZST_COUNT .bin.zst files and $UNIT_COUNT transport units produced"
 
       # ── Finalize upload + configurations.json ──────────────────────
+      # ── Admin boundary gate ───────────────────────────────────────
+      # The publish gate of the boundary carry-over (admin_carry.h): a level
+      # 2-4 relation with polygons in the last published build (the one
+      # latest.json names) that has none tonight, neither built nor carried,
+      # holds the publish. Finalize then uploads the dated build as usual
+      # (tomorrow's patches start from it) but leaves latest.json, the
+      # cleanup keeps every build, and the run fails at its end (Fail run on
+      # admin boundary loss), which the watchdog doesn't retry: a retry
+      # holds the same. A dispatch's accept_lost_relations lists the
+      # relations whose loss is accepted. Without a published carried.json
+      # (none published, or one built before the carry-over) the gate
+      # passes. This step itself never fails the run.
+      - name: Check admin boundaries
+        env:
+          WORKDIR: ${{ steps.setup.outputs.workdir }}
+          ACCEPT_LOST_RELATIONS: ${{ inputs.accept_lost_relations }}
+        run: |
+          S5="s5cmd --endpoint-url $S3_ENDPOINT --retry-count 5"
+          BUILDS="s3://$S3_BUCKET/$S3_PREFIX/builds"
+          PUBLISHED=()
+          LATEST=$($S5 cat "$BUILDS/latest.json" 2> /dev/null | jq -r '.latest // empty' 2> /dev/null || true)
+          if [ -n "$LATEST" ] && $S5 cp "$BUILDS/$LATEST/carried.json" "$WORKDIR/published-carried.json" > /dev/null 2>&1; then
+            PUBLISHED=(--published "$WORKDIR/published-carried.json" --published-date "$LATEST")
+          else
+            echo "::notice::No carried.json of the last published build (${LATEST:-none}): the admin boundary gate has nothing to compare with"
+          fi
+          set +e
+          python3 -I "$GITHUB_WORKSPACE/geocoder/builder/tools/admin_gate.py" "$WORKDIR/output/carried.json" \
+            "${PUBLISHED[@]}" --accept "$ACCEPT_LOST_RELATIONS" --result "$WORKDIR/admin-gate.json" \
+            | tee "$WORKDIR/admin-gate.log"
+          GATE_RC=${PIPESTATUS[0]}
+          set -e
+          if [ "$GATE_RC" != 0 ]; then
+            echo "ADMIN_GATE_FAILED=1" >> "$GITHUB_ENV"
+            echo "::error::A level 2-4 boundary of the last published build is lost (or the gate couldn't tell): latest.json stays where it is; dispatch with accept_lost_relations to accept a loss"
+            grep -E 'LOST|holding the publish' "$WORKDIR/admin-gate.log" | sed 's/^/::error::/' || true
+            [ "$GATE_RC" = 1 ] || echo "::error::$(head -1 "$WORKDIR/admin-gate.log")"
+          fi
+
       - name: Finalize upload and configurations.json
         env:
           WORKDIR: ${{ steps.setup.outputs.workdir }}
@@ -1706,13 +1801,14 @@ jobs:
           fi
 
           # ── Update latest.json ──
-          # Skip latest.json update on patch verify failure, or when a
+          # Skip latest.json update on patch verify failure, when the admin
+          # boundary gate holds the build (Check admin boundaries), or when a
           # transport unit failed and its files went as .zst, which a client
           # that fetches those files only as the unit (the test portal)
           # can't download — we still want the dated-build artifacts
           # uploaded for local debugging, but consumers of latest.json
           # shouldn't switch to a broken build.
-          if [ -z "${PATCH_VERIFY_FAILED:-}" ] && [ -z "${TRANSPORT_UNIT_FAILED:-}" ]; then
+          if [ -z "${PATCH_VERIFY_FAILED:-}" ] && [ -z "${TRANSPORT_UNIT_FAILED:-}" ] && [ -z "${ADMIN_GATE_FAILED:-}" ]; then
             PREV_VAL="$( [ "$HAS_PREVIOUS" = "true" ] && echo "$OLD_DATE" || echo "null" )"
             BUILD_V=$(jq -r .build.version "$GITHUB_WORKSPACE/geocoder/builder/configurations.template.json")
             PATCH_V=$(jq -r .build.patch_version "$GITHUB_WORKSPACE/geocoder/builder/configurations.template.json")
@@ -1767,7 +1863,7 @@ jobs:
               '{build_version: $build_version, patch_version: $patch_version, latest: $latest, previous: (if $previous == "null" then null else $previous end), oldest_indexes: $oldest_indexes, oldest_patches: $oldest_patches, updated_at: $updated_at}' \
               | $S5 pipe "s3://$S3_BUCKET/$S3_PREFIX/builds/latest.json"
           else
-            echo "::warning::Skipping latest.json update — patch verify or a transport unit failed"
+            echo "::warning::Skipping latest.json update — patch verify or a transport unit failed, or an admin boundary is lost (Check admin boundaries)"
           fi
 
           echo "Upload complete."
@@ -1830,7 +1926,7 @@ jobs:
           O11Y_TOKEN="$token" setsid nohup bash -c '"$@"; echo $? > "$0"' "$RUNNER_TEMP/o11y.status" \
             timeout 240 python3 geocoder/builder/tools/o11y_report.py nightly --base-url "$O11Y_URL" \
             --build-log "$WORKDIR/build.log" --memwatch-log "$WORKDIR/memwatch.log" \
-            --results-dir "$WORKDIR/results" --output-dir "$WORKDIR/output" \
+            --results-dir "$WORKDIR/results" --output-dir "$WORKDIR/output" --admin-gate "$WORKDIR/admin-gate.json" \
             --build-date "$BUILD_DATE" --data-timestamp "$DATA_TIMESTAMP" \
             --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" \
             > "$RUNNER_TEMP/o11y.log" 2>&1 < /dev/null &
@@ -1841,14 +1937,15 @@ jobs:
       #   - Patches, configurations.json and checksums.sha256: keep 14 days total
       #   - Older than 14 days: delete entirely
       # Skip cleanup if:
-      #   - This run had patch verify failures or a failed transport unit
-      #     (latest.json still names an older build; don't trash history
+      #   - This run had patch verify failures, a failed transport unit or
+      #     an admin boundary lost (latest.json still names an older build,
+      #     whose carried.json the next gate reads; don't trash history
       #     when the new build is unhealthy)
       #   - Today's build directory isn't present in Tigris (defensive
       #     check — refuses to delete anything if the new data didn't
       #     actually land)
       - name: Cleanup old Tigris builds
-        if: env.PATCH_VERIFY_FAILED != '1' && env.TRANSPORT_UNIT_FAILED != '1'
+        if: env.PATCH_VERIFY_FAILED != '1' && env.TRANSPORT_UNIT_FAILED != '1' && env.ADMIN_GATE_FAILED != '1'
         env:
           NEW_DATE: ${{ steps.setup.outputs.today }}
         run: |
@@ -2034,6 +2131,19 @@ jobs:
         if: env.PATCH_VERIFY_FAILED == '1'
         run: |
           echo "::error::Patch verify reported failures — see Generate patches and verify step"
+          exit 1
+
+      # The admin boundary gate held the build (Check admin boundaries): it
+      # is uploaded, latest.json still names the build before it, and no
+      # build was pruned. A rerun holds the same; a dispatch with
+      # accept_lost_relations accepts a loss.
+      - name: Fail run on admin boundary loss
+        if: env.ADMIN_GATE_FAILED == '1'
+        env:
+          WORKDIR: ${{ steps.setup.outputs.workdir }}
+        run: |
+          cat "$WORKDIR/admin-gate.log" 2> /dev/null || true
+          echo "::error::A level 2-4 boundary of the last published build is lost — see Check admin boundaries; latest.json was not updated"
           exit 1
 
       # A unit that failed its encode or verify was published as its files'
