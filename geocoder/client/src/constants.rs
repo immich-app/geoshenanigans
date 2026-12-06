@@ -1,4 +1,4 @@
-pub const TRANSPORT_VERSION: u32 = 3;
+pub const TRANSPORT_VERSION: u32 = 4;
 pub const SHA256_HEX_LEN: usize = 64;
 pub const STAMP: &str = ".generation.json";
 pub const SEARCH_DIR: &str = "search";

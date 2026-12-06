@@ -1,11 +1,15 @@
 //! The arcs unit: arc_vertices.bin's arc blocks unpacked, a slot a unit, and arc_index.bin
 //! computed (arc_blocks.rs lays the files out). Decode rebuilds each arc's vertices from its first
 //! vertex and its deltas, as an arc block's reader does, to write its box (the extent of those
-//! vertices) when its flags say it has one, and packs each group of deltas at the widths its
-//! header byte gives. A slot's offset is where the blocks before it end.
+//! vertices, rounded outward from the first vertex in steps of 16 grid units, in the fewest bytes)
+//! when its flags say it has one, and packs each group of deltas at the widths its header byte
+//! gives. A slot's offset is where the blocks before it end.
 
 use super::container::{bits_at, col, invalid, read_tail, unzigzag, zigzag, Chunk, ColSpec, Input, Out, Pack, Packed, Section, Source, B, MAX_CHUNK_BYTES, R};
-use crate::arc_blocks::{ARC_GROUP, BASE_WIDTH_SHIFT, HAS_BOX, SECOND_ORDER};
+use crate::arc_blocks::{
+    first_vertex, ARC_GROUP, BASE_WIDTH_SHIFT, BOX_UNIT, FIRST_BYTES, FIRST_LAT_BITS, GRID_MASK, GRID_STEPS, HAS_BOX, LAT_OFFSET_E7, LNG_OFFSET_E7,
+    SECOND_ORDER,
+};
 use std::io::{self, Read, Write};
 
 pub(super) const MEMBERS: [&str; 2] = ["arc_index.bin", "arc_vertices.bin"];
@@ -45,9 +49,14 @@ fn walk(flags: u8, first: (i64, i64), deltas: impl Iterator<Item = (u64, u64)>) 
     (bx, (lat, lng))
 }
 
-/// An arc block: its flags, first vertex, its box when the flags say so (from `walk`, over
-/// `deltas`), then its m deltas (`deltas_again`, the same) in groups of ARC_GROUP, each at the
-/// widths its header byte (from `headers`) gives. Its last vertex.
+/// The bytes of a box's sides of up to `widest`: the fewest of 1 to 4 that hold it.
+fn box_width(widest: u64) -> usize {
+    (1..4).find(|&w| widest >> (8 * w) == 0).unwrap_or(4)
+}
+
+/// An arc block: its flags, first vertex (grid units), its box when the flags say so (from
+/// `walk`, over `deltas`), then its m deltas (`deltas_again`, the same) in groups of ARC_GROUP,
+/// each at the widths its header byte (from `headers`) gives. Its last vertex.
 fn pack_arc(
     p: &mut impl Pack,
     flags: u8,
@@ -58,13 +67,28 @@ fn pack_arc(
     mut headers: impl Iterator<Item = u8>,
 ) -> io::Result<(i64, i64)> {
     p.byte(flags)?;
-    p.bytes(&first.0.to_le_bytes())?;
-    p.bytes(&first.1.to_le_bytes())?;
-    let (bx, last) = walk(flags, (i64::from(first.0), i64::from(first.1)), deltas.take(m as usize));
+    let k = (flags & GRID_MASK) as usize;
+    let step = GRID_STEPS[k];
+    let (lat0, lng0) = (i64::from(first.0), i64::from(first.1));
+    let (lat_u, lng_u) = (lat0 + LAT_OFFSET_E7 / step, lng0 + LNG_OFFSET_E7 / step);
+    if !(0..=2 * LAT_OFFSET_E7 / step).contains(&lat_u) || !(0..=2 * LNG_OFFSET_E7 / step).contains(&lng_u) {
+        return Err(invalid("an arc's first vertex off the globe"));
+    }
+    let packed = lat_u as u64 | (lng_u as u64) << FIRST_LAT_BITS[k];
+    p.bytes(&packed.to_le_bytes()[..FIRST_BYTES[k]])?;
+    let (bx, last) = walk(flags, (lat0, lng0), deltas.take(m as usize));
     if flags & HAS_BOX != 0 {
-        for c in bx {
-            let c = i32::try_from(c).map_err(|_| invalid("an arc's box past 32 bits"))?;
-            p.bytes(&c.to_le_bytes())?;
+        // The sides from the first vertex, rounded outward: min <= lng0 <= max and lat0 <= max,
+        // so none is negative; i128 as walk's sums wrap.
+        let mut d = [0u64; 3];
+        for (side, span) in d.iter_mut().zip([lng0 as i128 - bx[0] as i128, bx[1] as i128 - lng0 as i128, bx[2] as i128 - lat0 as i128]) {
+            let up = (span + BOX_UNIT as i128 - 1) / BOX_UNIT as i128;
+            *side = u32::try_from(up).map_err(|_| invalid("an arc's box past 32 bits"))? as u64;
+        }
+        let w = box_width(d[0].max(d[1]).max(d[2]));
+        p.byte(w as u8)?;
+        for side in d {
+            p.bytes(&side.to_le_bytes()[..w])?;
         }
     }
     let b = base_width(flags);
@@ -102,10 +126,19 @@ struct Arc {
 fn unpack(block: &[u8], arc: &mut Arc) -> Result<(), &'static str> {
     let short = "shorter than its head";
     let flags = *block.first().ok_or(short)?;
-    let i32_at = |at: usize| block.get(at..at + 4).map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]])).ok_or(short);
+    let k = (flags & GRID_MASK) as usize;
     arc.flags = flags;
-    arc.first = (i32_at(1)?, i32_at(5)?);
-    let mut at = if flags & HAS_BOX != 0 { 21 } else { 9 };
+    // On the globe, so in i32 grid units.
+    let first = first_vertex(block, k).ok_or("a first vertex off the globe, or a block shorter than its head")?;
+    arc.first = (first.0 as i32, first.1 as i32);
+    let mut at = 1 + FIRST_BYTES[k];
+    if flags & HAS_BOX != 0 {
+        let w = usize::from(*block.get(at).ok_or(short)?);
+        if !(1..=4).contains(&w) {
+            return Err("a box of no width of 1 to 4 bytes");
+        }
+        at += 1 + 3 * w;
+    }
     if at > block.len() {
         return Err(short);
     }

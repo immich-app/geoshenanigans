@@ -3,11 +3,15 @@
 //!
 //! `arc_vertices.bin` holds one arc block per arc slot, at the u32 offset `arc_index.bin` gives
 //! the slot; a block runs to the next slot's offset, the last to the end of the file, and a dead
-//! slot's is empty. An arc block is a flags byte (bits 0-1 the grid exponent k: coordinates are
-//! in units of 10^k e7; bit 2 second-order deltas; bits 3-6 the base width b / 2; bit 7 a box
-//! follows), the first vertex (i32 latitude, i32 longitude), the box of its vertices (i32 min
-//! longitude, max longitude, max latitude) when bit 7 says so, then its deltas in bit-packed
-//! groups of up to ARC_GROUP vertices. A delta is zz(Δ) of a vertex's coordinate and the one before
+//! slot's is empty. An arc block is a flags byte (bits 0-1 k, the index of its grid step in
+//! GRID_STEPS: coordinates are in units of 1, 100, 1000 or 2000 e7; bit 2 second-order deltas;
+//! bits 3-6 the base width b / 2; bit 7 a box follows), the first vertex, the box of its vertices
+//! when bit 7 says so, then its deltas in bit-packed groups of up to ARC_GROUP vertices. The first
+//! vertex is lat_u | lng_u << FIRST_LAT_BITS[k] in FIRST_BYTES[k] little-endian bytes, lat_u and
+//! lng_u the latitude + 90 degrees and the longitude + 180 degrees in grid units. The box is a
+//! byte W (1 to 4), then d0, d1 and d2, W bytes each: the box is [lng0 - 16 d0, lng0 + 16 d1,
+//! lat0 + 16 d2] in grid units from the first vertex, rounded outward from its vertices' (a reader
+//! only skips work by it). A delta is zz(Δ) of a vertex's coordinate and the one before
 //! it, or with second-order deltas zz(Δ - the Δ before it) (0 before the first). A group is a
 //! header byte dl << 4 | dg, then its ARC_GROUP (fewer in the last group) latitude deltas at b + dl
 //! bits each and its longitude deltas at b + dg bits, LSB first, padded to a byte; a short last
@@ -38,9 +42,29 @@ pub(crate) const BASE_WIDTH_SHIFT: u32 = 3;
 pub(crate) const HAS_BOX: u8 = 0x80;
 /// Vertices (deltas) per bit-packed group.
 pub(crate) const ARC_GROUP: usize = 16;
-/// 10^k for each grid exponent k.
-const GRID_STEPS: [i64; 4] = [1, 10, 100, 1000];
-/// For each grid exponent k, the grid units whose e7 value fits i32.
+/// The grid step, in e7 units, of each grid index k (builder kGridSteps), ascending.
+pub(crate) const GRID_STEPS: [i64; 4] = [1, 100, 1000, 2000];
+/// Per k, the bits of the first vertex's latitude, and its bytes (builder kFirstLatBits,
+/// kFirstBytes).
+pub(crate) const FIRST_LAT_BITS: [u32; 4] = [31, 25, 21, 20];
+pub(crate) const FIRST_BYTES: [usize; 4] = [8, 7, 6, 6];
+/// 90 and 180 degrees in e7 units, which the first vertex is offset by.
+pub(crate) const LAT_OFFSET_E7: i64 = 900_000_000;
+pub(crate) const LNG_OFFSET_E7: i64 = 1_800_000_000;
+/// Per grid index k, 90 and 180 degrees in its grid units (a table: dividing by a step read from
+/// the block costs more than the rest of the head).
+const FIRST_OFFSETS: [(i64, i64); 4] = {
+    let mut offsets = [(0, 0); 4];
+    let mut k = 0;
+    while k < 4 {
+        offsets[k] = (LAT_OFFSET_E7 / GRID_STEPS[k], LNG_OFFSET_E7 / GRID_STEPS[k]);
+        k += 1;
+    }
+    offsets
+};
+/// The grid units a box side's stored step stands for.
+pub(crate) const BOX_UNIT: i64 = 16;
+/// For each grid index k, the grid units whose e7 value fits i32.
 const GRID_UNITS: [GridUnits; 4] = {
     let mut units = [GridUnits { lo: 0, span: 0 }; 4];
     let mut k = 0;
@@ -263,14 +287,72 @@ impl GridUnits {
     }
 }
 
+/// The `n` (at most 8) little-endian bytes at `at` of `bytes`; None past its end.
+#[inline(always)]
+fn le_at(bytes: &[u8], at: usize, n: usize) -> Option<u64> {
+    let mask = if n == 8 { u64::MAX } else { (1u64 << (8 * n)) - 1 };
+    match bytes.get(at..at.checked_add(8)?) {
+        Some(b) => Some(u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]) & mask),
+        None => {
+            let b = bytes.get(at..at.checked_add(n)?)?;
+            let mut buf = [0u8; 8];
+            buf[..n].copy_from_slice(b);
+            Some(u64::from_le_bytes(buf))
+        }
+    }
+}
+
+/// An arc block's first vertex in grid units, at byte 1 of its block, for grid index k: None for
+/// one off the globe.
+#[inline(always)]
+pub(crate) fn first_vertex(block: &[u8], k: usize) -> Option<(i64, i64)> {
+    let packed = le_at(block, 1, FIRST_BYTES[k])?;
+    let (lat_off, lng_off) = FIRST_OFFSETS[k];
+    let lat_u = (packed & ((1u64 << FIRST_LAT_BITS[k]) - 1)) as i64;
+    let lng_u = (packed >> FIRST_LAT_BITS[k]) as i64;
+    (lat_u <= 2 * lat_off && lng_u <= 2 * lng_off).then_some((lat_u - lat_off, lng_u - lng_off))
+}
+
 #[inline(always)]
 fn arc_head(block: &[u8]) -> Option<ArcHead> {
-    let flags = *block.first()?;
-    let (step, units) = (GRID_STEPS[(flags & GRID_MASK) as usize], GRID_UNITS[(flags & GRID_MASK) as usize]);
-    let mut at = 1;
-    let mut coordinate = || i32_at(block, &mut at).map(i64::from).filter(|&c| units.hold(c));
-    let (lat, lng) = (coordinate()?, coordinate()?);
-    let bbox = if flags & HAS_BOX != 0 { Some([coordinate()?, coordinate()?, coordinate()?]) } else { None };
+    arc_head_in(block, block.len())
+}
+
+/// `arc_head` of the block in the first `len` of `bytes`, which may go on past it (as
+/// `arc_crossings_in`'s do), so that its fields load a word at a time.
+#[inline(always)]
+fn arc_head_in(bytes: &[u8], len: usize) -> Option<ArcHead> {
+    let flags = *bytes.get(..len)?.first()?;
+    let k = (flags & GRID_MASK) as usize;
+    let (step, units) = (GRID_STEPS[k], GRID_UNITS[k]);
+    let mut at = 1 + FIRST_BYTES[k];
+    if at > len {
+        return None;
+    }
+    let (lat, lng) = first_vertex(bytes, k)?;
+    let bbox = if flags & HAS_BOX != 0 {
+        let word = bytes.get(at..).and_then(<[u8]>::first_chunk::<8>).map(|b| u64::from_le_bytes(*b));
+        let w = usize::from(*bytes.get(at)?);
+        if !(1..=4).contains(&w) || at + 1 + 3 * w > len {
+            return None;
+        }
+        let (d0, d1, d2) = match word {
+            // The width byte and the three sides, at most 7 bytes, in one word (most boxes).
+            Some(x) if w <= 2 => {
+                let (bits, mask) = (8 * w as u32, (1u64 << (8 * w)) - 1);
+                ((x >> 8 & mask) as i64, (x >> (8 + bits) & mask) as i64, (x >> (8 + 2 * bits) & mask) as i64)
+            }
+            _ => (le_at(bytes, at + 1, w)? as i64, le_at(bytes, at + 1 + w, w)? as i64, le_at(bytes, at + 1 + 2 * w, w)? as i64),
+        };
+        at += 1 + 3 * w;
+        let side = [lng - BOX_UNIT * d0, lng + BOX_UNIT * d1, lat + BOX_UNIT * d2];
+        if !side.iter().all(|&c| units.hold(c)) {
+            return None;
+        }
+        Some(side)
+    } else {
+        None
+    };
     let (second_order, base_width) = (flags & SECOND_ORDER != 0, 2 * u32::from(flags >> BASE_WIDTH_SHIFT & 15));
     Some(ArcHead { step, lat, lng, bbox, deltas: at, units, second_order, base_width })
 }
@@ -418,7 +500,7 @@ fn arc_crossings(block: &[u8], p: PointE7) -> Option<ArcCrossings> {
 /// against the grid's range.
 #[inline(never)]
 fn arc_crossings_in(bytes: &[u8], len: usize, p: PointE7) -> Option<ArcCrossings> {
-    let head = arc_head(bytes.get(..len)?)?;
+    let head = arc_head_in(bytes, len)?;
     let step = head.step;
     if let Some([min_lng, max_lng, max_lat]) = head.bbox {
         if p.lng < min_lng * step || p.lng >= max_lng * step || p.lat >= max_lat * step {
@@ -457,9 +539,9 @@ fn arc_crossings_in(bytes: &[u8], len: usize, p: PointE7) -> Option<ArcCrossings
 fn first_east_of(step: i64, p: PointE7) -> i64 {
     let floored = match step {
         1 => p.lng,
-        10 => p.lng.div_euclid(10),
         100 => p.lng.div_euclid(100),
-        _ => p.lng.div_euclid(1000),
+        1000 => p.lng.div_euclid(1000),
+        _ => p.lng.div_euclid(2000),
     };
     floored.clamp(-(1 << 40), 1 << 40) + 1
 }

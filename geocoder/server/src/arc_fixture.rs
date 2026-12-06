@@ -2,7 +2,7 @@
 //! the `fixtures` feature, for the crates that read them: arcs given as e7 vertices, admin polygon
 //! records whose rings are refs to those arcs, and the four files they make.
 
-use crate::arc_blocks::{ARC_GROUP, BASE_WIDTH_SHIFT, HAS_BOX, SECOND_ORDER};
+use crate::arc_blocks::{ARC_GROUP, BASE_WIDTH_SHIFT, BOX_UNIT, FIRST_BYTES, FIRST_LAT_BITS, GRID_STEPS, HAS_BOX, LAT_OFFSET_E7, LNG_OFFSET_E7, SECOND_ORDER};
 use crate::exact_pip::{to_e7, PointE7};
 use crate::{AdminPolygon, NO_DATA};
 
@@ -150,14 +150,45 @@ pub fn pack_groups(zl: &[u64], zg: &[u64], b: u32) -> Vec<u8> {
     out
 }
 
-/// The arc block of `vertices` (e7 units, each a multiple of 10^k, at least one), with the box of
-/// its vertices when `boxed`, its deltas first- or second-order whichever takes fewer bytes (first
-/// on a tie), as the builder's encode_arc.
+/// The grid step, in e7 units, of grid index k (builder kGridSteps: 1, 100, 1000, 2000).
+pub fn grid_step(k: u8) -> i64 {
+    GRID_STEPS[k as usize]
+}
+
+/// An arc block's flags byte and first vertex (grid units, on the globe) as the builder writes
+/// them: the flags, then lat + 90 degrees | (lng + 180 degrees) << FIRST_LAT_BITS[k] in
+/// FIRST_BYTES[k] bytes.
+pub fn head_bytes(flags: u8, lat: i64, lng: i64) -> Vec<u8> {
+    let k = (flags & 3) as usize;
+    let step = GRID_STEPS[k];
+    let (lat_u, lng_u) = (lat + LAT_OFFSET_E7 / step, lng + LNG_OFFSET_E7 / step);
+    assert!((0..=2 * LAT_OFFSET_E7 / step).contains(&lat_u) && (0..=2 * LNG_OFFSET_E7 / step).contains(&lng_u), "a first vertex off the globe");
+    let packed = lat_u as u64 | (lng_u as u64) << FIRST_LAT_BITS[k];
+    let mut out = vec![flags];
+    out.extend(&packed.to_le_bytes()[..FIRST_BYTES[k]]);
+    out
+}
+
+/// A box's bytes as the builder writes them: the width W (the fewest of 1 to 4 bytes that hold
+/// the sides) and the sides d0, d1, d2 (`sides`), W bytes each.
+pub fn box_bytes(sides: [u64; 3]) -> Vec<u8> {
+    let widest = sides[0].max(sides[1]).max(sides[2]);
+    let w = (1..4).find(|&w| widest >> (8 * w) == 0).unwrap_or(4);
+    let mut out = vec![w as u8];
+    for d in sides {
+        out.extend(&d.to_le_bytes()[..w]);
+    }
+    out
+}
+
+/// The arc block of `vertices` (e7 units, each a multiple of grid_step(k), on the globe, at least
+/// one), with the box of its vertices when `boxed`, its deltas first- or second-order whichever
+/// takes fewer bytes (first on a tie), as the builder's encode_arc.
 pub fn encode_arc(k: u8, vertices: &[PointE7], boxed: bool) -> Vec<u8> {
     assert!(k <= 3 && !vertices.is_empty());
-    let step = 10i64.pow(k as u32);
+    let step = grid_step(k);
     let unit = |c: i64| {
-        assert_eq!(c % step, 0, "a vertex off the 10^{k} grid");
+        assert_eq!(c % step, 0, "a vertex off the grid of {step} e7");
         i32::try_from(c / step).expect("a coordinate past i32 grid units")
     };
     let units: Vec<(i64, i64)> = vertices.iter().map(|v| (unit(v.lat) as i64, unit(v.lng) as i64)).collect();
@@ -169,30 +200,27 @@ pub fn encode_arc(k: u8, vertices: &[PointE7], boxed: bool) -> Vec<u8> {
     let ((first, b1), (second, b2)) = (pick(false), pick(true));
     let second_order = second.len() < first.len();
     let (groups, b) = if second_order { (second, b2) } else { (first, b1) };
-    let mut out = vec![k | if second_order { SECOND_ORDER } else { 0 } | ((b / 2) as u8) << BASE_WIDTH_SHIFT | if boxed { HAS_BOX } else { 0 }];
-    out.extend((units[0].0 as i32).to_le_bytes());
-    out.extend((units[0].1 as i32).to_le_bytes());
+    let flags = k | if second_order { SECOND_ORDER } else { 0 } | ((b / 2) as u8) << BASE_WIDTH_SHIFT | if boxed { HAS_BOX } else { 0 };
+    let (lat0, lng0) = units[0];
+    let mut out = head_bytes(flags, lat0, lng0);
     if boxed {
         let pts: Vec<PointE7> = units.iter().map(|&(lat, lng)| PointE7 { lat, lng }).collect();
         let bx = RawBox::of(&pts);
-        for c in [bx.min_lng, bx.max_lng, bx.max_lat] {
-            out.extend(c.to_le_bytes());
-        }
+        let up = |span: i64| (span as u64).div_ceil(BOX_UNIT as u64);
+        out.extend(box_bytes([up(lng0 - bx.min_lng as i64), up(bx.max_lng as i64 - lng0), up(bx.max_lat as i64 - lat0)]));
     }
     out.extend(groups);
     out
 }
 
-/// An arc block of grid exponent `k`, first vertex `first` (grid units) and first-order `deltas`
-/// (grid units), packed at the narrowest base width as given: no range check, for blocks a
-/// decoder must refuse.
-pub fn arc_block_of_deltas(k: u8, first: (i32, i32), deltas: &[(i64, i64)]) -> Vec<u8> {
+/// An arc block of grid index `k`, first vertex `first` (grid units, on the globe) and
+/// first-order `deltas` (grid units), packed at the narrowest base width as given: no range check
+/// of the vertices after the first, for blocks a decoder must refuse.
+pub fn arc_block_of_deltas(k: u8, first: (i64, i64), deltas: &[(i64, i64)]) -> Vec<u8> {
     let zl: Vec<u64> = deltas.iter().map(|d| zigzag(d.0)).collect();
     let zg: Vec<u64> = deltas.iter().map(|d| zigzag(d.1)).collect();
     let b = base_width(&zl, &zg);
-    let mut out = vec![k | ((b / 2) as u8) << BASE_WIDTH_SHIFT];
-    out.extend(first.0.to_le_bytes());
-    out.extend(first.1.to_le_bytes());
+    let mut out = head_bytes(k | ((b / 2) as u8) << BASE_WIDTH_SHIFT, first.0, first.1);
     out.extend(pack_groups(&zl, &zg, b));
     out
 }

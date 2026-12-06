@@ -86,14 +86,15 @@ TEST(varints_and_zigzag_round_trip_and_a_varint_cut_short_or_past_64_bits_is_ref
 
 TEST(an_arc_block_round_trips_on_each_grid_and_carries_its_box_from_16_vertices) {
     std::mt19937_64 rng(5);
-    std::uniform_int_distribution<int32_t> lat(-900000, 900000), lng(-1800000, 1800000);
-    for (uint8_t k : {uint8_t(0), uint8_t(2), uint8_t(3)}) {
+    for (uint8_t k : {uint8_t(0), uint8_t(1), uint8_t(2), uint8_t(3)}) {
         const int32_t step = grid_step(k);
+        std::uniform_int_distribution<int64_t> lat(-kLatOffsetE7 / step, kLatOffsetE7 / step), lng(-kLngOffsetE7 / step, kLngOffsetE7 / step);
         for (size_t n : {size_t(1), size_t(2), size_t(15), size_t(16), size_t(200)}) {
             std::vector<PackedLocation> v;
-            for (size_t i = 0; i < n; i++) v.push_back({lat(rng) * step, lng(rng) * step});
+            for (size_t i = 0; i < n; i++) v.push_back({int32_t(lat(rng) * step), int32_t(lng(rng) * step)});
             // The poles and the antimeridian on the grid, at both ends of a jump.
             if (n >= 2) v[n - 1] = {900000000 - 900000000 % step, -1800000000 + 1800000000 % step};
+            if (n >= 3) v[1] = {-900000000 + 900000000 % step, 1800000000 - 1800000000 % step};
             const std::vector<uint8_t> block = arc_block(v, k);
             DecodedArc d;
             CHECK(decode_arc(block.data(), block.size(), d));
@@ -102,51 +103,100 @@ TEST(an_arc_block_round_trips_on_each_grid_and_carries_its_box_from_16_vertices)
             CHECK_EQ(d.has_box, n >= kArcBboxMinVertices);
             CHECK_EQ(int(block[0] & (kGridMask | kHasBox)), int(k | (n >= kArcBboxMinVertices ? 0x80 : 0)));
             if (d.has_box) {
+                // The vertices' box rounded outward from the first vertex, in steps of 16 grid units.
                 ArcBox want;
                 for (const PackedLocation& p : v) want.add(p);
-                CHECK(d.box == want);
+                const int64_t unit = 16 * int64_t(step);
+                CHECK(d.box.min_lng <= want.min_lng && d.box.min_lng > want.min_lng - unit);
+                CHECK(d.box.max_lng >= want.max_lng && d.box.max_lng < want.max_lng + unit);
+                CHECK(d.box.max_lat >= want.max_lat && d.box.max_lat < want.max_lat + unit);
+                CHECK_EQ((int64_t(v[0].lon_e7) - d.box.min_lng) % unit, int64_t(0));
+                CHECK_EQ((int64_t(d.box.max_lat) - v[0].lat_e7) % unit, int64_t(0));
             }
+            // The flags byte, the first vertex in its step's bytes, the box's width byte and sides.
+            if (n == 1) CHECK_EQ(block.size(), 1 + kFirstBytes[k]);
         }
     }
     CHECK_EQ(int(grid_exponent(1)), 0);
-    CHECK_EQ(int(grid_exponent(kSimplifiedGridE7)), 2);
-    CHECK(gctest::refusal_of<std::invalid_argument>([] { grid_exponent(50); }).find("no power of ten") != std::string::npos);
-    CHECK(gctest::refusal_of<std::logic_error>([] { arc_block({{150, 0}}, 2); }).find("off its tier's grid") !=
+    CHECK_EQ(int(grid_exponent(kSimplifiedGridE7)), 1);
+    CHECK_EQ(int(grid_exponent(kMinimalCoarseGridE7)), 2);
+    CHECK_EQ(int(grid_exponent(2000)), 3);
+    for (const int32_t no : {10, 50, 4000})
+        CHECK(gctest::refusal_of<std::invalid_argument>([no] { grid_exponent(no); }).find("not in the step table") != std::string::npos);
+    CHECK(gctest::refusal_of<std::logic_error>([] { arc_block({{150, 0}}, 1); }).find("off its tier's grid") !=
           std::string::npos);
+    CHECK(gctest::refusal_of<std::logic_error>([] { arc_block({{900000001, 0}}, 0); }).find("off the globe") != std::string::npos);
+    CHECK(gctest::refusal_of<std::logic_error>([] { arc_block({{0, -1800002000}}, 3); }).find("off the globe") != std::string::npos);
 }
 
 TEST(an_arc_block_that_isnt_well_formed_decodes_to_nothing) {
-    // 3 vertices: flags, the first vertex, a header byte and 2 deltas a coordinate at 8 bits or more.
-    const std::vector<uint8_t> good = arc_block({{100, 200}, {300, -400}, {300, -500}}, 2);
+    // 3 vertices at step 100: flags, the first vertex (7 bytes), a header byte and 2 deltas a
+    // coordinate at 8 bits or more.
+    const size_t head = 1 + kFirstBytes[1];
+    const std::vector<uint8_t> good = arc_block({{100, 200}, {300, -400}, {300, -500}}, 1);
     DecodedArc d;
     CHECK(decode_arc(good.data(), good.size(), d));
     for (size_t cut = 0; cut < good.size(); cut++) {
-        // Short of its first vertex, or ending inside a group (at 9 and 11 the
-        // block is a shorter arc's: one vertex, or one delta at 4 + 4 bits).
-        if (cut == 9 || cut == 11) continue;
+        // Short of its first vertex, or ending inside a group (at head and head + 2 the block is
+        // a shorter arc's: one vertex, or one delta at 4 + 4 bits).
+        if (cut == head || cut == head + 2) continue;
         CHECK(!decode_arc(good.data(), cut, d));
     }
     // A short group whose widths sum to less than 8 can't say its count.
     std::vector<uint8_t> narrow = good;
-    narrow.resize(9);
+    narrow.resize(head);
     narrow.push_back(0x21);  // widths 2 and 1
     narrow.push_back(0x05);
     CHECK(!decode_arc(narrow.data(), narrow.size(), d));
     // A short group too short for one vertex: widths 5 and 5 in one byte.
     std::vector<uint8_t> short_group = good;
-    short_group.resize(9);
+    short_group.resize(head);
     short_group.push_back(0x55);
     short_group.push_back(0x00);
     CHECK(!decode_arc(short_group.data(), short_group.size(), d));
-    // A latitude past i32 once scaled by the grid, and a delta past any.
-    std::vector<uint8_t> far = arc_block({{0, 0}}, 3);
-    for (int i = 1; i <= 4; i++) far[i] = 0x7f;
+    // A first vertex off the globe (every bit of it set), and a delta past any.
+    std::vector<uint8_t> far = arc_block({{0, 0}}, 2);
+    for (size_t i = 1; i <= kFirstBytes[2]; i++) far[i] = 0xff;
     CHECK(!decode_arc(far.data(), far.size(), d));
     std::vector<uint8_t> jump = arc_block({{0, 0}}, 0);
     jump[0] |= 15 << kBaseWidthShift;  // base width 30
     jump.push_back(0xff);              // widths 45 and 45: one vertex in 12 bytes
     for (int i = 0; i < 12; i++) jump.push_back(0xff);
     CHECK(!decode_arc(jump.data(), jump.size(), d));
+}
+
+TEST(an_arc_blocks_box_is_the_fewest_bytes_of_the_sides_its_vertices_give) {
+    // 20 vertices at step 1, stepping 70 east and 300 north from the first: sides d0 = 0,
+    // d1 = ceil(1330 / 16) = 84, d2 = ceil(5700 / 16) = 357, so two bytes each.
+    std::vector<PackedLocation> v;
+    for (int i = 0; i < 20; i++) v.push_back({100000 + 300 * i, 200000 + 70 * i});
+    const std::vector<uint8_t> good = arc_block(v, 0);
+    const size_t at = 1 + kFirstBytes[0];
+    REQUIRE(good.size() > at + 7);
+    CHECK_EQ(int(good[at]), 2);
+    CHECK_EQ(int(good[at + 1] | good[at + 2] << 8), 0);
+    CHECK_EQ(int(good[at + 3] | good[at + 4] << 8), 84);
+    CHECK_EQ(int(good[at + 5] | good[at + 6] << 8), 357);
+    DecodedArc d;
+    REQUIRE(decode_arc(good.data(), good.size(), d));
+    CHECK(d.box == (ArcBox{200000, 200000 + 16 * 84, 100000 + 16 * 357}));
+    // A side one step wider, or narrower, than the vertices give.
+    for (const int delta : {1, -1}) {
+        std::vector<uint8_t> off = good;
+        off[at + 3] = uint8_t(off[at + 3] + delta);
+        CHECK(!decode_arc(off.data(), off.size(), d));
+    }
+    // The same sides in three bytes each, and a width of 0 or 5.
+    std::vector<uint8_t> wide(good.begin(), good.begin() + long(at));
+    wide.push_back(3);
+    for (const int side : {0, 84, 357}) wide.insert(wide.end(), {uint8_t(side), uint8_t(side >> 8), uint8_t(0)});
+    wide.insert(wide.end(), good.begin() + long(at + 7), good.end());
+    CHECK(!decode_arc(wide.data(), wide.size(), d));
+    for (const uint8_t w : {uint8_t(0), uint8_t(5)}) {
+        std::vector<uint8_t> bad = good;
+        bad[at] = w;
+        CHECK(!decode_arc(bad.data(), bad.size(), d));
+    }
 }
 
 TEST(an_arc_block_packs_its_deltas_in_groups_and_takes_second_order_ones_where_smaller) {

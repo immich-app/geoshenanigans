@@ -89,7 +89,7 @@ fn lattice(rng: &mut Rng, (rows, cols): (usize, usize), side: i64, vertices: usi
     let snap = |c: i64, step: i64| c.div_euclid(step) * step;
     let grid = |rng: &mut Rng| grids[(rng.next() % grids.len() as u64) as usize];
     // Junctions on the coarsest grid, which every finer one holds.
-    let junction_step = 10i64.pow(*grids.iter().max().unwrap() as u32);
+    let junction_step = crate::arc_fixture::grid_step(*grids.iter().max().unwrap());
     let jitter = side / 40;
     let junction: Vec<Vec<PointE7>> = (0..=rows)
         .map(|i| (0..=cols).map(|j| {
@@ -99,7 +99,7 @@ fn lattice(rng: &mut Rng, (rows, cols): (usize, usize), side: i64, vertices: usi
         .collect();
     let edge = |rng: &mut Rng, fx: &mut ArcFixture, a: PointE7, b: PointE7, across_lat: bool| {
         let k = grid(rng);
-        let step = 10i64.pow(k as u32);
+        let step = crate::arc_fixture::grid_step(k);
         let n = (rng.next() % (vertices as u64 + 1)) as usize;
         let mut ts: Vec<f64> = (0..n).map(|_| rng.range(0.25, 0.75)).collect();
         ts.sort_by(f64::total_cmp);
@@ -145,7 +145,7 @@ fn lattice(rng: &mut Rng, (rows, cols): (usize, usize), side: i64, vertices: usi
                 continue;
             }
             let k = grid(rng);
-            let step = 10i64.pow(k as u32);
+            let step = crate::arc_fixture::grid_step(k);
             let c = [junction[i][j], junction[i + 1][j + 1]];
             let centre = pt((c[0].lat + c[1].lat) / 2, (c[0].lng + c[1].lng) / 2);
             let m = 6 + (rng.next() % 25) as usize;
@@ -311,7 +311,7 @@ fn a_point_in_a_hole_is_outside_and_the_island_filling_it_inside() {
 #[test]
 fn a_polygon_of_mixed_grids_answers_like_its_e7_rings() {
     let mut rng = Rng::new(31);
-    let l = lattice(&mut rng, (3, 3), 200_000, 30, &[2, 3], true);
+    let l = lattice(&mut rng, (3, 3), 200_000, 30, &[1, 2], true);
     let (geom, polys) = l.shapes.geometry();
     let grids = |id: u32| -> Vec<u8> {
         let mut flags = Vec::new();
@@ -327,7 +327,7 @@ fn a_polygon_of_mixed_grids_answers_like_its_e7_rings() {
         walk_rings(block, &mut Grids(geom.arcs(), &mut flags)).unwrap();
         flags
     };
-    assert!(l.cells.iter().any(|&c| { let g = grids(c); g.contains(&2) && g.contains(&3) }));
+    assert!(l.cells.iter().any(|&c| { let g = grids(c); g.contains(&1) && g.contains(&2) }));
     for p in l.probes(&mut rng, 3000) {
         for id in l.polygons() {
             assert_eq!(geom.contains_once(&polys[id as usize], AdminPoint(p)), brute(&l.shapes.rings[id as usize], p), "polygon {id} {p:?}");
@@ -454,7 +454,7 @@ fn rings_are_the_outer_then_the_holes_closed_each_junction_once() {
     assert_eq!(geom.rings(&polys[id as usize]), vec![lng_lat(&outer), lng_lat(&hole)]);
     assert_eq!(geom.rings(&polys[backwards as usize]), vec![lng_lat(&s.rings[backwards as usize][0])]);
     let mut rng = Rng::new(9);
-    let l = lattice(&mut rng, (3, 3), 200_000, 30, &[0, 2, 3], true);
+    let l = lattice(&mut rng, (3, 3), 200_000, 30, &[0, 1, 2, 3], true);
     let (geom, polys) = l.shapes.geometry();
     for id in l.polygons() {
         let rings = geom.rings(&polys[id as usize]);
@@ -660,7 +660,7 @@ fn point_on_surface_streams_what_the_builder_finds_over_the_rings() {
     // Wiggling edges cross a scan line many times, and in a lattice of mixed grids arcs of
     // different grids meet at their shared junctions.
     let mut rng = Rng::new(41);
-    for grids in [&[0u8][..], &[2], &[3], &[0, 2, 3]] {
+    for grids in [&[0u8][..], &[1], &[2], &[3], &[0, 1, 2, 3]] {
         for round in 0..4 {
             let l = lattice(&mut rng, (3, 3), 200_000, 40, grids, true);
             let (geom, polys) = l.shapes.geometry();
@@ -891,7 +891,7 @@ fn polygon_within_answers_as_testing_every_edge_against_every_edge() {
     // Lattices of cells sharing their edges' arcs with their blocks and the whole, some cells
     // with a hole an island fills, edges of every grid read either way round.
     let mut rng = Rng::new(20261123);
-    for (dims, vertices, grids) in [((3, 3), 40, &[0u8][..]), ((2, 2), 3, &[0, 2, 3][..]), ((4, 4), 12, &[2][..])] {
+    for (dims, vertices, grids) in [((3, 3), 40, &[0u8][..]), ((2, 2), 3, &[0, 1, 2, 3][..]), ((4, 4), 12, &[1][..])] {
         let l = lattice(&mut rng, dims, 200_000, vertices, grids, true);
         let (geom, polys) = l.shapes.geometry();
         let ids: Vec<u32> = l.polygons().collect();
@@ -1156,7 +1156,7 @@ fn a_long_ring_answers_through_its_chunk_boxes() {
 #[test]
 fn point_on_surface_in_answers_from_its_memo_as_from_the_passes() {
     let mut rng = Rng::new(43);
-    let l = lattice(&mut rng, (3, 3), 200_000, 40, &[0, 2, 3], true);
+    let l = lattice(&mut rng, (3, 3), 200_000, 40, &[0, 1, 2, 3], true);
     let (geom, polys) = l.shapes.geometry();
     let ids: Vec<u32> = l.polygons().collect();
     let passes = |id: u32| geom.surface_point(geom.ring_block(&polys[id as usize]).unwrap(), &mut Vec::new());
