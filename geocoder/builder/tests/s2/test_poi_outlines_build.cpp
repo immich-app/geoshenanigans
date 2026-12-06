@@ -1,7 +1,8 @@
 // The POI tiers' two forms of each outline: the exact quality's dir
-// (poi/<tier>/exact) with every outline as OSM has it, the tier dir with the
-// simplified quality's (poi_outlines.h), the records alike otherwise; and the
-// server's answers from each.
+// (poi/<tier>/exact) with every outline as OSM has it, each vertex kept as it
+// is, the tier dir with the simplified quality's (poi_outlines.h), the records
+// alike otherwise and the tier's other files alike; and the server's answers
+// from each.
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -39,12 +40,49 @@ PoiDir read_poi_dir(const std::string& dir) {
     return out;
 }
 
-// A polygon's logical bytes as the files hold the ring (lat, lng degrees).
-std::vector<uint8_t> packed(const Ring& ring) {
+std::vector<NodeCoord> f32(const Ring& ring) {
     std::vector<NodeCoord> v;
     for (const auto& [lat, lng] : ring) v.push_back({static_cast<float>(lat), static_cast<float>(lng)});
+    return v;
+}
+
+// A polygon's logical bytes as the simplified quality's files hold the ring
+// (lat, lng degrees), and as the exact quality's do.
+std::vector<uint8_t> packed(const Ring& ring) {
+    const std::vector<NodeCoord> v = f32(ring);
     std::vector<uint8_t> out(plan_polygon(v.data(), v.size()).bytes);
     pack_polygon_at(out.data(), v.data(), v.size());
+    return out;
+}
+std::vector<uint8_t> packed_exact(const Ring& ring) {
+    const std::vector<NodeCoord> v = f32(ring);
+    const PolygonPacking p = plan_polygon_exact(v.data(), v.size());
+    std::vector<uint8_t> out(p.bytes);
+    pack_polygon(out.data(), p, v.data(), v.size());
+    return out;
+}
+
+// Whether a reader decodes the logical bytes of a polygon of `ring`'s vertex
+// count to the ring's f32 vertices, each exactly.
+bool decodes_to(const std::vector<uint8_t>& block, const Ring& ring) {
+    const std::vector<NodeCoord> got = unpack_polygon(block.data(), ring.size()), want = f32(ring);
+    for (size_t k = 0; k < want.size(); k++)
+        if (got[k].lat != want[k].lat || got[k].lng != want[k].lng) return false;
+    return true;
+}
+
+// The client files of a dir, by name: every regular file but the row maps and
+// host files, which no client takes.
+std::map<std::string, std::vector<char>> client_files(const std::string& dir) {
+    std::map<std::string, std::vector<char>> out;
+    for (const auto& e : std::filesystem::directory_iterator(dir)) {
+        const std::string name = e.path().filename().string();
+        auto ends = [&](const std::string& suffix) {
+            return name.size() >= suffix.size() && name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0;
+        };
+        if (!e.is_regular_file() || ends(".osm_ids") || ends(".host")) continue;
+        out[name] = read_file(e.path().string());
+    }
     return out;
 }
 
@@ -111,13 +149,30 @@ TEST(poi_tiers_store_exact_outlines_for_exact_boundaries_and_simplified_ones_wit
     REQUIRE(std::filesystem::exists(out + "/planet/poi/all/exact/poi_records.bin"));
     const std::string planet = out + "/planet";
 
-    // Every tier has its exact dir, with the four files and nothing else.
+    // Every tier has its exact dir, a whole POI dir: the tier dir's client
+    // files, its own records, vertices, cells and entries, the others the tier
+    // dir's byte for byte (a client patches each dir it holds, whole). poi/all
+    // has the shipped importance, and the sitelink-less fixture no credit.
+    const std::vector<std::string> outlines = {"poi_cells.bin", "poi_entries.bin", "poi_records.bin", "poi_vertices.bin"};
     for (const char* tier : {"major", "notable", "all"}) {
-        std::vector<std::string> files;
-        for (const auto& e : std::filesystem::directory_iterator(planet + "/poi/" + tier + "/exact"))
-            files.push_back(e.path().filename().string());
-        std::sort(files.begin(), files.end());
-        CHECK((files == std::vector<std::string>{"poi_cells.bin", "poi_entries.bin", "poi_records.bin", "poi_vertices.bin"}));
+        const auto tier_files = client_files(planet + "/poi/" + tier);
+        const auto exact_files = client_files(planet + "/poi/" + tier + "/exact");
+        std::vector<std::string> names, tier_names;
+        for (const auto& [name, bytes] : exact_files) names.push_back(name);
+        for (const auto& [name, bytes] : tier_files) tier_names.push_back(name);
+        CHECK(names == tier_names);
+        for (const auto& [name, bytes] : exact_files) {
+            const bool own = std::find(outlines.begin(), outlines.end(), name) != outlines.end();
+            const bool shared = std::find_if(std::begin(poi_outlines::POI_TIER_SHARED_FILES),
+                                             std::end(poi_outlines::POI_TIER_SHARED_FILES),
+                                             [&](const char* f) { return name == f; }) !=
+                                std::end(poi_outlines::POI_TIER_SHARED_FILES);
+            CHECK(own != shared);
+            if (shared) CHECK(tier_files.count(name) && tier_files.at(name) == bytes);
+        }
+        CHECK(exact_files.count("strings_poi.bin") && exact_files.count("poi_meta.json") &&
+              exact_files.count("strings_layout.json"));
+        CHECK(exact_files.count("poi_imp.bin") == (std::string(tier) == "all" ? 1u : 0u));
     }
 
     const PoiDir simplified = read_poi_dir(planet + "/poi/all"), exact = read_poi_dir(planet + "/poi/all/exact");
@@ -135,12 +190,16 @@ TEST(poi_tiers_store_exact_outlines_for_exact_boundaries_and_simplified_ones_wit
             if (poi_files::rd32(rec.first.data() + poi_files::OFF_VERTEX_COUNT) == count) return &rec.second;
         return nullptr;
     };
-    // The park: every vertex in the exact dir; in the tier dir, all but
-    // vertex 5, its ring simple as stored.
+    // The park: every vertex in the exact dir, each as it is (west of 16 E an
+    // f32 step is finer than the 11 cm grid's, so on the 1e-7 degree one); in
+    // the tier dir, all but vertex 5, its ring simple as stored.
     const Ring park_simplified = poi_outlines::simplified_outline(park, true);
     REQUIRE(park_simplified.size() == 6);
     REQUIRE(by_count(exact, 7) && by_count(simplified, 6));
-    CHECK(*by_count(exact, 7) == packed(park));
+    CHECK(*by_count(exact, 7) == packed_exact(park));
+    CHECK(decodes_to(*by_count(exact, 7), park));
+    CHECK((*by_count(exact, 7))[0] == static_cast<uint8_t>(VertexEncoding::U32_1CM));
+    CHECK((*by_count(simplified, 6))[0] == static_cast<uint8_t>(VertexEncoding::U16_011M));
     CHECK(*by_count(simplified, 6) == packed(park_simplified));
     const std::vector<NodeCoord> stored = unpack_polygon(by_count(simplified, 6)->data(), 6);
     for (bool conflict : poi_outlines::conflicting_edges(stored)) CHECK(!conflict);
@@ -149,23 +208,27 @@ TEST(poi_tiers_store_exact_outlines_for_exact_boundaries_and_simplified_ones_wit
     REQUIRE(round_simplified.size() > 4);
     REQUIRE(round_simplified.size() < 30);
     REQUIRE(by_count(exact, 601) && by_count(simplified, uint32_t(round_simplified.size())));
-    CHECK(*by_count(exact, 601) == packed(round));
+    CHECK(*by_count(exact, 601) == packed_exact(round));
+    CHECK(decodes_to(*by_count(exact, 601), round));
     CHECK(*by_count(simplified, uint32_t(round_simplified.size())) == packed(round_simplified));
-    // The small museum alike in both.
+    // The small museum's every vertex in both, kept as it is in the exact
+    // dir and on its span's grid in the tier dir.
     REQUIRE(by_count(exact, 5) && by_count(simplified, 5));
-    CHECK(*by_count(exact, 5) == *by_count(simplified, 5));
+    CHECK(*by_count(exact, 5) == packed_exact(small));
+    CHECK(decodes_to(*by_count(exact, 5), small));
+    CHECK(*by_count(simplified, 5) == packed(small));
 
     // Inside the park (and outside Douglas-Peucker's crossed ring, whose
     // lobes the even-odd test drops); and in the notch vertex 5 makes, which
     // only the simplified outline takes in; each over 2.5 m from every edge.
-    // The exact quality's dataset takes the tier dir's files with the exact
-    // dir's four in their place.
+    // The exact quality's dataset takes the exact dir in place of the tier
+    // dir.
     const std::vector<std::pair<double, double>> points = {{52.0007637, 4.3000444}, {51.9993237, 4.2996744}};
     const auto simplified_answers = server_answers(
         dataset(planet, {"admin", "quality/simplified", "poi/all"}, root.path() + "/simplified"), points,
         root.path() + "/answers-simplified", log);
     const auto exact_answers = server_answers(
-        dataset(planet, {"admin", "quality/exact", "poi/all", "poi/all/exact"}, root.path() + "/exact"), points,
+        dataset(planet, {"admin", "quality/exact", "poi/all/exact"}, root.path() + "/exact"), points,
         root.path() + "/answers-exact", log);
     REQUIRE(simplified_answers.size() == points.size());
     REQUIRE(exact_answers.size() == points.size());

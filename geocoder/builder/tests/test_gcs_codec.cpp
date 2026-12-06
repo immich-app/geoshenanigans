@@ -132,8 +132,9 @@ int refusal_code(const std::function<void()>& body, const std::string& refusal) 
 struct PoiSet {
     std::vector<uint8_t> recs, verts;
 };
-// A POI: a point (vc 0), or a polygon of vc vertices of w u16s, its ring
-// closed (the last vertex the first) or open.
+// A POI: a point (vc 0), or a polygon of vc vertices of w u16s (w 4: in
+// encoding 3 or 4, F32_EXACT, by a random bit), its ring closed (the last
+// vertex the first) or open.
 struct PoiSpec {
     uint32_t vc;
     int w;
@@ -153,7 +154,7 @@ PoiSet poi_set(const std::vector<PoiSpec>& specs, std::mt19937& rng) {
             wr32(r + 12, sp.vc);
             uint8_t h[10];
             for (auto& b : h) b = uint8_t(rng());
-            h[0] = sp.w == 4 ? 3 : uint8_t(rng() % 3);
+            h[0] = sp.w == 4 ? uint8_t(3 + (h[1] & 1)) : uint8_t(rng() % 3);
             h[1] = 0;
             s.verts.insert(s.verts.end(), h, h + 10);
             const size_t vs = 2 * size_t(sp.w);
@@ -189,7 +190,7 @@ void encode_poi(const PoiSet& s, const std::string& dir, std::mt19937& rng) {
         write_in_pieces(enc, 0, rec, rng, 13);
         const uint32_t vc = rd32(&rec[12]);
         if (!vc) continue;
-        const size_t bs = 10 + size_t(vc) * (s.verts[vp] == 3 ? 8 : 4);
+        const size_t bs = 10 + size_t(vc) * poi_files::vertex_bytes(s.verts[vp]);
         write_in_pieces(enc, 1, &s.verts[vp], bs, rng, 997);
         vp += bs;
     }

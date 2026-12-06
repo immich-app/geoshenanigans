@@ -25,8 +25,7 @@ builds/
         major/         poi_cells.bin.zst + poi_entries.bin.zst + strings_poi.bin.zst
                        + pois.tt.zst + strings_layout.json(.zst) + poi_meta.json(.zst)
                        + poi_attribution.json(.zst) + patch.gcpatch
-          exact/       poi_cells.bin.zst + poi_entries.bin.zst + pois.tt.zst
-                       + patch.gcpatch
+          exact/       the same files, its own (with every outline as OSM has it)
         notable/       ...
         all/           ...
       water/
@@ -111,11 +110,19 @@ the simplified boundaries take them: a POI relation's rings, and the closed
 ways of more than 500 vertices, simplified with a tolerance of 50 m without
 an edge crossing or touching another where OSM's outline has none, or the
 ring turning the other way (where it would, the outline stays as OSM has
-it); every other outline as OSM has it. Its `exact/` dir holds `poi_records.bin`,
-`poi_vertices.bin`, `poi_cells.bin` and `poi_entries.bin` with every outline
-as OSM has it, the same records in the same order otherwise; exact boundaries
-take those four in place of the tier dir's (component `poi-exact.<tier>`,
-which `replaces` them), and the rest of the tier dir beside them.
+it); every other outline as OSM has it; each on the grid its size takes.
+Its `exact/` dir is a whole POI dir with every outline as OSM has it, each
+vertex as the builder reads it (its f32 value, as the server reads every
+coordinate: on the grid its size takes where that keeps every vertex, else
+the 1e-7 degree grid where that does, else the f32s themselves, which near
+the equator and the prime meridian are finer than that grid):
+its `poi_records.bin`, `poi_vertices.bin`, `poi_cells.bin` and
+`poi_entries.bin` hold the same records in the same order but for their
+outlines, and its other files are the tier dir's, byte for byte. Exact
+boundaries take the exact dir in place of the tier dir (component
+`poi-exact.<tier>`, which `replaces` all of the tier dir's files), and patch
+it with its own patch: a client patches each dir it holds files of, and a
+patch needs every file of its dir.
 
 ### Search names (pick one)
 
@@ -444,8 +451,8 @@ The data is owed credit, and the dataset carries it in two places:
   | `geonames` | GeoNames: postcode centroids where OSM has none (`--external-postcodes`; GB_full, which the nightly loads), and the US place names the postal cities name a ZIP with where its votes take them (`--postal-places`; US.zip, which the nightly loads), with the notices of its readme (the Royal Mail one GB_full's, where a GB centroid is there) and the changes the dataset made to each (CC BY 4.0 section 3(a)(1)(B)) | CC BY 4.0 | the dirs of `full`, `no-addresses` and `admin`, the ones holding postcode centroids and the postal cities |
   | `codepoint-open` | Ordnance Survey Code-Point Open, which GB_full is derived from, with the Ordnance Survey, Royal Mail and National Statistics statements of its licence | OGL v3.0 | the dirs of `full`, `no-addresses` and `admin`, beside `geonames` where a GB centroid is there |
   | `tiger` | US Census Bureau TIGER/Line: US address ranges and ZIPs, postcode centroids where OSM has none, and the postcode grid's votes of the ranges' ZIPs | Public domain, credited as a courtesy | the dirs of `full`, `no-addresses` and `admin`, which hold the postcode grid |
-  | `wikidata` | Wikidata: the sitelink counts of the POIs' items, which their importance takes (`--wikidata-sitelinks`, which the nightly passes) | CC0 1.0 | the POI tier dirs holding a POI whose importance took one |
-  | `wikipedia-importance` | Nominatim's Wikipedia importance (`wikimedia-importance.csv.gz`, made by osm-search/wikipedia-wikidata from Wikimedia's dumps): the importance of the places, boundaries and POIs that link a Wikipedia article or Wikidata item (`--wikimedia-importance`, which the nightly passes), with the licences of the Wikipedia and Wikidata data it was made of and the changes the dataset made (CC BY-SA 4.0 section 3(a)(1)(B)). A notice names the secondary importance raster (`wikimedia-secondary-importance.sql.gz`, made by osm-search/secondary-importance from the Wikipedia importance of OpenStreetMap's areas), which a host build samples into its host files. Neither nominatim.org nor those projects state a licence for either file | CC BY-SA 4.0 | the dirs whose shipped importance files took a score from it, `full/`, `no-addresses/`, `admin/` and `poi/all/`, in a host build too; and in the template the everything tier, the host files and the full place search index |
+  | `wikidata` | Wikidata: the sitelink counts of the POIs' items, which their importance takes (`--wikidata-sitelinks`, which the nightly passes) | CC0 1.0 | the POI tier dirs (and their `exact/` dirs) holding a POI whose importance took one |
+  | `wikipedia-importance` | Nominatim's Wikipedia importance (`wikimedia-importance.csv.gz`, made by osm-search/wikipedia-wikidata from Wikimedia's dumps): the importance of the places, boundaries and POIs that link a Wikipedia article or Wikidata item (`--wikimedia-importance`, which the nightly passes), with the licences of the Wikipedia and Wikidata data it was made of and the changes the dataset made (CC BY-SA 4.0 section 3(a)(1)(B)). A notice names the secondary importance raster (`wikimedia-secondary-importance.sql.gz`, made by osm-search/secondary-importance from the Wikipedia importance of OpenStreetMap's areas), which a host build samples into its host files. Neither nominatim.org nor those projects state a licence for either file | CC BY-SA 4.0 | the dirs whose shipped importance files took a score from it, `full/`, `no-addresses/`, `admin/`, `poi/all/` and `poi/all/exact/`, in a host build too; and in the template the everything tier, the host files and the full place search index |
   | `marine-regions` | Marine Regions (Flanders Marine Institute): the seas and oceans, its intersect of the EEZs and IHO sea areas, with the changes the dataset made (cut to OpenStreetMap's land, which makes them part of its ODbL derivative database) | CC BY 4.0 | the water dirs holding a sea or ocean (`--marine`, in builds that pin the marine areas) |
 
 - **`attribution.json`** in every mode dir (`full/`, `no-addresses/`,
@@ -508,7 +515,8 @@ also carries Nominatim's `licence` string (README.md).
      addr_cities.bin and the postcode centroids; the TIGER, grid and postal
      city files are only in a region holding the United States)
    - builds/{date}/europe/quality/simplified/…  (4 files)
-   - builds/{date}/europe/poi/notable/…         (7 files + 1 optional, with a POI tier)
+   - builds/{date}/europe/poi/notable/…         (7 files + 1 optional, with a POI tier;
+     poi/notable/exact/… in its place with exact boundaries)
    - builds/{date}/europe/full/names-en/…       (core names and their row columns)
    - builds/{date}/europe/poi/notable/names-en/… (POI names and their row column)
    - builds/{date}/europe/water/all/simplified/… (11 files, optional), into <dataset>/water/
@@ -537,7 +545,7 @@ also carries Nominatim's `licence` string (README.md).
    - Download builds/{date}/checksums.sha256 and verify each patch before applying it.
    - Download builds/{date}/europe/full/patch.gcpatch → apply to mode files
    - Download builds/{date}/europe/quality/simplified/patch.gcpatch → apply to quality files
-   - Download builds/{date}/europe/poi/notable/patch.gcpatch → apply to POI files (if using POIs; with exact boundaries, poi/notable/exact/patch.gcpatch too, to its four files)
+   - Download builds/{date}/europe/poi/notable/patch.gcpatch → apply to POI files (if using POIs; with exact boundaries, poi/notable/exact/patch.gcpatch in its place)
    - Download builds/{date}/europe/full/names-en/patch.gcpatch → apply to core name files
    - Download builds/{date}/europe/poi/notable/names-en/patch.gcpatch → apply to POI name files (if using POIs)
    - Download builds/{date}/europe/water/all/simplified/patch.gcpatch → apply to <dataset>/water/ (if using water)

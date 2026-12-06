@@ -317,7 +317,7 @@ Result replay(PatchBytes P, size_t patch_size, size_t pos, size_t seq_end, const
         }
         enc.write(1, &e, 1);
         child.took(1);
-        produce(10 - 1 + uint64_t(vc) * (e == 3 ? 8 : 4));
+        produce(10 - 1 + uint64_t(vc) * poi_files::vertex_bytes(e));
         r.encoded++;
     };
     auto same_place = [](const uint8_t* a, const uint8_t* b) { return memcmp(a + OFF_LAT, b + OFF_LAT, 8) == 0; };

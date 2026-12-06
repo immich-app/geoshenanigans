@@ -1,8 +1,13 @@
 // The two forms of a POI outline the POI tiers ship. The exact quality's
-// dirs (poi/<tier>/exact) store every outline as OSM has it. The simplified
+// dirs (poi/<tier>/exact) store every outline as OSM has it, each vertex on a
+// grid that keeps its f32 value (plan_polygon_exact). The simplified
 // quality's (poi/<tier>) store a POI relation's rings, and the closed ways of
 // more than MAX_POLYGON_VERTICES vertices, simplified (simplified_outline);
-// every other outline as the exact dirs do.
+// every other outline as OSM has it; each on the grid its span takes
+// (plan_polygon). An exact dir is a whole POI dir: beside its own records,
+// vertices, cells and entries it holds the tier dir's other client files
+// (POI_TIER_SHARED_FILES), so a client with exact boundaries holds it in
+// place of the tier dir and patches it with its own patch.
 //
 // The simplification is the Douglas-Peucker pass the outlines always had,
 // at kToleranceM, made to keep the ring's topology: where an edge of the
@@ -29,6 +34,12 @@
 #include "vertex_pack.h"
 
 namespace poi_outlines {
+
+// The client files of a POI tier dir other than its records, vertices,
+// cells and entries, which its exact dir holds too, byte for byte: those of
+// them the tier writes (poi_imp.bin and poi_attribution.json are optional).
+inline constexpr const char* POI_TIER_SHARED_FILES[] = {"strings_poi.bin", "poi_imp.bin", "strings_layout.json",
+                                                       "poi_attribution.json", "poi_meta.json"};
 
 // Douglas-Peucker's tolerance, at the ring's first latitude
 // (meters_to_degrees), as the outlines have always had it.

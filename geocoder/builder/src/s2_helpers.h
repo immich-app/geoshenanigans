@@ -39,6 +39,15 @@ S2CellId point_to_cell(double lat, double lng);
 std::vector<std::pair<S2CellId, bool>> cover_polygon(const std::vector<std::pair<double,double>>& vertices,
                                                      int level = kAdminCellLevel, bool* by_edges = nullptr);
 
+// cover_polygon's cells for a POI outline as OSM has it, which the files
+// store in two forms: the exact dirs' (plan_polygon_exact, every vertex as it
+// is) and, where the record has no simplified outline, the simplified dirs'
+// (plan_polygon, on the grid its span takes). A ring S2 accepts keeps S2's
+// covering; for one it refuses, the straight-edge cells of both forms: every
+// cell either lists, flagged where both flag it.
+std::vector<std::pair<S2CellId, bool>> cover_exact_outline(const std::vector<std::pair<double,double>>& vertices,
+                                                           int level = kAdminCellLevel, bool* by_edges = nullptr);
+
 // --- Helper functions that depend on S2 ---
 
 // Interns the address strings (street, housenumber, postcode, city, in that

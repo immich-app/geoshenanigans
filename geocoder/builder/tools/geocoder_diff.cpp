@@ -116,8 +116,9 @@ static std::optional<NameParent> name_parent(const std::string& dir) {
     return {};
 }
 
-// A POI tier's exact outlines (<region>/poi/<tier>/exact) name their records
-// in the tier's own string space: the tier dir's.
+// A POI tier's exact dir (<region>/poi/<tier>/exact) names its records in
+// the tier's own string space: it ships the tier dir's strings_poi.bin, and
+// the tiers it borrows are found from the tier dir, as for that dir.
 static std::string string_space_of(const std::string& dir) {
     auto path = std::filesystem::path(dir).lexically_normal();
     if (path.filename().empty()) path = path.parent_path();

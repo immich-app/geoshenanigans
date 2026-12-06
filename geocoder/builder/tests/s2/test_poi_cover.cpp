@@ -42,10 +42,12 @@ Ring closed(Ring ring) {
 }
 
 // The vertices the server decodes from the POI file the builder packs `ring`
-// into.
-std::vector<NodeCoord> stored(const Ring& ring) {
-    std::vector<uint8_t> packed(plan_polygon(ring.data(), ring.size()).bytes);
-    pack_polygon_at(packed.data(), ring.data(), ring.size());
+// into: a simplified dir's, on the grid its span takes, or with `exact` an
+// exact dir's (plan_polygon_exact).
+std::vector<NodeCoord> stored(const Ring& ring, bool exact = false) {
+    const PolygonPacking p = exact ? plan_polygon_exact(ring.data(), ring.size()) : plan_polygon(ring.data(), ring.size());
+    std::vector<uint8_t> packed(p.bytes);
+    pack_polygon(packed.data(), p, ring.data(), ring.size());
     return unpack_polygon(packed.data(), ring.size());
 }
 
@@ -127,21 +129,17 @@ std::vector<std::pair<double, double>> points_of_cell(S2CellId id) {
     return out;
 }
 
-// The cells hold the server's answer for `ring` at `level`: ascending, each
-// once and not none; every sample point the server's ray cast puts inside the
-// stored ring listed in its own cell; and every point of an interior-flagged
-// cell inside. Returns the cells.
-Cells check_server_cover(const Ring& ring, int level) {
-    bool by_edges = false;
-    const Cells cells = cover_polygon(ring, level, &by_edges);
-    CHECK(by_edges);
+// `cells` hold the server's answer for the stored ring `v` at `level`:
+// ascending, each once and not none; every sample point the server's ray cast
+// puts inside listed in its own cell; and every point of an interior-flagged
+// cell inside.
+void check_cells_hold(const Cells& cells, const std::vector<NodeCoord>& v, int level) {
     REQUIRE(!cells.empty());
     CHECK(std::adjacent_find(cells.begin(), cells.end(), [](const auto& x, const auto& y) {
               return !(x.first < y.first);
           }) == cells.end());
     for (const auto& [cell, interior] : cells) CHECK(cell.level() == level);
 
-    const std::vector<NodeCoord> v = stored(ring);
     size_t missed = 0, false_interior = 0, inside = 0;
     for (const auto& [lat, lng] : sample_points(v)) {
         const auto* entry = entry_of(cells, own_cell(lat, lng, level));
@@ -157,6 +155,16 @@ Cells check_server_cover(const Ring& ring, int level) {
     }
     CHECK_EQ(missed, size_t(0));
     CHECK_EQ(false_interior, size_t(0));
+}
+
+// cover_polygon's cells for `ring`, which S2 refuses, hold the server's
+// answer for it as a simplified dir stores it (check_cells_hold). Returns
+// the cells.
+Cells check_server_cover(const Ring& ring, int level) {
+    bool by_edges = false;
+    const Cells cells = cover_polygon(ring, level, &by_edges);
+    CHECK(by_edges);
+    check_cells_hold(cells, stored(ring), level);
     return cells;
 }
 
@@ -283,5 +291,36 @@ TEST(rings_s2_accepts_keep_s2s_covering) {
             // Without the out-parameter, the same.
             CHECK(cover_polygon(closed(ring), level) == expected);
         }
+    }
+}
+
+TEST(an_exact_outline_s2_refuses_is_covered_as_both_qualities_store_it) {
+    // A bowtie whose vertices are off the 11 m grid its 2 degree span takes:
+    // a simplified dir rounds them to it, an exact dir keeps them (as their
+    // f32s: the 1e-7 grid from an f32 minimum moves these doubles' f32s).
+    const Ring ring = closed({{52.000031, 5.000047}, {54.000013, 7.000071}, {54.000059, 5.000023}, {52.000041, 7.000037}});
+    REQUIRE(plan_polygon(ring.data(), ring.size()).enc == VertexEncoding::U16_11M);
+    REQUIRE(plan_polygon_exact(ring.data(), ring.size()).enc == VertexEncoding::F32_EXACT);
+    for (int level : kLevels) {
+        bool by_edges = false;
+        const Cells cells = cover_exact_outline(ring, level, &by_edges);
+        CHECK(by_edges);
+        check_cells_hold(cells, stored(ring), level);
+        check_cells_hold(cells, stored(ring, true), level);
+        // Every cell of the simplified form's covering, flagged only where
+        // that one flags it too.
+        for (const auto& [cell, interior] : cover_polygon(ring, level)) {
+            const auto* entry = entry_of(cells, cell);
+            REQUIRE(entry != nullptr);
+            CHECK(!entry->second || interior);
+        }
+        CHECK(interior_count(cells) > 0);
+    }
+    // A ring S2 accepts keeps S2's covering.
+    const Ring square = closed({{52.000031, 5.000047}, {52.000013, 5.800071}, {52.800059, 5.800023}, {52.800041, 5.000037}});
+    for (int level : kLevels) {
+        bool by_edges = true;
+        CHECK(cover_exact_outline(square, level, &by_edges) == cover_polygon(square, level));
+        CHECK(!by_edges);
     }
 }

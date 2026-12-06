@@ -30,9 +30,10 @@
 //   back to back, then VERTEX_PAD zero bytes (a bit reader's 8-byte loads
 //   past the last block). The block of a polygon of vertex_count vertices,
 //   each (q_lat, q_lng) at its encoding's width (u16 for encodings 0 to 2,
-//   u32 for 3):
-//     tag (u8): the encoding | closed << 2. Closed: vertex_count >= 2 and
-//       the last vertex equals the first, which the block leaves out;
+//   u32 for 3 and 4):
+//     tag (u8): the encoding | closed << 2, encoding 4 (F32_EXACT) as 3 | 8:
+//       its vertices u32 as 3's are. Closed: vertex_count >= 2 and the last
+//       vertex equals the first, which the block leaves out;
 //     m (varint): the vertices stored, vertex_count - closed, at least 1;
 //     the bbox minimum's latitude and longitude (varints): zigzag of its f32
 //       bit pattern less the record's lat (lng), both as signed 32-bit
@@ -114,17 +115,19 @@ inline bool get_varint(const uint8_t* p, size_t avail, size_t& at, size_t max_by
     }
     return false;
 }
-// A logical vertex's bytes: two u16 (encodings 0 to 2) or two u32 (3).
-inline size_t vertex_bytes(uint8_t encoding) { return encoding == 3 ? 8 : 4; }
-inline uint32_t max_width(uint8_t encoding) { return encoding == 3 ? 32 : 16; }
+// The highest encoding (F32_EXACT), and the block tag bit of it.
+inline constexpr uint8_t MAX_ENCODING = 4, TAG_F32 = 8;
+// A logical vertex's bytes: two u16 (encodings 0 to 2) or two u32 (3, 4).
+inline size_t vertex_bytes(uint8_t encoding) { return encoding >= 3 ? 8 : 4; }
+inline uint32_t max_width(uint8_t encoding) { return encoding >= 3 ? 32 : 16; }
 inline uint32_t q_at(const uint8_t* v, uint8_t encoding, int comp) {
-    if (encoding == 3) return rd32(v + 4 * comp);
+    if (encoding >= 3) return rd32(v + 4 * comp);
     uint16_t q;
     memcpy(&q, v + 2 * comp, 2);
     return q;
 }
 inline void put_q(uint8_t* v, uint8_t encoding, uint32_t lat, uint32_t lng) {
-    if (encoding == 3) {
+    if (encoding >= 3) {
         wr32(v, lat);
         wr32(v + 4, lng);
         return;
@@ -369,7 +372,7 @@ inline int64_t signed_bits(uint32_t b) { return int64_t(int32_t(b)); }
 // patterns) into out (MAX_BLOCK_HEADER bytes); returns its length.
 inline size_t write_block_header(const Block& b, uint32_t lat, uint32_t lng, uint8_t* out) {
     size_t n = 0;
-    out[n++] = uint8_t(b.encoding | (b.closed ? 4 : 0));
+    out[n++] = uint8_t((b.encoding == MAX_ENCODING ? 3 | TAG_F32 : b.encoding) | (b.closed ? 4 : 0));
     n += put_varint(out + n, b.m);
     n += put_varint(out + n, zigzag(signed_bits(b.bmin_lat) - signed_bits(lat)));
     n += put_varint(out + n, zigzag(signed_bits(b.bmin_lng) - signed_bits(lng)));
@@ -384,8 +387,8 @@ inline Block read_block_header(const uint8_t* p, size_t avail, uint32_t lat, uin
     Block b;
     if (avail < 1) malformed("a block past the end of poi_vertices.bin");
     const uint8_t tag = p[0];
-    if (tag > 7) malformed("a block tag of " + std::to_string(tag));
-    b.encoding = tag & 3;
+    if (tag > 15 || ((tag & TAG_F32) && (tag & 3) != 3)) malformed("a block tag of " + std::to_string(tag));
+    b.encoding = (tag & TAG_F32) ? MAX_ENCODING : tag & 3;
     b.closed = (tag & 4) != 0;
     size_t at = 1;
     uint64_t dl, dg;
@@ -444,7 +447,7 @@ inline void set_widths(Block& b, uint32_t max_lat, uint32_t max_lng) {
 inline void encode_block(const uint8_t* t, uint64_t vc, uint32_t lat, uint32_t lng, std::vector<uint8_t>& out) {
     Block b;
     b.encoding = t[0];
-    if (b.encoding > 3) unencodable("vertex encoding " + std::to_string(b.encoding));
+    if (b.encoding > MAX_ENCODING) unencodable("vertex encoding " + std::to_string(b.encoding));
     if (t[1] != 0) unencodable("a polygon header with a non-zero pad byte");
     if (vc == 0) unencodable("a polygon of no vertices");
     b.bmin_lat = rd32(t + 2);

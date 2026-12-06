@@ -149,11 +149,16 @@ static std::unique_ptr<S2Loop> ring_loop(const std::pair<double,double>* ring, s
 // admin index's covering (admin_cover.h) of the vertices as the POI files
 // store them (vertex_pack.h): every cell within reach of an edge, and every
 // cell the ray cast holds whole, flagged. The stored outline is unchanged.
+// The vertices on the grid their span takes (plan_polygon), or with
+// `exact_grid` on the exact dirs' grid, which keeps each as it is
+// (plan_polygon_exact).
 static std::vector<std::pair<S2CellId, bool>> straight_edge_cells(const std::vector<std::pair<double,double>>& vertices,
-                                                                  int level) {
+                                                                  int level, bool exact_grid = false) {
     if (vertices.empty()) return {};
-    std::vector<uint8_t> packed(plan_polygon(vertices.data(), vertices.size()).bytes);
-    pack_polygon_at(packed.data(), vertices.data(), vertices.size());
+    const PolygonPacking packing = exact_grid ? plan_polygon_exact(vertices.data(), vertices.size())
+                                              : plan_polygon(vertices.data(), vertices.size());
+    std::vector<uint8_t> packed(packing.bytes);
+    pack_polygon(packed.data(), packing, vertices.data(), vertices.size());
     std::vector<PackedLocation> ring;
     ring.reserve(vertices.size() + 1);
     for (const NodeCoord& v : unpack_polygon(packed.data(), vertices.size())) ring.push_back(point_e7(v.lat, v.lng));
@@ -241,6 +246,31 @@ std::vector<std::pair<S2CellId, bool>> cover_polygon(const std::vector<std::pair
     }
     result.erase(it, result.end());
     return result;
+}
+
+std::vector<std::pair<S2CellId, bool>> cover_exact_outline(const std::vector<std::pair<double,double>>& vertices,
+                                                           int level, bool* by_edges) {
+    bool refused = false;
+    const auto cells = cover_polygon(vertices, level, &refused);
+    if (by_edges) *by_edges = refused;
+    if (!refused) return cells;
+    // Both forms' straight-edge cells, each ascending and once: every cell
+    // either lists, flagged where both flag it.
+    const auto exact = straight_edge_cells(vertices, level, true);
+    std::vector<std::pair<S2CellId, bool>> out;
+    out.reserve(cells.size() + exact.size());
+    size_t a = 0, b = 0;
+    while (a < cells.size() || b < exact.size()) {
+        if (b == exact.size() || (a < cells.size() && cells[a].first < exact[b].first)) {
+            out.emplace_back(cells[a++].first, false);
+        } else if (a == cells.size() || exact[b].first < cells[a].first) {
+            out.emplace_back(exact[b++].first, false);
+        } else {
+            out.emplace_back(cells[a].first, cells[a].second && exact[b].second);
+            a++, b++;
+        }
+    }
+    return out;
 }
 
 // --- add_addr_point ---

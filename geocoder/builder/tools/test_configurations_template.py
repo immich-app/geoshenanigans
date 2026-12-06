@@ -307,7 +307,9 @@ class EverythingTest(unittest.TestCase):
         chains = {f"planet/chains/exact/everything/{n}_chains.bin" for n in ("search", "place", "admin", "poi")}
         host = {p for p in own if p.endswith(HOST_SUFFIXES)}
         index = {p for p in own if p.startswith(FULL_SEARCH + "/")}
-        self.assertEqual(own - host - index, poi | chains)
+        # Its parts take the all tier's exact dir, a whole POI dir, in place of poi/all.
+        curated = {"planet/poi/all/strings_poi.bin", "planet/poi/all/poi_attribution.json"}
+        self.assertEqual(own - host - index, poi | chains | curated)
         self.assertEqual({os.path.dirname(p) for p in host},
                          {"planet/full", "planet/poi/everything", "planet/quality/exact"})
         self.assertEqual(sorted(os.path.basename(p) for p in index), sorted(cfg["search_index"]["full"]["files"]))
@@ -343,6 +345,46 @@ class EverythingTest(unittest.TestCase):
         self.assertEqual(component["optional_files"], [f"{{region}}/search/full/exact/everything/{n}" for n in full["files"]])
         self.assertNotIn("files", component)
         self.assertEqual(substitute(cfg["search_index"]["dir"], full["shipped"][0]), FULL_SEARCH)
+
+
+def by_dir(paths):
+    dirs = {}
+    for path in paths:
+        dirs.setdefault(os.path.dirname(path), set()).add(os.path.basename(path))
+    return dirs
+
+
+class PatchedDirsTest(unittest.TestCase):
+    """A client patches each dir it holds files of with that dir's patch (client/src/plan.rs), which reads every old
+    file the dir had when the patch was made. So a selection holds all of a dir's files or none. The everything
+    tier aside: the nightly builds none of it and no patch covers it (PATCHING.md), and its selection takes poi/all's
+    strings and credit alone."""
+
+    def patched(self, cfg):
+        return [sel for sel in selections(cfg) if sel["poi_tier"] != "everything"]
+
+    def test_each_selection_holds_every_file_of_each_dir_it_holds_files_of(self):
+        cfg = load_template()
+        chosen = self.patched(cfg)
+        whole = {}
+        for sel in chosen:
+            for d, names in by_dir(resolve(cfg, sel)).items():
+                whole.setdefault(d, set()).update(names)
+        for sel in chosen:
+            for d, names in by_dir(resolve(cfg, sel)).items():
+                self.assertEqual(sorted(whole[d] - names), [], (sel, d))
+
+    def test_exact_boundaries_take_a_poi_tiers_exact_dir_in_place_of_the_tier_dir(self):
+        cfg = load_template()
+        for sel in self.patched(cfg):
+            if sel["poi_tier"] == "none":
+                continue
+            dirs = by_dir(resolve(cfg, sel))
+            tier, exact = f"{sel['region']}/poi/{sel['poi_tier']}", f"{sel['region']}/poi/{sel['poi_tier']}/exact"
+            held, other = (exact, tier) if sel["quality"] == "exact" else (tier, exact)
+            self.assertNotIn(other, dirs, sel)
+            self.assertTrue({"poi_records.bin", "poi_vertices.bin", "poi_cells.bin", "poi_entries.bin",
+                             "strings_poi.bin", "poi_meta.json"} <= dirs[held], sel)
 
 
 class AttributionTest(unittest.TestCase):

@@ -2,6 +2,8 @@
 // addr vertex files, so they must match the packers it replaced.
 #include "vertex_pack.h"
 
+#include <cmath>
+#include <cstdint>
 #include <random>
 #include <utility>
 #include <vector>
@@ -119,4 +121,115 @@ TEST(unpack_polygon_decodes_each_vertex_to_its_grid_point) {
             CHECK(std::abs(got[k].lng - nodes[k].lng) <= tolerance);
         }
     }
+}
+
+namespace {
+
+// Whether every vertex packed by p decodes back to its f32 value, as
+// packs_exactly says it does.
+bool decodes_exactly(const std::vector<NodeCoord>& nodes, const PolygonPacking& p) {
+    std::vector<uint8_t> bytes(p.bytes);
+    pack_polygon(bytes.data(), p, nodes.data(), nodes.size());
+    const std::vector<NodeCoord> got = unpack_polygon(bytes.data(), nodes.size());
+    for (size_t k = 0; k < nodes.size(); k++) {
+        if (got[k].lat != nodes[k].lat || got[k].lng != nodes[k].lng) return false;
+        if (!packs_exactly(p, nodes[k])) return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+// The exact quality's packing: plan_polygon's where it keeps every vertex's
+// f32 value, else the 1e-7 degree grid where that does (it keeps each
+// coordinate of at least 1 degree in size), else the f32s themselves.
+TEST(plan_polygon_exact_keeps_every_vertex_as_it_is) {
+    std::mt19937_64 rng(13);
+    // Where both coordinates are 16 degrees or more in size an f32 step is
+    // wider than the 11 cm grid's: a building there keeps its grid.
+    std::uniform_real_distribution<double> step(0, 0.003);
+    for (int round = 0; round < 100; round++) {
+        std::vector<NodeCoord> nodes(4 + rng() % 30);
+        for (auto& v : nodes) v = {static_cast<float>(-40.0 - step(rng)), static_cast<float>(150.0 + step(rng))};
+        const PolygonPacking p = plan_polygon_exact(nodes.data(), nodes.size());
+        CHECK(p.enc == VertexEncoding::U16_011M);
+        CHECK_EQ(p.bytes, plan_polygon(nodes.data(), nodes.size()).bytes);
+        CHECK(decodes_exactly(nodes, p));
+    }
+    // Within 16 degrees of the prime meridian an f32 step is finer: a
+    // building there, and outlines whose span takes the 1.1 m or 11 m grid
+    // anywhere, go on the 1e-7 grid.
+    const double spans[] = {0.003, 0.3, 4.0};
+    const std::pair<float, float> places[] = {{52.0f, 4.3f}, {-33.9f, 151.2f}, {64.1f, -21.9f}};
+    for (int round = 0; round < 300; round++) {
+        const double span = spans[round % 3];
+        const auto [lat, lng] = places[(round / 3) % 3];
+        if (span == 0.003 && std::abs(lng) > 16) continue;
+        std::uniform_real_distribution<double> d(0, span);
+        // Enough vertices that some fall between the coarser grid's points.
+        std::vector<NodeCoord> nodes(20 + rng() % 30);
+        for (auto& v : nodes) v = {static_cast<float>(lat + d(rng)), static_cast<float>(lng + d(rng))};
+        const PolygonPacking p = plan_polygon_exact(nodes.data(), nodes.size());
+        CHECK(p.enc == VertexEncoding::U32_1CM);
+        CHECK_EQ(p.bytes, POLY_HEADER_BYTES + nodes.size() * 8);
+        CHECK(decodes_exactly(nodes, p));
+    }
+    // Spans over 730 km already take that grid.
+    const std::vector<NodeCoord> huge = {{-40.0f, -60.0f}, {30.0f, 90.0f}, {1.5f, 1.25f}};
+    const PolygonPacking p = plan_polygon_exact(huge.data(), huge.size());
+    CHECK(p.enc == VertexEncoding::U32_1CM);
+    CHECK(decodes_exactly(huge, p));
+}
+
+// Nearer 0 than 1 degree an f32 step is finer than the 1e-7 grid's, and OSM
+// coordinates (e7) there fall between the grid's points from an f32 bbox
+// minimum: the outline keeps its f32s themselves.
+TEST(plan_polygon_exact_keeps_the_f32s_the_finest_grid_moves) {
+    // 0.1000004f is 1.937e-7 degrees on from 0.1000002f: two steps of the
+    // grid from it decode to 0.10000040382f.
+    const std::vector<NodeCoord> rect = {
+        {52.0f, 0.1000002f}, {52.0f, 0.1000004f}, {52.001f, 0.1000004f}, {52.001f, 0.1000002f}, {52.0f, 0.1000002f}};
+    PolygonPacking grid = plan_polygon(rect.data(), rect.size());
+    grid.enc = VertexEncoding::U32_1CM;
+    grid.scale = 1e-7;
+    grid.bytes = POLY_HEADER_BYTES + rect.size() * 8;
+    CHECK(!decodes_exactly(rect, grid));
+    const PolygonPacking p = plan_polygon_exact(rect.data(), rect.size());
+    CHECK(p.enc == VertexEncoding::F32_EXACT);
+    CHECK_EQ(p.bytes, POLY_HEADER_BYTES + rect.size() * 8);
+    CHECK(decodes_exactly(rect, p));
+    std::vector<uint8_t> bytes(p.bytes);
+    pack_polygon(bytes.data(), p, rect.data(), rect.size());
+    CHECK_EQ(bytes[0], uint8_t(4));
+    const std::vector<NodeCoord> got = unpack_polygon(bytes.data(), rect.size());
+    for (size_t k = 0; k < rect.size(); k++) {
+        CHECK(got[k].lat == rect[k].lat);
+        CHECK(got[k].lng == rect[k].lng);
+    }
+
+    // OSM coordinates about the equator and the prime meridian, across 0
+    // and with spans that take every grid (the widest one's from
+    // plan_polygon itself): each keeps every vertex, on a grid where one
+    // does, and some go as f32s.
+    std::mt19937_64 rng(29);
+    const double spans[] = {0.0005, 0.003, 0.3, 4.0, 10.0};
+    const std::pair<double, double> places[] = {{0.05, -0.02}, {-0.4, 0.7}, {0.0, 0.0}, {51.5, -0.1}};
+    size_t as_f32 = 0;
+    for (int round = 0; round < 400; round++) {
+        const double span = spans[round % 5];
+        const auto [lat, lng] = places[(round / 5) % 4];
+        std::uniform_int_distribution<int64_t> d(int64_t(-span * 5e6), int64_t(span * 5e6));
+        std::vector<NodeCoord> nodes(5 + rng() % 30);
+        for (auto& v : nodes)
+            v = {static_cast<float>((std::llround(lat * 1e7) + d(rng)) * 1e-7),
+                 static_cast<float>((std::llround(lng * 1e7) + d(rng)) * 1e-7)};
+        nodes.push_back(nodes.front());
+        const PolygonPacking p = plan_polygon_exact(nodes.data(), nodes.size());
+        CHECK(decodes_exactly(nodes, p));
+        if (p.enc == VertexEncoding::F32_EXACT) {
+            as_f32++;
+            CHECK_EQ(p.bytes, POLY_HEADER_BYTES + nodes.size() * 8);
+        }
+    }
+    CHECK(as_f32 > 50);
 }

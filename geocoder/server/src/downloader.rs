@@ -1331,7 +1331,10 @@ mod tests {
             let poi_credits: Vec<&String> = resolved.paths.iter().filter(|p| resolved.dest(p) == "poi_attribution.json").collect();
             // The everything tier's curated POIs are poi/all's, as their credit is.
             let poi_dir = if s.poi_tier == "everything" { "all" } else { s.poi_tier.as_str() };
-            let poi_credit = format!("{}/poi/{poi_dir}/poi_attribution.json", s.region);
+            // Beside exact boundaries a shipped tier's POIs are its exact dir's (poi-exact.<tier>,
+            // a whole POI dir), and so is their credit; the everything tier keeps poi/all's.
+            let exact = if s.quality == "exact" && s.poi_tier != "everything" { "/exact" } else { "" };
+            let poi_credit = format!("{}/poi/{poi_dir}{exact}/poi_attribution.json", s.region);
             assert_eq!(poi_credits, if s.poi_tier == "none" { vec![] } else { vec![&poi_credit] }, "{:?}", s);
             assert!(poi_credits.iter().all(|p| resolved.optional.contains(p.as_str())), "{:?}", s);
         }

@@ -7,6 +7,7 @@
 #include <condition_variable>
 #include <cstring>
 #include <deque>
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <future>
@@ -1080,14 +1081,15 @@ static void compute_poi_s2_cells(ParsedData& data, const BuildConfig& cfg,
                     out.push_back({cell.id(), static_cast<uint32_t>(i)});
                     return;
                 }
-                // Polygon POI — cover its exact outline with S2 cells
+                // Polygon POI — cover its exact outline with S2 cells, as
+                // both qualities' files store it (cover_exact_outline)
                 verts.clear();
                 for (uint32_t j = 0; j < pr.vertex_count; j++) {
                     const auto& v = data.poi_vertices[pr.vertex_offset + j];
                     verts.emplace_back(v.lat, v.lng);
                 }
                 bool by_edges = false;
-                const auto cells = cover_polygon(verts, kAdminCellLevel, &by_edges);
+                const auto cells = cover_exact_outline(verts, kAdminCellLevel, &by_edges);
                 // A polygon without cells would never be found.
                 if (cells.empty()) throw std::logic_error("POI outline " + std::to_string(i) + " has no cells");
                 if (by_edges) by_edges_count.fetch_add(1, std::memory_order_relaxed);
@@ -1416,15 +1418,21 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
                     auto write_outlines = [&](const std::string& dir, bool exact) {
                         // Pack each polygon's vertices into the
                         // variable-stride byte stream (per-record
-                        // VertexEncoding tag, byte_offset into vertex stream).
+                        // VertexEncoding tag, byte_offset into vertex stream):
+                        // the exact quality's on a grid that keeps every
+                        // vertex as it is (plan_polygon_exact), the
+                        // simplified quality's on the one its span takes.
                         std::vector<PoiRecord> filtered_records;
                         std::vector<uint8_t> filtered_vertex_bytes;
+                        auto plan = [&](const NodeCoord* v, uint32_t n) {
+                            return exact ? plan_polygon_exact(v, n) : plan_polygon(v, n);
+                        };
                         parallel_resize(filtered_records, selected.size());
                         parallel_prefix_fill(selected.size(),
                             [&](size_t k) -> size_t {
                                 if (!is_polygon(d.poi_records[selected[k]])) return 0;
                                 const auto [at, count] = d.poi_outline(selected[k], exact);
-                                return plan_polygon(&d.poi_vertices[at], count).bytes;
+                                return plan(&d.poi_vertices[at], count).bytes;
                             },
                             [&](size_t total) { parallel_resize(filtered_vertex_bytes, total); },
                             [&](size_t k, size_t offset) -> size_t {
@@ -1433,7 +1441,9 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
                                 size_t bytes = 0;
                                 if (is_polygon(pr)) {
                                     const auto [at, count] = d.poi_outline(selected[k], exact);
-                                    bytes = pack_polygon_at(filtered_vertex_bytes.data() + offset, &d.poi_vertices[at], count);
+                                    const PolygonPacking packing = plan(&d.poi_vertices[at], count);
+                                    pack_polygon(filtered_vertex_bytes.data() + offset, packing, &d.poi_vertices[at], count);
+                                    bytes = packing.bytes;
                                     pr.vertex_offset = static_cast<uint32_t>(offset);
                                     pr.vertex_count = count;
                                 } else {
@@ -1561,6 +1571,19 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
                                << (int)category_base_importance(pc) << "}";
                         }
                         mf << "\n}\n";
+                    }
+
+                    // The exact dir is a whole POI dir: a client with exact
+                    // boundaries holds it in place of the tier dir and
+                    // patches it with its own patch, as a client patches
+                    // each dir it holds (it can't patch part of one). Beside
+                    // its own records, vertices, cells and entries, the
+                    // tier's other client files, byte for byte.
+                    for (const char* name : poi_outlines::POI_TIER_SHARED_FILES) {
+                        const std::filesystem::path from = std::filesystem::path(poi_dir) / name;
+                        if (std::filesystem::exists(from))
+                            std::filesystem::copy_file(from, std::filesystem::path(poi_dir) / "exact" / name,
+                                                       std::filesystem::copy_options::overwrite_existing);
                     }
 
                     log_phase(("    " + region + ": " + tier_var.name).c_str(), _pt, _pc);
