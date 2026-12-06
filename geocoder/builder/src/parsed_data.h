@@ -6,6 +6,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <fstream>
 #include <iostream>
 #include <mutex>
 #include <set>
@@ -95,6 +96,30 @@ inline std::set<uint8_t> poi_meta_categories(const std::vector<PoiRecord>& recor
         for (size_t c = 0; c < kCategories; c++)
             if (seen[b][c]) cats.insert(static_cast<uint8_t>(c));
     return cats;
+}
+
+// A POI dir's poi_meta.json, the category metadata the server reads
+// (PoiMeta): each category poi_meta_categories lists for the selection, with
+// its label, distances and default importance. The POI tiers and Cities'
+// landmarks (cell_index.cpp) write it.
+inline void write_poi_meta(const std::string& dir, const std::vector<PoiRecord>& records,
+                           const std::vector<gc::id_alloc::SidecarSlot>& slots, const PoiTierSelection& selection) {
+    std::ofstream mf(dir + "/poi_meta.json");
+    mf << "{\n";
+    bool first = true;
+    for (uint8_t cat : poi_meta_categories(records, slots, selection)) {
+        if (!first) mf << ",\n";
+        first = false;
+        PoiCategory pc = static_cast<PoiCategory>(cat);
+        mf << "  \"" << (int)cat << "\": {\"name\": \""
+           << poi_category_label(pc) << "\", \"reference_distance\": "
+           << category_reference_distance(pc) << ", \"max_distance\": "
+           << category_max_distance(pc) << ", \"default_importance\": "
+           << (int)category_base_importance(pc) << "}";
+    }
+    mf << "\n}\n";
+    mf.flush();
+    if (!mf) throw std::runtime_error("Cannot write " + dir + "/poi_meta.json");
 }
 
 // --- Directory creation ---

@@ -1568,23 +1568,7 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
                     if (poi_credit) write_attribution(poi_dir, poi_credit, POI_ATTRIBUTION_FILE);
 
                     // Write poi_meta.json (category metadata for the server)
-                    {
-                        std::ofstream mf(poi_dir + "/poi_meta.json");
-                        mf << "{\n";
-                        bool first = true;
-                        for (uint8_t cat : poi_meta_categories(d.poi_records, d.poi_sidecar_blob,
-                                                               selection)) {
-                            if (!first) mf << ",\n";
-                            first = false;
-                            PoiCategory pc = static_cast<PoiCategory>(cat);
-                            mf << "  \"" << (int)cat << "\": {\"name\": \""
-                               << poi_category_label(pc) << "\", \"reference_distance\": "
-                               << category_reference_distance(pc) << ", \"max_distance\": "
-                               << category_max_distance(pc) << ", \"default_importance\": "
-                               << (int)category_base_importance(pc) << "}";
-                        }
-                        mf << "\n}\n";
-                    }
+                    write_poi_meta(poi_dir, d.poi_records, d.poi_sidecar_blob, selection);
 
                     // The exact dir is a whole POI dir: a client with exact
                     // boundaries holds it in place of the tier dir and

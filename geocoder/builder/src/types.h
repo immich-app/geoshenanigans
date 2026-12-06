@@ -1376,6 +1376,26 @@ inline uint16_t category_max_distance(PoiCategory cat) {
     }
 }
 
+// Whether a POI of `category` names an answer's landmark: where its outline
+// (or the circle that stands for it) holds the point, or as a point of tier
+// 1-2 within 25 m. The server's poi_category_to_osm_class (lib.rs) names none
+// of these, and find_pois leaves islands out; the two tests carry the same
+// literal list (test_poi_categories.cpp, lib.rs
+// landmark_categories_are_those_the_builder_names).
+inline bool names_a_landmark(uint8_t category) {
+    switch (static_cast<PoiCategory>(category)) {
+    case PoiCategory::BAY:
+    case PoiCategory::CAPE:
+    case PoiCategory::ISLAND:
+    case PoiCategory::POWER_PLANT:
+    case PoiCategory::GENERIC_RANK30:
+    case PoiCategory::UNKNOWN:
+        return false;
+    default:
+        return true;
+    }
+}
+
 struct PoiClassification {
     PoiCategory category;
     uint8_t tier;
