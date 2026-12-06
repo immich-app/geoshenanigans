@@ -186,7 +186,7 @@ async fn a_groups_cost_is_the_bytes_of_its_records_then_of_its_geometry() {
     let bucket = sharing().await;
     let (cfg, manifest) = manifest_of(&bucket).await;
     let plan = catalog::plan(&cfg, &manifest, &catalog::default_regions()).unwrap();
-    let geometry = ["admin_rings.bin", "arc_index.bin", "arc_vertices.bin"];
+    let geometry = ["admin_ring_index.bin", "admin_rings.bin", "arc_index.bin", "arc_vertices.bin"];
 
     for group in &plan.groups {
         let links = plan.datasets[group.datasets[0]].links();

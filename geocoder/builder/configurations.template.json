@@ -387,6 +387,7 @@
         "{region}/admin-minimal/admin_entries.bin",
         "{region}/admin-minimal/admin_own_names.bin",
         "{region}/admin-minimal/admin_polygons.bin",
+        "{region}/admin-minimal/admin_ring_index.bin",
         "{region}/admin-minimal/admin_rings.bin",
         "{region}/admin-minimal/arc_index.bin",
         "{region}/admin-minimal/arc_vertices.bin",
@@ -400,6 +401,7 @@
       "replaces": [
         "{region}/quality/{quality}/admin_own_names.bin",
         "{region}/quality/{quality}/admin_polygons.bin",
+        "{region}/quality/{quality}/admin_ring_index.bin",
         "{region}/quality/{quality}/admin_rings.bin",
         "{region}/quality/{quality}/arc_index.bin",
         "{region}/quality/{quality}/arc_vertices.bin"
@@ -497,6 +499,7 @@
       "files": [
         "{region}/quality/simplified/admin_own_names.bin",
         "{region}/quality/simplified/admin_polygons.bin",
+        "{region}/quality/simplified/admin_ring_index.bin",
         "{region}/quality/simplified/admin_rings.bin",
         "{region}/quality/simplified/arc_index.bin",
         "{region}/quality/simplified/arc_vertices.bin"
@@ -507,6 +510,7 @@
       "files": [
         "{region}/quality/exact/admin_own_names.bin",
         "{region}/quality/exact/admin_polygons.bin",
+        "{region}/quality/exact/admin_ring_index.bin",
         "{region}/quality/exact/admin_rings.bin",
         "{region}/quality/exact/arc_index.bin",
         "{region}/quality/exact/arc_vertices.bin"
@@ -640,6 +644,7 @@
         "{region}/water/major/simplified/admin_cells.bin",
         "{region}/water/major/simplified/admin_entries.bin",
         "{region}/water/major/simplified/admin_polygons.bin",
+        "{region}/water/major/simplified/admin_ring_index.bin",
         "{region}/water/major/simplified/admin_rings.bin",
         "{region}/water/major/simplified/arc_index.bin",
         "{region}/water/major/simplified/arc_vertices.bin",
@@ -657,6 +662,7 @@
         "{region}/water/all/simplified/admin_cells.bin",
         "{region}/water/all/simplified/admin_entries.bin",
         "{region}/water/all/simplified/admin_polygons.bin",
+        "{region}/water/all/simplified/admin_ring_index.bin",
         "{region}/water/all/simplified/admin_rings.bin",
         "{region}/water/all/simplified/arc_index.bin",
         "{region}/water/all/simplified/arc_vertices.bin",
@@ -674,6 +680,7 @@
         "{region}/water/all/exact/admin_cells.bin",
         "{region}/water/all/exact/admin_entries.bin",
         "{region}/water/all/exact/admin_polygons.bin",
+        "{region}/water/all/exact/admin_ring_index.bin",
         "{region}/water/all/exact/admin_rings.bin",
         "{region}/water/all/exact/arc_index.bin",
         "{region}/water/all/exact/arc_vertices.bin",
@@ -719,6 +726,7 @@
         "{region}/islands/simplified/admin_cells.bin",
         "{region}/islands/simplified/admin_entries.bin",
         "{region}/islands/simplified/admin_polygons.bin",
+        "{region}/islands/simplified/admin_ring_index.bin",
         "{region}/islands/simplified/admin_rings.bin",
         "{region}/islands/simplified/arc_index.bin",
         "{region}/islands/simplified/arc_vertices.bin",
@@ -734,6 +742,7 @@
         "{region}/islands/admin-minimal/admin_cells.bin",
         "{region}/islands/admin-minimal/admin_entries.bin",
         "{region}/islands/admin-minimal/admin_polygons.bin",
+        "{region}/islands/admin-minimal/admin_ring_index.bin",
         "{region}/islands/admin-minimal/admin_rings.bin",
         "{region}/islands/admin-minimal/arc_index.bin",
         "{region}/islands/admin-minimal/arc_vertices.bin",
@@ -749,6 +758,7 @@
         "{region}/islands/admin/admin_cells.bin",
         "{region}/islands/admin/admin_entries.bin",
         "{region}/islands/admin/admin_polygons.bin",
+        "{region}/islands/admin/admin_ring_index.bin",
         "{region}/islands/admin/admin_rings.bin",
         "{region}/islands/admin/arc_index.bin",
         "{region}/islands/admin/arc_vertices.bin",
@@ -763,6 +773,7 @@
         "{region}/antarctic-land/simplified/admin_cells.bin",
         "{region}/antarctic-land/simplified/admin_entries.bin",
         "{region}/antarctic-land/simplified/admin_polygons.bin",
+        "{region}/antarctic-land/simplified/admin_ring_index.bin",
         "{region}/antarctic-land/simplified/admin_rings.bin",
         "{region}/antarctic-land/simplified/arc_index.bin",
         "{region}/antarctic-land/simplified/arc_vertices.bin",
@@ -777,6 +788,7 @@
         "{region}/islands/exact/admin_cells.bin",
         "{region}/islands/exact/admin_entries.bin",
         "{region}/islands/exact/admin_polygons.bin",
+        "{region}/islands/exact/admin_ring_index.bin",
         "{region}/islands/exact/admin_rings.bin",
         "{region}/islands/exact/arc_index.bin",
         "{region}/islands/exact/arc_vertices.bin",
@@ -792,6 +804,7 @@
         "{region}/antarctic-land/exact/admin_cells.bin",
         "{region}/antarctic-land/exact/admin_entries.bin",
         "{region}/antarctic-land/exact/admin_polygons.bin",
+        "{region}/antarctic-land/exact/admin_ring_index.bin",
         "{region}/antarctic-land/exact/admin_rings.bin",
         "{region}/antarctic-land/exact/arc_index.bin",
         "{region}/antarctic-land/exact/arc_vertices.bin",
@@ -1330,10 +1343,11 @@
         ]
       },
       {
-        "unit": "admin_polygons.tt.zst",
-        "kind": "cols",
+        "unit": "polygons.tt.zst",
+        "kind": "polygons",
         "files": [
-          "admin_polygons.bin"
+          "admin_polygons.bin",
+          "admin_ring_index.bin"
         ]
       },
       {

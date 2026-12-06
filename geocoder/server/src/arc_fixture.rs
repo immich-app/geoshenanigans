@@ -441,10 +441,19 @@ impl ArcFixture {
         }).collect()
     }
 
-    /// admin_polygons.bin, admin_rings.bin, arc_index.bin and arc_vertices.bin, by name.
-    pub fn files(&self) -> [(&'static str, Vec<u8>); 4] {
+    /// admin_polygons.bin and admin_ring_index.bin of the records (lib.rs admin_polygon_files).
+    pub fn polygon_files(&self) -> (Vec<u8>, Vec<u8>) {
+        let rings: usize = self.ring_blocks().iter().map(Vec::len).sum();
+        crate::admin_polygon_files(&self.records(), rings as u64)
+    }
+
+    /// admin_polygons.bin, admin_ring_index.bin, admin_rings.bin, arc_index.bin and
+    /// arc_vertices.bin, by name.
+    pub fn files(&self) -> [(&'static str, Vec<u8>); 5] {
+        let (polygons, ring_index) = self.polygon_files();
         [
-            ("admin_polygons.bin", self.records().iter().flat_map(record_bytes).collect()),
+            ("admin_polygons.bin", polygons),
+            (crate::ADMIN_RING_INDEX_FILE, ring_index),
             ("admin_rings.bin", self.ring_blocks().concat()),
             ("arc_index.bin", self.arc_index()),
             ("arc_vertices.bin", self.arc_vertices()),

@@ -35,8 +35,9 @@ using ListedSizes = std::map<std::string, uint64_t>;
 // decoded size of a port, from dir's files alone and with no decoder made (the POI replay reads
 // the files itself). copies: whether a family a patch leaves unchanged is copied as its files sit;
 // false for one whose files hold more than its logical stream (arc_index.bin holds the end of
-// arc_vertices.bin, which changes with the last arc's block while every slot's offset stays), which
-// the patcher decodes and encodes again instead.
+// arc_vertices.bin, which changes with the last arc's block while every slot's offset stays, as
+// admin_ring_index.bin holds admin_rings.bin's), which the patcher decodes and encodes again
+// instead.
 struct FamilyDesc {
     const char* name;
     std::vector<const char*> today;
@@ -106,10 +107,17 @@ static std::vector<FamilyDesc> encoded_families() {
              return new arcidx::Enc(dir, v->second);
          },
          [](const std::string& dir, int) { return arcidx::decoded_size(dir); }, false},
-        {"polygons", {"admin_polygons.bin"}, {},
-         [](const std::string& dir) -> Decoder* { return new raw::Dec(dir, "polygons", "admin_polygons.bin"); },
-         [](const std::string& dir, const ListedSizes&) -> Encoder* { return new raw::Enc(dir, "polygons", "admin_polygons.bin"); },
-         [](const std::string& dir, int) { return raw::decoded_size(dir, "admin_polygons.bin"); }},
+        // The records and their ring index; the index ends where admin_rings.bin does, which
+        // changes with the last ring block while every record stays.
+        {"polygons", {admin_polygon_files::FILE_NAME}, {admin_polygon_files::RING_INDEX},
+         [](const std::string& dir) -> Decoder* { return new polys::Dec(dir); },
+         [](const std::string& dir, const ListedSizes& sizes) -> Encoder* {
+             if (!sizes.count(admin_polygon_files::RING_INDEX)) die("polygons: the patch lists no %s", admin_polygon_files::RING_INDEX);
+             const auto r = sizes.find(polys::RINGS);
+             if (r == sizes.end()) die("polygons: the patch lists no %s", polys::RINGS);
+             return new polys::Enc(dir, r->second);
+         },
+         [](const std::string& dir, int) { return polys::decoded_size(dir); }, false},
     });
     return f;
 }

@@ -17,6 +17,7 @@
 
 #include <unistd.h>
 
+#include "admin_polygon_files.h"
 #include "admin_arcs.h"
 #include "admin_rank_config.h"
 #include "cell_index.h"
@@ -73,9 +74,12 @@ std::vector<PlaceNode> places_of(const std::string& dir) {
 
 bool same_bytes(const AdminPolygonRecord& a, const AdminPolygonRecord& b) { return std::memcmp(&a, &b, sizeof a) == 0; }
 
-// A dir's polygon records.
+// A dir's polygon records, as their logical rows (admin_polygon_files.h).
 std::vector<AdminPolygonRecord> polygons_of(const std::string& dir) {
-    return records<AdminPolygonRecord>(dir + "/admin_polygons.bin");
+    const std::vector<uint8_t> rows = admin_polygon_files::read_rows(dir);
+    std::vector<AdminPolygonRecord> out(rows.size() / sizeof(AdminPolygonRecord));
+    if (!out.empty()) std::memcpy(out.data(), rows.data(), rows.size());
+    return out;
 }
 
 // A dir's admin_own_names.bin: (slot, own name) of each polygon named by its
@@ -301,14 +305,9 @@ TEST(the_minimal_set_is_written_once_in_its_own_dir_with_its_own_arcs) {
 
 TEST(the_boundary_tiers_share_their_records_and_postcode_areas_are_records_there) {
     const Region r;
-    // One record a slot in each, but for the ring offsets: each tier's ring
-    // blocks box its own vertices.
-    auto but_offsets = [](std::vector<char> records) {
-        for (size_t at = 0; at + sizeof(AdminPolygonRecord) <= records.size(); at += sizeof(AdminPolygonRecord))
-            std::fill_n(records.begin() + at, sizeof(uint32_t), 0);
-        return records;
-    };
-    CHECK(but_offsets(file_bytes(r.simplified_dir + "/admin_polygons.bin")) == but_offsets(file_bytes(r.exact_dir + "/admin_polygons.bin")));
+    // One admin_polygons.bin in both; each tier's ring blocks box its own
+    // vertices, so their rings and ring index are their own.
+    CHECK(file_bytes(r.simplified_dir + "/admin_polygons.bin") == file_bytes(r.exact_dir + "/admin_polygons.bin"));
     // Their arcs differ: every raw vertex in exact, fewer in simplified.
     CHECK(file_bytes(r.exact_dir + "/arc_vertices.bin").size() > file_bytes(r.simplified_dir + "/arc_vertices.bin").size());
     // Every live polygon at its own slot, its area that of its exact rings.

@@ -9,6 +9,7 @@
 #include <stdexcept>
 
 #include "admin_arcs.h"
+#include "admin_polygon_files.h"
 #include "cell_index_io.h"
 #include "exact_pip.h"
 #include "fixed_index.h"
@@ -746,12 +747,15 @@ size_t write_ring_files(const std::string& dir, const AdminArcBlocks& blocks, si
         const BlockSpan span = blocks.polygons[polygon_of[slot]].blocks[tier];
         f.write(reinterpret_cast<const char*>(blocks.ring_block(polygon_of[slot], tier)), span.size);
         at += span.size;
-        if (at > UINT32_MAX) throw std::length_error("admin_rings.bin past 4 GiB: admin_polygons.bin holds 32-bit offsets");
+        if (at > UINT32_MAX) throw std::length_error("admin_rings.bin past 4 GiB: admin_ring_index.bin holds 32-bit offsets");
     }
     f.flush();
     if (!f) throw std::runtime_error("failed to write " + path);
-    write_binary_file(dir + "/admin_polygons.bin", reinterpret_cast<const char*>(out.data()),
-                      out.size() * sizeof(AdminPolygonRecord));
+    // The records with their code table, and the ring offsets beside them (admin_polygon_files.h).
+    const auto [polygons, ring_index] =
+        admin_polygon_files::encode(reinterpret_cast<const uint8_t*>(out.data()), out.size(), static_cast<uint32_t>(at));
+    write_binary_file(dir + "/" + admin_polygon_files::FILE_NAME, reinterpret_cast<const char*>(polygons.data()), polygons.size());
+    write_binary_file(dir + "/" + admin_polygon_files::RING_INDEX, reinterpret_cast<const char*>(ring_index.data()), ring_index.size());
     // The own names beside them (types.h AdminOwnName), a tombstone of none;
     // the water layer's polygons (water_layer.h) go by their own names alone.
     if (blocks.stage == &kAdminArcStage) {

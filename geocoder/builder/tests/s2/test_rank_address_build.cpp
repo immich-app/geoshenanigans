@@ -17,6 +17,7 @@
 #include <utility>
 #include <vector>
 
+#include "admin_polygon_files.h"
 #include "pbf_fixture.h"
 #include "place_files.h"
 #include "test_framework.h"
@@ -88,7 +89,8 @@ struct DirRanks {
 
 DirRanks ranks_in(const std::string& dir) {
     DirRanks out;
-    const std::vector<char> records = file_bytes(dir + "/admin_polygons.bin");
+    const std::vector<uint8_t> rows = admin_polygon_files::read_rows(dir);
+    const std::vector<char> records(rows.begin(), rows.end());
     for (size_t at = 0; at + sizeof(AdminPolygonRecord) <= records.size(); at += sizeof(AdminPolygonRecord)) {
         AdminPolygonRecord r;
         std::memcpy(&r, records.data() + at, sizeof r);
@@ -392,7 +394,7 @@ TEST(admin_minimal_keeps_the_polygons_of_a_city_or_coarser_by_the_field_they_fil
     // Each dir's records as (level, label, rank).
     auto fields_in = [](const std::string& dir) {
         std::multiset<std::tuple<int, int, int>> fields;
-        const std::vector<char> records = file_bytes(dir + "/admin_polygons.bin");
+        const std::vector<uint8_t> records = admin_polygon_files::read_rows(dir);
         for (size_t at = 0; at + sizeof(AdminPolygonRecord) <= records.size(); at += sizeof(AdminPolygonRecord)) {
             AdminPolygonRecord r;
             std::memcpy(&r, records.data() + at, sizeof r);

@@ -223,39 +223,94 @@ size_t entries_besides(const std::string& dir, const std::string& file) {
 
 }  // namespace
 
-// admin_polygons.bin is an encoded family whose logical stream is the file as
-// it sits: a file of 0, 1, a piece less one, a piece, a piece and one and
-// 200,000 bytes is decoded by the family's decoder to its bytes (its decoded
-// size the file's, from the dir alone and from the decoder), and those bytes
-// written to its encoder in odd pieces give the file back byte for byte, with
-// nothing else in the dir. A dir without the file decodes to none.
-TEST(gcs_polygons_family_decodes_and_encodes_its_file_as_it_sits) {
-    std::mt19937 rng(20261205);
-    const std::string family = "polygons", file = "admin_polygons.bin";
-    const gcs::FamilyDesc* f = family_named(family);
+// admin_polygons.bin and admin_ring_index.bin are an encoded family whose
+// logical stream is the records' 16-byte rows: files of 0, 1, 255, 256, 257
+// and 20,000 records (tombstones of empty ring blocks among them, a few
+// hundred triples, codes first seen first) and the ring index's end, the size
+// of admin_rings.bin beside them, decode to the rows (16 bytes a record, from
+// the dir alone and from the decoder), and those written to the encoder in
+// odd pieces, the end taken from the client list's admin_rings.bin, give the
+// builder's files back byte for byte, with nothing else in the dir (the
+// directory's scratch file gone). An end other than admin_rings.bin's size, a
+// code past the table, a patch that lists no admin_rings.bin or no ring index
+// and a decreasing ring offset are refused; a dir without the files decodes
+// to none.
+TEST(gcs_polygons_family_carries_the_records_rows_and_writes_their_code_table_and_ring_index) {
+    std::mt19937 rng(20261206);
+    const gcs::FamilyDesc* f = family_named("polygons");
     REQUIRE(f != nullptr);
     REQUIRE(f->today.size() == 1);
-    CHECK_EQ(std::string(f->today[0]), file);
-    CHECK(f->beside.empty());
-    for (const size_t n : {size_t(0), size_t(1), gcs::raw::BUF - 1, gcs::raw::BUF, gcs::raw::BUF + 1, size_t(200000)}) {
-        ScratchDir old_dir("gcs-raw-old"), new_dir("gcs-raw-new");
-        std::vector<char> bytes(n);
-        for (char& c : bytes) c = static_cast<char>(rng());
-        write_bytes(old_dir.path() + "/" + file, bytes);
-        CHECK_EQ(f->decoded_size(old_dir.path(), 0), uint64_t(n));
+    CHECK_EQ(std::string(f->today[0]), std::string("admin_polygons.bin"));
+    REQUIRE(f->beside.size() == 1u);
+    CHECK_EQ(std::string(f->beside[0]), std::string("admin_ring_index.bin"));
+    CHECK(!f->copies);
+    for (const size_t n : {size_t(0), size_t(1), size_t(255), size_t(256), size_t(257), size_t(20000)}) {
+        ScratchDir old_dir("gcs-polys-old"), new_dir("gcs-polys-new");
+        std::vector<AdminPolygonRecord> rows(n);
+        uint32_t at = 0;
+        for (size_t i = 0; i < n; i++) {
+            rows[i].ring_offset = at;
+            rows[i].name_id = rng() % 7 ? uint32_t(rng()) : NO_DATA;
+            rows[i].area = float(rng() % 1000) / 7.0f;
+            rows[i].country_code = uint16_t(rng() % 40);
+            rows[i].level_override = uint8_t(rng() % 13 << 4);
+            rows[i].rank_address = uint8_t(rng() % 3);
+            if (rng() % 4) at += 2 + rng() % 300;
+        }
+        const auto [polygons, ring_index] = admin_polygon_files::encode(reinterpret_cast<const uint8_t*>(rows.data()), n, at);
+        write_bytes(old_dir.path() + "/admin_polygons.bin", std::vector<char>(polygons.begin(), polygons.end()));
+        write_bytes(old_dir.path() + "/admin_ring_index.bin", std::vector<char>(ring_index.begin(), ring_index.end()));
+        write_bytes(old_dir.path() + "/admin_rings.bin", std::vector<char>(at, 'r'));
+        CHECK_EQ(polygons.size(), n ? 10 * n + 2 + 4 * size_t(polygons[polygons.size() - 2] | polygons.back() << 8) : size_t(0));
+        CHECK_EQ(f->decoded_size(old_dir.path(), 0), uint64_t(16 * n));
         std::unique_ptr<gcs::Decoder> dec(f->decoder(old_dir.path()));
-        CHECK_EQ(dec->decoded_size(0), uint64_t(n));
-        CHECK(read_all(*dec, rng) == bytes);
-        std::unique_ptr<gcs::Encoder> enc(f->encoder(new_dir.path(), {{file, n}}));
-        write_all(*enc, bytes, rng);
-        CHECK(file_bytes(new_dir.path() + "/" + file) == bytes);
-        CHECK_EQ(entries_besides(new_dir.path(), file), size_t(0));
+        CHECK_EQ(dec->decoded_size(0), uint64_t(16 * n));
+        const std::vector<char> logical = read_all(*dec, rng);
+        REQUIRE(logical.size() == 16 * n);
+        CHECK(std::memcmp(logical.data(), rows.data(), logical.size()) == 0);
+        const gcs::ListedSizes listed = {{"admin_polygons.bin", polygons.size()}, {"admin_ring_index.bin", ring_index.size()}, {"admin_rings.bin", at}};
+        std::unique_ptr<gcs::Encoder> enc(f->encoder(new_dir.path(), listed));
+        write_all(*enc, logical, rng);
+        CHECK(file_bytes(new_dir.path() + "/admin_polygons.bin") == std::vector<char>(polygons.begin(), polygons.end()));
+        CHECK(file_bytes(new_dir.path() + "/admin_ring_index.bin") == std::vector<char>(ring_index.begin(), ring_index.end()));
+        CHECK_EQ(entries_besides(new_dir.path(), "admin_polygons.bin"), size_t(1));
+        // The old dir's admin_rings.bin a byte longer than the index's end.
+        write_bytes(old_dir.path() + "/admin_rings.bin", std::vector<char>(at + 1, 'r'));
+        std::unique_ptr<gcs::Decoder> off(f->decoder(old_dir.path()));
+        CHECK(gctest::refusal_of<std::runtime_error>([&] { read_all(*off, rng); }).find("a ring index ending at " + std::to_string(at)) !=
+              std::string::npos);
+        if (n == 0) continue;
+        // A record's code past the table.
+        write_bytes(old_dir.path() + "/admin_rings.bin", std::vector<char>(at, 'r'));
+        std::vector<char> bad(polygons.begin(), polygons.end());
+        const uint16_t codes = uint16_t(uint8_t(bad[bad.size() - 2]) | uint8_t(bad.back()) << 8);
+        std::memcpy(bad.data() + 10 * (n - 1) + 8, &codes, 2);
+        write_bytes(old_dir.path() + "/admin_polygons.bin", bad);
+        std::unique_ptr<gcs::Decoder> past(f->decoder(old_dir.path()));
+        CHECK(gctest::refusal_of<std::runtime_error>([&] { read_all(*past, rng); }).find("past the table's") != std::string::npos);
     }
-    ScratchDir none("gcs-raw-none");
+    ScratchDir none("gcs-polys-none"), out("gcs-polys-out");
     CHECK_EQ(f->decoded_size(none.path(), 0), uint64_t(0));
     std::unique_ptr<gcs::Decoder> dec(f->decoder(none.path()));
-    CHECK_EQ(dec->decoded_size(0), uint64_t(0));
     CHECK(read_all(*dec, rng).empty());
+    CHECK(gctest::refusal_of<std::runtime_error>([&] { delete f->encoder(out.path(), {{"admin_polygons.bin", 20}, {"admin_ring_index.bin", 20}}); })
+              .find("the patch lists no admin_rings.bin") != std::string::npos);
+    CHECK(gctest::refusal_of<std::runtime_error>([&] { delete f->encoder(out.path(), {{"admin_polygons.bin", 20}, {"admin_rings.bin", 20}}); })
+              .find("the patch lists no admin_ring_index.bin") != std::string::npos);
+    std::unique_ptr<gcs::Encoder> enc(f->encoder(out.path(), {{"admin_polygons.bin", 20}, {"admin_ring_index.bin", 20}, {"admin_rings.bin", 50}}));
+    AdminPolygonRecord two[2] = {{10, 1, 0, 0, 0, 0}, {9, 2, 0, 0, 0, 0}};
+    std::vector<char> rows(reinterpret_cast<const char*>(two), reinterpret_cast<const char*>(two) + sizeof two);
+    CHECK(gctest::refusal_of<std::runtime_error>([&] { write_all(*enc, rows, rng); }).find("a decreasing value") != std::string::npos);
+}
+
+// A code map of the format's most triples, 65,535, holds them in at most
+// 512 KiB and refuses one more.
+TEST(the_polygon_code_map_holds_65535_triples_in_512_kib_and_refuses_one_more) {
+    admin_polygon_files::CodeMap map;
+    for (uint32_t t = 0; t < admin_polygon_files::MAX_CODES; t++) CHECK_EQ(map.code(t * 2654435761u), uint16_t(t));
+    for (uint32_t t = 0; t < 1000; t++) CHECK_EQ(map.code(t * 2654435761u), uint16_t(t));
+    CHECK(map.bytes() <= size_t(512) << 10);
+    CHECK(gctest::refusal_of<std::runtime_error>([&] { map.code(0xFFFFFFFFu); }).find("more than 65535") != std::string::npos);
 }
 
 // arc_index.bin is an encoded family whose logical stream is each arc slot's

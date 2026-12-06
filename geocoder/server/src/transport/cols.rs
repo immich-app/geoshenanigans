@@ -5,7 +5,7 @@ use super::container::{col, invalid, read_tail, Chunk, ColSpec, Input, Out, Sect
 use std::io::{self, Read, Write};
 
 /// The files a cols unit holds.
-pub const COLS_FILES: [&str; 4] = ["admin_polygons.bin", "street_ways.bin", "interp_ways.bin", "addr_index.bin"];
+pub const COLS_FILES: [&str; 3] = ["street_ways.bin", "interp_ways.bin", "addr_index.bin"];
 
 /// A row's fields in order, each its width and the column holding it, and the columns: a column
 /// holds one field, or a field the row repeats (addr_index.bin's 64 block starts), its values in
@@ -53,16 +53,14 @@ impl Layout {
     }
 }
 
-/// A cols file's name as COLS_FILES holds it and its row's layout: admin_polygons.bin's ring
-/// offset, name, area, country code, level and override, rank_address, a column each; a way
-/// group's off and anchor lat and lng (u32), a column each, then a column for each field its 16
+/// A cols file's name as COLS_FILES holds it and its row's layout: a way group's off and anchor
+/// lat and lng (u32), a column each, then a column for each field its 16
 /// ways repeat: their counts and codes (u16), an interpolation's starts, spans (u32) and
 /// interpolations (u8), their names (u32); addr_index.bin's superblock starts (u64), a column
 /// each, then a column for its 64 blocks' starts (u16) and one for their blob starts (u32).
 pub(super) fn layout_of(file: &str) -> io::Result<(&'static str, Layout)> {
     let name = COLS_FILES.iter().find(|&&f| f == file).ok_or_else(|| invalid(format!("{file} is no cols file")))?;
     let layout = match *name {
-        "admin_polygons.bin" => Layout::of(&[col(4, S), col(4, S), col(4, B), col(2, R), col(1, R), col(1, R)]),
         "street_ways.bin" | "interp_ways.bin" => {
             let mut l = Layout::of(&[col(4, D), col(4, D), col(4, D)]);
             l.repeat(16, &[col(2, B), col(2, B)]);

@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "admin_arcs.h"
+#include "admin_polygon_files.h"
 #include "geometry.h"
 #include "id_allocator.h"
 #include "parsed_data.h"
@@ -237,10 +238,32 @@ TEST(carry_is_off_without_a_previous_build_its_record_of_this_assembly_version_o
     // Records of another count than the sidecar's slots: nothing known.
     const std::string skewed = root.path() + "/skewed";
     write_previous(skewed, fixture());
-    fs::resize_file(skewed + "/planet/quality/exact/admin_polygons.bin", sizeof(AdminPolygonRecord));
+    const std::string skewed_exact = skewed + "/planet/quality/exact";
+    const std::vector<uint8_t> rows = admin_polygon_files::read_rows(skewed_exact);
+    const auto [fewer, fewer_index] = admin_polygon_files::encode(
+        rows.data(), rows.size() / admin_polygon_files::ROW - 1, uint32_t(fs::file_size(skewed_exact + "/admin_rings.bin")));
+    std::ofstream(skewed_exact + "/admin_polygons.bin", std::ios::binary)
+        .write(reinterpret_cast<const char*>(fewer.data()), std::streamsize(fewer.size()));
+    std::ofstream(skewed_exact + "/admin_ring_index.bin", std::ios::binary)
+        .write(reinterpret_cast<const char*>(fewer_index.data()), std::streamsize(fewer_index.size()));
     const Source short_records(skewed);
     CHECK(!short_records.on() && !short_records.knows_previous());
     CHECK(!short_records.had(relation_boundary_id(100)));
+    CHECK(short_records.status().find("admin_ring_index.bin") != std::string::npos);
+    // Records that don't decode: nothing known either.
+    const std::string cut = root.path() + "/cut";
+    write_previous(cut, fixture());
+    fs::resize_file(cut + "/planet/quality/exact/admin_polygons.bin", admin_polygon_files::RECORD + 1);
+    const Source cut_records(cut);
+    CHECK(!cut_records.on() && !cut_records.knows_previous());
+    // Without its rings, the records still say what it had.
+    const std::string ringless = root.path() + "/ringless";
+    write_previous(ringless, fixture());
+    fs::remove(ringless + "/planet/quality/exact/admin_rings.bin");
+    const Source no_rings(ringless);
+    CHECK(!no_rings.on() && no_rings.knows_previous());
+    CHECK(no_rings.had(relation_boundary_id(100)));
+    CHECK(no_rings.status().find("admin_rings.bin") != std::string::npos);
     // A record that can't be read.
     const std::string broken = root.path() + "/broken";
     write_previous(broken, fixture());

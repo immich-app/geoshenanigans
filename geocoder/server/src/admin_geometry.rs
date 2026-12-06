@@ -185,8 +185,9 @@ impl SurfaceMemo {
     }
 }
 
-/// The files `AdminGeometry::load` maps, by name.
-pub const ADMIN_GEOMETRY_FILES: [&str; 3] = ["admin_rings.bin", "arc_index.bin", "arc_vertices.bin"];
+/// The files a dir's boundaries are read from beside admin_polygons.bin, by name: the ring offsets
+/// of its records (lib.rs AdminRecords) and the three `AdminGeometry::load` maps.
+pub const ADMIN_GEOMETRY_FILES: [&str; 4] = [crate::ADMIN_RING_INDEX_FILE, "admin_rings.bin", "arc_index.bin", "arc_vertices.bin"];
 
 impl AdminGeometry {
     pub fn new(rings: FileBytes, arc_index: FileBytes, arc_vertices: FileBytes) -> Self {
@@ -198,7 +199,7 @@ impl AdminGeometry {
 
     /// The geometry files of the index in `dir`; the error names a file that is missing.
     pub fn load(dir: &str) -> Result<Self, String> {
-        let [rings, arc_index, arc_vertices] = ADMIN_GEOMETRY_FILES.map(|name| mmap_file(&format!("{dir}/{name}")));
+        let [rings, arc_index, arc_vertices] = ["admin_rings.bin", "arc_index.bin", "arc_vertices.bin"].map(|name| mmap_file(&format!("{dir}/{name}")));
         Ok(AdminGeometry::new(rings?, arc_index?, arc_vertices?))
     }
 

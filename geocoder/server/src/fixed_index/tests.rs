@@ -170,6 +170,7 @@ fn decoder_refuses_what_the_encoder_never_writes() {
         for i in 0..600 {
             let _ = ix.get(i);
             let _ = ix.pair(i);
+            ix.prefetch(i);
         }
     }
 }

@@ -17,6 +17,7 @@
 #include <tuple>
 #include <vector>
 
+#include "admin_polygon_files.h"
 #include "fixed_index.h"
 #include "geo_index.h"
 #include "in_place_edits.h"
@@ -2483,13 +2484,14 @@ TEST(patch_diff_refuses_a_cell_index_the_writer_wouldnt_write) {
 
 namespace {
 
-// A dir's admin geometry files as the builder lays them out: a 16-byte record
-// per polygon of keys (name and area the key) whose ring_offset starts its
+// A dir's admin geometry files as the builder lays them out: a record
+// (admin_polygon_files.h) per polygon of keys (name and area the key) whose ring_offset starts its
 // ring block in admin_rings.bin (the next one's ends it), of 8 + key % 5 bytes,
 // and n_arcs arc blocks of 16 + i % 7 bytes in arc_vertices.bin at the
 // offsets of arc_index.bin (a fixed index of them and the end). The blocks'
-// bytes come from seed: the patch tools read none of them.
-BuildDir admin_geometry(const std::vector<uint32_t>& keys, uint32_t n_arcs, uint32_t seed) {
+// bytes come from seed: the patch tools read none of them. Without `rings`,
+// every ring block is empty.
+BuildDir admin_geometry(const std::vector<uint32_t>& keys, uint32_t n_arcs, uint32_t seed, bool with_rings = true) {
     std::mt19937 rng(seed);
     std::vector<AdminPolygonRecord> records;
     std::vector<char> rings, arcs;
@@ -2500,7 +2502,7 @@ BuildDir admin_geometry(const std::vector<uint32_t>& keys, uint32_t n_arcs, uint
         p.admin_level = 8;
         p.area = static_cast<float>(key);
         records.push_back(admin_polygon_record(p, static_cast<uint32_t>(rings.size())));
-        for (uint32_t b = 0; b < 8 + key % 5; b++) rings.push_back(static_cast<char>(rng()));
+        for (uint32_t b = 0; with_rings && b < 8 + key % 5; b++) rings.push_back(static_cast<char>(rng()));
     }
     for (uint32_t i = 0; i < n_arcs; i++) {
         index.push_back(static_cast<uint32_t>(arcs.size()));
@@ -2508,8 +2510,11 @@ BuildDir admin_geometry(const std::vector<uint32_t>& keys, uint32_t n_arcs, uint
     }
     index.push_back(static_cast<uint32_t>(arcs.size()));
     const std::vector<uint8_t> oix = fixed_index::encode(index);
-    return {{"admin_polygons.bin", bytes_of(records)}, {"admin_rings.bin", rings}, {"arc_index.bin", std::vector<char>(oix.begin(), oix.end())},
-            {"arc_vertices.bin", arcs}};
+    const auto [polygons, ring_index] =
+        admin_polygon_files::encode(reinterpret_cast<const uint8_t*>(records.data()), records.size(), static_cast<uint32_t>(rings.size()));
+    return {{"admin_polygons.bin", std::vector<char>(polygons.begin(), polygons.end())},
+            {"admin_ring_index.bin", std::vector<char>(ring_index.begin(), ring_index.end())}, {"admin_rings.bin", rings},
+            {"arc_index.bin", std::vector<char>(oix.begin(), oix.end())}, {"arc_vertices.bin", arcs}};
 }
 
 // Ten polygons by key.
@@ -2556,8 +2561,9 @@ TEST(patch_diff_counts_the_admin_geometry_records_against_the_limit) {
 // The parent sent the admin polygons whole.
 TEST(patch_round_trip_moves_no_admin_slot_by_admin_polygon_content) {
     auto day = [](const std::vector<uint32_t>& keys, const std::vector<uint32_t>& poi_parents, const std::vector<uint32_t>& place_parents) {
-        BuildDir d = admin_geometry(keys, 0, 7);
-        d.erase("admin_rings.bin");
+        // The records and their empty ring blocks: admin_rings.bin empty, which
+        // the ring index ends at.
+        BuildDir d = admin_geometry(keys, 0, 7, false);
         d.erase("arc_index.bin");
         d.erase("arc_vertices.bin");
         std::vector<PoiRecord> pois;

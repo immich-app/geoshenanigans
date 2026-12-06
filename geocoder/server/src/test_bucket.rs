@@ -325,7 +325,8 @@ fn dataset(dir: &str) -> BTreeMap<&'static str, Vec<u8>> {
         ("arc_index.bin", arcs.arc_index()),
         ("arc_vertices.bin", arcs.arc_vertices()),
         ("admin_rings.bin", arcs.ring_blocks().concat()),
-        ("admin_polygons.bin", arcs.files()[0].1.clone()),
+        ("admin_polygons.bin", arcs.polygon_files().0),
+        ("admin_ring_index.bin", arcs.polygon_files().1),
     ])
 }
 

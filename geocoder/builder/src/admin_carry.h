@@ -11,9 +11,9 @@
 //
 // The polygons come from the previous build's exact tier
 // (<prev>/planet/quality/exact): admin_polygons.osm_ids names each polygon
-// slot's boundary and ring, admin_polygons.bin and admin_rings.bin give its
-// rings as refs to arc slots, and arc_index.bin and arc_vertices.bin those
-// arcs' raw vertices, which chain back into the rings exactly
+// slot's boundary and ring, admin_polygons.bin its record,
+// admin_ring_index.bin and admin_rings.bin its rings as refs to arc slots,
+// and arc_index.bin and arc_vertices.bin those arcs' raw vertices, which chain back into the rings exactly
 // (admin_arc_blocks.cpp check_lossless proves that of every build). A carried
 // polygon is in today's exact tier the same way, so a breakage of several
 // days carries on from one build to the next.

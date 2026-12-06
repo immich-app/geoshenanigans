@@ -28,9 +28,16 @@ pub use file_stamp::{stamps_of, FileStamp, Stamps, DATASET_FILES};
 mod fixed_index;
 mod hex;
 pub use hex::lower_hex;
-// No dataset file is an offset index yet.
+// No dataset file is an offset index (admin_ring_index.bin tried it: ring_codec).
 #[cfg_attr(not(test), allow(dead_code))]
 mod offset_index;
+/// admin_ring_index.bin's codec (builder admin_polygon_files.h ring_codec): a fixed index, as
+/// arc_index.bin's; the offset index was a third smaller but slowed find_admin past its budget.
+pub(crate) mod ring_codec {
+    #[cfg(any(test, feature = "fixtures"))]
+    pub(crate) use crate::fixed_index::encode;
+    pub(crate) use crate::fixed_index::{decode, Encoder, FixedIndex as Index};
+}
 pub mod place_files;
 pub mod poi_files;
 pub mod geography_box;
@@ -654,13 +661,24 @@ pub const POSTAL_AREA_INVALID: u8 = 15;
 /// The admin level `/polygons` gives a postcode area, the one the test portal colours as postal.
 pub const POLYGONS_POSTAL_LEVEL: u8 = 99;
 
-/// The bytes of an admin_polygons.bin record (builder AdminPolygonRecord): the u32 offset of its
-/// ring block in admin_rings.bin, every record's the running one, a tombstone's included (whose
-/// block, like that of a polygon a tier left without rings, is empty); its u32 name_id, NO_DATA
-/// for a tombstone; its f32 area; its u16 country code; admin_level << 4 | place_type_override;
-/// rank_address. A ring block runs to the next record's offset, the last to the end of
-/// admin_rings.bin.
-pub const ADMIN_POLYGON_RECORD_BYTES: u64 = 16;
+/// The bytes of an admin polygon's logical row, as the patch carries it (builder
+/// AdminPolygonRecord): the u32 offset of its ring block in admin_rings.bin, every record's the
+/// running one, a tombstone's included (whose block, like that of a polygon a tier left without
+/// rings, is empty); its u32 name_id, NO_DATA for a tombstone; its f32 area; its u16 country code;
+/// admin_level << 4 | place_type_override; rank_address. A ring block runs to the next record's
+/// offset, the last to the end of admin_rings.bin.
+pub const ADMIN_POLYGON_ROW_BYTES: u64 = 16;
+/// The files hold a row as (builder admin_polygon_files.h): in admin_polygons.bin, a record of
+/// ADMIN_POLYGON_RECORD_BYTES a slot (its name_id u32, area f32 and the u16 code of its last four
+/// bytes, its triple), then the code table (each code's triple, ADMIN_CODE_BYTES, in the order
+/// the triples are first seen) and the code count (u16), no table in a file of no records; in
+/// admin_ring_index.bin (ADMIN_RING_INDEX_FILE), each slot's ring offset and then the end of
+/// admin_rings.bin, as a fixed index (fixed_index.rs, ring_codec).
+pub const ADMIN_POLYGON_RECORD_BYTES: u64 = 10;
+pub const ADMIN_CODE_BYTES: u64 = 4;
+pub const ADMIN_RING_INDEX_FILE: &str = "admin_ring_index.bin";
+/// The most codes admin_polygons.bin holds: its count is a u16.
+pub const ADMIN_CODES_MAX: usize = 65_535;
 
 /// The file beside admin_polygons.bin of the polygons that go by the English name of the place
 /// node they link (builder types.h AdminOwnName): for each, its slot and its own name (a core
@@ -691,28 +709,34 @@ pub struct AdminPolygon {
 }
 
 impl AdminPolygon {
-    /// The record at `bytes` (ADMIN_POLYGON_RECORD_BYTES of them) whose ring block ends at
+    /// The logical row at `bytes` (ADMIN_POLYGON_ROW_BYTES of them) whose ring block ends at
     /// `ring_end`: the next record's offset, or admin_rings.bin's length after the last one. A
     /// block ending before it starts reads as empty.
     pub fn from_record(bytes: &[u8], ring_end: u64) -> AdminPolygon {
         let u32_at = |at: usize| u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
-        let ring_offset = u32_at(0);
+        Self::from_parts(&bytes[4..12], [bytes[12], bytes[13], bytes[14], bytes[15]], u64::from(u32_at(0)), ring_end)
+    }
+
+    /// The polygon of a record's name_id and area (`record`, 8 bytes), its triple (country code,
+    /// level byte, rank) and its ring block from `ring_offset` to `ring_end`.
+    pub fn from_parts(record: &[u8], triple: [u8; 4], ring_offset: u64, ring_end: u64) -> AdminPolygon {
+        let ring_offset = u32::try_from(ring_offset).unwrap_or(u32::MAX);
         let ring_bytes = u32::try_from(ring_end.saturating_sub(u64::from(ring_offset))).unwrap_or(0);
         AdminPolygon {
             ring_offset,
             ring_bytes,
-            name_id: u32_at(4),
-            admin_level: bytes[14] >> 4,
-            place_type_override: bytes[14] & 15,
-            rank_address: bytes[15],
-            area: f32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]),
-            country_code: u16::from_le_bytes([bytes[12], bytes[13]]),
+            name_id: u32::from_le_bytes([record[0], record[1], record[2], record[3]]),
+            admin_level: triple[2] >> 4,
+            place_type_override: triple[2] & 15,
+            rank_address: triple[3],
+            area: f32::from_le_bytes([record[4], record[5], record[6], record[7]]),
+            country_code: u16::from_le_bytes([triple[0], triple[1]]),
         }
     }
 
-    /// The record's bytes, as the builder writes them.
-    pub fn record_bytes(&self) -> [u8; ADMIN_POLYGON_RECORD_BYTES as usize] {
-        let mut b = [0u8; ADMIN_POLYGON_RECORD_BYTES as usize];
+    /// The logical row's bytes, as the patch carries them.
+    pub fn record_bytes(&self) -> [u8; ADMIN_POLYGON_ROW_BYTES as usize] {
+        let mut b = [0u8; ADMIN_POLYGON_ROW_BYTES as usize];
         b[0..4].copy_from_slice(&self.ring_offset.to_le_bytes());
         b[4..8].copy_from_slice(&self.name_id.to_le_bytes());
         b[8..12].copy_from_slice(&self.area.to_le_bytes());
@@ -720,6 +744,181 @@ impl AdminPolygon {
         b[14] = self.admin_level << 4 | self.place_type_override;
         b[15] = self.rank_address;
         b
+    }
+}
+
+/// A dir's admin polygon records: admin_polygons.bin's records and code table, and the ring
+/// offsets of admin_ring_index.bin (ADMIN_POLYGON_RECORD_BYTES), read in place.
+pub struct AdminRecords {
+    polygons: FileBytes,
+    ring_index: FileBytes,
+    ring_parts: (usize, usize),
+    records: u32,
+    codes: u32,
+    table_at: u64,
+}
+
+impl AdminRecords {
+    /// The records of these files, `what` naming them in an error: one for a code table the file
+    /// can't hold, whole records it doesn't end on, records without codes, or a ring index that is
+    /// none or of other than a value a record and the end. A record's code past the table reads
+    /// as no record (`record`).
+    pub fn open(polygons: FileBytes, ring_index: FileBytes, what: &str) -> Result<Self, String> {
+        let len = polygons.len();
+        let (records, codes, table_at) = if len == 0 {
+            (0, 0, 0)
+        } else {
+            let tail = polygons.read_chunk(len.checked_sub(2).ok_or_else(|| format!("{what}: admin_polygons.bin shorter than its code count"))?, 2);
+            let codes = u64::from(u16::from_le_bytes([tail[0], tail[1]]));
+            let table_at = len.checked_sub(ADMIN_CODE_BYTES * codes + 2).ok_or_else(|| format!("{what}: admin_polygons.bin's code table past its start"))?;
+            if table_at % ADMIN_POLYGON_RECORD_BYTES != 0 || table_at == 0 || codes == 0 {
+                return Err(format!("{what}: admin_polygons.bin of {table_at} bytes of records and {codes} codes"));
+            }
+            let records = u32::try_from(table_at / ADMIN_POLYGON_RECORD_BYTES).map_err(|_| format!("{what}: admin_polygons.bin past 2^32 records"))?;
+            (records, codes as u32, table_at)
+        };
+        let index = ring_codec::Index::parse(ring_index.as_slice()).ok_or_else(|| format!("{what}: {ADMIN_RING_INDEX_FILE} is no ring index"))?;
+        if index.len() != records as usize + 1 {
+            return Err(format!("{what}: {ADMIN_RING_INDEX_FILE} of {} values beside {records} records", index.len()));
+        }
+        let ring_parts = index.parts();
+        Ok(AdminRecords { polygons, ring_index, ring_parts, records, codes, table_at })
+    }
+
+    /// The records of these logical rows beside an admin_rings.bin of `rings_len` bytes, as the
+    /// builder writes them (the tests' and fixtures').
+    #[cfg(any(test, feature = "fixtures"))]
+    pub fn of_rows(rows: &[AdminPolygon], rings_len: u64) -> AdminRecords {
+        let (polygons, ring_index) = admin_polygon_files(rows, rings_len);
+        AdminRecords::open(FileBytes::Owned(polygons), FileBytes::Owned(ring_index), "rows").expect("the files of rows open")
+    }
+
+    /// The records, tombstones included.
+    pub fn len(&self) -> u32 {
+        self.records
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.records == 0
+    }
+
+    /// Record `idx`, a tombstone's too; None past the end, and for a code past the table or a
+    /// malformed ring index.
+    #[inline]
+    pub fn record(&self, idx: u32) -> Option<AdminPolygon> {
+        if idx >= self.records {
+            return None;
+        }
+        let at = u64::from(idx) * ADMIN_POLYGON_RECORD_BYTES;
+        let rec = self.polygons.read_chunk(at, ADMIN_POLYGON_RECORD_BYTES as usize);
+        let code = u32::from(u16::from_le_bytes([rec[8], rec[9]]));
+        if code >= self.codes {
+            return None;
+        }
+        let t = self.polygons.read_chunk(self.table_at + ADMIN_CODE_BYTES * u64::from(code), ADMIN_CODE_BYTES as usize);
+        let (start, end) = ring_codec::Index::from_parts(self.ring_index.as_slice(), self.ring_parts).pair(idx as usize)?;
+        Some(AdminPolygon::from_parts(&rec[..8], [t[0], t[1], t[2], t[3]], u64::from(start), u64::from(end)))
+    }
+
+    /// Asks for record `idx`'s bytes, and its ring offsets', ahead of a read.
+    #[inline]
+    pub fn prefetch(&self, idx: u32) {
+        self.polygons.prefetch(u64::from(idx) * ADMIN_POLYGON_RECORD_BYTES);
+        ring_codec::Index::from_parts(self.ring_index.as_slice(), self.ring_parts).prefetch(idx as usize);
+    }
+}
+
+/// admin_polygons.bin and admin_ring_index.bin of these logical rows (their ring offsets taken as
+/// they are) beside an admin_rings.bin of `rings_len` bytes, as the builder writes them
+/// (admin_polygon_files.h): codes in the order the triples are first seen (the tests' and
+/// fixtures').
+#[cfg(any(test, feature = "fixtures"))]
+pub fn admin_polygon_files(rows: &[AdminPolygon], rings_len: u64) -> (Vec<u8>, Vec<u8>) {
+    let (mut codes, mut code_of) = (Vec::new(), std::collections::HashMap::new());
+    let mut polygons = Vec::with_capacity(rows.len() * ADMIN_POLYGON_RECORD_BYTES as usize);
+    let mut offsets = Vec::with_capacity(rows.len() + 1);
+    for r in rows {
+        let row = r.record_bytes();
+        let triple = [row[12], row[13], row[14], row[15]];
+        let code = *code_of.entry(triple).or_insert_with(|| {
+            codes.push(triple);
+            codes.len() - 1
+        });
+        assert!(code < ADMIN_CODES_MAX, "more than {ADMIN_CODES_MAX} triples");
+        polygons.extend_from_slice(&row[4..12]);
+        polygons.extend_from_slice(&(code as u16).to_le_bytes());
+        offsets.push(r.ring_offset);
+    }
+    if !rows.is_empty() {
+        codes.iter().for_each(|t| polygons.extend_from_slice(t));
+        polygons.extend_from_slice(&(codes.len() as u16).to_le_bytes());
+    }
+    offsets.push(u32::try_from(rings_len).expect("admin_rings.bin under 4 GiB"));
+    (polygons, ring_codec::encode(&offsets).expect("ring offsets ascend"))
+}
+
+#[cfg(test)]
+mod admin_records_tests {
+    use super::*;
+
+    fn row(name_id: u32, cc: u16, admin_level: u8, rank: u8, ring_offset: u32) -> AdminPolygon {
+        AdminPolygon { ring_offset, ring_bytes: 0, name_id, admin_level, place_type_override: 1, rank_address: rank, area: name_id as f32 * 0.5, country_code: cc }
+    }
+
+    // The files hold each row as it was, its ring block running to the next one's offset, the
+    // codes given in the order the triples first come.
+    #[test]
+    fn records_read_back_as_their_rows_with_codes_first_seen_first() {
+        let rows = [row(7, 528, 2, 4, 0), row(8, 36, 4, 8, 10), row(9, 528, 2, 4, 10), row(NO_DATA, 0, 0, 0, 25)];
+        let (polygons, ring_index) = admin_polygon_files(&rows, 40);
+        // Three triples: 4 records of 10 bytes, 3 table entries of 4, the count.
+        assert_eq!(polygons.len(), 4 * 10 + 3 * 4 + 2);
+        let codes: Vec<u16> = (0..4).map(|i| u16::from_le_bytes([polygons[10 * i + 8], polygons[10 * i + 9]])).collect();
+        assert_eq!(codes, [0, 1, 0, 2]);
+        let records = AdminRecords::open(FileBytes::Owned(polygons), FileBytes::Owned(ring_index), "t").unwrap();
+        assert_eq!(records.len(), 4);
+        let ends = [10, 10, 25, 40];
+        for (i, r) in rows.iter().enumerate() {
+            let got = records.record(i as u32).unwrap();
+            assert_eq!(got, AdminPolygon { ring_bytes: ends[i] - r.ring_offset, ..*r }, "record {i}");
+            assert_eq!(got.record_bytes(), AdminPolygon { ring_bytes: 0, ..got }.record_bytes());
+        }
+        assert_eq!(records.record(4), None);
+        // No records: an empty file, and a ring index of the end alone.
+        let (none, end) = admin_polygon_files(&[], 0);
+        assert!(none.is_empty());
+        assert!(AdminRecords::open(FileBytes::Owned(none), FileBytes::Owned(end), "t").unwrap().is_empty());
+    }
+
+    // A table its file can't hold, records it doesn't end on, records without codes, a ring index
+    // of other than a value a record and the end or none at all are refused; a code past the
+    // table reads as no record.
+    #[test]
+    fn records_of_a_malformed_table_or_ring_index_are_refused() {
+        let rows = [row(7, 528, 2, 4, 0), row(8, 36, 4, 8, 10)];
+        let (polygons, ring_index) = admin_polygon_files(&rows, 20);
+        let open = |p: &[u8], i: &[u8]| AdminRecords::open(FileBytes::Owned(p.to_vec()), FileBytes::Owned(i.to_vec()), "t").map(|r| r.len());
+        assert_eq!(open(&polygons, &ring_index), Ok(2));
+        // A count past the file, a truncated table, no codes, a lone byte.
+        let mut past = polygons.clone();
+        let n = past.len();
+        past[n - 2..].copy_from_slice(&1000u16.to_le_bytes());
+        assert!(open(&past, &ring_index).unwrap_err().contains("code table past its start"));
+        assert!(open(&polygons[1..], &ring_index).unwrap_err().contains("bytes of records and 2 codes"));
+        let mut zero = polygons[..20].to_vec();
+        zero.extend(0u16.to_le_bytes());
+        assert!(open(&zero, &ring_index).unwrap_err().contains("0 codes"));
+        assert!(open(&[7], &ring_index).is_err());
+        // A ring index of another count, and none.
+        let three = ring_codec::encode(&[0, 10, 15, 20]).unwrap();
+        assert!(open(&polygons, &three).unwrap_err().contains("of 4 values beside 2 records"));
+        assert!(open(&polygons, b"not an index").unwrap_err().contains("is no ring index"));
+        // A record's code past the table.
+        let mut bad = polygons.clone();
+        bad[10 + 8..10 + 10].copy_from_slice(&2u16.to_le_bytes());
+        let records = AdminRecords::open(FileBytes::Owned(bad), FileBytes::Owned(ring_index), "t").unwrap();
+        assert!(records.record(0).is_some());
+        assert_eq!(records.record(1), None);
     }
 }
 
@@ -1396,10 +1595,9 @@ impl AdminScan {
         let (lat, lng) = point.degrees();
         // Each record and most ring headers are read below wherever the point is, so they are
         // requested before the first one is needed: their cache misses overlap.
-        let record_bytes = ADMIN_POLYGON_RECORD_BYTES;
         let mut rings = Vec::new();
         index.admin_index.with_ids(cell_id_at_level(lat, lng, index.admin_cell_level), |ids| {
-            ids.iter().for_each(|&id| index.admin_polygons.prefetch((id & ID_MASK) as u64 * record_bytes));
+            ids.iter().for_each(|&id| index.admin_polygons.prefetch(id & ID_MASK));
             for &id in ids {
                 if let Some(poly) = index.admin_polygon(id & ID_MASK) { rings.push((id, poly)); }
             }
@@ -1472,7 +1670,7 @@ pub struct Index {
     // The OSM section's own postcode or the TIGER range's ZIP, when present.
     pub interp_postcodes: Option<SideBlocks>,
     pub admin_index: CellPairs,
-    pub admin_polygons: FileBytes,
+    pub admin_polygons: AdminRecords,
     /// admin_own_names.bin (ADMIN_OWN_NAMES_FILE); none in a dir without it.
     pub admin_own_names: Option<FileBytes>,
     pub admin_geometry: AdminGeometry,
@@ -1672,22 +1870,6 @@ fn with_footprint<R>(read: impl FnOnce(&mut Vec<NodeCoord>) -> R) -> R {
 pub const INTERIOR_FLAG: u32 = 0x80000000;
 pub const ID_MASK: u32 = 0x7FFFFFFF;
 
-/// Record `idx` of the admin_polygons.bin `polygons`, a tombstone's too, beside an
-/// admin_rings.bin of `rings_len` bytes; None past the end.
-pub(crate) fn polygon_record(polygons: &FileBytes, rings_len: u64, idx: u32) -> Option<AdminPolygon> {
-    let at = u64::from(idx) * ADMIN_POLYGON_RECORD_BYTES;
-    if at + ADMIN_POLYGON_RECORD_BYTES > polygons.len() { return None; }
-    // The record and the next one's ring offset, where its block ends.
-    let last = at + 2 * ADMIN_POLYGON_RECORD_BYTES > polygons.len();
-    let bytes = polygons.read_chunk(at, if last { 16 } else { 20 });
-    let ring_end = if last {
-        rings_len
-    } else {
-        u64::from(u32::from_le_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]))
-    };
-    Some(AdminPolygon::from_record(&bytes, ring_end))
-}
-
 pub fn mmap_file(path: &str) -> Result<FileBytes, String> {
     let file = File::open(path).map_err(|e| format!("Failed to open {}: {}", path, e))?;
     mmap_opened(&file, path)
@@ -1885,7 +2067,7 @@ impl Index {
             interps,
             interp_postcodes,
             admin_index,
-            admin_polygons: mmap_file(&format!("{}/admin_polygons.bin", dir))?,
+            admin_polygons: AdminRecords::open(mmap_file(&format!("{dir}/admin_polygons.bin"))?, mmap_file(&format!("{dir}/{ADMIN_RING_INDEX_FILE}"))?, dir)?,
             admin_own_names,
             admin_geometry: AdminGeometry::load(dir)?,
             poi_index,
@@ -1990,12 +2172,12 @@ impl Index {
 
     /// The records admin_polygons.bin holds, tombstones included.
     pub fn admin_polygon_count(&self) -> u32 {
-        u32::try_from(self.admin_polygons.len() / ADMIN_POLYGON_RECORD_BYTES).unwrap_or(u32::MAX)
+        self.admin_polygons.len()
     }
 
     /// Record `idx` of admin_polygons.bin, a tombstone's too; None past the end.
     pub fn admin_polygon_record(&self, idx: u32) -> Option<AdminPolygon> {
-        polygon_record(&self.admin_polygons, self.admin_geometry.rings_len(), idx)
+        self.admin_polygons.record(idx)
     }
 
     pub fn admin_polygon(&self, idx: u32) -> Option<AdminPolygon> {
@@ -5642,7 +5824,7 @@ mod query_tests {
             arcs.ring_polygon(arc_fixture::record(name(boundary), admin_level, (n - s) * (e - w)), 0, &[ring.to_vec()]);
             admin_pairs.push((cell((s + n) / 2.0, (w + e) / 2.0), id as u32));
         }
-        let [(_, polygons), (_, rings), (_, arc_index), (_, arc_vertices)] = arcs.files();
+        let [(_, polygons), (_, ring_index), (_, rings), (_, arc_index), (_, arc_vertices)] = arcs.files();
         let records: Vec<PlaceNode> = nodes.iter()
             .map(|&(lat, lng, node, place_type)| PlaceNode {
                 lat, lng, name_id: name(node), place_type, _pad1: 0, rank_address: PLACE_NODE_RANK[place_type as usize], parent_poly_id: NO_DATA,
@@ -5657,7 +5839,7 @@ mod query_tests {
             interps: None,
             interp_postcodes: None,
             admin_index,
-            admin_polygons: FileBytes::Owned(polygons),
+            admin_polygons: AdminRecords::open(FileBytes::Owned(polygons), FileBytes::Owned(ring_index), "fixture").unwrap(),
             admin_own_names: None,
             admin_geometry: AdminGeometry::new(FileBytes::Owned(rings), FileBytes::Owned(arc_index), FileBytes::Owned(arc_vertices)),
             poi_index: None,
@@ -5865,6 +6047,13 @@ mod query_tests {
         }
     }
 
+    /// The index with record `slot`'s country code `cc`, its files written again.
+    fn set_country(idx: &mut Index, slot: u32, cc: [u8; 2]) {
+        let mut rows: Vec<AdminPolygon> = (0..idx.admin_polygons.len()).map(|i| idx.admin_polygons.record(i).unwrap()).collect();
+        rows[slot as usize].country_code = u16::from_le_bytes(cc);
+        idx.admin_polygons = AdminRecords::of_rows(&rows, idx.admin_geometry.rings_len());
+    }
+
     // The location line names the water in its landmark's place (water.landmark, water.rs) as
     // the address served decides: the flag comes last inside water, only where it is set, and
     // changes nothing else in the answer.
@@ -5876,9 +6065,7 @@ mod query_tests {
         let (switzerland, vaud) = (("Switzerland", 2, [45.45, 5.55, 47.45, 7.55]), ("Vaud", 4, [45.95, 6.05, 46.95, 7.05]));
         let with = |water: Option<WaterLayer>| {
             let mut idx = index(&[switzerland, vaud], &[]);
-            if let FileBytes::Owned(records) = &mut idx.admin_polygons {
-                records[12..14].copy_from_slice(&(u16::from(b'c') << 8 | u16::from(b'h')).to_le_bytes());
-            }
+            set_country(&mut idx, 0, *b"ch");
             idx.water = water;
             multi(vec![("europe", idx)]).query_json(lat, lng)
         };
@@ -5911,9 +6098,7 @@ mod query_tests {
         let (switzerland, vaud) = (("Switzerland", 2, [45.45, 5.55, 47.45, 7.55]), ("Vaud", 4, [45.95, 6.05, 46.95, 7.05]));
         let europe = |water: Option<WaterLayer>| {
             let mut idx = index(&[switzerland, vaud], &[]);
-            if let FileBytes::Owned(records) = &mut idx.admin_polygons {
-                records[12..14].copy_from_slice(&(u16::from(b'c') << 8 | u16::from(b'h')).to_le_bytes());
-            }
+            set_country(&mut idx, 0, *b"ch");
             idx.water = water;
             multi(vec![("europe", idx)])
         };
@@ -13162,7 +13347,7 @@ mod admin_scan_tests {
                 by_cell.entry(cell_ids[k]).or_default().push(id as u32 | if interior { INTERIOR_FLAG } else { 0 });
             }
         }
-        let [(_, polygons), (_, ring_blocks), (_, arc_index), (_, arc_vertices)] = arcs.files();
+        let [(_, polygons), (_, ring_index), (_, ring_blocks), (_, arc_index), (_, arc_vertices)] = arcs.files();
         // The builder sorts each cell's entries by value (cell_pairs::write does).
         let (cells, entries) = cell_pairs::write(&by_cell.into_iter().collect::<Vec<_>>(), cell_pairs::ADMIN);
         let len = strings.len() as u32;
@@ -13171,7 +13356,7 @@ mod admin_scan_tests {
             addrs: None,
             interps: None, interp_postcodes: None,
             admin_index: CellPairs::open(FileBytes::Owned(cells), FileBytes::Owned(entries), cell_pairs::ADMIN, DEFAULT_ADMIN_CELL_LEVEL).unwrap(),
-            admin_polygons: FileBytes::Owned(polygons),
+            admin_polygons: AdminRecords::open(FileBytes::Owned(polygons), FileBytes::Owned(ring_index), "fixture").unwrap(),
             admin_own_names: None,
             admin_geometry: AdminGeometry::new(FileBytes::Owned(ring_blocks), FileBytes::Owned(arc_index), FileBytes::Owned(arc_vertices)),
             poi_index: None, poi_records: None, poi_vertices: None, poi_radius: None,

@@ -87,7 +87,7 @@ fn refusal(unit: &[u8]) -> String {
 }
 
 /// The files of `files` a unit of `kind` holds: all of them for cols, else the kind's members
-/// (an arcs unit's dir holds admin_polygons.bin beside them, which the encoder reads).
+/// (an arcs unit's dir holds admin_ring_index.bin beside them, which the encoder reads).
 fn members_in<'a>(kind: Kind, files: &'a [(&str, Vec<u8>)]) -> Vec<&'a (&'a str, Vec<u8>)> {
     files.iter().filter(|(n, _)| kind == Kind::Cols || kind.members().contains(n)).collect()
 }
@@ -112,12 +112,18 @@ fn members_of(kind: Kind, bytes: Vec<Vec<u8>>) -> Files {
     kind.members().iter().copied().zip(bytes).collect()
 }
 
-/// An arcs unit's members of the fixture and, beside them, its admin_polygons.bin, whose ring
+/// An arcs unit's members of the fixture and, beside them, its admin_ring_index.bin, whose ring
 /// offsets say where its ring blocks start.
 fn arc_files(fx: &ArcFixture) -> Files {
     let mut files = members_of(Kind::Arcs, vec![fx.arc_index(), fx.arc_vertices(), fx.ring_blocks().concat()]);
-    files.push(("admin_polygons.bin", fx.files()[0].1.clone()));
+    files.push(("admin_ring_index.bin", fx.polygon_files().1));
     files
+}
+
+/// A polygons unit's members of the fixture.
+fn polygon_files(fx: &ArcFixture) -> Files {
+    let (polygons, ring_index) = fx.polygon_files();
+    members_of(Kind::Polygons, vec![polygons, ring_index])
 }
 
 /// A unit's sections: each one's chunks, as the units they hold and the bytes their columns take
@@ -133,6 +139,7 @@ fn sections_of(unit: &[u8]) -> Sections {
         Kind::Pois => vec![10, 10],
         Kind::Arcs => vec![arcs::SLOTS.len(), arcs::RINGS.len()],
         Kind::Cols => vec![head.fields.unwrap().iter().map(|f| f.1 as usize + 1).max().unwrap()],
+        Kind::Polygons => vec![polygons::ROWS.len()],
     };
     let mut out = Vec::new();
     for n in columns {
@@ -471,8 +478,7 @@ fn fixture_datasets_come_back_and_the_readers_read_them_as_before() {
         });
         assert_eq!(got.as_ref(), want.as_ref(), "slot {slot}");
     }
-    let polygons = fx.files()[0].1.clone();
-    round_trip(Kind::Cols, Some("admin_polygons.bin"), &[("admin_polygons.bin", polygons)]);
+    round_trip(Kind::Polygons, None, &polygon_files(&fx));
 }
 
 #[test]
@@ -482,7 +488,11 @@ fn a_place_area_s_rank_comes_back() {
     let record = AdminPolygon { place_type_override: 2, rank_address: 20, ..crate::arc_fixture::record(3, 15, 0.25) };
     let bytes = record.record_bytes().to_vec();
     assert_eq!((bytes[14], bytes[15]), (15 << 4 | 2, 20));
-    round_trip(Kind::Cols, Some("admin_polygons.bin"), &[("admin_polygons.bin", bytes)]);
+    let (polygons, ring_index) = crate::admin_polygon_files(&[record], 0);
+    let unit = round_trip(Kind::Polygons, None, &members_of(Kind::Polygons, vec![polygons, ring_index]));
+    let (_, m) = decoded(&unit).unwrap_or_else(|(e, _)| panic!("{e}"));
+    let records = crate::AdminRecords::open(FileBytes::Owned(m[0].1.clone()), FileBytes::Owned(m[1].1.clone()), "unit").unwrap();
+    assert_eq!(records.record(0), Some(record));
 }
 
 #[test]
@@ -560,20 +570,24 @@ fn golden_sets() -> Vec<(&'static str, Kind, Option<&'static str>, Files)> {
     fx.polygon(record(1, 2, 1.0), &[[0, 2, 3, 0, 2, 3, 0, 2, 3].map(Ref::fwd).to_vec()]);
     fx.tombstone();
     fx.polygon(record(2, 4, 1.0), &[vec![Ref::rev(3), Ref::fwd(0)]]);
-    let mut polygons = Vec::new();
-    for (ring_offset, name_id, area, country_code, admin_level) in [(0, 7, 0.5f32, 528u16, 2u8), (96, 11, 0.0625, 528, 8), (160, 12, 3.25, 36, 4)] {
-        let p = AdminPolygon {
+    // Four records, two of one triple, a tombstone among them, their ring blocks 96, 64 and 0 bytes
+    // long and the last's to 200.
+    let mut rows = Vec::new();
+    for (ring_offset, name_id, area, country_code, admin_level) in [(0, 7, 0.5f32, 528u16, 2u8), (96, 11, 0.0625, 528, 8), (160, 12, 3.25, 528, 8), (160, NO_DATA, 0.0, 0, 0)] {
+        rows.push(AdminPolygon {
             ring_offset, ring_bytes: 0, name_id, admin_level, place_type_override: (admin_level == 8) as u8, rank_address: 2 * admin_level, area,
             country_code,
-        };
-        polygons.extend(p.record_bytes());
+        });
     }
-    polygons.extend([1, 2, 3, 4, 5]);
+    let (polygons, ring_index) = crate::admin_polygon_files(&rows, 200);
+    // A street way group's row (140 bytes) and part of another.
+    let ways: Vec<u8> = (0..145u32).map(|i| (i * 7 % 251) as u8).collect();
     vec![
         ("two cells, a label and a hidden node", Kind::Places, None, members_of(Kind::Places, vec![hex(&place[2]), hex(&place[3]), hex(&place[4])])),
         ("the widths' and varints' edges", Kind::Pois, None, members_of(Kind::Pois, vec![hex(&pois[3]), hex(&pois[4])])),
         ("three arcs, a dead slot, a box and two rings", Kind::Arcs, None, arc_files(&fx)),
-        ("three polygons and part of a row", Kind::Cols, Some("admin_polygons.bin"), vec![("admin_polygons.bin", polygons)]),
+        ("a street way group and part of a row", Kind::Cols, Some("street_ways.bin"), vec![("street_ways.bin", ways)]),
+        ("four polygons of three triples, a tombstone", Kind::Polygons, None, members_of(Kind::Polygons, vec![polygons, ring_index])),
     ]
 }
 
@@ -587,7 +601,7 @@ fn write_golden_units() {
         "# Transport units of a few hundred bytes, a kind each: what the case covers, its kind, its cols\n\
          # file (- for the other kinds), its members (name:hex, joined by ;), the unit as hex (the\n\
          # stream before zstd, transport.rs) and the files beside the members the encoder reads (an\n\
-         # arcs unit's admin_polygons.bin; - for none). The server's transport tests decode each unit\n\
+         # arcs unit's admin_ring_index.bin; - for none). The server's transport tests decode each unit\n\
          # to its members and encode the members back to it, which pins the stream: a change to these\n\
          # is a change of TRANSPORT_VERSION. Written by the transport tests' write_golden_units.\n\
          case\tkind\tfile\tmembers\tunit\tbeside\n",
@@ -986,36 +1000,35 @@ fn rings_whose_boxes_or_lengths_are_not_their_arcs_are_refused_by_encode() {
         crate::arc_blocks::varint(&rings, &mut at).unwrap();
     }
     let body_at = at;
-    // One block at byte 0: one record.
-    let one_block = record(1, 2, 1.0).record_bytes().to_vec();
-    let with = |rings: Vec<u8>, polygons: Vec<u8>| -> Files {
-        vec![("arc_index.bin", files[0].1.clone()), ("arc_vertices.bin", files[1].1.clone()), ("admin_rings.bin", rings), ("admin_polygons.bin", polygons)]
+    // One block at byte 0: one slot's offset, and the end.
+    let index_of = |offsets: &[u32]| crate::ring_codec::encode(offsets).unwrap();
+    let one_block = |rings: &[u8]| index_of(&[0, rings.len() as u32]);
+    let with = |rings: Vec<u8>, ring_index: Vec<u8>| -> Files {
+        vec![("arc_index.bin", files[0].1.clone()), ("arc_vertices.bin", files[1].1.clone()), ("admin_rings.bin", rings), ("admin_ring_index.bin", ring_index)]
     };
     let widened = {
         let mut r = rings.clone();
         r[1] ^= 2;
         r
     };
-    assert!(refused(&with(widened, one_block.clone())).contains("admin_rings.bin: the chunk at byte 0: not as decode writes it back"));
+    assert!(refused(&with(widened.clone(), one_block(&widened))).contains("admin_rings.bin: the chunk at byte 0: not as decode writes it back"));
     let mut long = rings.clone();
     long[body_at] += 1;
-    assert!(refused(&with(long, one_block.clone())).starts_with("transport: admin_rings.bin: the chunk at byte 0: "));
+    assert!(refused(&with(long.clone(), one_block(&long))).starts_with("transport: admin_rings.bin: the chunk at byte 0: "));
     // A ref past the slots, a chunk of no refs, one cut short.
     let mut past = Vec::new();
     crate::arc_fixture::put_varint(1 << 2 | 1, &mut past);
     crate::arc_fixture::put_varint(crate::arc_fixture::zigzag(12) << 1, &mut past);
-    assert_eq!(refused(&with(past, one_block.clone())), "transport: admin_rings.bin: the chunk at byte 0: a ref to slot 12, past the 12 arc slots");
-    assert_eq!(refused(&with(vec![1], one_block.clone())), "transport: admin_rings.bin: the chunk at byte 0: 0 refs");
-    assert_eq!(refused(&with(vec![2 << 2 | 1, 0], one_block.clone())), "transport: admin_rings.bin: the chunk at byte 0: a ref cut short or past 64 bits");
-    // Ring offsets that start a block inside a chunk, past the file, or where no chunk does; and
-    // rings without the records beside them.
-    let at = |offsets: &[u32]| -> Vec<u8> {
-        offsets.iter().flat_map(|&o| AdminPolygon { ring_offset: o, ..record(1, 2, 1.0) }.record_bytes()).collect()
-    };
-    assert_eq!(refused(&with(rings.clone(), at(&[0, 3]))), "transport: admin_rings.bin: the chunk at byte 0: a ring block starts inside it");
-    assert_eq!(refused(&with(rings.clone(), at(&[0, rings.len() as u32 + 1]))), "transport: admin_polygons.bin: record 0's ring block runs back or past admin_rings.bin");
-    assert!(refused(&with(rings.clone(), at(&[5, 0]))).contains("record 0's ring block runs back or past admin_rings.bin"));
-    assert!(refused(&members_of(Kind::Arcs, vec![files[0].1.clone(), files[1].1.clone(), rings.clone()])).contains("admin_polygons.bin"));
+    assert_eq!(refused(&with(past.clone(), one_block(&past))), "transport: admin_rings.bin: the chunk at byte 0: a ref to slot 12, past the 12 arc slots");
+    assert_eq!(refused(&with(vec![1], one_block(&[1]))), "transport: admin_rings.bin: the chunk at byte 0: 0 refs");
+    assert_eq!(refused(&with(vec![2 << 2 | 1, 0], one_block(&[0, 0]))), "transport: admin_rings.bin: the chunk at byte 0: a ref cut short or past 64 bits");
+    // Ring offsets that start a block inside a chunk, that end elsewhere than the file or are no
+    // offset index; and rings without the ring index beside them.
+    let n = rings.len() as u32;
+    assert_eq!(refused(&with(rings.clone(), index_of(&[0, 3, n]))), "transport: admin_rings.bin: the chunk at byte 0: a ring block starts inside it");
+    assert!(refused(&with(rings.clone(), index_of(&[0, n + 1]))).starts_with("transport: admin_ring_index.bin: ends at Some("));
+    assert!(refused(&with(rings.clone(), vec![1, 2, 3])).starts_with("transport: admin_ring_index.bin: "));
+    assert!(refused(&members_of(Kind::Arcs, vec![files[0].1.clone(), files[1].1.clone(), rings.clone()])).contains("admin_ring_index.bin"));
 }
 
 #[test]
@@ -1081,6 +1094,65 @@ fn a_ring_chunk_of_no_refs_or_a_ref_past_the_slots_is_refused_by_decode() {
     assert_eq!(refusal(&unit(2, &[start(1 << 2 | 1)], &[4], &[])), "transport: a ring ref to slot 1, past the unit's 1 arc slots");
     assert_eq!(refusal(&unit(2, &[start(2 << 2 | 1)], &[0], &[])), "transport: a ring chunk's refs: 0 values where the chunk's units have 1");
     assert_eq!(refusal(&unit(2, &[start(1 << 2 | 1)], &[3], &[])), "transport: a ring ref to a slot outside u32");
+}
+
+#[test]
+fn a_polygons_unit_of_the_formats_most_triples_comes_back_and_one_more_is_refused() {
+    // 65,535 triples, each a country code and a level: the code table at its cap.
+    let rows: Vec<AdminPolygon> = (0..65_535u32)
+        .map(|i| AdminPolygon {
+            ring_offset: i * 3, ring_bytes: 0, name_id: i, admin_level: (i >> 16) as u8, place_type_override: 0, rank_address: 0,
+            area: i as f32, country_code: i as u16,
+        })
+        .collect();
+    let (polygons, ring_index) = crate::admin_polygon_files(&rows, 3 * 65_535);
+    round_trip(Kind::Polygons, None, &members_of(Kind::Polygons, vec![polygons, ring_index]));
+    // One more: a unit of 65,536 rows of distinct triples, which decode refuses.
+    let n = 65_536u64;
+    let cols = [
+        raw(4, &vec![1; n as usize]),
+        raw(4, &(0..n).collect::<Vec<_>>()),
+        raw(4, &vec![0; n as usize]),
+        raw(2, &(0..n).map(|i| i & 0xFFFF).collect::<Vec<_>>()),
+        raw(1, &(0..n).map(|i| i >> 16).collect::<Vec<_>>()),
+        raw(1, &vec![0; n as usize]),
+    ];
+    let unit = Stream::head(Kind::Polygons, &[("admin_polygons.bin", 10 * n + 4 * n + 2), ("admin_ring_index.bin", 1 << 20)], None)
+        .chunk(n as u32, &cols)
+        .end(&[])
+        .0;
+    assert_eq!(refusal(&unit), "transport: more than 65535 (country code, level, rank) triples");
+}
+
+#[test]
+fn polygon_files_the_stream_cant_give_back_are_refused_by_encode() {
+    let refused = |files: Files| {
+        let dir = dir_of(&files);
+        encode(Kind::Polygons, dir.path(), None, io::sink()).err().unwrap_or_else(|| panic!("encoded")).to_string()
+    };
+    let rows: Vec<AdminPolygon> = (0..3u32)
+        .map(|i| AdminPolygon { ring_offset: 4 * i, ring_bytes: 0, name_id: i, admin_level: 2 + i as u8, place_type_override: 0, rank_address: 0, area: 1.0, country_code: 0 })
+        .collect();
+    let (polygons, ring_index) = crate::admin_polygon_files(&rows, 12);
+    // Codes in another order than the triples come: records 0 and 1 swap codes, and the table.
+    let mut swapped = polygons.clone();
+    swapped[8] = 1;
+    swapped[18] = 0;
+    let t = 30;
+    let (a, b) = (swapped[t..t + 4].to_vec(), swapped[t + 4..t + 8].to_vec());
+    swapped[t..t + 4].copy_from_slice(&b);
+    swapped[t + 4..t + 8].copy_from_slice(&a);
+    assert!(refused(members_of(Kind::Polygons, vec![swapped, ring_index.clone()])).contains("where the codes in the order the triples come give another"));
+    // A table of a code no record has; a ring index starting past 0, or of another count.
+    let mut extra = polygons[..30].to_vec();
+    extra.extend(&polygons[30..42]);
+    extra.extend([9, 9, 9, 9]);
+    extra.extend(4u16.to_le_bytes());
+    assert!(refused(members_of(Kind::Polygons, vec![extra, ring_index.clone()])).contains("a table of 4 codes, of which the records give 3"));
+    let late = crate::ring_codec::encode(&[2, 4, 8, 12]).unwrap();
+    assert!(refused(members_of(Kind::Polygons, vec![polygons.clone(), late])).contains("a first ring block that starts past 0"));
+    let short = crate::ring_codec::encode(&[0, 12]).unwrap();
+    assert!(refused(members_of(Kind::Polygons, vec![polygons, short])).contains("2 values beside 3 records"));
 }
 
 #[test]

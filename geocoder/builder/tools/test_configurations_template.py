@@ -17,7 +17,7 @@ PATCHING = os.path.join(HERE, "..", "..", "PATCHING.md")
 WATER_DIR_WITH_A_SEA = os.path.join(HERE, "..", "..", "testdata", "water_dir", "day3")
 
 # The client files of a water dir, as the builder writes them (water_layer.h).
-WATER_DIR_FILES = ["admin_cells.bin", "admin_entries.bin", "admin_polygons.bin", "admin_rings.bin", "arc_index.bin",
+WATER_DIR_FILES = ["admin_cells.bin", "admin_entries.bin", "admin_polygons.bin", "admin_ring_index.bin", "admin_rings.bin", "arc_index.bin",
                    "arc_vertices.bin", "strings_core.bin", "strings_layout.json", "water_cut_arcs.bin", "water_meta.json",
                    "attribution.json"]
 WATER_DIRS = {"major": "water/major/simplified", "all": "water/all/simplified", "all-exact": "water/all/exact"}

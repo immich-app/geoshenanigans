@@ -18,6 +18,7 @@
 
 #include <s2/s2cell_id.h>
 
+#include "admin_polygon_files.h"
 #include "arc_blocks.h"
 #include "captured_stderr.h"
 #include "cell_pairs.h"
@@ -145,11 +146,24 @@ struct Bytes {
     const char* at(uint64_t off, size_t) const { return data.data() + off; }
 };
 
+// The records of the dir `dir` of `files` as their 16-byte rows
+// (admin_polygon_files.h): none without admin_polygons.bin.
+std::vector<char> rows_of(const std::map<std::string, std::vector<char>>& files, const std::string& dir) {
+    if (!files.count(dir + "/admin_polygons.bin")) return {};
+    const std::vector<char>& polygons = files.at(dir + "/admin_polygons.bin");
+    const std::vector<char>& index = files.at(dir + "/admin_ring_index.bin");
+    std::vector<char> rows;
+    admin_polygon_files::decode(reinterpret_cast<const uint8_t*>(polygons.data()), polygons.size(), reinterpret_cast<const uint8_t*>(index.data()),
+                                index.size(), files.at(dir + "/admin_rings.bin").size(),
+                                [&](const uint8_t* row) { rows.insert(rows.end(), row, row + admin_polygon_files::ROW); });
+    return rows;
+}
+
 // The name of each slot of the dir `dir` of `files`, from its
 // strings_core.bin: "" for a tombstone.
 std::vector<std::string> slot_names(const std::map<std::string, std::vector<char>>& files, const std::string& dir) {
     const std::vector<char>& core = files.at(dir + "/strings_core.bin");
-    const std::vector<char>& records = files.at(dir + "/admin_polygons.bin");
+    const std::vector<char> records = rows_of(files, dir);
     string_files::Decoder d(reinterpret_cast<const uint8_t*>(core.data()), core.size());
     std::vector<char> pool;
     while (d.next()) pool.insert(pool.end(), d.data(), d.data() + d.size());
@@ -625,8 +639,8 @@ TEST(the_water_dirs_hold_every_file_and_keep_each_polygons_slot_the_next_day) {
     const std::string one = root.path() + "/one";
     write(day1, one);
     const auto files = tree(one);
-    const std::vector<std::string> client = {"admin_polygons.bin", "admin_rings.bin", "arc_index.bin", "arc_vertices.bin",
-                                             "admin_cells.bin", "admin_entries.bin", "strings_core.bin",
+    const std::vector<std::string> client = {"admin_polygons.bin", "admin_ring_index.bin", "admin_rings.bin", "arc_index.bin",
+                                             "arc_vertices.bin", "admin_cells.bin", "admin_entries.bin", "strings_core.bin",
                                              "strings_layout.json", "water_cut_arcs.bin", "water_meta.json",
                                              "attribution.json"};
     for (const char* dir : {"water/all/simplified", "water/all/exact", "water/major/simplified"})
@@ -641,12 +655,12 @@ TEST(the_water_dirs_hold_every_file_and_keep_each_polygons_slot_the_next_day) {
     for (const char* f : {"admin_cells.bin", "admin_entries.bin", "strings_core.bin", "strings_layout.json",
                           "water_cut_arcs.bin", "water_meta.json", "attribution.json"})
         CHECK(files.at(std::string("water/all/simplified/") + f) == files.at(std::string("water/all/exact/") + f));
-    CHECK_EQ(files.at("water/all/simplified/admin_polygons.bin").size(), files.at("water/all/exact/admin_polygons.bin").size());
+    CHECK(files.at("water/all/simplified/admin_polygons.bin") == files.at("water/all/exact/admin_polygons.bin"));
     CHECK(slot_refs(files, "water/all/simplified") == slot_refs(files, "water/all/exact"));
     // The simplified tier drops the vertices along the lake's sides that the
     // exact tier keeps.
     CHECK(files.at("water/all/simplified/arc_vertices.bin").size() < files.at("water/all/exact/arc_vertices.bin").size());
-    CHECK(files.at("water/all/exact/admin_polygons.bin").size() == 4 * sizeof(AdminPolygonRecord));
+    CHECK(rows_of(files, "water/all/exact").size() == 4 * sizeof(AdminPolygonRecord));
     const std::vector<std::string> day1_slots = slot_names(files, "water/all/exact");
     CHECK(day1_slots == std::vector<std::string>({"Pond", "Test River", "Ganga", "Test Lake"}));
     CHECK(files.at("water/major/simplified/admin_polygons.bin").empty());
@@ -677,7 +691,7 @@ TEST(the_water_dirs_hold_every_file_and_keep_each_polygons_slot_the_next_day) {
     const std::string summary = write(day3, three, one);
     CHECK(summary.find("3 polygons in 4 slots (3 kept, 1 by fallback, 0 recycled)") != std::string::npos);
     const auto after = tree(three);
-    const std::vector<char>& records = after.at("water/all/exact/admin_polygons.bin");
+    const std::vector<char> records = rows_of(after, "water/all/exact");
     REQUIRE(records.size() == 4 * sizeof(AdminPolygonRecord));
     AdminPolygonRecord pond;
     std::memcpy(&pond, records.data(), sizeof pond);
@@ -785,7 +799,7 @@ namespace {
 // Each slot's refs in the dir `dir` of `files` (its admin_polygons.bin and
 // admin_rings.bin), by record: none for a tombstone.
 std::vector<std::vector<uint32_t>> slot_refs(const std::map<std::string, std::vector<char>>& files, const std::string& dir) {
-    const std::vector<char>& records = files.at(dir + "/admin_polygons.bin");
+    const std::vector<char> records = rows_of(files, dir);
     const std::vector<char>& rings = files.at(dir + "/admin_rings.bin");
     const size_t n = records.size() / sizeof(AdminPolygonRecord);
     std::vector<std::vector<uint32_t>> out(n);
@@ -897,7 +911,7 @@ TEST(an_arc_two_objects_of_one_name_type_and_area_share_is_no_cut) {
         // Each pair's records: one name, code and area; and the arcs both use.
         const std::vector<std::string> names = slot_names(files, dir);
         const std::vector<std::vector<uint32_t>> refs = slot_refs(files, dir);
-        const std::vector<char>& records = files.at(dir + "/admin_polygons.bin");
+        const std::vector<char> records = rows_of(files, dir);
         for (const std::string& name : twins) {
             std::vector<AdminPolygonRecord> pair;
             std::map<uint32_t, int> uses;
@@ -1815,10 +1829,10 @@ TEST(the_water_dir_fixture_of_the_patch_tests_is_what_the_layer_writes) {
     const std::string fixture_dir = std::string(GEOCODER_TESTDATA_DIR) + "/water_dir";
     const char* write_testdata = std::getenv("GEOCODER_WRITE_TESTDATA");
     const bool rewrite = write_testdata && std::string(write_testdata) == "1";
-    // Every day's client files, each day all eleven, before any fixture dir
+    // Every day's client files, each day all twelve, before any fixture dir
     // is compared or written.
-    const std::set<std::string> client = {"admin_polygons.bin", "admin_rings.bin", "arc_index.bin", "arc_vertices.bin",
-                                          "admin_cells.bin", "admin_entries.bin", "strings_core.bin",
+    const std::set<std::string> client = {"admin_polygons.bin", "admin_ring_index.bin", "admin_rings.bin", "arc_index.bin",
+                                          "arc_vertices.bin", "admin_cells.bin", "admin_entries.bin", "strings_core.bin",
                                           "strings_layout.json", "water_cut_arcs.bin", "water_meta.json",
                                           "attribution.json"};
     std::map<std::string, std::map<std::string, std::vector<char>>> days;
@@ -1929,7 +1943,7 @@ TEST(a_river_area_a_short_waterway_runs_only_a_short_way_into_takes_its_name_wea
     write(layer, root.path());
     const auto files = tree(root.path());
     const std::vector<std::string> names = slot_names(files, "water/all/exact");
-    const std::vector<char>& records = files.at("water/all/exact/admin_polygons.bin");
+    const std::vector<char> records = rows_of(files, "water/all/exact");
     for (size_t i = 0; i < names.size(); i++) {
         AdminPolygonRecord r;
         std::memcpy(&r, records.data() + i * sizeof r, sizeof r);
