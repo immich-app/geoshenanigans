@@ -88,6 +88,7 @@
 #include "land_areas.h"
 #include "island_presets.h"
 #include "zlib_blob.h"
+#include "admin_carry.h"
 
 // The POI writer reads PoiRecord as the logical record it encodes.
 static_assert(sizeof(PoiRecord) == poi_files::LOGICAL_STRIDE && offsetof(PoiRecord, vertex_offset) == poi_files::OFF_VERTEX_OFFSET &&
@@ -2095,6 +2096,196 @@ static void collect_island_relations(const PbfBlock& block, std::vector<water::C
     }
 }
 
+// An admin boundary that had polygons in the previous build and builds none
+// today (admin_carry.h): a boundary=administrative relation whose rings
+// don't assemble, or a named administrative way that is no closed ring of
+// valid nodes now. What its carried polygons take: today's tags.
+struct CarryCandidate {
+    uint64_t boundary = 0;  // relation_boundary_id or way_boundary_id
+    std::string name;
+    uint8_t admin_level = 0;
+    std::string country_code;
+    uint8_t place_type_override = 0;
+    uint8_t own_place_value = 0;
+    uint8_t flags = 0;
+    // A closed way's link tags (a relation's are in admin_tags whatever it builds).
+    std::optional<AdminTags> tags;
+};
+
+// The country of a level 2 boundary with polygons now (assembled or carried)
+// whose exact rings hold each point (inside its outer ring, in none of its
+// holes; the lowest polygon of several), 0 for none: what carried.json names
+// as the country of a carried boundary whose tags give none (a state's).
+static std::vector<uint16_t> countries_at(const ParsedData& data, const std::vector<std::optional<PackedLocation>>& points) {
+    std::vector<uint16_t> out(points.size(), 0);
+    if (std::none_of(points.begin(), points.end(), [](const auto& p) { return p.has_value(); })) return out;
+    const AdminExactRings& exact = data.admin_exact_rings;
+    std::vector<std::pair<uint32_t, ExactRingBox>> outers;
+    for (uint32_t pid = 0; pid < data.admin_polygons.size(); pid++) {
+        const AdminPolygon& poly = data.admin_polygons[pid];
+        if (poly.admin_level != 2 || poly.country_code == 0 || exact.polygons[pid].ring_count == 0) continue;
+        const RingSpan& outer = exact.rings_of(pid)[0];
+        outers.push_back({pid, exact_ring_box(exact.vertices.data() + outer.begin, outer.count)});
+    }
+    for (size_t k = 0; k < points.size(); k++) {
+        if (!points[k]) continue;
+        for (const auto& [pid, box] : outers) {
+            if (exact_ring_box_excludes(box, *points[k])) continue;
+            const RingSpan* rings = exact.rings_of(pid);
+            auto holds = [&](uint32_t r) {
+                return exact_ring_contains(exact.vertices.data() + rings[r].begin, rings[r].count, *points[k]);
+            };
+            bool inside = holds(0);
+            for (uint32_t r = 1; inside && r < exact.polygons[pid].ring_count; r++) inside = !holds(r);
+            if (inside) {
+                out[k] = data.admin_polygons[pid].country_code;
+                break;
+            }
+        }
+    }
+    return out;
+}
+
+// Admin carry-over (admin_carry.h): each candidate that no input built gets
+// the previous build's polygons, with the same relation id and ring index or
+// way id, its exact rings and today's tags; then the boundaries carried and
+// lost go to stderr as ADMIN_CHECK lines, and the carry record and
+// carried.json into output_dir.
+static void carry_admin_boundaries(ParsedData& data, const admin_carry::Source& source,
+                                   std::vector<CarryCandidate> candidates, const std::string& output_dir,
+                                   uint32_t build_date) {
+    using namespace admin_carry;
+    Report report;
+    report.build_date = build_date;
+    report.carry_on = source.on();
+    report.status = source.status();
+    report.previous_known = source.knows_previous();
+    auto boundaries_now = [&] {
+        std::vector<uint64_t> out(data.admin_osm_ids.size());
+        for (size_t p = 0; p < out.size(); p++) out[p] = admin_boundary_id(data.admin_osm_ids[p]);
+        std::sort(out.begin(), out.end());
+        out.erase(std::unique(out.begin(), out.end()), out.end());
+        return out;
+    };
+    auto has = [](const std::vector<uint64_t>& v, uint64_t b) { return std::binary_search(v.begin(), v.end(), b); };
+    const std::vector<uint64_t> built = boundaries_now();
+    std::stable_sort(candidates.begin(), candidates.end(),
+                     [](const CarryCandidate& a, const CarryCandidate& b) { return a.boundary < b.boundary; });
+    candidates.erase(std::unique(candidates.begin(), candidates.end(),
+                                 [](const CarryCandidate& a, const CarryCandidate& b) { return a.boundary == b.boundary; }),
+                     candidates.end());
+    std::vector<uint64_t> carried;
+    std::vector<std::optional<PackedLocation>> inside;  // in each carried boundary of no country of its own
+    for (CarryCandidate& c : candidates) {
+        if (has(built, c.boundary)) continue;  // another input built it
+        ReportBoundary r;
+        r.boundary = c.boundary;
+        r.name = c.name;
+        r.level = c.admin_level;
+        r.country_code = c.country_code.size() >= 2 ? pack_tag_country_code(c.country_code[0], c.country_code[1]) : 0;
+        if (!source.on()) {
+            r.reason = "uncarried";
+            report.lost.push_back(std::move(r));
+            continue;
+        }
+        std::vector<PrevPolygon> polygons;
+        try {
+            polygons = source.polygons(c.boundary);
+        } catch (const std::exception& e) {
+            std::cerr << ("  WARN: no carry of " + std::string(boundary_type(c.boundary)) + " " +
+                          std::to_string(boundary_osm_id(c.boundary)) + " '" + c.name + "': " + e.what() + "\n");
+            r.reason = "undecodable";
+            report.lost.push_back(std::move(r));
+            continue;
+        }
+        const char* cc = c.country_code.empty() ? nullptr : c.country_code.c_str();
+        for (PrevPolygon& p : polygons) {
+            if (c.tags) {
+                // A closed way: its one ring, as the way pass adds one.
+                add_admin_polygon(data, p.rings[0], c.name.c_str(), c.admin_level, cc, c.place_type_override,
+                                  boundary_osm_id(c.boundary));
+                data.admin_polygons.back().own_place_value = c.own_place_value;
+                continue;
+            }
+            const uint32_t pid = static_cast<uint32_t>(data.admin_polygons.size());
+            std::vector<std::vector<PackedLocation>> holes(std::make_move_iterator(p.rings.begin() + 1),
+                                                           std::make_move_iterator(p.rings.end()));
+            data.admin_exact_rings.append(p.rings[0], holes);
+            AdminPolygon poly{};
+            poly.name_id = data.string_pool.intern(c.name);
+            poly.admin_level = c.admin_level;
+            poly.place_type_override = c.place_type_override;
+            poly.own_place_value = c.own_place_value;
+            poly.flags = c.flags;
+            poly.area = data.admin_exact_rings.area(pid);
+            poly.country_code = r.country_code;
+            data.admin_polygons.push_back(poly);
+            data.admin_osm_ids.push_back(admin_ring_id(boundary_osm_id(c.boundary), p.ring_index));
+        }
+        if (c.tags) data.admin_tags.push_back(std::move(*c.tags));
+        r.polygons = static_cast<uint32_t>(polygons.size());
+        inside.push_back(r.country_code ? std::nullopt : admin_carry::point_in_ring(polygons[0].rings[0]));
+        const RecordEntry* before = source.carried_before(c.boundary);
+        r.since = before ? before->since : build_date;
+        r.builds = before ? before->builds + 1 : 1;
+        carried.push_back(c.boundary);
+        report.carried.push_back(std::move(r));
+    }
+
+    const std::vector<uint16_t> countries = countries_at(data, inside);
+    for (size_t k = 0; k < report.carried.size(); k++)
+        if (!report.carried[k].country_code) report.carried[k].country_code = countries[k];
+
+    // Lost: of the previous build's admin boundaries, those with no polygon
+    // now, carried or not (a candidate not carried is already listed).
+    const std::vector<uint64_t> now = boundaries_now();
+    if (source.knows_previous()) {
+        std::vector<uint64_t> listed;
+        for (const ReportBoundary& r : report.lost) listed.push_back(r.boundary);
+        std::sort(listed.begin(), listed.end());
+        for (const PrevBoundary& b : source.boundaries()) {
+            if (b.level < 2 || b.level > kMaxBoundaryLevel || has(now, b.boundary) || has(listed, b.boundary)) continue;
+            ReportBoundary r;
+            r.boundary = b.boundary;
+            r.level = b.level;
+            r.country_code = b.country_code;
+            r.reason = "gone";
+            report.lost.push_back(std::move(r));
+        }
+    }
+    std::sort(report.lost.begin(), report.lost.end(),
+              [](const ReportBoundary& a, const ReportBoundary& b) { return a.boundary < b.boundary; });
+    for (const ReportBoundary& r : report.lost) report.lost_count[r.level & 15]++;
+
+    // Today's boundaries by level (each its first polygon's), and the level 2
+    // to 4 relations among them.
+    std::sort(carried.begin(), carried.end());
+    std::vector<std::pair<uint64_t, uint32_t>> first_polygon(data.admin_osm_ids.size());
+    for (size_t p = 0; p < first_polygon.size(); p++)
+        first_polygon[p] = {admin_boundary_id(data.admin_osm_ids[p]), static_cast<uint32_t>(p)};
+    std::sort(first_polygon.begin(), first_polygon.end());
+    for (size_t k = 0; k < first_polygon.size(); k++) {
+        if (k > 0 && first_polygon[k].first == first_polygon[k - 1].first) continue;
+        const auto [boundary, p] = first_polygon[k];
+        const AdminPolygon& poly = data.admin_polygons[p];
+        if (poly.admin_level < 2 || poly.admin_level > kMaxBoundaryLevel) continue;
+        (has(carried, boundary) ? report.carried_count : report.assembled)[poly.admin_level]++;
+        if (poly.admin_level > 4 || std::string(boundary_type(boundary)) != "relation") continue;
+        ReportBoundary r;
+        r.boundary = boundary;
+        r.name = data.string_pool.data().data() + poly.name_id;
+        r.level = poly.admin_level;
+        r.country_code = poly.country_code;
+        report.boundaries.push_back(std::move(r));
+    }
+
+    std::cerr << check_lines(report);
+    ensure_dir(output_dir);
+    write_record(output_dir + "/" + kRecordFile, record_of(report));
+    const std::string json = report_json(report);
+    write_binary_file(output_dir + "/" + kReportFile, json.data(), json.size());
+}
+
 // Whether an argument reads as the scale list --multi-quality once took
 // (0,0.2,0.5): digits, dots and commas.
 static bool is_scale_list(const char* arg) {
@@ -2149,6 +2340,9 @@ static int run(int argc, char* argv[]) {
     // the same dense IDs to records carried over from the previous
     // build. Empty means "fresh start, no stable IDs".
     std::string prev_output_dir;
+    // The build's date (--build-date YYYY-MM-DD): the date the carry record
+    // and carried.json give a boundary first carried today (admin_carry.h).
+    uint32_t build_date = 0;
     std::string rank_dump;
     bool host_data = false;
     std::unique_ptr<EverythingLayer> everything;
@@ -2206,6 +2400,12 @@ static int run(int argc, char* argv[]) {
             marine_path = argv[++i];
         } else if (arg == "--prev-output" && i + 1 < argc) {
             prev_output_dir = argv[++i];
+        } else if (arg == "--build-date" && i + 1 < argc) {
+            build_date = admin_carry::parse_date(argv[++i]);
+            if (!build_date) {
+                std::cerr << "Error: --build-date takes a date as YYYY-MM-DD, not '" << argv[i] << "'" << std::endl;
+                return 1;
+            }
         } else if (arg == "--rank-dump" && i + 1 < argc) {
             rank_dump = argv[++i];
         } else if (arg == "--postal-places" && i + 1 < argc) {
@@ -2229,6 +2429,10 @@ static int run(int argc, char* argv[]) {
     }
     require_new_or_empty_output_dir(output_dir);
     if (!marine_path.empty()) marine::check_file(marine_path);
+    // The previous build's admin boundaries, which a boundary that builds no
+    // area today keeps (admin_carry.h).
+    const admin_carry::Source carry_source(prev_output_dir);
+    std::cerr << "Admin carry: " << carry_source.status() << std::endl;
     if (!wikimedia_importance_path.empty()) search_importance::check_wiki_file(wikimedia_importance_path);
 
     ParsedData data;
@@ -2360,6 +2564,9 @@ static int run(int argc, char* argv[]) {
         std::unordered_set<int64_t> water_ways_past;
         size_t water_way_count = 0;
         bool water_ways_marked = false;
+        // Every input's admin boundaries that built no area but had polygons
+        // in the previous build (carry_admin_boundaries).
+        std::vector<CarryCandidate> carry_candidates;
         for (const auto& input_file : input_files) {
             std::cerr << "Processing " << input_file << "..." << std::endl;
 
@@ -2541,7 +2748,13 @@ static int run(int argc, char* argv[]) {
                             }
                         }
 
-                        if (!cr.members.empty()) {
+                        // One with no way member builds no area. An administrative
+                        // one the previous build had polygons of is kept all the
+                        // same: the assembly takes it as unbuilt, a candidate to
+                        // carry (carry_admin_boundaries), not gone.
+                        const bool carry_bare = cr.members.empty() && is_admin && carry_source.knows_previous() &&
+                                                carry_source.had(relation_boundary_id(rel.id));
+                        if (!cr.members.empty() || carry_bare) {
                             mine.label_nodes.insert(mine.label_nodes.end(), cr.label_node_ids.begin(),
                                                     cr.label_node_ids.end());
                             collect(rel, Use::Core);
@@ -3464,6 +3677,9 @@ static int run(int argc, char* argv[]) {
                         AdminTags tags;           // its name and wikidata tags, for the links
                     };
                     std::vector<ClosedWayAdmin> closed_way_admins;
+                    // Named administrative ways that had a polygon in the previous build
+                    // and are no closed way admin now (carry_admin_boundaries).
+                    std::vector<CarryCandidate> carry_ways;
                     // Closed administrative ways of levels 2 to 4: kept for their country
                     // code, or dropped.
                     size_t country_ways = 0, dropped_ways = 0;
@@ -3847,15 +4063,18 @@ static int run(int argc, char* argv[]) {
                         // (nominatim_admin_level). A level 2 way with a country code
                         // stays for the country alone, which the rank pass keeps out of
                         // every address.
-                        if (is_admin && refs_size >= 4 && refs_data[0] == refs_data[refs_size-1]) {
-                            const uint8_t al = nominatim_admin_level(t.admin_level);
-                            const char* iso = al == 2 ? t.iso : nullptr;
-                            uint8_t level = 0;
-                            if (al >= kMinBoundaryWayLevel && al <= kMaxBoundaryLevel) level = al;
-                            else if (al == 2 && iso && iso[0]) level = 2;
-                            if (level != 0 && kMaxAdminLevel > 0 && level > kMaxAdminLevel) level = 0;
-                            const char* aname = t_best_name;
-                            const bool whole = aname && aname[0] && all_valid && resolved_locs.size() >= 3;
+                        // A boundary of a way as the import makes one, its level and
+                        // whether its name and nodes make one today.
+                        const uint8_t al = is_admin ? nominatim_admin_level(t.admin_level) : 0;
+                        const char* iso = al == 2 ? t.iso : nullptr;
+                        uint8_t level = 0;
+                        if (al >= kMinBoundaryWayLevel && al <= kMaxBoundaryLevel) level = al;
+                        else if (al == 2 && iso && iso[0]) level = 2;
+                        if (level != 0 && kMaxAdminLevel > 0 && level > kMaxAdminLevel) level = 0;
+                        const char* aname = t_best_name;
+                        const bool closed = refs_size >= 4 && refs_data[0] == refs_data[refs_size-1];
+                        const bool whole = aname && aname[0] && all_valid && resolved_locs.size() >= 3;
+                        if (is_admin && closed) {
                             if (whole && al >= 2 && al < kMinBoundaryWayLevel) (level == 2 ? local.country_ways : local.dropped_ways)++;
                             if (level != 0 && whole) {
                                 std::vector<PackedLocation> verts(resolved_locs.begin(), resolved_locs.end());
@@ -3866,6 +4085,27 @@ static int run(int argc, char* argv[]) {
                                                                    static_cast<uint8_t>(boundary_place_value(t.place)),
                                                                    way_link_tags(t, way_id)});
                             }
+                        }
+                        // A named one that builds none today (open now, or short of
+                        // a node) but had a polygon in the previous build: a
+                        // candidate to carry, its tags in the search tags as a
+                        // closed way admin's are.
+                        if (is_admin && level != 0 && aname && aname[0] && !(closed && whole) &&
+                            carry_source.knows_previous() && carry_source.had(key)) {
+                            if (carry_source.on()) {
+                                local.tags.add(Use::Core, key, each);
+                                local.tags.add(Use::Wiki, key, each);
+                            }
+                            CarryCandidate c;
+                            c.boundary = key;
+                            c.name = aname;
+                            c.admin_level = level;
+                            if (level == 2) c.country_code = iso;
+                            const uint8_t own = static_cast<uint8_t>(boundary_place_value(t.place));
+                            c.own_place_value = own;
+                            c.place_type_override = static_cast<uint8_t>(place_label_of(static_cast<PlaceValue>(own)));
+                            c.tags = way_link_tags(t, way_id);
+                            local.carry_ways.push_back(std::move(c));
                         }
                         // Closed way boundary=place (e.g., Washington DC)
                         if (is_place_boundary && refs_size >= 4 && refs_data[0] == refs_data[refs_size-1]) {
@@ -4222,8 +4462,10 @@ static int run(int argc, char* argv[]) {
                 parallel_for_each(tld.size(), [&](size_t k, unsigned) {
                     auto& local = tld[k];
                     auto closed_way_admins = std::move(local.closed_way_admins);
+                    auto carry_ways = std::move(local.carry_ways);
                     local = ThreadLocalData{};
                     local.closed_way_admins = std::move(closed_way_admins);
+                    local.carry_ways = std::move(carry_ways);
                 });
                 std::cerr << "  Merged: " << total_ways << " ways, "
                           << total_building_addrs << " building addrs, "
@@ -4244,6 +4486,9 @@ static int run(int argc, char* argv[]) {
                             closed_way_admin_count++;
                         }
                         local.closed_way_admins.clear();
+                        carry_candidates.insert(carry_candidates.end(), std::make_move_iterator(local.carry_ways.begin()),
+                                                std::make_move_iterator(local.carry_ways.end()));
+                        local.carry_ways.clear();
                     }
                     if (closed_way_admin_count > 0)
                         std::cerr << "  Added " << closed_way_admin_count << " admin polygons from closed ways." << std::endl;
@@ -4281,6 +4526,8 @@ static int run(int argc, char* argv[]) {
                     };
 
                     std::vector<std::vector<AdminResult>> thread_admin_results(num_threads);
+                    // The boundaries that build no area (carry_admin_boundaries).
+                    std::vector<std::vector<CarryCandidate>> thread_carry(num_threads);
                     // Relations are handed out largest first: the biggest
                     // take a second or more, and started last they would
                     // leave one core working alone.
@@ -4324,6 +4571,23 @@ static int run(int argc, char* argv[]) {
                     for (unsigned int t = 0; t < num_threads; t++) {
                         admin_workers.emplace_back([&, t]() {
                             auto& local_results = thread_admin_results[t];
+                            // A boundary=administrative relation that builds no polygon
+                            // but had some in the previous build: a candidate to carry.
+                            auto unbuilt = [&](const CollectedRelation& rel) {
+                                if (rel.is_postal || rel.admin_level < 2 || rel.admin_level > kMaxBoundaryLevel) return;
+                                const uint64_t boundary = relation_boundary_id(rel.id);
+                                if (!carry_source.knows_previous() || !carry_source.had(boundary)) return;
+                                CarryCandidate c;
+                                c.boundary = boundary;
+                                c.name = rel.name;
+                                c.admin_level = rel.admin_level;
+                                c.country_code = rel.country_code;
+                                c.place_type_override = static_cast<uint8_t>(
+                                    place_label_of(static_cast<PlaceValue>(rel.own_place_value)));
+                                c.own_place_value = rel.own_place_value;
+                                c.flags = rel.boundary_category ? ADMIN_FLAG_BOUNDARY : 0;
+                                thread_carry[t].push_back(std::move(c));
+                            };
                             while (true) {
                                 size_t k = rel_idx.fetch_add(1);
                                 if (k >= data.collected_relations.size()) break;
@@ -4352,7 +4616,9 @@ static int run(int argc, char* argv[]) {
                                         break;
                                     }
                                 }
-                                if (has_missing) {
+                                // No way member (kept only to carry) or one missing: no area.
+                                if (has_missing || rel.members.empty()) {
+                                    unbuilt(rel);
                                     assembled_count.fetch_add(1);
                                     continue;
                                 }
@@ -4389,8 +4655,10 @@ static int run(int argc, char* argv[]) {
                                             missing++;
                                         }
                                     }
+                                    // Each line in one write, so lines of other threads can't
+                                    // land inside it.
                                     if (missing == 0 && found > 0) {
-                                        std::string detail = "  DEBUG '" + rel.name + "': ways:";
+                                        std::string detail = "  DEBUG relation " + std::to_string(rel.id) + " '" + rel.name + "': ways:";
                                         for (const auto& [way_id, role] : rel.members) {
                                             const auto* way = data.way_geometries.find(way_id);
                                             if (!way) continue;
@@ -4399,13 +4667,13 @@ static int run(int argc, char* argv[]) {
                                                       " last=" + std::to_string(way->last_node_id) +
                                                       " n=" + std::to_string(way->count) + "]";
                                         }
-                                        std::cerr << detail << std::endl;
+                                        std::cerr << detail + "\n";
                                     }
-                                    std::cerr << "  WARN: relation '" << rel.name
-                                              << "' (level " << (int)rel.admin_level
-                                              << ", " << rel.members.size() << " members): "
-                                              << "0 rings from " << total_ways << " ways ("
-                                              << found << " found, " << missing << " missing)" << std::endl;
+                                    std::cerr << ("  WARN: relation " + std::to_string(rel.id) + " '" + rel.name +
+                                                  "' (level " + std::to_string(rel.admin_level) + ", " +
+                                                  std::to_string(rel.members.size()) + " members): 0 rings from " +
+                                                  std::to_string(total_ways) + " ways (" + std::to_string(found) +
+                                                  " found, " + std::to_string(missing) + " missing)\n");
                                 }
 
                                 // Its own place tag labels it until the links (place_links.h);
@@ -4414,6 +4682,7 @@ static int run(int argc, char* argv[]) {
                                 const uint8_t flags = rel.boundary_category ? ADMIN_FLAG_BOUNDARY : 0;
 
                                 uint16_t ring_idx = 0;
+                                const size_t results_before = local_results.size();
                                 for (size_t k = 0; k < polygons.size(); k++) {
                                     auto& polygon = polygons[k];
                                     if (polygon.outer.size() >= 3) {
@@ -4439,6 +4708,7 @@ static int run(int argc, char* argv[]) {
                                     }
                                     ring_idx++;
                                 }
+                                if (local_results.size() == results_before) unbuilt(rel);
 
                                 uint64_t done = assembled_count.fetch_add(1) + 1;
                                 if (done % 10000 == 0) {
@@ -4449,6 +4719,9 @@ static int run(int argc, char* argv[]) {
                         });
                     }
                     for (auto& w : admin_workers) w.join();
+                    for (auto& local : thread_carry)
+                        carry_candidates.insert(carry_candidates.end(), std::make_move_iterator(local.begin()),
+                                                std::make_move_iterator(local.end()));
                     std::cerr << "  Ring nesting: " << nesting.rings << " rings, " << nesting.holes << " holes, "
                               << nesting.islands_in_holes << " islands in holes; " << nesting.inner_ways_outer
                               << " rings of inner ways are outer, " << nesting.outer_ways_hole
@@ -4832,6 +5105,10 @@ static int run(int argc, char* argv[]) {
                 }
             }
         }
+        // Every input's boundaries in: those that built no area keep the
+        // previous build's polygons (admin_carry.h).
+        carry_admin_boundaries(data, carry_source, std::move(carry_candidates), output_dir, build_date);
+        log_phase("Admin carry", _pt, _cpu);
         // The water member ways' marks, read by every input's way passes.
         water_way_bits = PagedBits(0);
         std::unordered_set<int64_t>().swap(water_ways_past);

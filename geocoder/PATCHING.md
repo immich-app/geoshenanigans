@@ -8,6 +8,7 @@ builds/
   2026-04-07/
     configurations.json                    # build metadata + axes/components/files/units + sha256s
     checksums.sha256                       # on-wire hashes (*.zst, *.gcpatch, *.json)
+    carried.json                           # admin boundaries carried / lost (monitoring, not a client file)
     planet/
       full/            *.bin.zst + places.tt.zst + street_ways.tt.zst
                        + interp_ways.tt.zst + addr_index.tt.zst
@@ -604,6 +605,7 @@ and the selected POI, names and water directories. Its water dir goes into `<dat
 | Data | Retention | Notes |
 |------|-----------|-------|
 | Index files (`.bin.zst`, `.tt.zst`) | 3 days | Full index available for fresh downloads |
+| `carried.json` | 3 days | Kept with the full index; the nightly's publish gate reads the last published build's (cleanup is skipped while the gate holds) |
 | Patch files (`.gcpatch`), `configurations.json` and `checksums.sha256` | 14 days | Retain the manifest for the chain walk and the wire checksums for patch verification |
 | Cached PBFs | 2 days | Build server cache only, not client-facing: today's and yesterday's, the only ones a run reads |
 | Incomplete multipart uploads | 1 day | Both buckets; left by a killed upload, invisible to listings |

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Usage: fetch_previous_index.sh <published build prefix> <dest dir> <status file> \
-#          <geocoder-transport> <its build's status file>
+#          <geocoder-transport> <its build's status file> [--only <keys file> | --skip <keys file>]
 #
 # Fetches a published build's client files for patch generation: every file
 # but the .bin ones (never published), the strategy-2 *.osm_ids sidecars
@@ -14,6 +14,10 @@
 # and fails the fetch if the build did.
 # The build runs meanwhile, so this starts with it and the patch step waits
 # for <status file>, written last with the exit status.
+# --only fetches just the keys <keys file> lists (one a line, under the
+# prefix), and fails unless the build has one of them: the exact boundary
+# tier the build itself reads (admin_carry.h), fetched before it starts.
+# --skip fetches every key but those: the rest, once that fetch is down.
 #
 # Env: S3_ENDPOINT and the AWS_* credentials s5cmd reads.
 set -uo pipefail
@@ -23,6 +27,13 @@ dest=$2
 status=$3
 transport=$4
 transport_status=$5
+only= skip=
+case "${6:-}" in
+  --only) only=$7 ;;
+  --skip) skip=$7 ;;
+  "") ;;
+  *) echo "[old-output] unknown option $6"; echo 2 > "$status"; exit 2 ;;
+esac
 rm -f "$status"
 
 # transport_built <key>: waits for geocoder-transport's build, at most 30
@@ -75,6 +86,8 @@ fetch() {
   start=$(date +%s)
   keys=$(s5cmd --endpoint-url "$S3_ENDPOINT" --retry-count 5 ls "$src/*" | awk '{print $NF}' \
     | sed "s|^$src/||" | grep -v -E '\.(bin|osm_ids)$|^[^/]+/search/') || return 1
+  if [ -n "$only" ]; then keys=$(printf '%s\n' "$keys" | grep -F -x -f "$only"); fi
+  if [ -n "$skip" ]; then keys=$(printf '%s\n' "$keys" | grep -v -F -x -f "$skip"); fi
   [ -n "$keys" ] || return 1
   # Each worker streams one object at a time; 16 of them fill the link.
   printf '%s\n' "$keys" | xargs -r -P 16 -I{} bash -c 'fetch_one "$1"' _ {} || return 1

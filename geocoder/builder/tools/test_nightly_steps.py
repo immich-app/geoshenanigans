@@ -1115,8 +1115,234 @@ class PostBuildTest(unittest.TestCase):
         with open(WATCHDOG) as f:
             named = set(re.findall(r'\.name == "([^"]+)"', f.read()))
         self.assertEqual(named, {"Build tools", "Run builder tests", "Fail run on patch verify failure",
-                                 "Fail run on place search index failure"})
+                                 "Fail run on place search index failure", "Fail run on admin boundary loss"})
         self.assertLessEqual(named, {n for n, _ in steps()})
+
+
+# s5cmd's cat and cp of s3://bucket/... over the directory $FAKE_BUCKET; a missing object fails.
+# s5cmd over a bucket of files under $FAKE_BUCKET (s3://bucket/<key> is $FAKE_BUCKET/<key>): ls, cat and cp of an
+# object; one not there fails as s5cmd does ("no object found"). A call whose verb and key under the builds prefix
+# ("cp 2026-10-18/carried.json") $FAKE_ERRORS lists (one a line) fails otherwise, as a request that failed does. ls
+# names an object by its name, or with $FAKE_LS_FULL_KEY set by its whole key.
+FAKE_BUCKET_S5CMD = r"""#!{python}
+import os, shutil, sys
+args = sys.argv[1:]
+while args[0].startswith("--"):
+    args = args[2:]
+key = args[1][len("s3://bucket/geocoder/builds/"):]
+local = os.path.join(os.environ["FAKE_BUCKET"], args[1][len("s3://bucket/"):])
+if f"{{args[0]}} {{key}}" in os.environ.get("FAKE_ERRORS", "").splitlines():
+    sys.stderr.write(f'ERROR "{{args[0]}} {{args[1]}}": RequestError: send request failed\n')
+    sys.exit(1)
+if not os.path.isfile(local):
+    sys.stderr.write(f'ERROR "{{args[0]}} {{args[1]}}": no object found\n')
+    sys.exit(1)
+if args[0] == "ls":
+    name = args[1][len("s3://bucket/"):] if os.environ.get("FAKE_LS_FULL_KEY") else os.path.basename(local)
+    print(f"2026/10/19 06:00:00 {{os.path.getsize(local):>12}} {{name}}")
+elif args[0] == "cat":
+    sys.stdout.write(open(local).read())
+elif args[0] == "cp":
+    shutil.copy(local, args[2])
+"""
+
+
+class AdminGateStepTest(unittest.TestCase):
+    # The gate reads tonight's carried.json the build wrote and runs before Finalize, whose latest.json it holds
+    # with the cleanup; the run fails at its end in a step the watchdog doesn't retry.
+    def test_the_gate_follows_the_build_and_holds_latest_json_the_cleanup_and_the_run(self):
+        self.assertGreater(index_of("Check admin boundaries"), index_of("Build geocoder index"))
+        self.assertEqual(index_of("Check admin boundaries"), index_of("Finalize upload and configurations.json") - 1)
+        finalize = step_script("Finalize upload and configurations.json")
+        latest = finalize[finalize.index("# ── Update latest.json ──"):]
+        self.assertIn('if [ -z "${PATCH_VERIFY_FAILED:-}" ] && [ -z "${TRANSPORT_UNIT_FAILED:-}" ] && '
+                      '[ -z "${ADMIN_GATE_FAILED:-}" ]; then', latest)
+        self.assertIn("env.ADMIN_GATE_FAILED != '1'", step("Cleanup old Tigris builds"))
+        fail = step("Fail run on admin boundary loss")
+        self.assertIn("if: env.ADMIN_GATE_FAILED == '1'", fail)
+        self.assertGreater(index_of("Fail run on admin boundary loss"), index_of("Finalize upload and configurations.json"))
+
+    # The input reaches the script through the environment: a dispatch's text is never part of the script.
+    def test_the_dispatch_input_reaches_the_gate_through_its_environment(self):
+        given = re.search(r"^  workflow_dispatch:\n    inputs:\n(?:      .*\n)*?      accept_lost_relations:\n((?:        .*\n)*)",
+                          nightly(), re.M)
+        self.assertIsNotNone(given)
+        self.assertIn("        type: string\n", given.group(1))
+        self.assertIn("ACCEPT_LOST_RELATIONS: ${{ inputs.accept_lost_relations }}", step("Check admin boundaries"))
+        self.assertNotIn("${{", step_script("Check admin boundaries"))
+
+    def run_gate(self, tonight, published=None, latest="2026-10-18", accept="", lost=(), held=None, errors=(),
+                 today="2026-10-19", previous_known=True, tonight_file=True, latest_text=None, ls_full_key=False):
+        """Runs the gate step on tonight's boundaries (relation ids) and lost level 2 relations (ids), the last
+        published build's boundaries (None: a build there without carried.json, as one before the carry-over) and
+        latest.json's date (None: no latest.json; latest_text: what it holds instead); held: {date: (boundaries or
+        None for no carried.json, lost)} of the builds since the published one; errors: the s5cmd calls that fail
+        (FAKE_ERRORS). Returns what it put in $GITHUB_ENV and printed."""
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        bucket, work, bin_dir = (os.path.join(root, d) for d in ("bucket", "work", "bin"))
+        builds = os.path.join(bucket, "geocoder/builds")
+        for d in (os.path.join(work, "output"), bin_dir, builds):
+            os.makedirs(d)
+
+        def carried(ids, lost=(), known=True):
+            return json.dumps({"carry": "on", "status": "on", "previous_known": known, "carried": [],
+                               "lost": [{"type": "relation", "id": i, "level": 2, "country": "", "name": f"R{i}",
+                                         "reason": "uncarried"} for i in lost],
+                               "boundaries": [{"id": i, "level": 2, "country": "", "name": f"R{i}"} for i in ids]})
+
+        def put(key, text):
+            os.makedirs(os.path.dirname(os.path.join(builds, key)), exist_ok=True)
+            with open(os.path.join(builds, key), "w") as f:
+                f.write(text)
+        if tonight_file:
+            with open(os.path.join(work, "output", "carried.json"), "w") as f:
+                f.write(carried(tonight, lost, previous_known))
+        if latest_text is not None:
+            put("latest.json", latest_text)
+        elif latest:
+            put("latest.json", json.dumps({"latest": latest}))
+            put(f"{latest}/configurations.json", "{}")
+            if published is not None:
+                put(f"{latest}/carried.json", carried(published))
+        for date, (ids, gone) in (held or {}).items():
+            put(f"{date}/configurations.json", "{}")
+            if ids is not None:
+                put(f"{date}/carried.json", carried(ids, gone))
+        with open(os.path.join(bin_dir, "s5cmd"), "w") as f:
+            f.write(FAKE_BUCKET_S5CMD.format(python=sys.executable))
+        os.chmod(os.path.join(bin_dir, "s5cmd"), 0o755)
+        github_env = os.path.join(root, "github_env")
+        open(github_env, "w").close()
+        done = subprocess.run(["bash", "-eo", "pipefail", "-c", step_script("Check admin boundaries")],
+                              capture_output=True, text=True, timeout=60, cwd=REPO,
+                              env={"PATH": f"{bin_dir}:{os.environ['PATH']}", "WORKDIR": work, "S3_ENDPOINT": "https://s3.invalid",
+                                   "S3_BUCKET": "bucket", "S3_PREFIX": "geocoder", "GITHUB_ENV": github_env,
+                                   "GITHUB_WORKSPACE": REPO, "FAKE_BUCKET": bucket, "ACCEPT_LOST_RELATIONS": accept,
+                                   "FAKE_ERRORS": "\n".join(errors), "NEW_DATE": today,
+                                   "FAKE_LS_FULL_KEY": "1" if ls_full_key else ""})
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        with open(github_env) as f:
+            return f.read(), done.stdout
+
+    def test_a_lost_relation_holds_and_an_accepted_or_carried_one_doesnt(self):
+        held, out = self.run_gate([1, 2], published=[1, 2, 3])
+        self.assertEqual(held, "ADMIN_GATE_FAILED=1\n")
+        self.assertIn('::error::admin gate: LOST relation 3 "R3" (level 2)', out)
+        self.assertEqual(self.run_gate([1, 2], published=[1, 2, 3], accept="3")[0], "")
+        self.assertEqual(self.run_gate([1, 2, 3], published=[1, 2, 3])[0], "")
+        # With the published list, tonight's own lost list plays no part.
+        self.assertEqual(self.run_gate([1, 2], published=[1, 2], lost=[5])[0], "")
+        # ls naming the object by its whole key finds it all the same.
+        self.assertEqual(self.run_gate([1, 2], published=[1, 2, 3], ls_full_key=True)[0], "ADMIN_GATE_FAILED=1\n")
+        self.assertEqual(self.run_gate([1, 2], published=[1, 2], ls_full_key=True, lost=[5])[0], "")
+
+    def test_with_nothing_published_the_gate_passes(self):
+        held, out = self.run_gate([1], latest=None, lost=[2], previous_known=False)
+        self.assertEqual(held, "")
+        self.assertIn("no build was published yet", out)
+
+    # What can't be fetched holds: latest.json or the published carried.json failing to come down, or a latest.json
+    # that names no build, never lets a lost country through, whatever tonight's own lost list says.
+    def test_a_baseline_that_doesnt_come_down_holds(self):
+        for errors, latest_text in ((["ls latest.json"], None), (["cat latest.json"], None),
+                                    (["ls 2026-10-18/carried.json"], None), (["cp 2026-10-18/carried.json"], None),
+                                    ((), "<html>"), ((), '{"latest": null}')):
+            with self.subTest(errors=errors, latest_text=latest_text):
+                held, out = self.run_gate([1], published=[1, 2], errors=errors, latest_text=latest_text)
+                self.assertEqual(held, "ADMIN_GATE_FAILED=1\n")
+                self.assertIn("::error::admin gate: UNDECIDED no baseline to compare with", out)
+                self.assertEqual(self.run_gate([1], published=[1, 2], errors=errors, latest_text=latest_text,
+                                               accept="2")[0], "ADMIN_GATE_FAILED=1\n")
+
+    # A published build without carried.json (built before the carry-over) is checked through the losses since:
+    # tonight's own when it is yesterday's, and those of every build held since otherwise. A loss held one night
+    # still holds the next, though yesterday's build already lacks the relation.
+    def test_a_published_build_before_the_carry_over_is_checked_through_the_losses_since(self):
+        held, out = self.run_gate([1], latest="2026-10-18", lost=[2])
+        self.assertEqual(held, "ADMIN_GATE_FAILED=1\n")
+        self.assertIn('::error::admin gate: LOST relation 2 "R2" (level 2)', out)
+        self.assertEqual(self.run_gate([1], latest="2026-10-18", lost=[2], accept="2")[0], "")
+        self.assertEqual(self.run_gate([1], latest="2026-10-18")[0], "")
+        # The night after a held one: tonight lost nothing, but the held build did.
+        night_after = {"latest": "2026-10-17", "held": {"2026-10-18": ([1], [2])}}
+        held, out = self.run_gate([1], **night_after)
+        self.assertEqual(held, "ADMIN_GATE_FAILED=1\n")
+        self.assertIn('::error::admin gate: LOST relation 2 "R2" (level 2)', out)
+        self.assertEqual(self.run_gate([1], accept="2", **night_after)[0], "")
+        self.assertEqual(self.run_gate([1, 2], **night_after)[0], "")  # back tonight
+        # A build since whose carried.json is missing or doesn't come down, or tonight's build that didn't read
+        # yesterday's (its lost list incomplete): can't tell.
+        for kwargs in ({"held": {"2026-10-18": (None, ())}},
+                       {"held": {"2026-10-18": ([1], ())}, "errors": ["cp 2026-10-18/carried.json"]},
+                       {"held": {"2026-10-18": ([1], ())}, "previous_known": False}):
+            with self.subTest(**kwargs):
+                held, out = self.run_gate([1], latest="2026-10-17", **kwargs)
+                self.assertEqual(held, "ADMIN_GATE_FAILED=1\n")
+                self.assertIn("::error::admin gate: UNDECIDED", out)
+
+    # A rerun of the published date cleared its files, carried.json with them: tonight's own losses decide.
+    def test_a_rerun_of_the_published_date_checks_tonights_own_losses(self):
+        self.assertEqual(self.run_gate([1], latest="2026-10-19")[0], "")
+        self.assertEqual(self.run_gate([1], latest="2026-10-19", lost=[2])[0], "ADMIN_GATE_FAILED=1\n")
+
+    # The carry reads yesterday's exact tier: it comes down first, beside the downloads, and the build waits for it
+    # before build-index starts; the fetch beside the build skips it once it is down.
+    def test_the_exact_tier_comes_down_before_the_build_and_the_fetch_beside_it_skips_it(self):
+        download = step_script("Download PBF and previous indexes")
+        self.assertIn('--only "$WORKDIR/exact.keys"', download)
+        for key in ("admin_polygons.tt.zst", "arcs.tt.zst", "admin_rings.bin.zst"):
+            self.assertIn(key, download)
+        build = step_script("Build geocoder index")
+        wait, late = build.index('until [ -s "$WORKDIR/exact.status" ]'), build.index('"$WORKDIR/old-output.status"')
+        self.assertLess(wait, late)
+        self.assertLess(late, build.index('build-index "$WORKDIR/output/"'))
+        self.assertIn('"${SKIP_EXACT[@]}" > "$WORKDIR/old-output.log"', build)
+        self.assertIn("--build-date $TODAY", build)
+
+    def run_exact_wait(self, status):
+        """The Build step's wait for the exact tier, its fetch having written `status` (None: still running, stopped
+        at once); returns the skip arguments it leaves and the tier files left in old-output."""
+        build = step_script("Build geocoder index")
+        block = build[build.index("SKIP_EXACT=()"):build.index('if [ "$HAS_PREVIOUS" = "true" ]; then\n  echo "Fetching')]
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        exact = os.path.join(root, "old-output/planet/quality/exact")
+        os.makedirs(exact)
+        for name in ("admin_polygons.bin", "admin_rings.bin", "arc_index.bin", "arc_vertices.bin", "arc_index.osm_ids"):
+            open(os.path.join(exact, name), "w").close()
+        if status is not None:
+            with open(os.path.join(root, "exact.status"), "w") as f:
+                f.write(f"{status}\n")
+        bin_dir = os.path.join(root, "bin")
+        os.makedirs(bin_dir)
+        # The wait gives up at once: the clock jumps 30 minutes after its first look.
+        with open(os.path.join(bin_dir, "date"), "w") as f:
+            f.write(f'#!/bin/sh\nif [ -e {root}/t ]; then echo 4000; else touch {root}/t; echo 1000; fi\n')
+        os.chmod(os.path.join(bin_dir, "date"), 0o755)
+        done = subprocess.run(["bash", "-eo", "pipefail", "-c", block + 'echo "SKIP=${SKIP_EXACT[*]}"'],
+                              capture_output=True, text=True, timeout=30,
+                              env={"PATH": f"{bin_dir}:{os.environ['PATH']}", "WORKDIR": root, "HAS_PREVIOUS": "true"})
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        skip = re.search(r"^SKIP=(.*)$", done.stdout, re.M).group(1)
+        return skip, sorted(os.listdir(exact))
+
+    def test_a_tier_that_came_down_is_skipped_by_the_fetch_beside_the_build_and_one_that_didnt_is_cleared(self):
+        root_keys = "--skip"
+        skip, left = self.run_exact_wait(0)
+        self.assertTrue(skip.startswith(root_keys + " ") and skip.endswith("/exact.keys"), skip)
+        self.assertEqual(len(left), 5)
+        for status in (1, None):
+            with self.subTest(status=status):
+                skip, left = self.run_exact_wait(status)
+                self.assertEqual(skip, "")
+                self.assertEqual(left, ["arc_index.osm_ids"])
+
+    def test_a_build_without_carried_json_or_a_bad_input_holds(self):
+        held, out = self.run_gate([1], published=[1], tonight_file=False)
+        self.assertEqual(held, "ADMIN_GATE_FAILED=1\n")
+        self.assertIn("::error::admin gate: UNDECIDED", out)
+        self.assertEqual(self.run_gate([1], published=[1], accept="Argentina")[0], "ADMIN_GATE_FAILED=1\n")
 
 
 class O11yReportStepTest(unittest.TestCase):
@@ -1451,7 +1677,8 @@ class WatchdogTest(unittest.TestCase):
     # alike on every rerun. A failure elsewhere is, the steps of those names that passed notwithstanding.
     def test_retries_what_a_rerun_may_cure_and_nothing_else(self):
         passed = [("Build tools", "success"), ("Run builder tests", "success"),
-                  ("Fail run on patch verify failure", "skipped"), ("Fail run on place search index failure", "skipped")]
+                  ("Fail run on patch verify failure", "skipped"), ("Fail run on place search index failure", "skipped"),
+                  ("Fail run on admin boundary loss", "skipped")]
         for steps, retried in [
             (passed + [("Build geocoder index", "failure")], True),
             ([("Build tools", "success"), ("Run builder tests", "failure")], False),
@@ -1459,6 +1686,7 @@ class WatchdogTest(unittest.TestCase):
             (passed[:2] + [("Compress index files", "cancelled")], False),
             (passed[:2] + [("Fail run on patch verify failure", "failure")], False),
             (passed[:2] + [("Fail run on place search index failure", "failure")], False),
+            (passed[:2] + [("Fail run on admin boundary loss", "failure")], False),
             (passed[:2] + [("Check the Rust toolchain", "failure")], True),
             ([], True),
         ]:

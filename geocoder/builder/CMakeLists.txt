@@ -85,6 +85,7 @@ file(WRITE "${EMBEDDED_POLY_HEADER}" "${_hdr}")
 
 add_executable(build-index
     src/build_index.cpp
+    src/admin_carry.cpp
     src/poi_streets.cpp
     src/everything.cpp
     src/everything_geometry.cpp
@@ -218,6 +219,7 @@ enable_testing()
 file(GLOB GEOCODER_TEST_SRCS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.cpp")
 add_executable(geocoder-tests
     ${GEOCODER_TEST_SRCS}
+    src/admin_carry.cpp
     src/admin_arcs.cpp
     src/admin_arc_blocks.cpp
     src/admin_arc_tiers.cpp
@@ -259,6 +261,7 @@ file(GLOB GEOCODER_S2_TEST_SRCS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/t
 add_executable(geocoder-s2-tests
     tests/test_main.cpp
     ${GEOCODER_S2_TEST_SRCS}
+    src/admin_carry.cpp
     src/everything_geometry.cpp
     src/admin_arcs.cpp
     src/admin_arc_blocks.cpp
