@@ -47,7 +47,7 @@ pub use land::{IslandDetail, LandLayer};
 pub mod way_files;
 pub use addr_files::{AddrFiles, AddrRecord};
 pub use place_files::PlaceFiles;
-pub use poi_files::PoiRecords;
+pub use poi_files::{PoiRecords, PolygonBlock, PolygonVertices};
 pub use postcode_files::PostcodeFiles;
 pub use side_blocks::SideBlocks;
 pub use way_files::{WayFiles, WayRow};
@@ -1946,6 +1946,14 @@ impl Index {
         self.poi_records.as_ref()?.polygon(self.poi_vertices.as_ref()?, poly).map(std::borrow::Cow::Owned)
     }
 
+    /// A POI polygon's block in `poi_vertices` (optional file), its vertices decoded as they are
+    /// read: None for a point. The reverse lookup reads outlines this way, holding none of one,
+    /// whatever its size, as the 32 MiB server needs beside exact outlines of up to a million
+    /// vertices.
+    pub fn poi_polygon(&self, poly: &PoiRecord) -> Option<PolygonBlock<'_>> {
+        self.poi_records.as_ref()?.polygon_block(self.poi_vertices.as_ref()?, poly)
+    }
+
     /// A POI's vertex count: 0 for a point, None where its polygon can't be read.
     pub fn poi_vertex_count(&self, poi: &PoiRecord) -> Option<u32> {
         if !poi.is_polygon() {
@@ -2959,9 +2967,9 @@ impl Index {
     fn feature_within_reach(&self, lat: f64, lng: f64) -> bool {
         let near = |plat: f64, plng: f64| (plat - lat).hypot(plng - lng) <= STREET_POI_REACH_DEG;
         let outline_near = |poi: &PoiRecord| {
-            let Some(verts) = poi.is_polygon().then(|| self.poi_verts(poi)).flatten() else { return true };
-            point_in_polygon(lat as f32, lng as f32, &verts)
-                || poi_edges(&verts, poi.flags).any(|(a, b)| {
+            let Some(block) = poi.is_polygon().then(|| self.poi_polygon(poi)).flatten() else { return true };
+            point_in_ring(lat as f32, lng as f32, block.vertices())
+                || poi_edges(block.vertices(), poi.flags).any(|(a, b)| {
                     planar_segment_distance((lat, lng), (f64::from(a.lat), f64::from(a.lng)), (f64::from(b.lat), f64::from(b.lng)))
                         <= STREET_POI_REACH_DEG
                 })
@@ -3333,12 +3341,19 @@ impl Index {
                 // otherwise min distance to any edge; for point POIs,
                 // direct point-to-point distance.
                 let dist_sq_val;
+                let area_label = Self::is_area_label_category(poi.category) || (water && matches!(poi.category, 86 | 91));
                 if poi.is_polygon() {
-                    let Some(verts) = self.poi_verts(&poi) else { return; };
-                    if is_interior || point_in_polygon(lat as f32, lng as f32, &verts) {
+                    // Off the outline's box it holds nothing, and no edge is nearer than the box:
+                    // where the box is no nearer than the best of the candidate's lane, the
+                    // candidate can't take it (both lanes below take only a nearer one).
+                    let Some(block) = self.poi_polygon(&poi) else { return; };
+                    let bounds = block.bounds(POLYGON_BOUNDS_MARGIN_DEG);
+                    if is_interior || (within_bounds(bounds, lat, lng) && point_in_ring(lat as f32, lng as f32, block.vertices())) {
                         dist_sq_val = 0.0;
                     } else {
-                        dist_sq_val = poi_edge_distance(lat, lng, &verts, poi.flags, cos_lat);
+                        let lane_best = if area_label { fallback_dist_sq } else { best_dist_sq };
+                        if bounds_dist_sq(bounds, lat, lng, cos_lat) >= lane_best { return; }
+                        dist_sq_val = poi_edge_distance(lat, lng, block.vertices(), poi.flags, cos_lat);
                     }
                 } else {
                     let dlat = (lat - poi.lat as f64).to_radians();
@@ -3348,7 +3363,7 @@ impl Index {
 
                 // Glaciers and bays (86, 91) label an area too where
                 // the lanes take water.
-                if Self::is_area_label_category(poi.category) || (water && matches!(poi.category, 86 | 91)) {
+                if area_label {
                     // Split lane: area labels (campuses, hospitals;
                     // islands and parks where `water` lets them in)
                     // only win primary when nothing more specific
@@ -3414,6 +3429,16 @@ impl Index {
                 let Some(poi) = self.poi_record(poi_id) else { return; };
 
                 if poi.name_id == NO_DATA { return; }
+                // Islands (PoiCategory::ISLAND=93) are admin-level
+                // area labels (Manhattan Island, Staten Island,
+                // Manhattan-level stuff) — they duplicate what
+                // address.borough / address.suburb already convey and
+                // crowd out true landmarks. Drop from places[] so a
+                // query at Strawberry Fields doesn't lead with
+                // "Manhattan Island, Central Park, 72nd Street". Before
+                // their outline is read: an island's runs to a million
+                // vertices.
+                if poi.category == 93 { return; }
                 let line = poi.tier == POI_EVERYTHING_TIER && poi.flags & POI_FLAG_LINE != 0;
                 let ref_dist = self.poi_meta.reference_distance(poi.category);
                 let importance = if poi.importance > 0 {
@@ -3440,21 +3465,30 @@ impl Index {
                 let mut circle = false;
 
                 if poi.is_polygon() {
-                    let Some(verts) = self.poi_verts(&poi) else { return; };
-                    let count = verts.len();
-                    contained = !line && (is_interior || point_in_polygon(lat as f32, lng as f32, &verts));
+                    // One read of the outline for its containment and area, none off its box,
+                    // and its edges read only where the box is within the cutoff below.
+                    let Some(block) = self.poi_polygon(&poi) else { return; };
+                    let bounds = block.bounds(POLYGON_BOUNDS_MARGIN_DEG);
+                    let (inside, a) = if line {
+                        (false, 0.0)
+                    } else if is_interior {
+                        (true, ring_area2(block.vertices()))
+                    } else if within_bounds(bounds, lat, lng) {
+                        ring_contains_and_area2(lat as f32, lng as f32, block.vertices())
+                    } else {
+                        (false, 0.0)
+                    };
+                    contained = inside;
 
                     if contained {
                         dist_m = 0.0;
-                        let mut a = 0.0_f64;
-                        for i in 0..count {
-                            let j = if i + 1 < count { i + 1 } else { 0 };
-                            a += verts[i].lng as f64 * verts[j].lat as f64
-                               - verts[j].lng as f64 * verts[i].lat as f64;
-                        }
                         area_sq_deg = (a / 2.0).abs();
                     } else {
-                        let min_dist_sq = poi_edge_distance(lat, lng, &verts, poi.flags, cos_lat);
+                        // The cutoff below drops it whatever its distance.
+                        if base_max == 0.0 { return; }
+                        let effective_max = base_max * (1.0 + importance / 50.0);
+                        if bounds_dist_sq(bounds, lat, lng, cos_lat).sqrt() * 6_371_000.0 > effective_max { return; }
+                        let min_dist_sq = poi_edge_distance(lat, lng, block.vertices(), poi.flags, cos_lat);
                         dist_m = min_dist_sq.sqrt() * 6_371_000.0;
                     }
                 } else {
@@ -3504,14 +3538,6 @@ impl Index {
                     if dist_m > effective_max { return; }
                 }
 
-                // Islands (PoiCategory::ISLAND=93) are admin-level
-                // area labels (Manhattan Island, Staten Island,
-                // Manhattan-level stuff) — they duplicate what
-                // address.borough / address.suburb already convey and
-                // crowd out true landmarks. Drop from places[] so a
-                // query at Strawberry Fields doesn't lead with
-                // "Manhattan Island, Central Park, 72nd Street".
-                if poi.category == 93 { return; }
                 // Score with squared distance decay. Contained-polygon
                 // POIs (Disneyland / London Zoo / Yellowstone / a
                 // university campus around the query) get an explicit
@@ -4286,8 +4312,8 @@ impl Index {
                     effective_poi_dist = f64::MAX;
                 } else if !addr_pt.is_building() && poi.is_polygon() && !Self::is_water_street(poi) {
                     let mut inside = false;
-                    if let Some(verts) = self.poi_verts(&poi) {
-                        inside = point_in_polygon(addr_pt.lat, addr_pt.lng, &verts);
+                    if let Some(block) = self.poi_polygon(poi) {
+                        inside = point_in_ring(addr_pt.lat, addr_pt.lng, block.vertices());
                     }
                     // Fallback proximity gate: POI polygons go through the
                     // continent-filter simplifier (reduced vertex count),
@@ -6853,10 +6879,14 @@ pub fn polygon_distance_sq(lat: f64, lng: f64, vertices: &[NodeCoord], cos_lat: 
 
 // A polygon's cuts join the first outer vertex to each closed hole and back.
 // Their two crossings cancel in containment. Distance must ignore both edges.
-fn poi_edges(vertices: &[NodeCoord], flags: u8) -> impl Iterator<Item = (NodeCoord, NodeCoord)> + '_ {
-    let pairs = vertices.iter().copied().zip(vertices.iter().copied().cycle().skip(1));
+fn poi_edges<I>(vertices: I, flags: u8) -> impl Iterator<Item = (NodeCoord, NodeCoord)>
+where
+    I: ExactSizeIterator<Item = NodeCoord> + Clone,
+{
+    let count = vertices.len().saturating_sub(usize::from(flags & POI_FLAG_LINE != 0));
+    let pairs = ring_pairs(vertices.clone());
     let key = |p: NodeCoord| (p.lat.to_bits(), p.lng.to_bits());
-    let anchor = vertices.first().copied().map(key);
+    let anchor = vertices.clone().next().map(key);
     let holes = flags & POI_FLAG_HOLES != 0;
     let mut balance = std::collections::HashMap::new();
     if holes {
@@ -6865,7 +6895,6 @@ fn poi_edges(vertices: &[NodeCoord], flags: u8) -> impl Iterator<Item = (NodeCoo
             if Some(key(b)) == anchor { *balance.entry(key(a)).or_insert(0_i64) -= 1; }
         }
     }
-    let count = vertices.len().saturating_sub(usize::from(flags & POI_FLAG_LINE != 0));
     pairs.take(count).filter(move |&(a, b)| {
         if !holes { return true; }
         if Some(key(a)) == anchor { return balance[&key(b)] != 0; }
@@ -6874,30 +6903,104 @@ fn poi_edges(vertices: &[NodeCoord], flags: u8) -> impl Iterator<Item = (NodeCoo
     })
 }
 
-fn poi_edge_distance(lat: f64, lng: f64, vertices: &[NodeCoord], flags: u8, cos_lat: f64) -> f64 {
+fn poi_edge_distance<I>(lat: f64, lng: f64, vertices: I, flags: u8, cos_lat: f64) -> f64
+where
+    I: ExactSizeIterator<Item = NodeCoord> + Clone,
+{
     poi_edges(vertices, flags).map(|(a, b)| {
         point_to_segment_distance(lat, lng, a.lat.into(), a.lng.into(), b.lat.into(), b.lng.into(), cos_lat)
     }).fold(f64::MAX, f64::min)
 }
 
+/// A ring's edges in order, (v0, v1), (v1, v2) ... (vn-1, v0), from its vertices read once each
+/// (the first twice).
+fn ring_pairs<I>(vertices: I) -> impl Iterator<Item = (NodeCoord, NodeCoord)> + Clone
+where
+    I: Iterator<Item = NodeCoord> + Clone,
+{
+    let first = vertices.clone().next();
+    vertices.skip(1).chain(first).scan(first, |prev, b| Some((prev.replace(b)?, b)))
+}
+
 // Ray casting point-in-polygon test
 pub fn point_in_polygon(lat: f32, lng: f32, vertices: &[NodeCoord]) -> bool {
+    point_in_ring(lat, lng, vertices.iter().copied())
+}
+
+/// The margin of a POI outline's box (PolygonBlock::bounds) in the reverse lookup: many times an
+/// f32 rounding of a vertex, or of the crossing point_in_ring computes.
+const POLYGON_BOUNDS_MARGIN_DEG: f64 = 1e-4;
+
+/// Whether (lat, lng) is in the box (min lat, min lng, max lat, max lng). Off a POI outline's box
+/// point_in_ring holds it outside: no edge crosses its meridian, or each that does crosses it
+/// on the same side of it.
+fn within_bounds((lo_lat, lo_lng, hi_lat, hi_lng): (f64, f64, f64, f64), lat: f64, lng: f64) -> bool {
+    lat >= lo_lat && lat <= hi_lat && lng >= lo_lng && lng <= hi_lng
+}
+
+/// The squared distance from (lat, lng) to the box, as point_to_segment_distance measures it: no
+/// edge in the box is nearer.
+fn bounds_dist_sq((lo_lat, lo_lng, hi_lat, hi_lng): (f64, f64, f64, f64), lat: f64, lng: f64, cos_lat: f64) -> f64 {
+    let dlat = (lo_lat - lat).max(lat - hi_lat).max(0.0).to_radians();
+    let dlng = (lo_lng - lng).max(lng - hi_lng).max(0.0).to_radians();
+    dist_sq(dlat, dlng, cos_lat)
+}
+
+/// Twice a ring's signed shoelace area, in squared degrees: its edges' terms summed from the
+/// first edge's (ring_pairs).
+fn ring_area2<I>(vertices: I) -> f64
+where
+    I: Iterator<Item = NodeCoord> + Clone,
+{
+    let mut a = 0.0_f64;
+    for (vi, vj) in ring_pairs(vertices) {
+        a += vi.lng as f64 * vj.lat as f64 - vj.lng as f64 * vi.lat as f64;
+    }
+    a
+}
+
+/// point_in_ring and ring_area2 in one read of the vertices, each as those give it: the area's
+/// terms summed in their order, the closing edge's, which point_in_ring meets first, last.
+fn ring_contains_and_area2<I>(lat: f32, lng: f32, vertices: I) -> (bool, f64)
+where
+    I: DoubleEndedIterator<Item = NodeCoord> + Clone,
+{
+    let Some(mut vj) = vertices.clone().next_back() else { return (false, 0.0) };
     let mut inside = false;
-    let n = vertices.len();
-    let mut j = n - 1;
-
-    for i in 0..n {
-        let vi = &vertices[i];
-        let vj = &vertices[j];
-
+    let (mut a, mut closing) = (0.0_f64, None);
+    for vi in vertices {
         if ((vi.lng > lng) != (vj.lng > lng))
             && (lat < (vj.lat - vi.lat) * (lng - vi.lng) / (vj.lng - vi.lng) + vi.lat)
         {
             inside = !inside;
         }
-        j = i;
+        let term = vj.lng as f64 * vi.lat as f64 - vi.lng as f64 * vj.lat as f64;
+        if closing.is_none() {
+            closing = Some(term);
+        } else {
+            a += term;
+        }
+        vj = vi;
     }
+    (inside, a + closing.unwrap_or(0.0))
+}
 
+/// point_in_polygon over vertices read in turn, a POI block's decoded as they are read
+/// (PolygonBlock::vertices) among them: the last first, then each from the first.
+pub fn point_in_ring<I>(lat: f32, lng: f32, vertices: I) -> bool
+where
+    I: DoubleEndedIterator<Item = NodeCoord> + Clone,
+{
+    let Some(mut vj) = vertices.clone().next_back() else { return false };
+    let mut inside = false;
+    for vi in vertices {
+        if ((vi.lng > lng) != (vj.lng > lng))
+            && (lat < (vj.lat - vi.lat) * (lng - vi.lng) / (vj.lng - vi.lng) + vi.lat)
+        {
+            inside = !inside;
+        }
+        vj = vi;
+    }
     inside
 }
 
@@ -12074,10 +12177,87 @@ mod query_path_tests {
         let o = vertex(0.0, 0.0);
         let h = vertex(2.0, 2.0);
         let ring = [o, vertex(5.0,0.0), vertex(0.0,5.0), o, h, vertex(2.0,3.0), vertex(3.0,2.0), h, o];
-        let boundary: Vec<_> = poi_edges(&ring, POI_FLAG_HOLES).collect();
+        let boundary: Vec<_> = poi_edges(ring.iter().copied(), POI_FLAG_HOLES).collect();
         assert_eq!(boundary.len(), 6);
         assert!(boundary.iter().all(|(a,b)| a.lng != a.lat || b.lng != b.lat));
-        assert_eq!(poi_edges(&[o, h, vertex(3.0,2.0)], POI_FLAG_LINE).count(), 2);
+        assert_eq!(poi_edges([o, h, vertex(3.0,2.0)].into_iter(), POI_FLAG_LINE).count(), 2);
+    }
+
+    #[test]
+    fn a_rings_edges_run_from_each_vertex_to_the_next_and_from_the_last_to_the_first() {
+        let v = |k: u8| NodeCoord { lat: f32::from(k), lng: -f32::from(k) };
+        for n in 0..5u8 {
+            let ring: Vec<NodeCoord> = (0..n).map(v).collect();
+            let want: Vec<(NodeCoord, NodeCoord)> =
+                ring.iter().copied().zip(ring.iter().copied().cycle().skip(1)).collect();
+            let got: Vec<(NodeCoord, NodeCoord)> = ring_pairs(ring.iter().copied()).collect();
+            assert_eq!(got.len(), want.len(), "{n} vertices");
+            assert!(got.iter().zip(&want).all(|(a, b)| (a.0.lat, a.0.lng, a.1.lat, a.1.lng) == (b.0.lat, b.0.lng, b.1.lat, b.1.lng)));
+        }
+    }
+
+    // The reverse lookup reads a POI outline from its block, a vertex at a time: the same
+    // containment, edge distance and area as from the outline decoded whole.
+    #[test]
+    fn a_poi_outline_read_in_place_answers_as_the_outline_decoded_whole() {
+        let mut rng = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = |m: u32| {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            (rng % u64::from(m)) as u32
+        };
+        for (encoding, closed) in [(0u8, true), (2, true), (3, false), (3, true), (1, true)] {
+            let n = 3 + next(400) as usize;
+            let mut q: Vec<(u32, u32)> = (0..n).map(|_| (next(60000), next(60000))).collect();
+            if closed {
+                q.push(q[0]);
+            }
+            let rec = PoiRecord {
+                lat: 47.0, lng: 8.0, vertex_offset: 0, name_id: 1, category: 1, tier: 1, flags: 0, importance: 0,
+                parent_street_id: NO_DATA, parent_postcode_id: NO_DATA, parent_poly_id: NO_DATA,
+            };
+            let poly = poi_files::PoiPolygon { encoding, bmin_lat: 46.9, bmin_lng: 7.9, q };
+            let (r, v) = poi_files::encode(&[(rec, Some(poly))]);
+            let records = PoiRecords::open(FileBytes::Owned(r)).unwrap();
+            let vertices = FileBytes::Owned(v);
+            let rec = records.record(0).unwrap();
+            let whole = records.polygon(&vertices, &rec).unwrap();
+            let block = records.polygon_block(&vertices, &rec).unwrap();
+            assert_eq!(block.len(), whole.len());
+            let bits = |c: &NodeCoord| (c.lat.to_bits(), c.lng.to_bits());
+            assert_eq!(block.vertices().map(|c| bits(&c)).collect::<Vec<_>>(), whole.iter().map(bits).collect::<Vec<_>>());
+            assert_eq!(block.vertices().rev().map(|c| bits(&c)).collect::<Vec<_>>(), whole.iter().rev().map(bits).collect::<Vec<_>>());
+            // The area as ranked_pois summed it over the outline decoded whole.
+            let count = whole.len();
+            let mut area = 0.0_f64;
+            for i in 0..count {
+                let j = if i + 1 < count { i + 1 } else { 0 };
+                area += whole[i].lng as f64 * whole[j].lat as f64 - whole[j].lng as f64 * whole[i].lat as f64;
+            }
+            assert_eq!(ring_area2(block.vertices()).to_bits(), area.to_bits());
+            // Every vertex in the box its header gives.
+            let bounds = block.bounds(POLYGON_BOUNDS_MARGIN_DEG);
+            assert!(whole.iter().all(|c| within_bounds(bounds, f64::from(c.lat), f64::from(c.lng))));
+            let scale = vertex_scale(encoding) * 60000.0;
+            for _ in 0..200 {
+                // Points over the box and around it.
+                let lat = 46.9 - scale / 4.0 + scale * 1.5 * f64::from(next(1000)) / 1000.0;
+                let lng = 7.9 - scale / 4.0 + scale * 1.5 * f64::from(next(1000)) / 1000.0;
+                let inside = point_in_polygon(lat as f32, lng as f32, &whole);
+                assert_eq!(point_in_ring(lat as f32, lng as f32, block.vertices()), inside);
+                let (fused, fused_area) = ring_contains_and_area2(lat as f32, lng as f32, block.vertices());
+                assert_eq!((fused, fused_area.to_bits()), (inside, area.to_bits()));
+                assert!(within_bounds(bounds, lat, lng) || !inside);
+                for flags in [0, POI_FLAG_LINE, POI_FLAG_HOLES] {
+                    let cos_lat = lat.to_radians().cos();
+                    let d = poi_edge_distance(lat, lng, whole.iter().copied(), flags, cos_lat);
+                    assert_eq!(poi_edge_distance(lat, lng, block.vertices(), flags, cos_lat).to_bits(), d.to_bits());
+                    // No edge nearer than the box.
+                    assert!(bounds_dist_sq(bounds, lat, lng, cos_lat) <= d);
+                }
+            }
+        }
     }
 
     #[test]

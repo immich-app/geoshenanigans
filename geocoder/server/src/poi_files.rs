@@ -172,7 +172,14 @@ impl PoiRecords {
     /// The polygon of record rec, decoded from its block in poi_vertices.bin: None for a point or
     /// a block that can't be read (block()).
     pub fn polygon(&self, vertices: &FileBytes, rec: &PoiRecord) -> Option<Vec<NodeCoord>> {
-        polygon(vertices.as_slice(), rec, self.logical_vertex_bytes)
+        Some(self.polygon_block(vertices, rec)?.vertices().collect())
+    }
+
+    /// The polygon of record rec as its block in poi_vertices.bin holds it, each vertex decoded
+    /// where it is read: None for a point or a block that can't be read (block()). A reader of a
+    /// whole outline this way holds none of it (an exact outline runs to a million vertices).
+    pub fn polygon_block<'a>(&self, vertices: &'a FileBytes, rec: &PoiRecord) -> Option<PolygonBlock<'a>> {
+        PolygonBlock::new(vertices.as_slice(), rec, self.logical_vertex_bytes)
     }
 
     /// The vertex count of record rec's polygon: 0 for a point, None for a block that can't be
@@ -186,41 +193,135 @@ impl PoiRecords {
     }
 }
 
-fn polygon(v: &[u8], rec: &PoiRecord, logical: u64) -> Option<Vec<NodeCoord>> {
-    let b = block(v, rec, logical)?;
-    let scale = vertex_scale(b.encoding);
-    let w = (b.wl + b.wg) as usize;
-    let (ml, mg) = (mask(b.wl), mask(b.wg));
-    let payload = &v[b.at..];
-    // The 8 bytes from the one holding bit `bit` of the vertices, shifted to it. Every bit a vertex
-    // has is in the block's payload, and block() checked that 8 bytes past the payload's end stay in
-    // the file (its pad), so no load leaves `payload`.
-    let load = |bit: usize| {
-        debug_assert!((bit >> 3) + 8 <= payload.len());
-        // SAFETY: in bounds, as above; read_unaligned takes any alignment.
-        u64::from_le(unsafe { std::ptr::read_unaligned(payload.as_ptr().add(bit >> 3) as *const u64) }) >> (bit & 7)
-    };
-    // A quantized offset is below 2^32, so it converts through i64 (one instruction) to the
-    // same f64 as through u64.
-    let vertex = |ql: u64, qg: u64| NodeCoord {
-        lat: (b.bmin_lat + ql as i64 as f64 * scale) as f32,
-        lng: (b.bmin_lng + qg as i64 as f64 * scale) as f32,
-    };
-    let wl = b.wl as usize;
-    let mut out = Vec::with_capacity(b.m + b.closed as usize);
-    if w <= 57 {
-        out.extend((0..b.m).map(|k| {
-            let x = load(k * w);
-            vertex(x & ml, (x >> wl) & mg)
-        }));
-    } else {
-        out.extend((0..b.m).map(|k| vertex(load(k * w) & ml, load(k * w + wl) & mg)));
-    }
-    if b.closed {
-        out.push(out[0]);
-    }
-    Some(out)
+/// A polygon's block in poi_vertices.bin, read in place: its vertices decode one at a time
+/// (vertices()), the first again after the last of a closed polygon.
+#[derive(Clone, Copy)]
+pub struct PolygonBlock<'a> {
+    /// From the block's first vertex bit to the file's end, which block() checked runs at least
+    /// 8 bytes past the last vertex byte (its pad).
+    payload: &'a [u8],
+    m: usize,
+    closed: bool,
+    w: usize,
+    wl: usize,
+    ml: u64,
+    mg: u64,
+    bmin_lat: f64,
+    bmin_lng: f64,
+    scale: f64,
 }
+
+impl<'a> PolygonBlock<'a> {
+    fn new(v: &'a [u8], rec: &PoiRecord, logical: u64) -> Option<PolygonBlock<'a>> {
+        let b = block(v, rec, logical)?;
+        Some(PolygonBlock {
+            payload: &v[b.at..],
+            m: b.m,
+            closed: b.closed,
+            w: (b.wl + b.wg) as usize,
+            wl: b.wl as usize,
+            ml: mask(b.wl),
+            mg: mask(b.wg),
+            bmin_lat: b.bmin_lat,
+            bmin_lng: b.bmin_lng,
+            scale: vertex_scale(b.encoding),
+        })
+    }
+
+    /// Its vertex count, the closing vertex of a closed polygon included.
+    pub fn len(&self) -> usize {
+        self.m + self.closed as usize
+    }
+
+    /// Never: a block holds a vertex at least (block()).
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// A box every vertex lies in, from its header alone: (min lat, min lng, max lat, max lng),
+    /// each `margin` degrees past what the block's widths allow a vertex before its rounding to
+    /// f32, which a margin of 1e-4 degrees covers many times over.
+    pub fn bounds(&self, margin: f64) -> (f64, f64, f64, f64) {
+        (
+            self.bmin_lat - margin,
+            self.bmin_lng - margin,
+            self.bmin_lat + self.ml as f64 * self.scale + margin,
+            self.bmin_lng + self.mg as f64 * self.scale + margin,
+        )
+    }
+
+    /// Its vertices in order, each decoded as it is read.
+    pub fn vertices(&self) -> PolygonVertices<'a> {
+        PolygonVertices { block: *self, at: 0, end: self.len() }
+    }
+
+    /// Vertex k, below len(): vertex 0 again for the closing one.
+    #[inline(always)]
+    fn vertex(&self, k: usize) -> NodeCoord {
+        debug_assert!(k < self.len());
+        let k = if k == self.m { 0 } else { k };
+        let payload = self.payload;
+        // The 8 bytes from the one holding bit `bit` of the vertices, shifted to it. Every bit a
+        // vertex below m has is in the block's payload, and block() checked that 8 bytes past the
+        // payload's end stay in the file (its pad), so no load leaves `payload`.
+        let load = |bit: usize| {
+            debug_assert!((bit >> 3) + 8 <= payload.len());
+            // SAFETY: in bounds, as above; read_unaligned takes any alignment.
+            u64::from_le(unsafe { std::ptr::read_unaligned(payload.as_ptr().add(bit >> 3) as *const u64) }) >> (bit & 7)
+        };
+        let (ql, qg) = if self.w <= 57 {
+            let x = load(k * self.w);
+            (x & self.ml, (x >> self.wl) & self.mg)
+        } else {
+            (load(k * self.w) & self.ml, load(k * self.w + self.wl) & self.mg)
+        };
+        // A quantized offset is below 2^32, so it converts through i64 (one instruction) to the
+        // same f64 as through u64.
+        NodeCoord {
+            lat: (self.bmin_lat + ql as i64 as f64 * self.scale) as f32,
+            lng: (self.bmin_lng + qg as i64 as f64 * self.scale) as f32,
+        }
+    }
+}
+
+/// A polygon block's vertices, decoded one at a time (PolygonBlock::vertices).
+#[derive(Clone)]
+pub struct PolygonVertices<'a> {
+    block: PolygonBlock<'a>,
+    at: usize,
+    end: usize,
+}
+
+impl Iterator for PolygonVertices<'_> {
+    type Item = NodeCoord;
+
+    #[inline]
+    fn next(&mut self) -> Option<NodeCoord> {
+        if self.at == self.end {
+            return None;
+        }
+        let v = self.block.vertex(self.at);
+        self.at += 1;
+        Some(v)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.end - self.at, Some(self.end - self.at))
+    }
+}
+
+impl DoubleEndedIterator for PolygonVertices<'_> {
+    #[inline]
+    fn next_back(&mut self) -> Option<NodeCoord> {
+        if self.at == self.end {
+            return None;
+        }
+        self.end -= 1;
+        Some(self.block.vertex(self.end))
+    }
+}
+
+impl ExactSizeIterator for PolygonVertices<'_> {}
 
 fn mask(w: u32) -> u64 {
     (1u64 << w) - 1
