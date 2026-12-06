@@ -196,6 +196,27 @@ pub const POI_FLAG_UNNAMED: u8 = 0x40;
 const POI_FLAG_HOLES: u8 = 0x80;
 const POI_EVERYTHING_CELL_LEVEL: u64 = 11;
 pub const POI_EVERYTHING_TIER: u8 = 4;
+/// How near a POI point names the landmark where no landmark outline holds the query, in metres
+/// as scan_pois measures a point's distance (poi_point_distance_m): the nearest named point of a
+/// landmark class (poi_category_to_osm_class) and of POINT_LANDMARK_TIERS within it, inclusive.
+const POINT_LANDMARK_M: f64 = 25.0;
+/// The POI tiers whose points name the landmark by distance (POINT_LANDMARK_M): major (1) and
+/// notable (2), in every preset. A shop, a cafe or a small amenity of the all tier never does,
+/// nor does a record of POI_EVERYTHING_TIER, the tier the everything dir gives a record it has no
+/// shipped tier for; its records of a shipped category keep their tier (everything.cpp add).
+const POINT_LANDMARK_TIERS: std::ops::RangeInclusive<u8> = 1..=2;
+/// poi_radius.bin, a side column of poi_records.bin (side_blocks.rs): each record's radius byte,
+/// POI_RADIUS_POINT, POI_RADIUS_NONE or a circle of poi_radius_m(byte) round the record's point
+/// that stands for its outline, as a dir that stores its POIs as points alone (Cities') has them.
+const POI_RADIUS_FILE: &str = "poi_radius.bin";
+/// The radius byte of a true point, which may name the landmark within POINT_LANDMARK_M. Every
+/// POI point of a dir without POI_RADIUS_FILE is one.
+const POI_RADIUS_POINT: u8 = 0;
+/// The radius byte of a point that stands for an outline no circle fits: it names no landmark.
+const POI_RADIUS_NONE: u8 = 1;
+/// Metres a degree of latitude on the POI scans' sphere of 6,371 km, the unit of a circle's frame
+/// (poi_circle_distance_m).
+const POI_METRES_PER_DEGREE: f64 = 6_371_000.0 * std::f64::consts::PI / 180.0;
 const POI_BUILDING: u8 = 163;
 const STR_TIER_POI_EVERYTHING: usize = 7;
 const _: () = assert!(POI_FLAG_BELOW_RANK30 & (POI_FLAG_WIKIDATA | POI_FLAG_HIGHWAY | POI_FLAG_SECONDARY_RING) == 0);
@@ -1454,6 +1475,9 @@ pub struct Index {
     pub poi_index: Option<CellPairs>,
     pub poi_records: Option<PoiRecords>,
     pub poi_vertices: Option<FileBytes>,
+    /// Per POI record: its radius byte (POI_RADIUS_FILE, Index::poi_radius_byte); none in a dir
+    /// without it, whose POI points are all true points.
+    pub poi_radius: Option<SideBlocks>,
     pub poi_meta: PoiMeta,
     /// The place nodes: place_cells.bin, place_nodes.bin and place_hidden.bin (place_files.rs).
     pub places: Option<PlaceFiles>,
@@ -1825,6 +1849,7 @@ impl Index {
         };
         let poi_records =
             poi_records.map(|f| PoiRecords::open(f).map_err(|e| format!("{dir}/poi_records.bin: {e}"))).transpose()?;
+        let poi_radius = load_side(dir, POI_RADIUS_FILE, "poi_records.bin", poi_records.as_ref().map(|r| u64::from(r.len())))?;
         let strings = StringPool::load(dir)?;
         let poi_level = if strings.everything.is_some() { POI_EVERYTHING_CELL_LEVEL } else { admin_cell_level };
         let poi_index = match (poi_cells, poi_entries) {
@@ -1862,6 +1887,7 @@ impl Index {
             poi_index,
             poi_records,
             poi_vertices,
+            poi_radius,
             poi_meta: PoiMeta::load(dir),
             places,
             way_parents,
@@ -1948,6 +1974,14 @@ impl Index {
         let pr = self.poi_records.as_ref()?.record(idx)?;
         if pr.name_id == NO_DATA && !(pr.tier == POI_EVERYTHING_TIER && pr.flags & POI_FLAG_UNNAMED != 0) { return None; }
         Some(pr)
+    }
+
+    /// The radius byte of POI record `idx` (POI_RADIUS_FILE): POI_RADIUS_POINT for every record
+    /// of a dir without the file; POI_RADIUS_NONE for one whose value the file doesn't give, or
+    /// gives past a byte (bytes no builder writes).
+    fn poi_radius_byte(&self, idx: u32) -> u8 {
+        let Some(radii) = &self.poi_radius else { return POI_RADIUS_POINT };
+        radii.get(idx).and_then(|value| u8::try_from(value).ok()).unwrap_or(POI_RADIUS_NONE)
     }
 
     /// The records admin_polygons.bin holds, tombstones included.
@@ -3311,18 +3345,22 @@ impl Index {
     /// The POIs near (lat, lng); none for a point off the globe, or NaN: S2 would wrap it onto a
     /// cell of the globe, whose interior entries hold that cell's points, not this one.
     pub fn find_pois(&self, lat: f64, lng: f64) -> Vec<PoiMatch<'_>> {
-        let ranked = self.ranked_pois(lat, lng);
+        let ranked = self.scan_pois(lat, lng).ranked;
         distinct_pois(ranked.iter().map(|p| &p.hit)).cloned().collect()
     }
 
-    fn ranked_pois(&self, lat: f64, lng: f64) -> Vec<RankedPoi<'_>> {
-        let Some(poi_index) = &self.poi_index else { return vec![] };
-        if self.poi_records.is_none() || !coords_in_range(lat, lng) { return vec![]; }
+    /// The POIs of the query's POI cell and its 8 neighbours: those near enough to list, ranked
+    /// (poi_order), and the landmark point within POINT_LANDMARK_M (PoiScan). Nothing for a point
+    /// off the globe (see find_pois).
+    fn scan_pois(&self, lat: f64, lng: f64) -> PoiScan<'_> {
+        let Some(poi_index) = &self.poi_index else { return PoiScan::default() };
+        if self.poi_records.is_none() || !coords_in_range(lat, lng) { return PoiScan::default(); }
 
         let cell = cell_id_at_level(lat, lng, poi_index.level(self.admin_cell_level));
         let neighbors = cell_neighbors_at_level(cell, poi_index.level(self.admin_cell_level));
 
         let mut results = Vec::new();
+        let mut point: Option<PointLandmark<'_>> = None;
 
         for c in std::iter::once(cell).chain(neighbors.into_iter()) {
             poi_index.for_each(c, |id| {
@@ -3359,6 +3397,10 @@ impl Index {
                 // ~0.00001 over Banks of the Seine's much larger
                 // area).
                 let mut area_sq_deg = 0.0_f64;
+                // The name, where the landmark point's test below has read it already.
+                let mut name_read = None;
+                // Whether the record is a circle (POI_RADIUS_FILE), which lists as an outline.
+                let mut circle = false;
 
                 if poi.is_polygon() {
                     let Some(verts) = self.poi_verts(&poi) else { return; };
@@ -3379,10 +3421,43 @@ impl Index {
                         dist_m = min_dist_sq.sqrt() * 6_371_000.0;
                     }
                 } else {
-                    contained = false;
-                    let dlat = (lat - poi.lat as f64).to_radians();
-                    let dlng = (lng - poi.lng as f64).to_radians();
-                    dist_m = (dlat * dlat + dlng * dlng * cos_lat * cos_lat).sqrt() * 6_371_000.0;
+                    let radius_byte = self.poi_radius_byte(poi_id);
+                    if radius_byte > POI_RADIUS_NONE {
+                        // A circle that stands for the POI's outline (POI_RADIUS_FILE): within its
+                        // radius in its centre's frame it holds the point as an outline would, of
+                        // the circle's area in square degrees at the query's latitude, which
+                        // poi_order and the water (WaterDetail::takes_landmark) weigh as an
+                        // outline's area; past it, it is as far as its edge. Never the landmark
+                        // point.
+                        let radius_m = poi_radius_m(radius_byte);
+                        let centre_m = poi_circle_distance_m(lat, lng, poi.lat, poi.lng);
+                        circle = true;
+                        contained = !line && centre_m <= radius_m;
+                        if contained {
+                            dist_m = 0.0;
+                            area_sq_deg = std::f64::consts::PI * (radius_m / POI_METRES_PER_DEGREE).powi(2) / cos_lat;
+                        } else {
+                            dist_m = centre_m - radius_m;
+                        }
+                    } else {
+                        contained = false;
+                        dist_m = poi_point_distance_m(lat, lng, poi.lat, poi.lng);
+                        // The landmark point, of a true point alone (POI_RADIUS_POINT): before the
+                        // gates below, which drop a point of a category found only by containment
+                        // (max_distance 0: a stadium node) and one of a low score, and outside
+                        // distinct_pois' first five. The name is read only within the distance.
+                        if radius_byte == POI_RADIUS_POINT && !line && dist_m <= POINT_LANDMARK_M
+                            && POINT_LANDMARK_TIERS.contains(&poi.tier) && poi_category_to_osm_class(poi.category).is_some() {
+                            let name = self.get_string(poi.name_id);
+                            if !name.is_empty() {
+                                let candidate = PointLandmark { name: name.clone(), category: poi.category, dist_m };
+                                if point.as_ref().is_none_or(|best| candidate.precedes(best)) {
+                                    point = Some(candidate);
+                                }
+                            }
+                            name_read = Some(name);
+                        }
+                    }
                 }
 
                 // Hard max distance cutoff (importance-scaled)
@@ -3420,7 +3495,7 @@ impl Index {
                 if score < 0.5 { return; }
                 // Read the name only now: none of the filters above needs it, and most
                 // candidates fail one of them.
-                let name = self.get_string(poi.name_id);
+                let name = name_read.unwrap_or_else(|| self.get_string(poi.name_id));
                 if name.is_empty() { return; }
 
                 results.push(RankedPoi {
@@ -3430,7 +3505,7 @@ impl Index {
                         category_id: poi.category,
                         distance_m: if contained { 0.0 } else { dist_m },
                         contained,
-                        is_point: !poi.is_polygon(),
+                        is_point: !poi.is_polygon() && !circle,
                         score,
                         area: area_sq_deg,
                     },
@@ -3440,7 +3515,7 @@ impl Index {
         }
 
         results.sort_by(|a, b| poi_order(&a.hit, &b.hit));
-        results
+        PoiScan { ranked: results, point }
     }
 
     // --- Chain-based admin walk ---
@@ -3997,16 +4072,16 @@ impl Index {
     // POI's category and polygon area, plus the name-deduped list of
     // nearby POIs for the response.
     fn collect_landmark_and_places(&self, lat: f64, lng: f64) -> (Option<(Cow<'_, str>, LandmarkPoi)>, Vec<PoiDetail>) {
-        let pois = self.ranked_pois(lat, lng);
-        // The first qualifying hit is the smallest enclosing landmark.
-        let landmark = distinct_pois(pois.iter().map(|p| &p.hit)).find_map(|p| {
-            if !p.contained { return None; }
-            if poi_category_to_osm_class(p.category_id).is_some() {
-                Some((p.name.clone(), LandmarkPoi { category: p.category_id, area: p.area }))
-            } else {
-                None
-            }
-        });
+        let PoiScan { ranked: pois, point } = self.scan_pois(lat, lng);
+        // The first contained hit of a landmark class is the smallest enclosing landmark, looked
+        // for over every hit, not the deduped five of `places`: smaller outlines of no landmark
+        // class must not hide it and leave the line to a point. Without one, the landmark point
+        // within POINT_LANDMARK_M. A point has no area: the water round it never takes the line
+        // from it (WaterDetail::takes_landmark), nor does an island (finish_land).
+        let landmark = pois.iter().map(|p| &p.hit)
+            .find(|p| p.contained && poi_category_to_osm_class(p.category_id).is_some())
+            .map(|p| (p.name.clone(), LandmarkPoi { category: p.category_id, area: p.area }))
+            .or_else(|| point.map(|p| (p.name, LandmarkPoi { category: p.category, area: 0.0 })));
         let places = distinct_pois(pois.iter().filter(|p| !p.below_rank_thirty).map(|p| &p.hit))
             .map(|p| PoiDetail {
                 name: p.name.to_string(),
@@ -5584,6 +5659,7 @@ mod query_tests {
             poi_index: None,
             poi_records: None,
             poi_vertices: None,
+            poi_radius: None,
             poi_meta: PoiMeta::from_json("{}"),
             places: Some(place_fixture(&records)),
             way_parents: None,
@@ -6795,19 +6871,109 @@ pub struct PoiMatch<'a> {
     // clutter (three "cafe" within 500 m). Polygon POIs have
     // distinct footprints and two nearby polygons of the same
     // category are usually genuinely distinct landmarks (Big Ben
-    // vs Palace of Westminster, both attractions).
+    // vs Palace of Westminster, both attractions). A circle that
+    // stands for an outline (poi_radius.bin) lists as a polygon.
     pub is_point: bool,
     pub score: f64,
     // Polygon area in (squared-degree-ish shoelace units). Used to
     // tie-break between POIs that all contain the query — the
     // smallest polygon is the most specific ("Eiffel Tower" rather
-    // than "Field of Mars"). 0.0 for point POIs or uncontained.
+    // than "Field of Mars"). A circle's (poi_radius.bin) is pi r²
+    // in square degrees at the query's latitude. 0.0 for point POIs
+    // or uncontained.
     pub area: f64,
 }
 
 struct RankedPoi<'a> {
     hit: PoiMatch<'a>,
     below_rank_thirty: bool,
+}
+
+/// What Index::scan_pois finds round a point: the POIs near enough to list, in poi_order, and the
+/// point that names the landmark where no landmark outline holds the point.
+#[derive(Default)]
+struct PoiScan<'a> {
+    ranked: Vec<RankedPoi<'a>>,
+    point: Option<PointLandmark<'a>>,
+}
+
+/// The landmark point of a query: of the named POI points of a landmark class and of
+/// POINT_LANDMARK_TIERS within POINT_LANDMARK_M of it, the nearest (`precedes`).
+struct PointLandmark<'a> {
+    name: Cow<'a, str>,
+    category: u8,
+    dist_m: f64,
+}
+
+impl PointLandmark<'_> {
+    /// Whether this point names the landmark before `other`: the nearer, then the smaller name,
+    /// then the lower category. Never by record order, which differs between a fresh and a
+    /// chained build of the same data (poi_order).
+    fn precedes(&self, other: &Self) -> bool {
+        self.dist_m.total_cmp(&other.dist_m)
+            .then_with(|| self.name.cmp(&other.name))
+            .then_with(|| self.category.cmp(&other.category))
+            .is_lt()
+    }
+}
+
+/// The distance in metres from (lat, lng) to the POI point (poi_lat, poi_lng), as the POI scans
+/// measure a point's: planar on the sphere of 6,371 km, the difference in longitude as it is (not
+/// wrapped at the antimeridian) and scaled by the cosine of the query's latitude.
+fn poi_point_distance_m(lat: f64, lng: f64, poi_lat: f32, poi_lng: f32) -> f64 {
+    let cos_lat = lat.to_radians().cos();
+    let dlat = (lat - poi_lat as f64).to_radians();
+    let dlng = (lng - poi_lng as f64).to_radians();
+    (dlat * dlat + dlng * dlng * cos_lat * cos_lat).sqrt() * 6_371_000.0
+}
+
+/// 2^(j / 12) for j = 0 to 11, each correctly rounded. Scaled by exact powers of two they give
+/// every radius of POI_RADII_M correctly rounded, the same on every platform: an exp2 of the
+/// rounded (byte − 2) / 12 can be a few ulps off, and differs between libms.
+const TWELFTH_ROOTS_OF_TWO: [f64; 12] = [
+    1.0, 1.059_463_094_359_295_3, 1.122_462_048_309_373, 1.189_207_115_002_721, 1.259_921_049_894_873_2,
+    1.334_839_854_170_034_4, std::f64::consts::SQRT_2, 1.498_307_076_876_681_5, 1.587_401_051_968_199_6,
+    1.681_792_830_507_429, 1.781_797_436_280_678_5, 1.887_748_625_363_387,
+];
+
+/// The radius in metres of each poi_radius.bin byte (poi_radius_m).
+const POI_RADII_M: [f64; 256] = {
+    let mut radii = [0.0; 256];
+    let mut octave = 0.5;
+    let mut byte = 2;
+    while byte < 256 {
+        radii[byte] = octave * TWELFTH_ROOTS_OF_TWO[(byte - 2) % 12];
+        byte += 1;
+        if (byte - 2) % 12 == 0 {
+            octave *= 2.0;
+        }
+    }
+    radii
+};
+
+/// The radius in metres of a poi_radius.bin byte: none for POI_RADIUS_POINT and POI_RADIUS_NONE,
+/// else 0.5 m × 2^((byte − 2) / 12), correctly rounded, 0.5 m to 1,111 km in steps of 2^(1/12)
+/// (5.9 %): the scale the builder rounds a landmark's circle to (landmark_circles' radius_of,
+/// which takes the same table).
+fn poi_radius_m(byte: u8) -> f64 {
+    POI_RADII_M[usize::from(byte)]
+}
+
+/// The distance in metres from (lat, lng) to the centre (clat, clng) of a POI's circle in the
+/// centre's frame, the one the builder chose the circle's radius in: planar in metres of
+/// POI_METRES_PER_DEGREE, the difference in longitude wrapped across the antimeridian and scaled
+/// by the cosine of the centre's latitude.
+fn poi_circle_distance_m(lat: f64, lng: f64, clat: f32, clng: f32) -> f64 {
+    let (clat, clng) = (f64::from(clat), f64::from(clng));
+    let mut dlng = lng - clng;
+    if dlng > 180.0 {
+        dlng -= 360.0;
+    } else if dlng < -180.0 {
+        dlng += 360.0;
+    }
+    let dx = dlng * clat.to_radians().cos() * POI_METRES_PER_DEGREE;
+    let dy = (lat - clat) * POI_METRES_PER_DEGREE;
+    dx.hypot(dy)
 }
 
 const NEARBY_POI_LIMIT: usize = 5;
@@ -6824,12 +6990,15 @@ fn distinct_pois<'a, 'b: 'a>(matches: impl Iterator<Item = &'a PoiMatch<'b>>) ->
         .take(NEARBY_POI_LIMIT)
 }
 
-/// Ordering of POI matches (and so the landmark, the first contained one):
+/// Ordering of POI matches (and so the landmark, the first contained one of a landmark class;
+/// without one, the landmark point within POINT_LANDMARK_M, which PoiScan keeps apart):
 ///   1. Contained polygons first — the query is physically inside them,
 ///      so they beat any nearby point POI regardless of score.
 ///   2. Within contained, polygon area ascending — smallest = most
 ///      specific (Eiffel Tower over Field of Mars over "Paris, Banks of
-///      the Seine"). Area beats importance: a wikidata-boosted attraction
+///      the Seine"); a circle that stands for an outline (poi_radius.bin)
+///      by its own area, so of two circles the smaller radius. Area beats
+///      importance: a wikidata-boosted attraction
 ///      that happens to be the bigger containing polygon should not
 ///      outrank the tiny, specific landmark the user clicked on.
 ///   3. Non-contained POIs: score descending (importance × proximity).
@@ -7493,7 +7662,11 @@ pub struct AddressDetails<'a> {
     #[serde(skip)]
     pub rows: Vec<AddressRow<'a>>,
     // Landmark field: set to the name of the smallest-area
-    // polygon POI that contains the query point. Category details
+    // polygon POI of a landmark class that contains the query point,
+    // or circle standing for one (poi_radius.bin);
+    // without one, of the nearest named landmark point of the major or
+    // notable tier within 25 m (POINT_LANDMARK_M), which places[] may
+    // leave out. Category details
     // (specific type, distance, …) live in places[], so a single
     // field here is enough to let display_name lead with the
     // landmark name while clients still know the "what" via
@@ -7997,6 +8170,43 @@ mod pure_helper_tests {
             poi("small", 1, true, 1.0, 1.0),
         ]);
         assert_eq!(got, vec!["small", "big", "near", "far"]);
+    }
+
+    #[test]
+    fn a_radius_byte_is_half_a_metre_doubled_every_twelve_steps() {
+        // The scale of poi_radius.bin, which the builder's landmark_circles radius_of shares and
+        // whose test pins the same literals: no circle for 0 (a true point) and 1 (none fits),
+        // 0.5 m at 2, 0.5 × 2^((byte − 2) / 12) m correctly rounded from there (the literals are
+        // the nearest doubles to the exact values), up to 1,111 km at 255.
+        assert_eq!((poi_radius_m(POI_RADIUS_POINT), poi_radius_m(POI_RADIUS_NONE)), (0.0, 0.0));
+        for (byte, metres) in [(2, 0.5), (3, 0.529_731_547_179_647_7), (14, 1.0), (26, 2.0), (53, 9.513_656_920_021_768),
+                               (74, 32.0), (100, 143.675_142_183_599_75), (110, 256.0), (146, 2048.0),
+                               (200, 46_340.950_011_841_58), (254, 1_048_576.0), (255, 1_110_927.573_630_892_4)] {
+            assert_eq!(poi_radius_m(byte), metres, "byte {byte}");
+        }
+        // Within a few ulps of the formula as exp2 evaluates it, and 2^(1/12) apart.
+        let step = 2f64.powf(1.0 / 12.0);
+        for byte in 2..=255u8 {
+            let formula = 0.5 * (f64::from(byte - 2) / 12.0).exp2();
+            assert!((poi_radius_m(byte) / formula - 1.0).abs() < 1e-14, "byte {byte}: {} {formula}", poi_radius_m(byte));
+            if byte < 255 {
+                assert!((poi_radius_m(byte + 1) / poi_radius_m(byte) / step - 1.0).abs() < 1e-14, "byte {byte}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_circle_is_measured_in_its_centres_frame_across_the_antimeridian() {
+        // A degree of latitude is POI_METRES_PER_DEGREE in every frame; a degree of longitude
+        // that times the cosine of the centre's latitude, not the point's; the short way round
+        // across the antimeridian.
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-6;
+        assert!(close(poi_circle_distance_m(1.0, 0.0, 0.0, 0.0), POI_METRES_PER_DEGREE));
+        assert!(close(poi_circle_distance_m(60.0, 1.0, 60.0, 0.0), POI_METRES_PER_DEGREE * 60f64.to_radians().cos()));
+        assert!(close(poi_circle_distance_m(61.0, 1.0, 60.0, 0.0), POI_METRES_PER_DEGREE * (1.0 + 0.25f64).sqrt()));
+        assert!(close(poi_circle_distance_m(0.0, 179.5, 0.0, -179.5), POI_METRES_PER_DEGREE));
+        assert!(close(poi_circle_distance_m(0.0, -179.5, 0.0, 179.5), POI_METRES_PER_DEGREE));
+        assert!(close(POI_METRES_PER_DEGREE, 111_194.926_644_558_73));
     }
 
     // -- postcode formatting / validation ------------------------------------
@@ -9078,6 +9288,7 @@ mod query_path_tests {
     mod crosscheck;
     mod display_name;
     mod feature;
+    mod landmarks;
     mod postal_city;
     mod postcodes;
     mod ranks;
@@ -12959,7 +13170,7 @@ mod admin_scan_tests {
             admin_polygons: FileBytes::Owned(polygons),
             admin_own_names: None,
             admin_geometry: AdminGeometry::new(FileBytes::Owned(ring_blocks), FileBytes::Owned(arc_index), FileBytes::Owned(arc_vertices)),
-            poi_index: None, poi_records: None, poi_vertices: None,
+            poi_index: None, poi_records: None, poi_vertices: None, poi_radius: None,
             poi_meta: PoiMeta { categories: std::collections::HashMap::new() },
             places: None,
             way_parents: None, admin_parents: None, addr_postcodes: None, addr_cities: None, way_postcodes: None,

@@ -56,7 +56,8 @@ rank-30 POIs are: it then gives the address its `road` (its parent street)
 and its `postcode`. Water never does, as Nominatim ranks every water kind
 below 30: lakes, ponds and other `natural=water`, wetlands, bays and
 glaciers, and reservoirs and basins mapped as areas. They still show in
-`places`, and all but bays as the `landmark`. Where no boundary or street
+`places`, and all but bays as the `landmark`, from an outline holding the
+point or a point of the major or notable tier within 25 m. Where no boundary or street
 gives the point an address, they do so where the water would have been its
 primary feature: a bay or glacier, as an island, only where no other POI is
 near. A water object that is also a POI of another main tag (a fountain, a
@@ -192,6 +193,7 @@ POI data is patched independently — each tier directory gets its own patch fil
 - Sub-millisecond query latency
 - Loads category names and scoring parameters from `poi_meta.json`; the OSM class a landmark is reported under (tourism, historic, ...) is mapped from the category number in code
 - Scoring-based POI lookup with distance decay and max distance cutoffs
+- The answer's `landmark`: the smallest POI outline of a landmark class holding the point, or circle standing for one (`poi_radius.bin`), by area; without one, the nearest named POI point of a landmark class of the major or notable tier within 25 m, before the max distance cutoffs (so a stadium node names it too). A shop, cafe or small amenity of the all tier names it only by its outline ([README.md](README.md))
 
 ### Files (7 per POI tier)
 
@@ -204,6 +206,7 @@ POI data is patched independently — each tier directory gets its own patch fil
 | `strings_poi.bin` | variable | POI names: the names of the dir's POI tiers, the head of the build's POI string tier |
 | `strings_layout.json` | — | String tier layout |
 | `poi_meta.json` | — | Category names, scoring parameters |
+| `poi_radius.bin` | a value per record (SDB1 side column) | Optional: each record's radius byte, 0 a true point, 1 an outline no circle fits, 2 to 255 a circle of 0.5 m × 2^((byte − 2) / 12) round the point that stands for its outline. Only a dir whose POIs are all points holds it (Cities' landmarks) |
 
 The mode dir beside a POI tier credits the data in its `attribution.json`.
 A POI tier dir holding a POI whose importance took its Wikidata item's
