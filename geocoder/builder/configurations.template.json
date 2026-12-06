@@ -19,6 +19,7 @@
         "chains.*",
         "quality.*",
         "poi_tier.*",
+        "poi-exact.*",
         "water.*",
         "names.*",
         "name-files.*",
@@ -96,6 +97,7 @@
         "poi_tier.notable",
         "poi_tier.all",
         "poi_tier.everything",
+        "poi-exact.*",
         "full-search.*"
       ]
     },
@@ -117,6 +119,7 @@
         "mode.full",
         "poi_tier.all",
         "poi_tier.everything",
+        "poi-exact.all",
         "host.*",
         "full-search.*"
       ]
@@ -527,6 +530,14 @@
       ],
       "optional_files": [
         "{region}/poi/major/poi_attribution.json"
+      ],
+      "variants": [
+        {
+          "when": {
+            "quality": "exact"
+          },
+          "component": "poi-exact.major"
+        }
       ]
     },
     "poi_tier.notable": {
@@ -540,6 +551,14 @@
       ],
       "optional_files": [
         "{region}/poi/notable/poi_attribution.json"
+      ],
+      "variants": [
+        {
+          "when": {
+            "quality": "exact"
+          },
+          "component": "poi-exact.notable"
+        }
       ]
     },
     "poi_tier.all": {
@@ -558,10 +577,9 @@
       "variants": [
         {
           "when": {
-            "mode": "full",
             "quality": "exact"
           },
-          "component": "chains.exact.all"
+          "component": "poi-exact.all"
         },
         {
           "when": {
@@ -573,23 +591,9 @@
         {
           "when": {
             "mode": "no-addresses",
-            "quality": "exact"
-          },
-          "component": "chains.exact.all"
-        },
-        {
-          "when": {
-            "mode": "no-addresses",
             "quality": "simplified"
           },
           "component": "chains.simplified.all"
-        },
-        {
-          "when": {
-            "mode": "admin",
-            "quality": "exact"
-          },
-          "component": "chains.admin-exact.all"
         },
         {
           "when": {
@@ -597,6 +601,97 @@
             "quality": "simplified"
           },
           "component": "chains.admin-simplified.all"
+        }
+      ]
+    },
+    "poi-exact.major": {
+      "description": "The major tier's POIs with every outline as OpenStreetMap has it, taken in place of poi/major beside exact boundaries. It is a whole POI dir that patches on its own: its records, vertices and cell index keep every vertex, and its other files are poi/major's.",
+      "files": [
+        "{region}/poi/major/exact/poi_records.bin",
+        "{region}/poi/major/exact/poi_vertices.bin",
+        "{region}/poi/major/exact/poi_cells.bin",
+        "{region}/poi/major/exact/poi_entries.bin",
+        "{region}/poi/major/exact/strings_poi.bin",
+        "{region}/poi/major/exact/poi_meta.json"
+      ],
+      "optional_files": [
+        "{region}/poi/major/exact/poi_attribution.json"
+      ],
+      "replaces": [
+        "{region}/poi/major/poi_records.bin",
+        "{region}/poi/major/poi_vertices.bin",
+        "{region}/poi/major/poi_cells.bin",
+        "{region}/poi/major/poi_entries.bin",
+        "{region}/poi/major/strings_poi.bin",
+        "{region}/poi/major/poi_meta.json",
+        "{region}/poi/major/poi_attribution.json"
+      ]
+    },
+    "poi-exact.notable": {
+      "description": "The notable tier's POIs with every outline as OpenStreetMap has it, taken in place of poi/notable beside exact boundaries. It is a whole POI dir that patches on its own: its records, vertices and cell index keep every vertex, and its other files are poi/notable's.",
+      "files": [
+        "{region}/poi/notable/exact/poi_records.bin",
+        "{region}/poi/notable/exact/poi_vertices.bin",
+        "{region}/poi/notable/exact/poi_cells.bin",
+        "{region}/poi/notable/exact/poi_entries.bin",
+        "{region}/poi/notable/exact/strings_poi.bin",
+        "{region}/poi/notable/exact/poi_meta.json"
+      ],
+      "optional_files": [
+        "{region}/poi/notable/exact/poi_attribution.json"
+      ],
+      "replaces": [
+        "{region}/poi/notable/poi_records.bin",
+        "{region}/poi/notable/poi_vertices.bin",
+        "{region}/poi/notable/poi_cells.bin",
+        "{region}/poi/notable/poi_entries.bin",
+        "{region}/poi/notable/strings_poi.bin",
+        "{region}/poi/notable/poi_meta.json",
+        "{region}/poi/notable/poi_attribution.json"
+      ]
+    },
+    "poi-exact.all": {
+      "description": "The all tier's POIs with every outline as OpenStreetMap has it, taken in place of poi/all beside exact boundaries. It is a whole POI dir that patches on its own: its records, vertices and cell index keep every vertex, and its other files are poi/all's.",
+      "files": [
+        "{region}/poi/all/exact/poi_records.bin",
+        "{region}/poi/all/exact/poi_vertices.bin",
+        "{region}/poi/all/exact/poi_cells.bin",
+        "{region}/poi/all/exact/poi_entries.bin",
+        "{region}/poi/all/exact/strings_poi.bin",
+        "{region}/poi/all/exact/poi_meta.json"
+      ],
+      "optional_files": [
+        "{region}/poi/all/exact/poi_imp.bin",
+        "{region}/poi/all/exact/poi_attribution.json"
+      ],
+      "replaces": [
+        "{region}/poi/all/poi_records.bin",
+        "{region}/poi/all/poi_vertices.bin",
+        "{region}/poi/all/poi_cells.bin",
+        "{region}/poi/all/poi_entries.bin",
+        "{region}/poi/all/strings_poi.bin",
+        "{region}/poi/all/poi_meta.json",
+        "{region}/poi/all/poi_imp.bin",
+        "{region}/poi/all/poi_attribution.json"
+      ],
+      "variants": [
+        {
+          "when": {
+            "mode": "full"
+          },
+          "component": "chains.exact.all"
+        },
+        {
+          "when": {
+            "mode": "no-addresses"
+          },
+          "component": "chains.exact.all"
+        },
+        {
+          "when": {
+            "mode": "admin"
+          },
+          "component": "chains.admin-exact.all"
         }
       ]
     },

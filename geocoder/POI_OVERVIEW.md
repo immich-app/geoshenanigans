@@ -184,6 +184,7 @@ POI data is patched independently — each tier directory gets its own patch fil
 ### Builder (C++)
 - Parses OpenStreetMap PBF files in parallel
 - Extracts POIs from nodes (points), closed ways (polygons), and relations (multipolygons)
+- Keeps each outline as OSM has it for exact boundaries (`poi/<tier>/exact/`), and for simplified ones a relation's rings and the closed ways of more than 500 vertices simplified within 50 m, with no crossing or touch OSM's outline lacks and no ring turning over (`builder/src/poi_outlines.h`)
 - Indexes using S2 geometry cells at level 10 (~10km resolution)
 - Computes importance scores from category, Wikidata sitelinks (or wiki tags), elevation, area
 - Outputs deterministic binary files for efficient diff/patch

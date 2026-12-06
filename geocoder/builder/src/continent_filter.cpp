@@ -13,6 +13,7 @@
 #include <atomic>
 #include <cstring>
 #include <functional>
+#include <iterator>
 #include <future>
 #include <optional>
 #include <stdexcept>
@@ -78,6 +79,7 @@ ParsedData filter_by_bbox_masked(ParsedData& full, const ContinentBBox& bbox,
     const std::vector<uint8_t>& addr_masks,
     const std::vector<uint8_t>& interp_masks,
     const std::vector<uint8_t>& poi_masks,
+    const std::vector<uint8_t>& poi_simplified_masks,
     const std::vector<uint8_t>& place_masks,
     const std::vector<uint8_t>& water_masks,
     const std::vector<std::pair<double,double>>* boundary,
@@ -180,7 +182,16 @@ ParsedData filter_by_bbox_masked(ParsedData& full, const ContinentBBox& bbox,
     auto f_ways    = std::async(std::launch::async, [&]{ return filter_sorted_masked(full.sorted_way_cells,    way_masks,    max_way_id); });
     auto f_addrs   = std::async(std::launch::async, [&]{ return filter_sorted_masked(full.sorted_addr_cells,   addr_masks,   max_addr_id); });
     auto f_interps = std::async(std::launch::async, [&]{ return filter_sorted_masked(full.sorted_interp_cells, interp_masks, max_interp_id); });
-    auto f_pois    = std::async(std::launch::async, [&]{ return filter_sorted_masked(full.sorted_poi_cells,    poi_masks,    max_poi_id); });
+    // A POI is the continent's when either of its outlines has a cell here:
+    // a simplified outline can reach cells its exact one does not.
+    auto f_pois    = std::async(std::launch::async, [&]{
+        auto exact = filter_sorted_masked(full.sorted_poi_cells, poi_masks, max_poi_id);
+        auto simplified = filter_sorted_masked(full.sorted_poi_simplified_cells, poi_simplified_masks, max_poi_id);
+        std::vector<uint32_t> ids;
+        ids.reserve(exact.size() + simplified.size());
+        std::set_union(exact.begin(), exact.end(), simplified.begin(), simplified.end(), std::back_inserter(ids));
+        return ids;
+    });
     auto f_places  = std::async(std::launch::async, [&]{ return filter_sorted_masked(full.sorted_place_cells,  place_masks,  max_place_id); });
     auto f_admin   = std::async(std::launch::async, filter_admin_cells);
 
@@ -283,8 +294,9 @@ ParsedData filter_by_bbox_masked(ParsedData& full, const ContinentBBox& bbox,
     };
 
     // POIs — coord polygon refinement, preserve vertex arrays for polygon POIs
-    // A point POI's vertex_offset also moves to the current end of the
-    // vertex array, as it always has.
+    // (each record's exact outline and its simplified one after it). A point
+    // POI's vertex_offset also moves to the current end of the vertex array,
+    // as it always has.
     auto copy_pois = [&]() {
         poi_remap = copy_subset(used_poi_ids, full.poi_records, full.poi_vertices,
             [&](uint32_t id) {
@@ -293,8 +305,9 @@ ParsedData filter_by_bbox_masked(ParsedData& full, const ContinentBBox& bbox,
             },
             [&](uint32_t id) {
                 const auto& p = full.poi_records[id];
-                return p.vertex_count > 0 && p.vertex_offset != NO_DATA ? CoordRun{p.vertex_offset, p.vertex_count}
-                                                                        : CoordRun{0, 0};
+                return p.vertex_count > 0 && p.vertex_offset != NO_DATA
+                           ? CoordRun{p.vertex_offset, p.vertex_count + full.poi_simplified_count(id)}
+                           : CoordRun{0, 0};
             },
             [](PoiRecord& p, uint32_t offset, uint32_t) { p.vertex_offset = offset; },
             out.poi_records, out.poi_vertices);
@@ -302,7 +315,11 @@ ParsedData filter_by_bbox_masked(ParsedData& full, const ContinentBBox& bbox,
         if (!full.poi_water_importance.empty())
             out.poi_water_importance =
                 subset_osm_ids(used_poi_ids, poi_remap, out.poi_records.size(), full.poi_water_importance);
-        drop(full.poi_records, full.poi_vertices, full.poi_osm_ids, full.poi_water_importance);
+        if (!full.poi_simplified_counts.empty())
+            out.poi_simplified_counts =
+                subset_osm_ids(used_poi_ids, poi_remap, out.poi_records.size(), full.poi_simplified_counts);
+        drop(full.poi_records, full.poi_vertices, full.poi_osm_ids, full.poi_water_importance,
+             full.poi_simplified_counts);
     };
 
     // Place nodes — parent_poly_id remapped in a second pass below, after
@@ -573,6 +590,10 @@ ParsedData filter_by_bbox_masked(ParsedData& full, const ContinentBBox& bbox,
         auto f2 = std::async(std::launch::async, [&]{ remap_sorted_masked(full.sorted_addr_cells,   addr_masks,   addr_remap,   out.sorted_addr_cells); });
         auto f3 = std::async(std::launch::async, [&]{ remap_sorted_masked(full.sorted_interp_cells, interp_masks, interp_remap, out.sorted_interp_cells); });
         auto f4 = std::async(std::launch::async, [&]{ remap_sorted_masked(full.sorted_poi_cells,    poi_masks,    poi_remap,    out.sorted_poi_cells); });
+        auto f6 = std::async(std::launch::async, [&]{
+            remap_sorted_masked(full.sorted_poi_simplified_cells, poi_simplified_masks, poi_remap,
+                                out.sorted_poi_simplified_cells);
+        });
         auto f5 = std::async(std::launch::async, [&]{ remap_sorted_masked(full.sorted_place_cells,  place_masks,  place_remap,  out.sorted_place_cells); });
         auto f7 = std::async(std::launch::async, [&]{
             remap_index_cells(full.admin_index_cells, index_cells, out.admin_index_cells, "admin index");
@@ -581,10 +602,11 @@ ParsedData filter_by_bbox_masked(ParsedData& full, const ContinentBBox& bbox,
             remap_index_cells(full.admin_minimal_index_cells, minimal_index_cells, out.admin_minimal_index_cells,
                               "admin-minimal index");
         });
-        f1.get(); f2.get(); f3.get(); f4.get(); f5.get(); f7.get(); f8.get();
+        f1.get(); f2.get(); f3.get(); f4.get(); f5.get(); f6.get(); f7.get(); f8.get();
     }
     drop(full.sorted_way_cells, full.sorted_addr_cells, full.sorted_interp_cells, full.sorted_poi_cells,
-         full.sorted_place_cells, full.admin_index_cells, full.admin_minimal_index_cells);
+         full.sorted_poi_simplified_cells, full.sorted_place_cells, full.admin_index_cells,
+         full.admin_minimal_index_cells);
     log_phase(("      " + std::string(bbox.name) + " filter: cell map remap (masked)").c_str(), _ft, _fc);
 
     // --- String pool compaction ---

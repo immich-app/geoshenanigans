@@ -975,7 +975,7 @@ struct Enc : Encoder {
             if (vc && vo != NO) {
                 if (V.size() < 1) return waits(0, 1);
                 e = V.data()[0];
-                if (e > 3) die("poi_vertices: bad encoding %u", e);
+                if (e > poi_files::MAX_ENCODING) die("poi_vertices: bad encoding %u", e);
                 size = unit_size(1, poi_files::LOGICAL_HEADER, vc, poi_files::vertex_bytes(e));
                 if (size <= big_block() ? V.size() < size : V.size() < poi_files::LOGICAL_HEADER) return waits(0, 1);
             }

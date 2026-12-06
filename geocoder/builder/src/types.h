@@ -164,9 +164,15 @@ enum class VertexEncoding : uint8_t {
     U16_11M   = 1,  // u16 @ 1e-4° (11 m),  fits 730 km × 730 km     → states/regions
     U16_011M  = 2,  // u16 @ 1e-6° (11 cm), fits 7.3 km × 7.3 km     → POI buildings
     U32_1CM   = 3,  // u32 @ 1e-7° (1.1 cm), fits any polygon        → countries / fallback
+    // u32 steps between f32 values: each coordinate's place among the f32s
+    // in order less the bbox minimum's (f32_place), fits any polygon and
+    // keeps every f32 as it is → the exact POI outlines no grid above keeps
+    // (plan_polygon_exact). POI files only.
+    F32_EXACT = 4,
 };
-static constexpr uint8_t VERTEX_STRIDE[4] = {4, 4, 4, 8};
-static constexpr double VERTEX_SCALE[4] = {1e-5, 1e-4, 1e-6, 1e-7};  // degrees per delta step
+static constexpr uint8_t VERTEX_STRIDE[5] = {4, 4, 4, 8, 8};
+// Degrees per delta step; F32_EXACT's steps are no fixed size.
+static constexpr double VERTEX_SCALE[5] = {1e-5, 1e-4, 1e-6, 1e-7, 0};
 
 // A polygon in the builder's poi_vertices and addr_vertices streams, which
 // the patch tools merge and the dirs' files store encoded (addr_files.h for

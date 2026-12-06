@@ -211,10 +211,16 @@ void fill_records(ParsedData& d, std::vector<float>& elevations, std::vector<uin
         p.lat = coord(r, s);
         p.lng = coord(r, s);
         p.vertex_offset = NO_DATA;
+        uint32_t simplified = 0;
         if (r.one_in(4)) {
             p.vertex_count = 3 + r.below(2);
             p.vertex_offset = static_cast<uint32_t>(d.poi_vertices.size());
             for (uint32_t j = 0; j < p.vertex_count; j++) d.poi_vertices.push_back(node(r, s));
+            // Some have a simplified outline after the exact one.
+            if (r.one_in(3)) {
+                simplified = 3 + r.below(2);
+                for (uint32_t j = 0; j < simplified; j++) d.poi_vertices.push_back(node(r, s));
+            }
         }
         p.name_id = small_id(r, 4);
         p.category = static_cast<uint8_t>(r.below(3) == 0 ? static_cast<uint8_t>(PoiCategory::PEAK) : r.below(4));
@@ -235,9 +241,10 @@ void fill_records(ParsedData& d, std::vector<float>& elevations, std::vector<uin
             // show in the output.
             size_t j = r.below(static_cast<uint32_t>(i));
             p = d.poi_records[j];
+            simplified = d.poi_simplified_counts[j];
             if (p.vertex_offset != NO_DATA) {
                 p.vertex_offset = static_cast<uint32_t>(d.poi_vertices.size());
-                for (uint32_t v = 0; v < p.vertex_count; v++)
+                for (uint32_t v = 0; v < p.vertex_count + simplified; v++)
                     d.poi_vertices.push_back(d.poi_vertices[d.poi_records[j].vertex_offset + v]);
             }
             if (s.osm_ids) d.poi_osm_ids.back() = d.poi_osm_ids[j];
@@ -247,8 +254,10 @@ void fill_records(ParsedData& d, std::vector<float>& elevations, std::vector<uin
             }
         }
         d.poi_records.push_back(p);
+        d.poi_simplified_counts.push_back(simplified);
     }
     d.sorted_poi_cells = new_cell_pairs(r, n, static_cast<uint32_t>(n), true);
+    d.sorted_poi_simplified_cells = new_cell_pairs(r, n / 4, static_cast<uint32_t>(n), true);
 
     for (size_t i = 0; i < n; i++) {
         PlaceNode p{};
@@ -335,7 +344,9 @@ void check_same_records(const ParsedData& a, const ParsedData& b) {
     CHECK(same_bytes(a.poi_osm_ids, b.poi_osm_ids));
     CHECK(same_bytes(a.poi_water_importance, b.poi_water_importance));
     CHECK(same_bytes(a.poi_vertices, b.poi_vertices));
+    CHECK(same_bytes(a.poi_simplified_counts, b.poi_simplified_counts));
     CHECK(same_pairs(a.sorted_poi_cells, b.sorted_poi_cells));
+    CHECK(same_pairs(a.sorted_poi_simplified_cells, b.sorted_poi_simplified_cells));
     CHECK(same_bytes(a.place_nodes, b.place_nodes));
     CHECK(same_bytes(a.place_osm_ids, b.place_osm_ids));
     CHECK(same_pairs(a.sorted_place_cells, b.sorted_place_cells));

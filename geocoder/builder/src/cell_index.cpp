@@ -317,8 +317,9 @@ static void apply_strategy2_addrs(ParsedData& data, const std::string& prev_dir)
 
 // Strategy-2 stable IDs for poi_records.
 // Reference sites updated:
-//   - data.sorted_poi_cells (item_id)
-// poi_vertices.bin is byte-offset keyed (no remap needed).
+//   - data.sorted_poi_cells, data.sorted_poi_simplified_cells (item_id)
+// poi_vertices.bin is byte-offset keyed (no remap needed); the simplified
+// outlines' counts move with their records.
 static void apply_strategy2_pois(ParsedData& data, const std::string& prev_dir) {
     using namespace gc::id_alloc;
     if (data.poi_records.empty()) return;
@@ -354,6 +355,7 @@ static void apply_strategy2_pois(ParsedData& data, const std::string& prev_dir) 
     reorder_by_remap(data.poi_records, remap, n_new, tomb_pr);
     reorder_by_remap(data.poi_osm_ids, remap, n_new, uint64_t(0));
     if (!data.poi_water_importance.empty()) reorder_by_remap(data.poi_water_importance, remap, n_new, uint8_t(0));
+    if (!data.poi_simplified_counts.empty()) reorder_by_remap(data.poi_simplified_counts, remap, n_new, uint32_t(0));
 
     // sorted_poi_cells item_ids carry the high-bit
     // INTERIOR_FLAG (set during POI cell covering at build_index.cpp). A
@@ -361,6 +363,7 @@ static void apply_strategy2_pois(ParsedData& data, const std::string& prev_dir) 
     // skip it and leave a stale POI index after reorder. remap_index_flagged
     // masks, remaps, re-ORs — mirroring the deterministic-sort pass.
     remap_cell_pairs(data.sorted_poi_cells, [&](uint32_t& v) { remap_index_flagged(v, remap); });
+    remap_cell_pairs(data.sorted_poi_simplified_cells, [&](uint32_t& v) { remap_index_flagged(v, remap); });
 
     finalize_strategy2(alloc, n_new, n_old, data.poi_sidecar_blob, "pois", /*no_shifts=*/false);
 }

@@ -166,8 +166,10 @@ class BuildSearchIndexesTest(unittest.TestCase):
                 self.assertEqual(sorted(call["held"]), sorted({os.path.basename(p) for p in paths if p not in optional}))
                 self.assertEqual(call["held"]["arc_vertices.bin"],
                                  os.path.join(self.out, region, "quality", sel["quality"], "arc_vertices.bin"))
+                # Exact boundaries take the tier's exact outlines (poi/<tier>/exact).
+                outlines = ("exact",) if sel["quality"] == "exact" else ()
                 self.assertEqual(call["held"]["poi_records.bin"],
-                                 os.path.join(self.out, region, "poi", sel["poi_tier"], "poi_records.bin"))
+                                 os.path.join(self.out, region, "poi", sel["poi_tier"], *outlines, "poi_records.bin"))
         self.assertFalse([d for d in os.listdir(self.tmp.name) if d.startswith("search-indexes-")])
 
     def test_a_failed_build_fails_the_run_and_the_others_still_build(self):

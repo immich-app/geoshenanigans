@@ -157,8 +157,10 @@ inline void write_poi_importance(const ParsedData& d, const std::string& dir, co
     write_importance_rows(dir, "poi", "_raster.host", selected.size(), [&](size_t i) {
         const auto& p = d.poi_records[selected[i]];
         if (p.name_id == NO_DATA || importance.wiki(object(d.poi_osm_ids, selected[i]))) return uint16_t(0);
-        return p.vertex_count ? surface_sample(importance.raster, d.poi_vertices.data() + p.vertex_offset, p.vertex_count)
-                              : importance.raster.sample(p.lat, p.lng);
+        if (!p.vertex_count) return importance.raster.sample(p.lat, p.lng);
+        // Over the simplified quality's outline, as it always was.
+        const auto [at, count] = d.poi_outline(selected[i], false);
+        return surface_sample(importance.raster, d.poi_vertices.data() + at, count);
     });
 }
 

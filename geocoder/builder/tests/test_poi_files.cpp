@@ -190,10 +190,10 @@ TEST(poi_files_round_trip_every_record_shape_and_polygon) {
     for (size_t i = 0; i < polys.size(); i++) s.add(record(-47.0f, -8.0f, uint32_t(48 + 12 * i), 3, uint8_t(i)), &polys[i]);
     s.add(dead, &polys[3]);
     // A ring of random vertices per encoding, closed and open.
-    for (uint8_t e = 0; e < 4; e++)
+    for (uint8_t e = 0; e <= poi_files::MAX_ENCODING; e++)
         for (bool closed : {false, true}) {
             Polygon p{e, uint32_t(rng()), uint32_t(rng()), {}};
-            for (int k = 0; k < 1000; k++) p.q.push_back({uint32_t(rng() >> (e == 3 ? 0 : 16)), uint32_t(rng() >> (e == 3 ? 3 : 18))});
+            for (int k = 0; k < 1000; k++) p.q.push_back({uint32_t(rng() >> (e >= 3 ? 0 : 16)), uint32_t(rng() >> (e >= 3 ? 3 : 18))});
             if (closed) p.q.push_back(p.q[0]);
             s.add(record(1.0f, 2.0f, 600, 9), &p);
         }
@@ -281,12 +281,14 @@ TEST(poi_files_refuse_logical_sets_they_cant_hold) {
              s.add(r);
          },
          "POI files can't hold parent_poly_id 16777215"},
-        {"encoding 4",
+        {"encoding 5",
          [&](Set& s) {
+             // Its vertex as wide as 3's and 4's.
              s.add(record(1, 2, 12), &one);
-             s.verts[0] = 4;
+             s.verts[0] = 5;
+             s.verts.insert(s.verts.end(), 4, 0);
          },
-         "POI files can't hold vertex encoding 4"},
+         "POI files can't hold vertex encoding 5"},
         {"a non-zero pad byte",
          [&](Set& s) {
              s.add(record(1, 2, 12), &one);
@@ -354,6 +356,7 @@ TEST(poi_files_decoder_refuses_each_file_the_encoder_never_writes) {
          edit([](Bytes&, Bytes& v) { v.insert(v.begin() + 11, 0); })},
         {"Malformed POI files: the vertex stream is 26 bytes, the footer gives 27", block(hex("04 03 00 ffffff03 02 03 7474"), 27)},
         {"Malformed POI files: a block tag of 8", block(hex("08 03 00 ffffff03 02 03 7474"))},
+        {"Malformed POI files: a block tag of 16", block(hex("10 03 00 ffffff03 02 03 7474"))},
         {"Malformed POI files: a block of no vertices", block(hex("04 00 00 ffffff03 02 03"))},
         {"Malformed POI files: a block header's varint", block(hex("04 8300 00 ffffff03 02 03 7474"))},
         {"Malformed POI files: a block's vertex width", block(hex("00 01 00 ffffff03 11 03 000000"))},

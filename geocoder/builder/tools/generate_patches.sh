@@ -121,6 +121,9 @@ side_weight_kib() {
       if [[ -f "$dir/place_tags.bin" || ( -f "$dir/poi_tags.bin" && "${dir%/*}" != */poi/all && "${dir%/*}" != */poi/everything ) ]]; then
         parent=${dir%/*}
       fi ;;
+    # A POI tier's exact dir names its records in the tier's strings: the
+    # tiers it borrows are found from the tier dir.
+    */poi/*/exact) parent=${dir%/*} ;;
   esac
   for tier in core street addr postcode poi tags_core tags_poi poi_everything; do
     source=$parent

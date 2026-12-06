@@ -520,7 +520,9 @@ std::unique_ptr<PlaceCover> mode_place_cover(const ParsedData& data, const std::
         if (!shown || pn.rank_address == 0) continue;
         nodes.push_back({pn.lat, pn.lng, kFuzzyHalfSideM[pn.place_type], pn.rank_address});
     }
-    // admin's are read beside a POI tier: the major tier's polygons.
+    // admin's are read beside a POI tier: the major tier's polygons, as the
+    // simplified quality stores them (admin's islands go with simplified
+    // boundaries), and their cells.
     std::vector<std::vector<NodeCoord>> landmarks;
     std::vector<CellItemPair> landmark_cells;
     if (!minimal) {
@@ -534,16 +536,24 @@ std::unique_ptr<PlaceCover> mode_place_cover(const ParsedData& data, const std::
             const char* name = data.get_string(r.name_id);
             if (r.vertex_count < kMinClosedRing - 1 || !names_a_landmark(r.category) || !importance || !name || !*name) continue;
             // Its vertices as the tier's file gives them to the server.
-            std::vector<uint8_t> packed(plan_polygon(&data.poi_vertices[r.vertex_offset], r.vertex_count).bytes);
-            pack_polygon_at(packed.data(), &data.poi_vertices[r.vertex_offset], r.vertex_count);
+            const auto [at, count] = data.poi_outline(i, false);
+            std::vector<uint8_t> packed(plan_polygon(&data.poi_vertices[at], count).bytes);
+            pack_polygon_at(packed.data(), &data.poi_vertices[at], count);
             landmark_of[i] = static_cast<uint32_t>(landmarks.size());
-            landmarks.push_back(unpack_polygon(packed.data(), r.vertex_count));
+            landmarks.push_back(unpack_polygon(packed.data(), count));
         }
-        for (const CellItemPair& e : data.sorted_poi_cells) {
-            const uint32_t i = e.item_id & ID_MASK;
-            if (i < landmark_of.size() && landmark_of[i] != NO_DATA)
-                landmark_cells.push_back({e.cell_id, landmark_of[i] | (e.item_id & INTERIOR_FLAG)});
-        }
+        // A record's cells are its simplified outline's where it has one.
+        auto take = [&](const std::vector<CellItemPair>& cells, bool simplified) {
+            for (const CellItemPair& e : cells) {
+                const uint32_t i = e.item_id & ID_MASK;
+                if (i < landmark_of.size() && landmark_of[i] != NO_DATA &&
+                    (data.poi_simplified_count(i) != 0) == simplified)
+                    landmark_cells.push_back({e.cell_id, landmark_of[i] | (e.item_id & INTERIOR_FLAG)});
+            }
+        };
+        take(data.sorted_poi_cells, false);
+        take(data.sorted_poi_simplified_cells, true);
+        std::sort(landmark_cells.begin(), landmark_cells.end(), cell_item_less);
     }
     const std::vector<CellItemPair>* cells = minimal ? &data.admin_minimal_index_cells : &data.admin_index_cells;
     const AdminArcBlocks* blocks = &data.admin_arcs;

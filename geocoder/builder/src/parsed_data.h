@@ -502,10 +502,22 @@ struct ParsedData {
     // that kind, which the tiers writing it as the kind give it
     // (poi_record_in_tier), 0 for one of none. The build alone holds it.
     std::vector<uint8_t> poi_water_importance;
+    // A polygon POI's outlines (poi_outlines.h): its exact one, the
+    // vertex_count vertices at its vertex_offset, and right after them the
+    // simplified quality's where that is another one, poi_simplified_counts
+    // of them. Every copy of a record's vertices takes both.
     std::vector<NodeCoord> poi_vertices;
+    // Parallel to poi_records from the parse on (empty: all 0): each record's
+    // simplified outline's vertices, 0 where the simplified quality stores the
+    // exact outline.
+    std::vector<uint32_t> poi_simplified_counts;
     std::vector<std::pair<int64_t, uint32_t>> poi_member_ways;
     std::vector<uint32_t> everything_street_names;
+    // The POIs' cells by their exact outlines, and those of the records with
+    // a simplified outline by it, as the two qualities' cell indexes hold
+    // them: the simplified quality's takes the second for those records.
     std::vector<CellItemPair> sorted_poi_cells;
+    std::vector<CellItemPair> sorted_poi_simplified_cells;
     std::vector<CollectedPoiRelation> collected_poi_relations;
 
     // Parent chain: per-way and per-polygon parent IDs for the
@@ -645,6 +657,20 @@ struct ParsedData {
             }
         }
         return nullptr;
+    }
+
+    // Record i's simplified outline's vertices, 0 for none.
+    uint32_t poi_simplified_count(size_t i) const {
+        return i < poi_simplified_counts.size() ? poi_simplified_counts[i] : 0;
+    }
+    // The vertices of record i, a polygon POI, the simplified quality stores
+    // (exact == false) or the exact one does: where they start in
+    // poi_vertices, and how many.
+    std::pair<size_t, uint32_t> poi_outline(size_t i, bool exact) const {
+        const PoiRecord& p = poi_records[i];
+        const uint32_t simplified = exact ? 0 : poi_simplified_count(i);
+        return simplified ? std::pair<size_t, uint32_t>{size_t(p.vertex_offset) + p.vertex_count, simplified}
+                          : std::pair<size_t, uint32_t>{p.vertex_offset, p.vertex_count};
     }
 };
 
