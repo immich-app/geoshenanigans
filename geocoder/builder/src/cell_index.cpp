@@ -319,7 +319,8 @@ static void apply_strategy2_addrs(ParsedData& data, const std::string& prev_dir)
 // Reference sites updated:
 //   - data.sorted_poi_cells, data.sorted_poi_simplified_cells (item_id)
 // poi_vertices.bin is byte-offset keyed (no remap needed); the simplified
-// outlines' counts move with their records.
+// outlines' counts, sitelink counts and Cities flags move with their records
+// (a tombstone gets none).
 static void apply_strategy2_pois(ParsedData& data, const std::string& prev_dir) {
     using namespace gc::id_alloc;
     if (data.poi_records.empty()) return;
@@ -355,6 +356,8 @@ static void apply_strategy2_pois(ParsedData& data, const std::string& prev_dir) 
     reorder_by_remap(data.poi_records, remap, n_new, tomb_pr);
     reorder_by_remap(data.poi_osm_ids, remap, n_new, uint64_t(0));
     if (!data.poi_water_importance.empty()) reorder_by_remap(data.poi_water_importance, remap, n_new, uint8_t(0));
+    if (!data.poi_sitelinks.empty()) reorder_by_remap(data.poi_sitelinks, remap, n_new, uint16_t(0));
+    if (!data.poi_cities.empty()) reorder_by_remap(data.poi_cities, remap, n_new, uint8_t(0));
     if (!data.poi_simplified_counts.empty()) reorder_by_remap(data.poi_simplified_counts, remap, n_new, uint32_t(0));
 
     // sorted_poi_cells item_ids carry the high-bit

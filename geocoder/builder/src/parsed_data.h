@@ -527,6 +527,16 @@ struct ParsedData {
     // that kind, which the tiers writing it as the kind give it
     // (poi_record_in_tier), 0 for one of none. The build alone holds it.
     std::vector<uint8_t> poi_water_importance;
+    // Parallel once reorder_pois has run, with --wikidata-sitelinks (else
+    // empty): each record's Wikidata sitelink count, 0 for one without an
+    // item. The build alone holds it, until Cities picks its landmarks
+    // (select_cities_landmarks), which frees it.
+    std::vector<uint16_t> poi_sitelinks;
+    // Parallel from select_cities_landmarks on, in a --multi-output build
+    // (else empty): 1 for a record Cities ships as a landmark
+    // (admin-minimal/poi/). A continent keeps the planet's flags of the rows
+    // it holds.
+    std::vector<uint8_t> poi_cities;
     // A polygon POI's outlines (poi_outlines.h): its exact one, the
     // vertex_count vertices at its vertex_offset, and right after them the
     // simplified quality's where that is another one, poi_simplified_counts

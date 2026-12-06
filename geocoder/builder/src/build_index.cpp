@@ -60,6 +60,7 @@
 #include "interpolation.h"
 #include "continent_filter.h"
 #include "cell_index.h"
+#include "cities_landmarks.h"
 #include "search_files.h"
 #include "everything.h"
 #include "everything_tags.h"
@@ -1678,6 +1679,11 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
         // Like the remap, before the planet write and the continent filters
         // read the records and the pool.
         timed_phase("    planet: poi names in record order", [&] { order_poi_strings_by_record(data); });
+        // Cities' landmarks, picked once on the planet's final slots, before
+        // the continent filters, which keep the planet's pick of the rows
+        // they hold.
+        if (multi_output)
+            timed_phase("    planet: cities landmarks", [&] { select_cities_landmarks(data, planet_prev); });
     }
 #ifdef __GLIBC__
     // The earlier phases' freed blocks sit in the malloc arenas; handed back,

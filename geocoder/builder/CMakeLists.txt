@@ -86,6 +86,7 @@ file(WRITE "${EMBEDDED_POLY_HEADER}" "${_hdr}")
 add_executable(build-index
     src/build_index.cpp
     src/admin_carry.cpp
+    src/cities_landmarks.cpp
     src/poi_streets.cpp
     src/everything.cpp
     src/everything_geometry.cpp
@@ -262,6 +263,7 @@ add_executable(geocoder-s2-tests
     tests/test_main.cpp
     ${GEOCODER_S2_TEST_SRCS}
     src/admin_carry.cpp
+    src/cities_landmarks.cpp
     src/everything_geometry.cpp
     src/admin_arcs.cpp
     src/admin_arc_blocks.cpp

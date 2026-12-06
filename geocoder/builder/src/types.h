@@ -810,6 +810,11 @@ enum class PoiCategory : uint8_t {
 // Highest POI tier a poi/<tier> dir ships (poi/all). classify_poi gives no
 // POI a higher one; a tombstone can remember one from an older build.
 constexpr uint8_t POI_MAX_SHIPPED_TIER = 3;
+// Cities' landmarks (cities_landmarks.h): a landmark enters at a sitelink
+// rank below kCitiesLandmarks and, once in, stays while below
+// kCitiesLandmarksStay, so that the rows near the cut don't churn day to day.
+inline constexpr size_t kCitiesLandmarks = 250'000;
+inline constexpr size_t kCitiesLandmarksStay = 275'000;
 constexpr uint8_t POI_EVERYTHING_TIER = 4;
 // Record flags of poi/everything's files alone. A shipped tier's records hold
 // these bits only while the build runs (POI_FLAG_BUILD_MASK), and everything
