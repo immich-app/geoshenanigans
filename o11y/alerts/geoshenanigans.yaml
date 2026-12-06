@@ -499,3 +499,281 @@ spec:
                 reducer:
                   type: last
                   params: []
+    # The carry-over (admin_carry.h) reports, every run that gets that far,
+    # the most builds in a row any boundary it carried has been carried (0
+    # for none), so the last sample of the past 26h is the latest run's and
+    # this resolves once nothing has been carried that long. The warning
+    # stops where the critical one takes over.
+    - uid: geoshenanigans-admin-carried-3d
+      title: Geocoder admin boundary carried for 3 days
+      condition: B
+      for: 0m
+      labels:
+        project: geoshenanigans
+        severity: warning
+      annotations:
+        summary: An admin boundary has been carried from the build before for 3 days.
+        description: >-
+          An admin boundary has been carried for 3 builds or more: it had polygons before,
+          still exists in OSM, but builds no area (a member way gone, an open ring, rings
+          crossing), so each build keeps the polygons of the build before it
+          (geocoder/builder/src/admin_carry.h) and they go stale. The Carried boundaries
+          table on the Geocoder Nightly dashboard (and the build's carried.json) names it
+          with its OSM link: report or fix it in OSM before it reaches 7 days, when admin-
+          carried-7d pages.
+      execErrState: Error
+      noDataState: OK
+      data:
+        - refId: A
+          datasourceUid: VictoriaMetricsFleet
+          queryType: ''
+          relativeTimeRange:
+            from: 93600
+            to: 0
+          model:
+            refId: A
+            datasource:
+              type: prometheus
+              uid: VictoriaMetricsFleet
+            expr: >-
+              last_over_time(geocoder_build_admin_carried_days_max{project="geoshenanigans"}[26h]) >= 3 < 7
+            instant: true
+            range: false
+            intervalMs: 1000
+            maxDataPoints: 43200
+        - refId: B
+          datasourceUid: __expr__
+          queryType: ''
+          relativeTimeRange:
+            from: 93600
+            to: 0
+          model:
+            refId: B
+            type: threshold
+            datasource:
+              type: __expr__
+              uid: __expr__
+            expression: A
+            intervalMs: 1000
+            maxDataPoints: 43200
+            conditions:
+              - type: query
+                evaluator:
+                  type: gt
+                  params:
+                    - 0
+                operator:
+                  type: and
+                query:
+                  params:
+                    - A
+                reducer:
+                  type: last
+                  params: []
+    # As admin-carried-3d, a week in: the boundary's polygons are a week old.
+    - uid: geoshenanigans-admin-carried-7d
+      title: Geocoder admin boundary carried for 7 days
+      condition: B
+      for: 0m
+      labels:
+        project: geoshenanigans
+        severity: critical
+      annotations:
+        summary: An admin boundary has been carried from the build before for 7 days.
+        description: >-
+          An admin boundary has been carried for 7 builds or more: its polygons are a week
+          stale while OSM's boundary stays broken. Find it in the Carried boundaries table
+          on the Geocoder Nightly dashboard (or the build's carried.json), and fix it in
+          OSM or report it to its mappers.
+      execErrState: Error
+      noDataState: OK
+      data:
+        - refId: A
+          datasourceUid: VictoriaMetricsFleet
+          queryType: ''
+          relativeTimeRange:
+            from: 93600
+            to: 0
+          model:
+            refId: A
+            datasource:
+              type: prometheus
+              uid: VictoriaMetricsFleet
+            expr: >-
+              last_over_time(geocoder_build_admin_carried_days_max{project="geoshenanigans"}[26h]) >= 7
+            instant: true
+            range: false
+            intervalMs: 1000
+            maxDataPoints: 43200
+        - refId: B
+          datasourceUid: __expr__
+          queryType: ''
+          relativeTimeRange:
+            from: 93600
+            to: 0
+          model:
+            refId: B
+            type: threshold
+            datasource:
+              type: __expr__
+              uid: __expr__
+            expression: A
+            intervalMs: 1000
+            maxDataPoints: 43200
+            conditions:
+              - type: query
+                evaluator:
+                  type: gt
+                  params:
+                    - 0
+                operator:
+                  type: and
+                query:
+                  params:
+                    - A
+                reducer:
+                  type: last
+                  params: []
+    # The carry-over only runs with yesterday's exact tier on disk; a night
+    # it couldn't fetch (fetch_previous_index.sh, 20 min) builds without it,
+    # and a level 5-12 boundary broken that night is lost for good with no
+    # gate to hold it. The latest run's geocoder_build_admin_carry_on says.
+    - uid: geoshenanigans-admin-carry-off
+      title: Geocoder admin carry-over was off
+      condition: B
+      for: 0m
+      labels:
+        project: geoshenanigans
+        severity: warning
+      annotations:
+        summary: The latest geocoder build ran without the admin carry-over.
+        description: >-
+          The latest nightly built without yesterday's exact tier, so no broken admin
+          boundary was carried forward (geocoder/builder/src/admin_carry.h). Boundaries of
+          level 5-12 that broke that night are missing from the build, and only level 2-4
+          losses are held by the publish gate. Check the build's "Download PBF and previous indexes"
+          step; the next night with the tier carries again.
+      execErrState: Error
+      noDataState: OK
+      data:
+        - refId: A
+          datasourceUid: VictoriaMetricsFleet
+          queryType: ''
+          relativeTimeRange:
+            from: 93600
+            to: 0
+          model:
+            refId: A
+            datasource:
+              type: prometheus
+              uid: VictoriaMetricsFleet
+            expr: >-
+              last_over_time(geocoder_build_admin_carry_on{project="geoshenanigans"}[26h]) == bool 0
+            instant: true
+            range: false
+            intervalMs: 1000
+            maxDataPoints: 43200
+        - refId: B
+          datasourceUid: __expr__
+          queryType: ''
+          relativeTimeRange:
+            from: 93600
+            to: 0
+          model:
+            refId: B
+            type: threshold
+            datasource:
+              type: __expr__
+              uid: __expr__
+            expression: A
+            intervalMs: 1000
+            maxDataPoints: 43200
+            conditions:
+              - type: query
+                evaluator:
+                  type: gt
+                  params:
+                    - 0
+                operator:
+                  type: and
+                query:
+                  params:
+                    - A
+                reducer:
+                  type: last
+                  params: []
+    # admin_gate.py's verdict, which Check admin boundaries writes and the
+    # report step pushes: held for a lost boundary or for a gate that
+    # couldn't decide. The run also fails (build-failed), but this says why,
+    # and the watchdog doesn't retry it.
+    - uid: geoshenanigans-admin-boundary-lost
+      title: Geocoder publish held by the admin boundary gate
+      condition: B
+      for: 0m
+      labels:
+        project: geoshenanigans
+        severity: critical
+      annotations:
+        summary: >-
+          The latest nightly's admin boundary gate held the publish: a level 2-4 boundary
+          is lost, or the gate couldn't tell.
+        description: >-
+          The admin boundary gate (Check admin boundaries) held the publish: latest.json
+          still names the build before. Either it found a level 2-4 relation of the last
+          published build that the latest nightly neither builds nor carries (deleted,
+          retagged, or broken with no previous polygons to carry; its log names each as
+          LOST), or it couldn't decide (its log says UNDECIDED and why: the last published
+          build's carried.json or latest.json didn't come down, tonight's carried.json is
+          missing, or a bad accept_lost_relations value). For a loss that is right (a real
+          deletion or retag), dispatch the nightly with accept_lost_relations set to the
+          ids; else fix the boundary in OSM, or the cause in the step's log, and let the
+          next nightly publish.
+      execErrState: Error
+      noDataState: OK
+      data:
+        - refId: A
+          datasourceUid: VictoriaMetricsFleet
+          queryType: ''
+          relativeTimeRange:
+            from: 93600
+            to: 0
+          model:
+            refId: A
+            datasource:
+              type: prometheus
+              uid: VictoriaMetricsFleet
+            expr: >-
+              last_over_time(geocoder_build_admin_gate_held{project="geoshenanigans"}[26h]) > 0
+            instant: true
+            range: false
+            intervalMs: 1000
+            maxDataPoints: 43200
+        - refId: B
+          datasourceUid: __expr__
+          queryType: ''
+          relativeTimeRange:
+            from: 93600
+            to: 0
+          model:
+            refId: B
+            type: threshold
+            datasource:
+              type: __expr__
+              uid: __expr__
+            expression: A
+            intervalMs: 1000
+            maxDataPoints: 43200
+            conditions:
+              - type: query
+                evaluator:
+                  type: gt
+                  params:
+                    - 0
+                operator:
+                  type: and
+                query:
+                  params:
+                    - A
+                reducer:
+                  type: last
+                  params: []

@@ -1138,6 +1138,265 @@
         "x": 0,
         "y": 30
       },
+      "id": 18,
+      "panels": [],
+      "title": "Admin boundaries",
+      "type": "row"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "description": "The admin boundaries the latest run carried: each had polygons in the build before it and builds no area tonight (a member way gone, an open ring, rings crossing), so it keeps that build's polygons (geocoder/builder/src/admin_carry.h). Days are the builds in a row that carried it. At 3 days the admin-carried warning fires, at 7 the critical one: report or fix the boundary in OSM (the link opens it). The build's carried.json lists the same with the date each was first carried.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 3
+              },
+              {
+                "color": "red",
+                "value": 7
+              }
+            ]
+          },
+          "unit": "none",
+          "decimals": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Days"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "OSM id"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Open in OpenStreetMap",
+                    "url": "https://www.openstreetmap.org/${__data.fields.Type}/${__value.raw}",
+                    "targetBlank": true
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 16,
+        "x": 0,
+        "y": 31
+      },
+      "id": 19,
+      "options": {
+        "cellHeight": "sm",
+        "footer": {
+          "countRows": false,
+          "fields": "",
+          "reducer": [
+            "sum"
+          ],
+          "show": false
+        },
+        "showHeader": true,
+        "sortBy": [
+          {
+            "desc": true,
+            "displayName": "Days"
+          }
+        ]
+      },
+      "pluginVersion": "10.4.3",
+      "targets": [
+        {
+          "expr": "last_over_time(geocoder_build_admin_carried_days{project=\"geoshenanigans\"}[26h]) and (tlast_over_time(geocoder_build_admin_carried_days{project=\"geoshenanigans\"}[26h]) >= scalar(tlast_over_time(geocoder_build_admin_carry_on{project=\"geoshenanigans\"}[26h])) - 600)",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "Carried boundaries",
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "__name__": true,
+              "cluster": true,
+              "env": true,
+              "project": true,
+              "provider": true,
+              "region": true
+            },
+            "indexByName": {
+              "name": 0,
+              "type": 1,
+              "id": 2,
+              "level": 3,
+              "country": 4,
+              "Value": 5
+            },
+            "renameByName": {
+              "name": "Name",
+              "type": "Type",
+              "id": "OSM id",
+              "level": "Level",
+              "country": "Country",
+              "Value": "Days"
+            }
+          }
+        }
+      ],
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "description": "Admin boundaries (relations and closed ways, levels 2-12) each run carried and lost against the build before it, and the most days any carried one has been carried. A level 2-4 relation of the last published build that a run neither builds nor carries holds the publish (lost in the gate) and fires admin-boundary-lost.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisBorderShow": false,
+            "axisCenteredZero": false,
+            "axisColorMode": "text",
+            "axisLabel": "",
+            "axisPlacement": "auto",
+            "axisSoftMin": 0,
+            "barAlignment": 0,
+            "drawStyle": "line",
+            "fillOpacity": 0,
+            "gradientMode": "none",
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "insertNulls": false,
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "pointSize": 5,
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "showPoints": "always",
+            "spanNulls": true,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "none",
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 31
+      },
+      "id": 20,
+      "maxDataPoints": 300,
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by (state) (last_over_time(geocoder_build_admin_relations{project=\"geoshenanigans\", state!=\"assembled\"}[$__interval]))",
+          "interval": "1h",
+          "legendFormat": "{{state}}",
+          "refId": "A"
+        },
+        {
+          "expr": "last_over_time(geocoder_build_admin_carried_days_max{project=\"geoshenanigans\"}[$__interval])",
+          "interval": "1h",
+          "legendFormat": "most days carried",
+          "refId": "B"
+        },
+        {
+          "expr": "last_over_time(geocoder_build_admin_gate_lost{project=\"geoshenanigans\"}[$__interval])",
+          "interval": "1h",
+          "legendFormat": "lost in the gate",
+          "refId": "C"
+        }
+      ],
+      "title": "Admin boundaries carried and lost",
+      "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 39
+      },
       "id": 16,
       "panels": [],
       "title": "Logs",
@@ -1153,7 +1412,7 @@
         "h": 16,
         "w": 24,
         "x": 0,
-        "y": 31
+        "y": 40
       },
       "id": 17,
       "options": {

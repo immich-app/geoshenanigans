@@ -40,6 +40,29 @@ that makes the nightly read the importance, dispatch Update Importance Inputs
 once before the next nightly at 06:17 UTC: until a run publishes
 `geocoder/importance/latest.json`, every night fails.
 
+An admin boundary that OSM still has but that builds no area on a night (an
+edit left a gap in its ring, a member way was deleted) keeps the polygons of
+the build before (`builder/src/admin_carry.h`): a country never drops out of
+a build because its border is mid-edit, as Nominatim's replicating instances
+keep a broken boundary until an operator removes it. Each build publishes
+`carried.json` beside its `configurations.json`: every boundary it carried
+(relation or way id, name, level, country, the date first carried, the days
+in a row, its OSM page), every one it lost against the build before, and its
+level 2-4 relations. Carry needs the previous build's exact boundary tier,
+which the nightly fetches before the build, and that build's carry record of
+the same assembly version. Check admin boundaries, after the build, is the
+publish gate: a level 2-4 relation of the last published build (the one
+`latest.json` names) that tonight neither builds nor carries holds the
+publish (Finalize uploads the dated build but leaves `latest.json` and the
+cleanup keeps every build) and fails the run at its end. A gate that can't
+establish what to compare with (`latest.json` or that build's
+`carried.json` didn't come down) holds too. A published build without
+`carried.json` (one built before the carry-over) is checked through the
+losses since: the lost level 2-4 relations of tonight's build and of every
+build held since, each against the build before it. With nothing published
+yet the gate passes. A dispatch's `accept_lost_relations` input lists the
+relation ids whose loss is accepted.
+
 Place search per preset (owner decision, 2026-12-01): addresses and max
 download the immich-profile core (v3) that the nightly builds, ranked by
 Nominatim's importance. Cities, standard and streets build the format 2
@@ -56,9 +79,11 @@ steps before it did (a failed or skipped Setup or upload included), runs
 beside the cleanups and artifact uploads, and is waited for by the job's last
 step. It pushes what only its runner has: each build phase's duration, peak
 memory, the patch verify counts, each patch's size, the index size, the
-data's age and the bytes of planet/full's address footprint stream beside the
-limit they may not pass, and logs build.log, the memwatch samples and each
-variant's verify result. Every 2 hours the watchdog's `report` job
+data's age, the bytes of planet/full's address footprint stream beside the
+limit they may not pass, the admin boundaries of each level built, carried
+and lost (`geocoder_build_admin_relations{level,state}`), each one carried
+with its days and the publish gate's verdict, and logs build.log, the
+memwatch samples and each variant's verify result. Every 2 hours the watchdog's `report` job
 (`o11y_report.py watchdog`, on a GitHub-hosted runner) pushes the dates in
 the published `latest.json` with a heartbeat (none when it can't read
 `latest.json`), and the latest finished nightly's outcome, duration and step
@@ -78,10 +103,14 @@ it to `o11y_report.py` as `$O11Y_TOKEN`; without one, nothing is sent.
 - Dashboard: `geoshenanigans-geocoder-nightly` in the Grafana folder
   `geoshenanigans`.
 - Alerts, in the same folder, go to the Rootly project `geoshenanigans`:
-  critical when a run fails, a patch fails verify or nothing has been
-  published for 30 hours; warning when a run takes over an hour, the
-  planet/full patch passes 64 MiB, the data is over two days old or the
-  watchdog goes silent.
+  critical when a run fails, a patch fails verify, nothing has been
+  published for 30 hours, the publish gate holds (a lost level 2-4
+  boundary, or a gate that couldn't decide) or a boundary has been carried
+  for 7 days; warning when a run takes over
+  an hour, the planet/full patch passes 64 MiB, the data is over two days
+  old, a boundary has been carried for 3 days or the watchdog goes silent.
+  The dashboard's Carried boundaries table names each carried boundary with
+  its OSM link.
 - Logs, in VictoriaLogs (add `run_id:="<run id>"` for one run, or use
   `app:="geocoder-watchdog"` for the watchdog's):
   `project:="geoshenanigans" app:="geocoder-build"`
@@ -765,7 +794,10 @@ limit. Set
 or `GC_MEMORY_RESERVE_MIB` to keep that much of the limit for other work
 under it (the nightly's fetch shares the job's cgroup).
 Disk: the planet PBF (~95 GB) plus the output (~120 GB), and the previous
-day's output for `--prev-output`.
+day's output for `--prev-output`. A boundary that builds no area keeps the
+previous day's polygons where that output holds its `admin_carry.osm_ids` and
+`planet/quality/exact` (`admin_carry.h`); `--build-date YYYY-MM-DD` dates
+what the build carries first.
 
 The distro S2 and abseil packages keep their debug checks on. The nightly
 links static copies built from the same package sources without them

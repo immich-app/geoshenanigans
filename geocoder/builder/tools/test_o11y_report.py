@@ -194,6 +194,64 @@ class ArcChecksTest(unittest.TestCase):
         self.assertEqual(sut.arc_checks(["Error: ARC_CHECK failed", "ARC_CHECK", "  Admin arcs: 5 junctions"]), [])
 
 
+ADMIN_LOG = [
+    "Admin carry: on",
+    'ADMIN_CHECK carry=on carried=2 lost=1 status="on"',
+    'ADMIN_CHECK state=carried type=relation id=286393 level=2 country=AR polygons=96 days=1 since=2026-10-19 '
+    'name="Argentina"',
+    'ADMIN_CHECK state=carried type=way id=42 level=8 country=- polygons=1 days=4 since=unknown '
+    'name="Quote \\"x\\" Ort"',
+    'ADMIN_CHECK state=lost type=relation id=7 level=4 country=- reason=gone name=""',
+    "ADMIN_CHECK level=2 assembled=196 carried=1 lost=0",
+    "ADMIN_CHECK level=4 assembled=4000 carried=0 lost=1",
+    "  WARN: relation 1 'ADMIN_CHECK level=9 assembled=5' (level 9, 3 members): 0 rings",
+]
+
+
+class AdminChecksTest(WorkDirTest):
+    def test_reports_each_levels_boundaries_built_carried_and_lost_and_each_one_carried(self):
+        samples = sut.admin_samples(ADMIN_LOG, self.path("none.json"))
+
+        self.assertEqual(by_name(samples, "geocoder_build_admin_carry_on"), {(): 1})
+        self.assertEqual(by_name(samples, "geocoder_build_admin_relations"), {
+            (("level", "2"), ("state", "assembled")): 196, (("level", "2"), ("state", "carried")): 1,
+            (("level", "2"), ("state", "lost")): 0, (("level", "4"), ("state", "assembled")): 4000,
+            (("level", "4"), ("state", "carried")): 0, (("level", "4"), ("state", "lost")): 1,
+        })
+        self.assertEqual(by_name(samples, "geocoder_build_admin_carried_days"), {
+            (("country", "AR"), ("id", "286393"), ("level", "2"), ("name", "Argentina"), ("type", "relation")): 1,
+            (("country", "-"), ("id", "42"), ("level", "8"), ("name", 'Quote "x" Ort'), ("type", "way")): 4,
+        })
+        self.assertEqual(by_name(samples, "geocoder_build_admin_carried_days_max"), {(): 4})
+        self.assertEqual(by_name(samples, "geocoder_build_admin_gate_held"), {})
+
+    def test_a_build_that_carried_nothing_reports_zero_days_and_one_that_never_got_there_nothing(self):
+        samples = sut.admin_samples(['ADMIN_CHECK carry=off carried=0 lost=0 status="off: no previous build"'],
+                                    self.path("none.json"))
+        self.assertEqual(by_name(samples, "geocoder_build_admin_carry_on"), {(): 0})
+        self.assertEqual(by_name(samples, "geocoder_build_admin_carried_days_max"), {(): 0})
+        self.assertEqual(sut.admin_samples(["Pass 1: scanning relations..."], self.path("none.json")), [])
+
+    def test_reports_the_gates_verdict_where_it_wrote_one(self):
+        write(self.path("gate.json"), json.dumps({"held": True, "lost": [{"id": 1}, {"id": 2}], "accepted": [],
+                                                  "carried": 0, "published": "2026-10-18"}))
+        samples = sut.admin_samples([], self.path("gate.json"))
+        self.assertEqual(by_name(samples, "geocoder_build_admin_gate_held"), {(): 1})
+        self.assertEqual(by_name(samples, "geocoder_build_admin_gate_lost"), {(): 2})
+        write(self.path("gate.json"), "{broken")
+        self.assertEqual(sut.admin_samples([], self.path("gate.json")), [])
+
+    def test_the_nightly_reports_them_from_its_build_log_and_gate_result(self):
+        write(self.path("build.log"), "\n".join(ADMIN_LOG) + "\n")
+        write(self.path("gate.json"), json.dumps({"held": False, "lost": [], "accepted": [], "carried": 2,
+                                                  "published": None}))
+        opts = sut.parse_args(["nightly", "--dry-run", "--build-log", self.path("build.log"),
+                               "--admin-gate", self.path("gate.json")])
+        samples, _ = sut.nightly(opts, NOW)
+        self.assertEqual(by_name(samples, "geocoder_build_admin_carried_days_max"), {(): 4})
+        self.assertEqual(by_name(samples, "geocoder_build_admin_gate_held"), {(): 0})
+
+
 class StreamBytesTest(unittest.TestCase):
     def test_takes_each_streams_bytes_and_their_limit_by_its_dir_and_name(self):
         self.assertEqual(sut.stream_bytes(BUILD_LOG.splitlines()), {

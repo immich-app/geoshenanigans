@@ -1626,34 +1626,91 @@ jobs:
       # cleanup keeps every build, and the run fails at its end (Fail run on
       # admin boundary loss), which the watchdog doesn't retry: a retry
       # holds the same. A dispatch's accept_lost_relations lists the
-      # relations whose loss is accepted. Without a published carried.json
-      # (none published, or one built before the carry-over) the gate
-      # passes. This step itself never fails the run.
+      # relations whose loss is accepted. What tonight is compared with must
+      # be established, or the gate holds: latest.json or the published
+      # carried.json failing to come down holds (the bucket tells a key it
+      # hasn't from a failed request). With nothing published (no
+      # latest.json) it passes. A published build with no carried.json
+      # (built before the carry-over, or tonight's own date, whose files
+      # this rerun cleared) is checked through the losses since: tonight's
+      # lost list and those of the builds after the published one, each
+      # against the build before it (admin_gate.py --own-losses). This step
+      # itself never fails the run.
       - name: Check admin boundaries
         env:
           WORKDIR: ${{ steps.setup.outputs.workdir }}
+          NEW_DATE: ${{ steps.setup.outputs.today }}
           ACCEPT_LOST_RELATIONS: ${{ inputs.accept_lost_relations }}
         run: |
           S5="s5cmd --endpoint-url $S3_ENDPOINT --retry-count 5"
           BUILDS="s3://$S3_BUCKET/$S3_PREFIX/builds"
-          PUBLISHED=()
-          LATEST=$($S5 cat "$BUILDS/latest.json" 2> /dev/null | jq -r '.latest // empty' 2> /dev/null || true)
-          if [ -n "$LATEST" ] && $S5 cp "$BUILDS/$LATEST/carried.json" "$WORKDIR/published-carried.json" > /dev/null 2>&1; then
-            PUBLISHED=(--published "$WORKDIR/published-carried.json" --published-date "$LATEST")
+          # Whether the bucket has an object at a key: present, absent (s5cmd
+          # found none) or error (it couldn't tell).
+          key_state() {
+            local out
+            if out=$($S5 ls "$1" 2>&1); then
+              # The object's name, alone or under its path (ls also lists
+              # longer keys it prefixes).
+              if awk -v k="${1##*/}" '{n = $NF; if (n == k || substr(n, length(n) - length(k)) == "/" k) f = 1} END {exit !f}' <<< "$out"; then
+                echo present
+              else
+                echo absent
+              fi
+            elif grep -q 'no object found' <<< "$out"; then
+              echo absent
+            else
+              echo error
+            fi
+          }
+          BASELINE=()
+          LATEST_STATE=$(key_state "$BUILDS/latest.json")
+          if [ "$LATEST_STATE" = absent ]; then
+            BASELINE=(--nothing-published)
+          elif [ "$LATEST_STATE" != present ]; then
+            BASELINE=(--unavailable "the bucket couldn't tell whether latest.json is there")
+          elif ! LATEST=$($S5 cat "$BUILDS/latest.json" | jq -er '.latest | select(test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$"))'); then
+            BASELINE=(--unavailable "latest.json didn't come down or names no build")
           else
-            echo "::notice::No carried.json of the last published build (${LATEST:-none}): the admin boundary gate has nothing to compare with"
+            case $(key_state "$BUILDS/$LATEST/carried.json") in
+              present)
+                if $S5 cp "$BUILDS/$LATEST/carried.json" "$WORKDIR/published-carried.json" > /dev/null 2>&1; then
+                  BASELINE=(--published "$WORKDIR/published-carried.json" --published-date "$LATEST")
+                else
+                  BASELINE=(--unavailable "the carried.json of $LATEST, the last published build, didn't come down")
+                fi
+                ;;
+              absent)
+                # The builds after the published one, before tonight's (held,
+                # so uploaded and never cleaned up): each one's carried.json.
+                BASELINE=(--own-losses --published-date "$LATEST")
+                d=$(date -u -d "$LATEST +1 day" +%Y-%m-%d)
+                while [ "$d" \< "$NEW_DATE" ]; do
+                  if [ "$(key_state "$BUILDS/$d/carried.json")" = present ] && \
+                      $S5 cp "$BUILDS/$d/carried.json" "$WORKDIR/held-$d-carried.json" > /dev/null 2>&1; then
+                    BASELINE+=(--held "$WORKDIR/held-$d-carried.json")
+                  else
+                    BASELINE=(--unavailable "no carried.json of $d came down, a build since the last published one ($LATEST, which has none)")
+                    break
+                  fi
+                  d=$(date -u -d "$d +1 day" +%Y-%m-%d)
+                done
+                ;;
+              *)
+                BASELINE=(--unavailable "the bucket couldn't tell whether $LATEST, the last published build, has a carried.json")
+                ;;
+            esac
           fi
           set +e
           python3 -I "$GITHUB_WORKSPACE/geocoder/builder/tools/admin_gate.py" "$WORKDIR/output/carried.json" \
-            "${PUBLISHED[@]}" --accept "$ACCEPT_LOST_RELATIONS" --result "$WORKDIR/admin-gate.json" \
+            "${BASELINE[@]}" --accept "$ACCEPT_LOST_RELATIONS" --result "$WORKDIR/admin-gate.json" \
             | tee "$WORKDIR/admin-gate.log"
           GATE_RC=${PIPESTATUS[0]}
           set -e
           if [ "$GATE_RC" != 0 ]; then
             echo "ADMIN_GATE_FAILED=1" >> "$GITHUB_ENV"
             echo "::error::A level 2-4 boundary of the last published build is lost (or the gate couldn't tell): latest.json stays where it is; dispatch with accept_lost_relations to accept a loss"
-            grep -E 'LOST|holding the publish' "$WORKDIR/admin-gate.log" | sed 's/^/::error::/' || true
-            [ "$GATE_RC" = 1 ] || echo "::error::$(head -1 "$WORKDIR/admin-gate.log")"
+            grep -E 'LOST|UNDECIDED|holding the publish' "$WORKDIR/admin-gate.log" | sed 's/^/::error::/' || true
+            [ "$GATE_RC" = 1 ] || [ "$GATE_RC" = 2 ] || echo "::error::admin_gate.py ended with status $GATE_RC"
           fi
 
       - name: Finalize upload and configurations.json
@@ -2143,7 +2200,7 @@ jobs:
           WORKDIR: ${{ steps.setup.outputs.workdir }}
         run: |
           cat "$WORKDIR/admin-gate.log" 2> /dev/null || true
-          echo "::error::A level 2-4 boundary of the last published build is lost — see Check admin boundaries; latest.json was not updated"
+          echo "::error::A level 2-4 boundary of the last published build is lost, or the gate couldn't establish what to compare with — see Check admin boundaries; latest.json was not updated"
           exit 1
 
       # A unit that failed its encode or verify was published as its files'

@@ -3,13 +3,15 @@
 
 Usage:
   o11y_report.py nightly --build-log FILE --memwatch-log FILE --results-dir DIR
-      --output-dir DIR --build-date DATE --data-timestamp TIME --run-id ID
-      --run-attempt N (--base-url URL | --dry-run)
+      --output-dir DIR [--admin-gate FILE] --build-date DATE --data-timestamp TIME
+      --run-id ID --run-attempt N (--base-url URL | --dry-run)
   o11y_report.py watchdog --latest-url URL --run FILE --job FILE
       (--base-url URL | --dry-run)
 
 nightly reports what only the build's runner has, from the files the run left
-in its work dir: the build phases, the arc stage's check counts, peak memory,
+in its work dir: the build phases, the arc stage's check counts, the admin
+boundaries built, carried and lost (with each one carried and the publish
+gate's verdict), peak memory,
 the bytes of the planet's address footprint stream beside the most a patch
 indexes of them, patch verify counts, patch and index sizes and the data's
 age, and log lines for build.log, the memwatch samples and the patch verify
@@ -83,6 +85,13 @@ MEMWATCH_FIELD = re.compile(r"(\w+)=(\d+)Mi\b")
 # value is a count and those that say what they count (set=full,
 # tier=quality/simplified).
 ARC_CHECK_LINE = re.compile(r"^\s*ARC_CHECK((?: [\w-]+=\S+)+)\s*$")
+# An ADMIN_CHECK line of build-index's boundary carry-over (admin_carry.h):
+# key=value words, then the boundary's name, quoted with JSON's escapes, on a
+# line of one boundary carried or lost; the state of the carry
+# (carry=on|off, its status quoted last); or a level's counts.
+ADMIN_CHECK_LINE = re.compile(r'^\s*ADMIN_CHECK((?: [\w-]+=[^\s"]+)+)(?: (?:name|status)=("(?:[^"\\]|\\.)*"))?\s*$')
+# The states a level's ADMIN_CHECK counts give geocoder_build_admin_relations.
+ADMIN_STATES = ("assembled", "carried", "lost")
 # A STREAM_BYTES line of build-index: the bytes of a logical vertex stream of
 # a dir it wrote and the most bytes a patch indexes of that stream, which the
 # stream may not pass.
@@ -147,6 +156,54 @@ def arc_checks(build_log):
         labels = {key: value for key, value in words if not value.isdigit()}
         found += [(labels, key, int(value)) for key, value in words if value.isdigit()]
     return found
+
+
+def admin_checks(build_log):
+    """(carry, levels, carried) of build.log's ADMIN_CHECK lines: whether the
+    build carried (None without the line), {level: {state: count}}, and each
+    boundary carried as its words with its name. None, {}, [] for a build
+    that never got that far."""
+    carry, levels, carried = None, {}, []
+    for line in build_log:
+        match = ADMIN_CHECK_LINE.match(line)
+        if not match:
+            continue
+        words = dict(word.split("=", 1) for word in match[1].split())
+        quoted = json.loads(match[2]) if match[2] else ""
+        if "carry" in words:
+            carry = words["carry"] == "on"
+        elif words.get("state") == "carried":
+            carried.append({**words, "name": quoted})
+        elif "level" in words and "state" not in words:
+            levels[words["level"]] = {state: int(words.get(state, 0)) for state in ADMIN_STATES}
+    return carry, levels, carried
+
+
+def admin_samples(build_log, gate_path):
+    """The carry-over's samples: whether it was on, the admin boundaries of
+    each level built, carried and lost, the days each one carried has been
+    (by its type, id, level, country and name) and the most of them (0 for
+    none), and the publish gate's verdict (held, and how many level 2-4
+    relations it found lost) where it wrote one."""
+    samples = []
+    carry, levels, carried = admin_checks(build_log)
+    if carry is not None:
+        samples.append(("geocoder_build_admin_carry_on", {}, int(carry)))
+        samples += [("geocoder_build_admin_relations", {"level": level, "state": state}, count)
+                    for level, counts in sorted(levels.items(), key=lambda item: int(item[0]))
+                    for state, count in counts.items()]
+        samples += [("geocoder_build_admin_carried_days",
+                     {"type": c["type"], "id": c["id"], "level": c["level"], "country": c["country"], "name": c["name"]},
+                     int(c["days"])) for c in carried]
+        samples.append(("geocoder_build_admin_carried_days_max", {}, max((int(c["days"]) for c in carried), default=0)))
+    try:
+        with open(gate_path, encoding="utf-8") as f:
+            gate = json.load(f)
+        samples += [("geocoder_build_admin_gate_held", {}, int(bool(gate["held"]))),
+                    ("geocoder_build_admin_gate_lost", {}, len(gate["lost"]))]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return samples
 
 
 def stream_bytes(build_log):
@@ -299,6 +356,7 @@ def nightly(opts, now):
                 for name, seconds in phases(build_log).items()]
     samples += [("geocoder_build_arc_check", {**labels, "check": check}, count)
                 for labels, check, count in arc_checks(build_log)]
+    samples += admin_samples(build_log, opts.admin_gate)
     samples += [("geocoder_build_peak_memory_bytes", {"kind": kind}, peak)
                 for kind, peak in peak_memory(memwatch_log).items()]
     footprints = stream_bytes(build_log).get(FOOTPRINT_STREAM)
@@ -466,6 +524,7 @@ def parse_args(argv=None):
     night.add_argument("--memwatch-log", default="")
     night.add_argument("--results-dir", default="", help="generate_patches.sh's results dir")
     night.add_argument("--output-dir", default="", help="the build's output dir")
+    night.add_argument("--admin-gate", default="", help="admin_gate.py's --result file")
     night.add_argument("--build-date", default="")
     night.add_argument("--data-timestamp", default="", help="the data's OSM replication timestamp")
     night.add_argument("--run-id", default="")

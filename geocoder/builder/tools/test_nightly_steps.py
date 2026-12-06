@@ -1120,18 +1120,30 @@ class PostBuildTest(unittest.TestCase):
 
 
 # s5cmd's cat and cp of s3://bucket/... over the directory $FAKE_BUCKET; a missing object fails.
+# s5cmd over a bucket of files under $FAKE_BUCKET (s3://bucket/<key> is $FAKE_BUCKET/<key>): ls, cat and cp of an
+# object; one not there fails as s5cmd does ("no object found"). A call whose verb and key under the builds prefix
+# ("cp 2026-10-18/carried.json") $FAKE_ERRORS lists (one a line) fails otherwise, as a request that failed does. ls
+# names an object by its name, or with $FAKE_LS_FULL_KEY set by its whole key.
 FAKE_BUCKET_S5CMD = r"""#!{python}
 import os, shutil, sys
 args = sys.argv[1:]
 while args[0].startswith("--"):
     args = args[2:]
-local = lambda url: os.path.join(os.environ["FAKE_BUCKET"], url[len("s3://bucket/"):])
-if not os.path.exists(local(args[1])):
+key = args[1][len("s3://bucket/geocoder/builds/"):]
+local = os.path.join(os.environ["FAKE_BUCKET"], args[1][len("s3://bucket/"):])
+if f"{{args[0]}} {{key}}" in os.environ.get("FAKE_ERRORS", "").splitlines():
+    sys.stderr.write(f'ERROR "{{args[0]}} {{args[1]}}": RequestError: send request failed\n')
     sys.exit(1)
-if args[0] == "cat":
-    sys.stdout.write(open(local(args[1])).read())
+if not os.path.isfile(local):
+    sys.stderr.write(f'ERROR "{{args[0]}} {{args[1]}}": no object found\n')
+    sys.exit(1)
+if args[0] == "ls":
+    name = args[1][len("s3://bucket/"):] if os.environ.get("FAKE_LS_FULL_KEY") else os.path.basename(local)
+    print(f"2026/10/19 06:00:00 {{os.path.getsize(local):>12}} {{name}}")
+elif args[0] == "cat":
+    sys.stdout.write(open(local).read())
 elif args[0] == "cp":
-    shutil.copy(local(args[1]), args[2])
+    shutil.copy(local, args[2])
 """
 
 
@@ -1159,28 +1171,44 @@ class AdminGateStepTest(unittest.TestCase):
         self.assertIn("ACCEPT_LOST_RELATIONS: ${{ inputs.accept_lost_relations }}", step("Check admin boundaries"))
         self.assertNotIn("${{", step_script("Check admin boundaries"))
 
-    def run_gate(self, tonight, published=None, latest="2026-10-18", accept=""):
-        """Runs the gate step on tonight's boundaries (relation ids), the last published build's (None: no
-        carried.json there) and latest.json's date (None: no latest.json); returns what it put in $GITHUB_ENV and
-        printed."""
+    def run_gate(self, tonight, published=None, latest="2026-10-18", accept="", lost=(), held=None, errors=(),
+                 today="2026-10-19", previous_known=True, tonight_file=True, latest_text=None, ls_full_key=False):
+        """Runs the gate step on tonight's boundaries (relation ids) and lost level 2 relations (ids), the last
+        published build's boundaries (None: a build there without carried.json, as one before the carry-over) and
+        latest.json's date (None: no latest.json; latest_text: what it holds instead); held: {date: (boundaries or
+        None for no carried.json, lost)} of the builds since the published one; errors: the s5cmd calls that fail
+        (FAKE_ERRORS). Returns what it put in $GITHUB_ENV and printed."""
         root = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, root)
         bucket, work, bin_dir = (os.path.join(root, d) for d in ("bucket", "work", "bin"))
-        for d in (os.path.join(work, "output"), bin_dir, os.path.join(bucket, "geocoder/builds")):
+        builds = os.path.join(bucket, "geocoder/builds")
+        for d in (os.path.join(work, "output"), bin_dir, builds):
             os.makedirs(d)
 
-        def carried(ids):
-            return json.dumps({"carry": "on", "status": "on", "carried": [], "lost": [],
+        def carried(ids, lost=(), known=True):
+            return json.dumps({"carry": "on", "status": "on", "previous_known": known, "carried": [],
+                               "lost": [{"type": "relation", "id": i, "level": 2, "country": "", "name": f"R{i}",
+                                         "reason": "uncarried"} for i in lost],
                                "boundaries": [{"id": i, "level": 2, "country": "", "name": f"R{i}"} for i in ids]})
-        with open(os.path.join(work, "output", "carried.json"), "w") as f:
-            f.write(carried(tonight))
-        if latest:
-            with open(os.path.join(bucket, "geocoder/builds/latest.json"), "w") as f:
-                json.dump({"latest": latest}, f)
+
+        def put(key, text):
+            os.makedirs(os.path.dirname(os.path.join(builds, key)), exist_ok=True)
+            with open(os.path.join(builds, key), "w") as f:
+                f.write(text)
+        if tonight_file:
+            with open(os.path.join(work, "output", "carried.json"), "w") as f:
+                f.write(carried(tonight, lost, previous_known))
+        if latest_text is not None:
+            put("latest.json", latest_text)
+        elif latest:
+            put("latest.json", json.dumps({"latest": latest}))
+            put(f"{latest}/configurations.json", "{}")
             if published is not None:
-                os.makedirs(os.path.join(bucket, "geocoder/builds", latest))
-                with open(os.path.join(bucket, "geocoder/builds", latest, "carried.json"), "w") as f:
-                    f.write(carried(published))
+                put(f"{latest}/carried.json", carried(published))
+        for date, (ids, gone) in (held or {}).items():
+            put(f"{date}/configurations.json", "{}")
+            if ids is not None:
+                put(f"{date}/carried.json", carried(ids, gone))
         with open(os.path.join(bin_dir, "s5cmd"), "w") as f:
             f.write(FAKE_BUCKET_S5CMD.format(python=sys.executable))
         os.chmod(os.path.join(bin_dir, "s5cmd"), 0o755)
@@ -1190,7 +1218,9 @@ class AdminGateStepTest(unittest.TestCase):
                               capture_output=True, text=True, timeout=60, cwd=REPO,
                               env={"PATH": f"{bin_dir}:{os.environ['PATH']}", "WORKDIR": work, "S3_ENDPOINT": "https://s3.invalid",
                                    "S3_BUCKET": "bucket", "S3_PREFIX": "geocoder", "GITHUB_ENV": github_env,
-                                   "GITHUB_WORKSPACE": REPO, "FAKE_BUCKET": bucket, "ACCEPT_LOST_RELATIONS": accept})
+                                   "GITHUB_WORKSPACE": REPO, "FAKE_BUCKET": bucket, "ACCEPT_LOST_RELATIONS": accept,
+                                   "FAKE_ERRORS": "\n".join(errors), "NEW_DATE": today,
+                                   "FAKE_LS_FULL_KEY": "1" if ls_full_key else ""})
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         with open(github_env) as f:
             return f.read(), done.stdout
@@ -1201,13 +1231,60 @@ class AdminGateStepTest(unittest.TestCase):
         self.assertIn('::error::admin gate: LOST relation 3 "R3" (level 2)', out)
         self.assertEqual(self.run_gate([1, 2], published=[1, 2, 3], accept="3")[0], "")
         self.assertEqual(self.run_gate([1, 2, 3], published=[1, 2, 3])[0], "")
+        # With the published list, tonight's own lost list plays no part.
+        self.assertEqual(self.run_gate([1, 2], published=[1, 2], lost=[5])[0], "")
+        # ls naming the object by its whole key finds it all the same.
+        self.assertEqual(self.run_gate([1, 2], published=[1, 2, 3], ls_full_key=True)[0], "ADMIN_GATE_FAILED=1\n")
+        self.assertEqual(self.run_gate([1, 2], published=[1, 2], ls_full_key=True, lost=[5])[0], "")
 
-    def test_with_nothing_published_to_compare_with_the_gate_passes(self):
-        for published, latest in ((None, "2026-10-18"), ([1], None)):
-            with self.subTest(published=published, latest=latest):
-                held, out = self.run_gate([1], published=published, latest=latest)
-                self.assertEqual(held, "")
-                self.assertIn("::notice::No carried.json of the last published build", out)
+    def test_with_nothing_published_the_gate_passes(self):
+        held, out = self.run_gate([1], latest=None, lost=[2], previous_known=False)
+        self.assertEqual(held, "")
+        self.assertIn("no build was published yet", out)
+
+    # What can't be fetched holds: latest.json or the published carried.json failing to come down, or a latest.json
+    # that names no build, never lets a lost country through, whatever tonight's own lost list says.
+    def test_a_baseline_that_doesnt_come_down_holds(self):
+        for errors, latest_text in ((["ls latest.json"], None), (["cat latest.json"], None),
+                                    (["ls 2026-10-18/carried.json"], None), (["cp 2026-10-18/carried.json"], None),
+                                    ((), "<html>"), ((), '{"latest": null}')):
+            with self.subTest(errors=errors, latest_text=latest_text):
+                held, out = self.run_gate([1], published=[1, 2], errors=errors, latest_text=latest_text)
+                self.assertEqual(held, "ADMIN_GATE_FAILED=1\n")
+                self.assertIn("::error::admin gate: UNDECIDED no baseline to compare with", out)
+                self.assertEqual(self.run_gate([1], published=[1, 2], errors=errors, latest_text=latest_text,
+                                               accept="2")[0], "ADMIN_GATE_FAILED=1\n")
+
+    # A published build without carried.json (built before the carry-over) is checked through the losses since:
+    # tonight's own when it is yesterday's, and those of every build held since otherwise. A loss held one night
+    # still holds the next, though yesterday's build already lacks the relation.
+    def test_a_published_build_before_the_carry_over_is_checked_through_the_losses_since(self):
+        held, out = self.run_gate([1], latest="2026-10-18", lost=[2])
+        self.assertEqual(held, "ADMIN_GATE_FAILED=1\n")
+        self.assertIn('::error::admin gate: LOST relation 2 "R2" (level 2)', out)
+        self.assertEqual(self.run_gate([1], latest="2026-10-18", lost=[2], accept="2")[0], "")
+        self.assertEqual(self.run_gate([1], latest="2026-10-18")[0], "")
+        # The night after a held one: tonight lost nothing, but the held build did.
+        night_after = {"latest": "2026-10-17", "held": {"2026-10-18": ([1], [2])}}
+        held, out = self.run_gate([1], **night_after)
+        self.assertEqual(held, "ADMIN_GATE_FAILED=1\n")
+        self.assertIn('::error::admin gate: LOST relation 2 "R2" (level 2)', out)
+        self.assertEqual(self.run_gate([1], accept="2", **night_after)[0], "")
+        self.assertEqual(self.run_gate([1, 2], **night_after)[0], "")  # back tonight
+        # A build since whose carried.json is missing or doesn't come down, or tonight's build that didn't read
+        # yesterday's (its lost list incomplete): can't tell.
+        for kwargs in ({"held": {"2026-10-18": (None, ())}},
+                       {"held": {"2026-10-18": ([1], ())}, "errors": ["cp 2026-10-18/carried.json"]},
+                       {"held": {"2026-10-18": ([1], ())}, "previous_known": False}):
+            with self.subTest(**kwargs):
+                held, out = self.run_gate([1], latest="2026-10-17", **kwargs)
+                self.assertEqual(held, "ADMIN_GATE_FAILED=1\n")
+                self.assertIn("::error::admin gate: UNDECIDED", out)
+
+    # A rerun of the published date cleared its files, carried.json with them: tonight's own losses decide.
+    def test_a_rerun_of_the_published_date_checks_tonights_own_losses(self):
+        self.assertEqual(self.run_gate([1], latest="2026-10-19")[0], "")
+        self.assertEqual(self.run_gate([1], latest="2026-10-19", lost=[2])[0], "ADMIN_GATE_FAILED=1\n")
 
     # The carry reads yesterday's exact tier: it comes down first, beside the downloads, and the build waits for it
     # before build-index starts; the fetch beside the build skips it once it is down.
@@ -1262,6 +1339,9 @@ class AdminGateStepTest(unittest.TestCase):
                 self.assertEqual(left, ["arc_index.osm_ids"])
 
     def test_a_build_without_carried_json_or_a_bad_input_holds(self):
+        held, out = self.run_gate([1], published=[1], tonight_file=False)
+        self.assertEqual(held, "ADMIN_GATE_FAILED=1\n")
+        self.assertIn("::error::admin gate: UNDECIDED", out)
         self.assertEqual(self.run_gate([1], published=[1], accept="Argentina")[0], "ADMIN_GATE_FAILED=1\n")
 
 
