@@ -823,6 +823,13 @@ The server is designed to run inside memory-constrained deployments
   operation and ~5–15 ms warm-query latency inside a hard 32 MiB
   container limit; a 64–256 MiB limit buys better cache hit rates on
   busy instances.
+- The page tables of the mapped files count against such a limit too,
+  and the kernel can't reclaim them: up to 16 MiB for the max preset
+  once lookups have spread over the planet. Under a limit of 64 MiB or
+  less (the process's cgroup `memory.max`), the server reads POI
+  outlines from `poi_vertices.bin` with positioned reads instead of
+  its mapping, which takes 2 MiB of them off at about twice the lookup
+  time of max, whose exact outlines fill a GiB.
 - Dataset downloads stream (HTTP → zstd decode → hash → disk) with
   RAM bounded by a few network chunks, so multi-GiB index files can
   be fetched under the same limits.

@@ -47,7 +47,7 @@ pub use land::{IslandDetail, LandLayer};
 pub mod way_files;
 pub use addr_files::{AddrFiles, AddrRecord};
 pub use place_files::PlaceFiles;
-pub use poi_files::{PoiRecords, PolygonBlock, PolygonVertices};
+pub use poi_files::{PoiRecords, PolygonBlock, PolygonVertices, VertexFile};
 pub use postcode_files::PostcodeFiles;
 pub use side_blocks::SideBlocks;
 pub use way_files::{WayFiles, WayRow};
@@ -1491,6 +1491,10 @@ pub struct Index {
     /// Per POI record: its radius byte (POI_RADIUS_FILE, Index::poi_radius_byte); none in a dir
     /// without it, whose POI points are all true points.
     pub poi_radius: Option<SideBlocks>,
+    /// poi_vertices.bin open for reads at an offset, beside its mapping in `poi_vertices`, where
+    /// the process runs under a memory cap of LEAN_MEMORY_CAP or less: the reverse lookup reads
+    /// POI outlines from it (poi_polygon), holding no page tables for the file.
+    pub poi_vertex_file: Option<VertexFile>,
     pub poi_meta: PoiMeta,
     /// The place nodes: place_cells.bin, place_nodes.bin and place_hidden.bin (place_files.rs).
     pub places: Option<PlaceFiles>,
@@ -1722,6 +1726,52 @@ pub fn mmap_file_optional(path: &str) -> Option<FileBytes> {
     Some(FileBytes::Mmap(mmap))
 }
 
+/// The memory cap at or under which the reverse lookup reads POI outlines from the file, not the
+/// mapping (Index::poi_vertex_file). The page tables of the mapped files are memory the cap counts
+/// and can't reclaim: under 32 MiB the max preset's 16 MiB of them (2 MiB of its POI outlines),
+/// beside its 13.5 MiB of heap, leave too little for the page cache a lookup reads. Reading the
+/// outlines takes the 2 MiB off at about twice the lookup time; above 64 MiB the mapping's page
+/// tables fit.
+pub const LEAN_MEMORY_CAP: u64 = 64 << 20;
+
+/// The tightest memory cap on this process: its cgroup's or an ancestor's memory.max (cgroup
+/// v2) or memory.limit_in_bytes (v1); none without one, or off Linux.
+pub fn memory_cap() -> Option<u64> {
+    let cgroups = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+    memory_cap_in(&cgroups, std::path::Path::new("/sys/fs/cgroup"))
+}
+
+/// memory_cap from /proc/self/cgroup's text and the cgroup file system mounted at `root`: the v2
+/// hierarchy's line (0::<path>) and its files at root/<path>, or the v1 memory controller's line
+/// (<id>:...memory...:<path>) and its at root/memory/<path>, each dir up to `root` read.
+fn memory_cap_in(cgroups: &str, root: &std::path::Path) -> Option<u64> {
+    let read = |file: std::path::PathBuf| -> Option<u64> { std::fs::read_to_string(file).ok()?.trim().parse().ok() };
+    let mut cap: Option<u64> = None;
+    let mut take = |dir: std::path::PathBuf, base: &std::path::Path, name: &str| {
+        let mut at = dir;
+        loop {
+            if let Some(v) = read(at.join(name)) {
+                cap = Some(cap.map_or(v, |c| c.min(v)));
+            }
+            if at == base || !at.pop() {
+                break;
+            }
+        }
+    };
+    for line in cgroups.lines() {
+        let mut parts = line.splitn(3, ':');
+        let (Some(id), Some(controllers), Some(path)) = (parts.next(), parts.next(), parts.next()) else { continue };
+        let path = path.trim_start_matches('/');
+        if id == "0" && controllers.is_empty() {
+            take(root.join(path), root, "memory.max");
+        } else if controllers.split(',').any(|c| c == "memory") {
+            let base = root.join("memory");
+            take(base.join(path), &base, "memory.limit_in_bytes");
+        }
+    }
+    cap
+}
+
 /// Open a group of files that are only valid together: either the whole
 /// group is present (returned as all-Some) or the whole group is absent
 /// (all-None, a legitimate index variant — e.g. admin-minimal ships no POI
@@ -1840,6 +1890,13 @@ impl Index {
         let [poi_cells, poi_entries, poi_records, poi_vertices]: [Option<FileBytes>; 4] =
             mmap_group(dir, &["poi_cells.bin", "poi_entries.bin", "poi_records.bin", "poi_vertices.bin"])?
                 .try_into().map_err(|_| "poi group arity")?;
+        let poi_vertex_file = match &poi_vertices {
+            Some(_) if memory_cap().is_some_and(|cap| cap <= LEAN_MEMORY_CAP) => {
+                let path = format!("{dir}/poi_vertices.bin");
+                Some(VertexFile::open(&path).map_err(|e| format!("{path}: {e}"))?)
+            }
+            _ => None,
+        };
         let places = load_places(dir)?;
         let [postcode_centroids, postcode_centroid_cells]: [Option<FileBytes>; 2] =
             mmap_group(dir, &[postcode_files::CENTROIDS_FILE, postcode_files::CELLS_FILE])?
@@ -1901,6 +1958,7 @@ impl Index {
             poi_records,
             poi_vertices,
             poi_radius,
+            poi_vertex_file,
             poi_meta: PoiMeta::load(dir),
             places,
             way_parents,
@@ -1948,10 +2006,15 @@ impl Index {
 
     /// A POI polygon's block in `poi_vertices` (optional file), its vertices decoded as they are
     /// read: None for a point. The reverse lookup reads outlines this way, holding none of one,
-    /// whatever its size, as the 32 MiB server needs beside exact outlines of up to a million
-    /// vertices.
+    /// whatever its size (an exact outline runs to a million vertices). Under a tight memory cap
+    /// it reads them from the file itself (poi_vertex_file), holding no page tables for it either.
     pub fn poi_polygon(&self, poly: &PoiRecord) -> Option<PolygonBlock<'_>> {
-        self.poi_records.as_ref()?.polygon_block(self.poi_vertices.as_ref()?, poly)
+        let records = self.poi_records.as_ref()?;
+        match (&self.poi_vertex_file, self.poi_vertices.as_ref()?) {
+            // The file the mapping was made of (load); bytes put in its place are read in place.
+            (Some(file), FileBytes::Mmap(_)) => records.polygon_block_in(file, poly),
+            (_, vertices) => records.polygon_block(vertices, poly),
+        }
     }
 
     /// A POI's vertex count: 0 for a point, None where its polygon can't be read.
@@ -2968,11 +3031,16 @@ impl Index {
         let near = |plat: f64, plng: f64| (plat - lat).hypot(plng - lng) <= STREET_POI_REACH_DEG;
         let outline_near = |poi: &PoiRecord| {
             let Some(block) = poi.is_polygon().then(|| self.poi_polygon(poi)).flatten() else { return true };
-            point_in_ring(lat as f32, lng as f32, block.vertices())
-                || poi_edges(block.vertices(), poi.flags).any(|(a, b)| {
-                    planar_segment_distance((lat, lng), (f64::from(a.lat), f64::from(a.lng)), (f64::from(b.lat), f64::from(b.lng)))
-                        <= STREET_POI_REACH_DEG
-                })
+            // An outline a read of fails is as near as one that can't be read.
+            block.read(|v| point_in_ring(lat as f32, lng as f32, v)).unwrap_or(true)
+                || block
+                    .read(|v| {
+                        poi_edges(v, poi.flags).any(|(a, b)| {
+                            planar_segment_distance((lat, lng), (f64::from(a.lat), f64::from(a.lng)), (f64::from(b.lat), f64::from(b.lng)))
+                                <= STREET_POI_REACH_DEG
+                        })
+                    })
+                    .unwrap_or(true)
         };
         if let (Some(poi_index), true) = (self.poi_index.as_ref(), self.poi_records.is_some()) {
             let cell = cell_id_at_level(lat, lng, poi_index.level(self.admin_cell_level));
@@ -3346,14 +3414,20 @@ impl Index {
                     // Off the outline's box it holds nothing, and no edge is nearer than the box:
                     // where the box is no nearer than the best of the candidate's lane, the
                     // candidate can't take it (both lanes below take only a nearer one).
+                    // An outline a read of fails is no candidate, as one that can't be read.
                     let Some(block) = self.poi_polygon(&poi) else { return; };
                     let bounds = block.bounds(POLYGON_BOUNDS_MARGIN_DEG);
-                    if is_interior || (within_bounds(bounds, lat, lng) && point_in_ring(lat as f32, lng as f32, block.vertices())) {
+                    let inside = is_interior || (within_bounds(bounds, lat, lng) && {
+                        let Some(inside) = block.read(|v| point_in_ring(lat as f32, lng as f32, v)) else { return; };
+                        inside
+                    });
+                    if inside {
                         dist_sq_val = 0.0;
                     } else {
                         let lane_best = if area_label { fallback_dist_sq } else { best_dist_sq };
                         if bounds_dist_sq(bounds, lat, lng, cos_lat) >= lane_best { return; }
-                        dist_sq_val = poi_edge_distance(lat, lng, block.vertices(), poi.flags, cos_lat);
+                        let Some(d) = block.read(|v| poi_edge_distance(lat, lng, v, poi.flags, cos_lat)) else { return; };
+                        dist_sq_val = d;
                     }
                 } else {
                     let dlat = (lat - poi.lat as f64).to_radians();
@@ -3467,17 +3541,19 @@ impl Index {
                 if poi.is_polygon() {
                     // One read of the outline for its containment and area, none off its box,
                     // and its edges read only where the box is within the cutoff below.
+                    // An outline a read of fails is no candidate, as one that can't be read.
                     let Some(block) = self.poi_polygon(&poi) else { return; };
                     let bounds = block.bounds(POLYGON_BOUNDS_MARGIN_DEG);
-                    let (inside, a) = if line {
-                        (false, 0.0)
+                    let read = if line {
+                        Some((false, 0.0))
                     } else if is_interior {
-                        (true, ring_area2(block.vertices()))
+                        block.read(|v| (true, ring_area2(v)))
                     } else if within_bounds(bounds, lat, lng) {
-                        ring_contains_and_area2(lat as f32, lng as f32, block.vertices())
+                        block.read(|v| ring_contains_and_area2(lat as f32, lng as f32, v))
                     } else {
-                        (false, 0.0)
+                        Some((false, 0.0))
                     };
+                    let Some((inside, a)) = read else { return; };
                     contained = inside;
 
                     if contained {
@@ -3488,7 +3564,7 @@ impl Index {
                         if base_max == 0.0 { return; }
                         let effective_max = base_max * (1.0 + importance / 50.0);
                         if bounds_dist_sq(bounds, lat, lng, cos_lat).sqrt() * 6_371_000.0 > effective_max { return; }
-                        let min_dist_sq = poi_edge_distance(lat, lng, block.vertices(), poi.flags, cos_lat);
+                        let Some(min_dist_sq) = block.read(|v| poi_edge_distance(lat, lng, v, poi.flags, cos_lat)) else { return; };
                         dist_m = min_dist_sq.sqrt() * 6_371_000.0;
                     }
                 } else {
@@ -4313,7 +4389,7 @@ impl Index {
                 } else if !addr_pt.is_building() && poi.is_polygon() && !Self::is_water_street(poi) {
                     let mut inside = false;
                     if let Some(block) = self.poi_polygon(poi) {
-                        inside = point_in_ring(addr_pt.lat, addr_pt.lng, block.vertices());
+                        inside = block.read(|v| point_in_ring(addr_pt.lat, addr_pt.lng, v)).unwrap_or(false);
                     }
                     // Fallback proximity gate: POI polygons go through the
                     // continent-filter simplifier (reduced vertex count),
@@ -5730,6 +5806,7 @@ mod query_tests {
             poi_records: None,
             poi_vertices: None,
             poi_radius: None,
+            poi_vertex_file: None,
             poi_meta: PoiMeta::from_json("{}"),
             places: Some(place_fixture(&records)),
             way_parents: None,
@@ -6159,6 +6236,7 @@ mod query_tests {
             poi_index: Some(cell_pairs::from_pairs(poi_pairs, cell_pairs::POI)),
             poi_records: Some(PoiRecords::open(FileBytes::Owned(records)).unwrap()),
             poi_vertices: Some(FileBytes::Owned(vertices)),
+            poi_vertex_file: None,
             poi_meta: PoiMeta::from_json(POI_META),
             postcode_centroids: Some(centroid_files(&rows)),
             strings: StringPool::from_parts([Some(strings::Tier::of_pool(&strings)), None, None, None, None], [0, end, end, end, end, end]),
@@ -6205,6 +6283,7 @@ mod query_tests {
             poi_index: Some(cell_pairs::from_pairs(pairs, cell_pairs::POI)),
             poi_records: Some(PoiRecords::open(FileBytes::Owned(records)).unwrap()),
             poi_vertices: Some(FileBytes::Owned(vertices)),
+            poi_vertex_file: None,
             poi_meta: PoiMeta::from_json(POI_META),
             strings: StringPool::from_parts([Some(strings::Tier::of_pool(&strings)), None, None, None, None], [0, end, end, end, end, end]),
             ..index(&[], &[])
@@ -6469,6 +6548,7 @@ mod query_tests {
             poi_index: Some(cell_pairs::from_pairs(pairs.collect::<Vec<_>>(), cell_pairs::POI)),
             poi_records: Some(PoiRecords::open(FileBytes::Owned(records)).unwrap()),
             poi_vertices: Some(FileBytes::Owned(vertices)),
+            poi_vertex_file: None,
             poi_meta: PoiMeta::from_json(POI_META),
             strings: StringPool::from_parts([Some(strings::Tier::of_pool(&strings)), None, None, None, None], [0, end, end, end, end, end]),
             ..index(&[], &[])
@@ -12183,6 +12263,29 @@ mod query_path_tests {
         assert_eq!(poi_edges([o, h, vertex(3.0,2.0)].into_iter(), POI_FLAG_LINE).count(), 2);
     }
 
+    // The memory cap that puts the reverse lookup's POI outline reads on the file: the tightest of
+    // the process's cgroup and its ancestors, v2 or v1.
+    #[test]
+    fn the_memory_cap_is_the_tightest_of_the_cgroup_and_its_ancestors() {
+        let root = ScratchDir::new();
+        let put = |path: &str, text: &str| {
+            let at = root.path().join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        };
+        assert_eq!(memory_cap_in("0::/a/b\n", root.path()), None);
+        put("a/b/memory.max", "33554432\n");
+        put("a/memory.max", "max\n");
+        assert_eq!(memory_cap_in("0::/a/b\n", root.path()), Some(32 << 20));
+        put("a/memory.max", "1048576\n");
+        assert_eq!(memory_cap_in("0::/a/b\n", root.path()), Some(1 << 20));
+        assert_eq!(memory_cap_in("0::/\n", root.path()), None);
+        put("memory/x/memory.limit_in_bytes", "67108864\n");
+        put("memory/memory.limit_in_bytes", "9223372036854771712\n");
+        assert_eq!(memory_cap_in("5:cpu,cpuacct:/x\n4:memory:/x\n", root.path()), Some(64 << 20));
+        assert!(memory_cap_in("4:memory:/x\n", root.path()).is_some_and(|cap| cap <= LEAN_MEMORY_CAP));
+    }
+
     #[test]
     fn a_rings_edges_run_from_each_vertex_to_the_next_and_from_the_last_to_the_first() {
         let v = |k: u8| NodeCoord { lat: f32::from(k), lng: -f32::from(k) };
@@ -12207,7 +12310,7 @@ mod query_path_tests {
             rng ^= rng << 17;
             (rng % u64::from(m)) as u32
         };
-        for (encoding, closed) in [(0u8, true), (2, true), (3, false), (3, true), (1, true)] {
+        for (encoding, closed) in [(0u8, true), (2, true), (3, false), (3, true), (1, true), (poi_files::F32_EXACT, true)] {
             let n = 3 + next(400) as usize;
             let mut q: Vec<(u32, u32)> = (0..n).map(|_| (next(60000), next(60000))).collect();
             if closed {
@@ -13518,7 +13621,7 @@ mod admin_scan_tests {
             admin_polygons: FileBytes::Owned(polygons),
             admin_own_names: None,
             admin_geometry: AdminGeometry::new(FileBytes::Owned(ring_blocks), FileBytes::Owned(arc_index), FileBytes::Owned(arc_vertices)),
-            poi_index: None, poi_records: None, poi_vertices: None, poi_radius: None,
+            poi_index: None, poi_records: None, poi_vertices: None, poi_radius: None, poi_vertex_file: None,
             poi_meta: PoiMeta { categories: std::collections::HashMap::new() },
             places: None,
             way_parents: None, admin_parents: None, addr_postcodes: None, addr_cities: None, way_postcodes: None,
