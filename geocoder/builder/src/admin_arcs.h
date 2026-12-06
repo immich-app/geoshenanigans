@@ -609,7 +609,7 @@ inline int32_t vertex_grid_e7(const ArcTier& tier, uint8_t grid, uint32_t i, uin
     return (grid & e7) ? 1 : (grid & fine) ? tier.fine_grid_e7 : tier.grid_e7;
 }
 
-// The grid exponent of a tier's block of an arc: the finest any of its
+// The grid index (arc_blocks kGridSteps) of a tier's block of an arc: the finest any of its
 // vertices is stored on.
 inline uint8_t arc_grid_exponent(const ArcTier& tier, uint8_t grid) {
     return arc_blocks::grid_exponent((grid & arc_grid::kE7Whole)     ? 1
@@ -690,17 +690,19 @@ struct BlockSpan {
 inline bool operator==(const BlockSpan& a, const BlockSpan& b) { return a.offset == b.offset && a.size == b.size; }
 
 // A polygon's rings as the arc sets hold them: its rings' numbers among the
-// sets' ring refs, outer first, and its ring block in each set (empty in a
-// set none of its rings is in). Follows each admin permute; a tombstone's
-// is empty.
+// sets' ring refs, outer first, and its ring block in each tier (empty in a
+// tier whose set none of its rings is in, and in a tier left unencoded).
+// Follows each admin permute; a tombstone's is empty.
 struct AdminArcPolygon {
     uint32_t first_ring = 0;
     uint32_t ring_count = 0;
-    BlockSpan blocks[2];  // by ArcSet, in ArcSetBlocks::ring_blocks
+    BlockSpan blocks[kArcTierCount];  // by tier, in AdminArcBlocks::rings
 };
 inline bool operator==(const AdminArcPolygon& a, const AdminArcPolygon& b) {
-    return a.first_ring == b.first_ring && a.ring_count == b.ring_count && a.blocks[0] == b.blocks[0] &&
-           a.blocks[1] == b.blocks[1];
+    if (a.first_ring != b.first_ring || a.ring_count != b.ring_count) return false;
+    for (size_t t = 0; t < kArcTierCount; t++)
+        if (!(a.blocks[t] == b.blocks[t])) return false;
+    return true;
 }
 
 // Blocks back to back: block i is bytes[at[i], at[i + 1]).
@@ -713,12 +715,10 @@ struct ArcBlocks {
 };
 
 // One arc set of a region: its arcs, in the planet's presentation order, by
-// their raw boxes, keys, fallback keys and planet slots and the region's slots (the
-// planet's on the planet) and slot table; each ring's refs to them, the
-// rings numbered as AdminArcPolygon numbers them; and the polygons' ring
-// blocks.
+// their keys, fallback keys and planet slots and the region's slots (the
+// planet's on the planet) and slot table; and each ring's refs to them, the
+// rings numbered as AdminArcPolygon numbers them.
 struct ArcSetBlocks {
-    std::vector<ArcBox> boxes;
     std::vector<uint64_t> keys;
     std::vector<ArcFallbackKeys> fallback_keys;
     std::vector<uint32_t> planet_slots;
@@ -727,35 +727,46 @@ struct ArcSetBlocks {
     AdminArcSlotCounts slot_counts;
     std::vector<uint32_t> ring_refs;  // ring r's refs: refs[ring_refs[r], ring_refs[r + 1])
     std::vector<ArcRef> refs;
-    std::vector<uint8_t> ring_blocks;
 
     size_t arcs() const { return keys.size(); }
     bool has_ring(uint32_t r) const { return ring_refs[r + 1] > ring_refs[r]; }
 };
 
 // A region's encoded arcs: the sets, each tier's arc blocks (parallel to the
-// stage's tiers, over its set's arcs), and every polygon's place in them
-// (parallel to ParsedData::admin_polygons, or to the stage's records). Empty
-// unless the arc stage ran.
+// stage's tiers, over its set's arcs) and ring blocks, and every polygon's
+// place in them (parallel to ParsedData::admin_polygons, or to the stage's
+// records). A tier's ring blocks box each chunk by the extent of its arcs'
+// vertices as that tier stores them (arc_blocks.h), so the tiers of one set
+// share their refs but not their boxes. Empty unless the arc stage ran.
 struct AdminArcBlocks {
     const ArcStage* stage = &kAdminArcStage;
     std::vector<AdminArcPolygon> polygons;
     ArcSetBlocks sets[2];  // by ArcSet
     ArcBlocks tiers[kArcTierCount];
+    std::vector<uint8_t> rings[kArcTierCount];  // by tier: the polygons' ring blocks
 
     const ArcSetBlocks& set(ArcSet s) const { return sets[static_cast<size_t>(s)]; }
     ArcSetBlocks& set(ArcSet s) { return sets[static_cast<size_t>(s)]; }
+    // Whether polygon p's rings are in set s: it has a ring block in a tier of it.
+    bool holds(size_t p, ArcSet s) const {
+        for (size_t t = 0; t < stage->tier_count; t++)
+            if (stage->tiers[t].set == s && polygons[p].blocks[t].size > 0) return true;
+        return false;
+    }
+    // Polygon p's ring block in tier t (empty where it has none).
+    const uint8_t* ring_block(size_t p, size_t t) const { return rings[t].data() + polygons[p].blocks[t].offset; }
     // The bytes it holds.
     uint64_t bytes() const;
 };
 
 // The arc stage's encoding of `arcs` (build_admin_arcs) of the store: every
-// tier's arc blocks and every polygon's ring blocks in both sets, with the
+// tier's arc blocks and every polygon's ring blocks in every tier, with the
 // planet's slots. Aborts (std::runtime_error) unless every ring's refs chain
 // closes, in every tier's arc blocks too, every arc block decodes to the
 // vertices its tier stores, those are raw vertices of the arc each snapped
-// to its own grid (vertex_grid_e7, within kChunkBoxSlackE7 of them), every
-// ref names a live slot of its arc, and
+// to its own grid (vertex_grid_e7), every ref names a live slot of its arc,
+// every tier's ring blocks hold its set's refs with each chunk boxed by its
+// arcs' extent in the tier (check_ring_blocks), and
 // every ring of every polygon in each set comes back exactly from its ring
 // block's refs to the exact tier's arc blocks (check_lossless); and, in a
 // tier that coarsens, unless every ring valid on its fine grid is valid as
@@ -812,16 +823,29 @@ bool ring_folds_over(const std::vector<PackedLocation>& ring, FoldScratch& scrat
 void check_coarsened_tier(const AdminArcs& arcs, const AdminExactRings& store, size_t t, const ArcBlocks& blocks,
                           unsigned threads);
 
-// Encodes every polygon's ring block in set `set` with the set's slots
-// (ArcSetBlocks::slots), cut where its refs' planet slots say. Aborts unless
-// every ref names a live slot holding its arc's key.
+// Encodes every polygon's ring block in each tier of set `set` whose arc
+// blocks it holds, with the set's slots (ArcSetBlocks::slots), cut where its
+// refs' planet slots say, each chunk boxed by the extent of its arcs'
+// vertices as that tier stores them; a tier of the set without its arc
+// blocks (subset_admin_arcs' `tiers`) gets none. Aborts unless every ref
+// names a live slot holding its arc's key.
 void encode_ring_blocks(AdminArcBlocks& blocks, ArcSet set, unsigned threads);
 
+// Each arc's extent in e7 units as `tier`'s blocks store it: the box a ring
+// chunk's arcs make (arc_blocks.h).
+std::vector<ArcBox> arc_extents(const ArcBlocks& tier, unsigned threads);
+
+// Aborts unless every tier's ring blocks hold, polygon by polygon, the
+// chunks of refs of the first tier of its set, each chunk boxed by the
+// extent of its arcs' vertices as the tier stores them (arc_extents),
+// rounded outward as the format stores it (arc_blocks::rounded_box).
+void check_ring_blocks(const AdminArcBlocks& blocks, unsigned threads);
+
 // Losslessness: aborts unless, for every polygon of the store and each set
-// that holds its rings, its ring block decodes to as many rings, each of
-// whose refs, read through the slots to the exact tier's arc blocks (a
-// minimal arc's through its full arcs), chain into that exact ring of the
-// store, from some vertex in either direction.
+// that holds its rings, its ring block in the set's first tier decodes to
+// as many rings, each of whose refs, read through the slots to the exact
+// tier's arc blocks (a minimal arc's through its full arcs), chain into
+// that exact ring of the store, from some vertex in either direction.
 void check_lossless(const AdminArcs& arcs, const AdminArcBlocks& blocks, const AdminExactRings& store, unsigned threads);
 
 // The arc of each of the set's slots, UINT32_MAX for a tombstone.
@@ -830,8 +854,8 @@ std::vector<uint32_t> arc_at_slot(const ArcSetBlocks& set);
 // A continent's share of the planet's encoded arcs: those its polygons
 // (`polygons`, planet ids ascending) use in each set of its stage, in the
 // planet's order, their blocks in the tiers `tiers` marks (bit t for tier t,
-// every tier by default; the others' empty), boxes, keys, fallback keys and
-// planet slots copied, and its polygons' rings' refs. It has no slots or ring
+// every tier by default; the others' empty), keys, fallback keys and planet
+// slots copied, and its polygons' rings' refs. It has no slots or ring
 // blocks until assign_region_arc_slots.
 AdminArcBlocks subset_admin_arcs(const AdminArcBlocks& planet, const std::vector<uint32_t>& polygons, unsigned threads,
                                  uint32_t tiers = UINT32_MAX);
@@ -853,15 +877,17 @@ std::string assign_full_set_slots(AdminArcBlocks& blocks, const std::string& pre
                                   const std::string& labels, unsigned threads);
 
 // A tier dir's arc files: arc_index.bin (each slot's block offset in
-// arc_vertices.bin, a u32) and arc_vertices.bin (the blocks in slot order, a
-// tombstone's empty).
+// arc_vertices.bin, then the file's size, as a fixed index: fixed_index.h)
+// and arc_vertices.bin (the blocks in slot order, a tombstone's empty).
 void write_arc_files(const std::string& dir, const ArcSetBlocks& set, const ArcBlocks& tier);
 
-// The admin_polygons.bin and admin_rings.bin of `dirs`, the same bytes in
-// each, in set `set`: records[slot] as an AdminPolygonRecord with its ring
-// block (that of polygon polygon_of[slot]) laid out in slot order, a
-// tombstone (polygon_of NO_DATA) holding an empty one; and beside them, for
-// the admin stage's blocks (not the water layer's), admin_own_names.bin, the
-// own name of each record of one. Returns admin_rings.bin's size.
-size_t write_ring_files(const std::vector<std::string>& dirs, const AdminArcBlocks& blocks, ArcSet set,
+// The admin_polygons.bin, admin_ring_index.bin and admin_rings.bin of tier
+// `tier`'s dir `dir` (admin_polygon_files.h): records[slot] as an
+// AdminPolygonRecord with its ring block in the tier (that of polygon
+// polygon_of[slot]) laid out in slot order, a tombstone (polygon_of NO_DATA)
+// holding an empty one; and beside them, for the admin stage's blocks (not
+// the water layer's), admin_own_names.bin, the own name of each record of
+// one. admin_polygons.bin is the same in every tier of a set; the ring index
+// is the tier's. Returns admin_rings.bin's size.
+size_t write_ring_files(const std::string& dir, const AdminArcBlocks& blocks, size_t tier,
                         const std::vector<AdminPolygon>& records, const std::vector<uint32_t>& polygon_of);

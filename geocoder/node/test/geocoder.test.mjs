@@ -32,7 +32,6 @@ after(() => rmSync(root, { recursive: true, force: true }));
 
 const u16 = (v) => { const b = Buffer.alloc(2); b.writeUInt16LE(v); return b; };
 const u32 = (v) => { const b = Buffer.alloc(4); b.writeUInt32LE(v); return b; };
-const i32 = (v) => { const b = Buffer.alloc(4); b.writeInt32LE(v); return b; };
 const f32 = (v) => { const b = Buffer.alloc(4); b.writeFloatLE(v); return b; };
 const varint = (v) => {
   const out = [];
@@ -116,7 +115,7 @@ function fcc2(strings) {
 const width = (v) => (v ? v.toString(2).length : 0);
 
 // A closed ring of [lat, lng] degrees as one arc in e7 units (builder/src/arc_blocks.h): a flags
-// byte (grid exponent 0, first-order deltas, base width b over 2 in bits 3-6, no box), the first
+// byte (grid index 0, first-order deltas, base width b over 2 in bits 3-6, no box), the first
 // vertex, then the zigzag deltas in groups of 16: a byte of the group's widths over b (lat << 4 |
 // lng), then its lat and its lng deltas at those widths, LSB first. A short group's widths sum to
 // 8 or more.
@@ -142,8 +141,37 @@ function arcOf(degrees) {
     for (let i = 0; i < bytes.length; i++) bytes[i] = Number((bits >> BigInt(8 * i)) & 0xffn);
     groups.push(Buffer.from([((wl - b) << 4) | (wg - b)]), bytes);
   }
-  return Buffer.concat([Buffer.from([(b / 2) << 3]), i32(ring[0][0]), i32(ring[0][1]), ...groups]);
+  // The flags (grid index 0, e7 units), then the first vertex: its latitude + 90 degrees in 31 bits
+  // and its longitude + 180 degrees above them, in 8 bytes.
+  const head = Buffer.alloc(8);
+  head.writeBigUInt64LE(BigInt(ring[0][0] + 900000000) | (BigInt(ring[0][1] + 1800000000) << 31n));
+  return Buffer.concat([Buffer.from([(b / 2) << 3]), head, ...groups]);
 }
+
+// arc_index.bin (each arc slot's offset and then the end) and admin_ring_index.bin as the builder
+// writes them (builder/src/fixed_index.h) of up to 256 values: one block of residuals from its line
+// (line_k = (k s 257) >> 16 for its span s; r_k = v_k - v_0 - line_k - lo, lo the least, at the
+// bits of the largest, LSB first), its directory entry (origin v_0 + lo, s, offset 0, the width)
+// and the footer (count, OFX2).
+function fixedIndex(values) {
+  const v0 = values[0], s = values[values.length - 1] - v0;
+  const line = (k) => Number((BigInt(k) * BigInt(s) * 257n) >> 16n);
+  const d = values.map((v, k) => v - v0 - line(k));
+  const lo = Math.min(0, ...d);
+  const r = d.map((x) => x - lo);
+  const top = Math.max(...r);
+  const w = top ? 32 - Math.clz32(top) : 0;
+  let bits = 0n;
+  r.forEach((x, k) => { bits |= BigInt(x) << BigInt(k * w); });
+  const body = Buffer.alloc(Math.ceil((values.length * w) / 8));
+  for (let i = 0; i < body.length; i++) body[i] = Number((bits >> BigInt(8 * i)) & 0xffn);
+  return Buffer.concat([body, u32((v0 + lo) >>> 0), u32(s), u32(0), Buffer.from([w]), u32(values.length), Buffer.from('OFX2')]);
+}
+
+// admin_polygons.bin of one record (server/src/lib.rs AdminRecords): its name, its area and its
+// code 0, then the code table of its triple (country code, level << 4 | place type, rank) and
+// the count, 1.
+const oneRecord = (name, area, triple) => Buffer.concat([u32(name), f32(area), u16(0), triple, u16(1)]);
 
 // A string pool's strings, each placed at its offset: [strings, offset of each, the pool's size].
 function pool(names) {
@@ -170,9 +198,9 @@ function writeDataset(dir, names, ring = COUNTRY) {
   // the ring.
   const arc = arcOf(ring);
   const rings = Buffer.from([(1 << 2) | 1, 0]);
-  // Its record: its ring block at 0 (to the end of admin_rings.bin), its name, area, country
-  // code, admin level 2 (level << 4 | place type) and rank_address, a country's 4.
-  const polygons = Buffer.concat([u32(0), u32(country), f32(1), Buffer.from('tl'), Buffer.from([2 << 4, 4])]);
+  // Its record: its name, area, country code, admin level 2 (level << 4 | place type) and
+  // rank_address, a country's 4; its ring block at 0, to the end of admin_rings.bin.
+  const polygons = oneRecord(country, 1, Buffer.concat([Buffer.from('tl'), Buffer.from([2 << 4, 4])]));
   // The places, towns, as the builder lays them out (builder/src/place_files.h): visible nodes
   // by their admin cell's key, in one block (of 64 rows at most) of a row per node, LSB first:
   // its lat and lng order keys (f32 bit patterns in the floats' order) less the block's least
@@ -201,8 +229,9 @@ function writeDataset(dir, names, ring = COUNTRY) {
   const [adminCells, adminEntries] = adminIndex(COUNTRY_CELL, 0);
   const files = {
     'admin_polygons.bin': polygons,
+    'admin_ring_index.bin': fixedIndex([0, rings.length]),
     'admin_rings.bin': rings,
-    'arc_index.bin': u32(0),
+    'arc_index.bin': fixedIndex([0, arc.length]),
     'arc_vertices.bin': arc,
     // One cell listing the country (slot 0), not interior, so a lookup there tests the point
     // against the country's arc.
@@ -235,11 +264,13 @@ function writeWater(dir) {
   mkdirSync(dir, { recursive: true });
   const [strings, [lake], size] = pool(['Testsee']);
   const [cells, entries] = adminIndex(COUNTRY_CELL, 0);
+  const arc = arcOf([[10.49, 20.49], [10.49, 20.51], [10.51, 20.51], [10.51, 20.49], [10.49, 20.49]]);
   writeFiles(dir, {
-    'admin_polygons.bin': Buffer.concat([u32(0), u32(lake), f32(0.0004), u16(2), Buffer.from([0, 0])]),
+    'admin_polygons.bin': oneRecord(lake, 0.0004, Buffer.concat([u16(2), Buffer.from([0, 0])])),
+    'admin_ring_index.bin': fixedIndex([0, 2]),
     'admin_rings.bin': Buffer.from([(1 << 2) | 1, 0]),
-    'arc_index.bin': u32(0),
-    'arc_vertices.bin': arcOf([[10.49, 20.49], [10.49, 20.51], [10.51, 20.51], [10.51, 20.49], [10.49, 20.49]]),
+    'arc_index.bin': fixedIndex([0, arc.length]),
+    'arc_vertices.bin': arc,
     'admin_cells.bin': cells,
     'admin_entries.bin': entries,
     'strings_core.bin': fcc2(strings),
@@ -571,23 +602,21 @@ function goldenUnits() {
   });
 }
 
-// A cols unit (server/src/transport.rs, transport version 3) of one file whose rows are fields of
-// `widths` bytes: the header, one chunk of its whole rows with each field raw (R) in a column of
-// its own, and the bytes after them as the tail.
-function colsUnit(name, bytes, widths) {
-  const stride = widths.reduce((a, w) => a + w, 0);
-  const rows = Math.floor(bytes.length / stride);
-  const head = Buffer.concat([Buffer.from('GTT1'), u32(3), Buffer.from([4, 1, name.length]), Buffer.from(name), u64(bytes.length),
-    u16(widths.length), ...widths.map((w, c) => Buffer.concat([Buffer.from([w]), u16(c)]))]);
-  let at = 0;
-  const cols = widths.map((w) => {
-    const field = at;
-    at += w;
-    return Buffer.concat(Array.from({ length: rows }, (_, r) => bytes.subarray(r * stride + field, r * stride + field + w)));
-  });
-  const chunk = rows ? Buffer.concat([u32(rows), ...cols.map((c) => Buffer.concat([Buffer.from('R'), u32(c.length)])), ...cols]) : Buffer.alloc(0);
-  const tail = bytes.subarray(rows * stride);
-  return Buffer.concat([head, chunk, u32(0), u32(tail.length), tail]);
+// A polygons unit (server/src/transport.rs, transport version 5) of admin_polygons.bin and
+// admin_ring_index.bin of these records, each [ring block length, name, area, triple] (the triple
+// as 4 bytes): the header, one chunk of a row a record, each field raw (R) in a column of its own,
+// and no tail. Decode gives the codes and writes the table and the ring index.
+function polygonsUnit(records, sizes) {
+  const members = ['admin_polygons.bin', 'admin_ring_index.bin'];
+  const head = Buffer.concat([Buffer.from('GTT1'), u32(5), Buffer.from([5, 2]),
+    ...members.map((m, i) => Buffer.concat([Buffer.from([m.length]), Buffer.from(m), u64(sizes[i])]))]);
+  const cols = [
+    Buffer.concat(records.map((r) => u32(r[0]))), Buffer.concat(records.map((r) => u32(r[1]))), Buffer.concat(records.map((r) => f32(r[2]))),
+    Buffer.concat(records.map((r) => r[3].subarray(0, 2))), Buffer.concat(records.map((r) => r[3].subarray(2, 3))),
+    Buffer.concat(records.map((r) => r[3].subarray(3, 4))),
+  ];
+  const chunk = Buffer.concat([u32(records.length), ...cols.map((c) => Buffer.concat([Buffer.from('R'), u32(c.length)])), ...cols]);
+  return Buffer.concat([head, chunk, u32(0), u32(0)]);
 }
 
 // Streams `unit` into a decoder for `dir` and `files` in chunks of `step` bytes, then finishes it.
@@ -602,7 +631,7 @@ const held = (dir) => Object.fromEntries(readdirSync(dir).sort().map((n) => [n, 
 
 test('a unit streamed into its decoder becomes its files', async () => {
   const units = goldenUnits();
-  assert.deepEqual(units.map((u) => u.kind), ['places', 'pois', 'arcs', 'cols']);
+  assert.deepEqual(units.map((u) => u.kind), ['places', 'pois', 'arcs', 'cols', 'polygons']);
   for (const { kind, members, stream } of units) {
     const dir = mkdtempSync(join(root, `unit-${kind}-`));
 
@@ -614,13 +643,18 @@ test('a unit streamed into its decoder becomes its files', async () => {
 
 test('a geocoder loads a dataset whose files came through a unit', async () => {
   const dir = dataset(['Testville', 'Otherton']);
-  const polygons = readFileSync(join(dir, 'admin_polygons.bin'));
-  rmSync(join(dir, 'admin_polygons.bin'));
-  const unit = colsUnit('admin_polygons.bin', polygons, [4, 4, 4, 2, 1, 1]);
+  const files = ['admin_polygons.bin', 'admin_ring_index.bin'].map((n) => [n, readFileSync(join(dir, n))]);
+  for (const [n] of files) rmSync(join(dir, n));
+  // The country's record, as writeDataset gives it: its ring block of two bytes.
+  const [polygons] = files[0];
+  const record = readFileSync(join(dir, 'admin_rings.bin')).length;
+  const unit = polygonsUnit([[record, files[0][1].readUInt32LE(0), files[0][1].readFloatLE(4), files[0][1].subarray(10, 14)]],
+    files.map(([, b]) => b.length));
 
-  await decodeInto(dir, filesOf([['admin_polygons.bin', polygons]]), published(unit), 5);
+  await decodeInto(dir, filesOf(files), published(unit), 5);
 
-  assert.deepEqual(readFileSync(join(dir, 'admin_polygons.bin')), polygons);
+  for (const [n, b] of files) assert.deepEqual(readFileSync(join(dir, n)), b, n);
+  assert.equal(polygons, 'admin_polygons.bin');
   assert.equal(JSON.parse(await Geocoder.load(dir).reverseGeocode(10.5, 20.5)).address.country, 'Testland');
 });
 
@@ -903,7 +937,7 @@ test('a resolved fresh install verifies, smoke tests and publishes before servin
         file.size_raw = file.size_zst = bytes;
         const unit = region + '/admin/large.tt.zst';
         file.unit = unit;
-        large.units = { [unit]: { transport_version: 3, size: bytes, files: [paths[0]] } };
+        large.units = { [unit]: { transport_version: 5, size: bytes, files: [paths[0]] } };
         const picked = api.resolveFiles(large, selection, false);
         assert.equal(Object.values(picked.files).find((f) => f.source === paths[0]).size, bytes);
         assert.equal(picked.objects.find((o) => o.files.includes(paths[0])).bytes, bytes);

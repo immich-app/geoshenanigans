@@ -32,6 +32,7 @@
 #include <utility>
 #include <vector>
 
+#include "admin_polygon_files.h"
 #include "pbf_fixture.h"
 #include "place_files.h"
 #include "poi_files.h"
@@ -539,7 +540,8 @@ TEST(a_place_tagged_boundary_links_a_node_of_its_value_by_part_of_its_name) {
     REQUIRE(cities.size() == 1);
     CHECK(cities[0]._pad1 & PLACE_FLAG_HIDDEN);
     CHECK(cities[0]._pad1 & PLACE_FLAG_LABEL_OF);
-    const std::vector<char> polygons = file_bytes(dir + "admin_polygons.bin");
+    const std::vector<uint8_t> rows = admin_polygon_files::read_rows(dir);
+    const std::vector<char> polygons(rows.begin(), rows.end());
     REQUIRE(cities[0].parent_poly_id != NO_DATA);
     REQUIRE((size_t(cities[0].parent_poly_id) + 1) * sizeof(AdminPolygonRecord) <= polygons.size());
     AdminPolygonRecord claimant;
@@ -579,7 +581,8 @@ TEST(a_place_area_admin_minimal_keeps_by_the_label_of_its_new_link) {
     const std::string pbf = root.path() + "/fixture.osm.pbf", log = root.path() + "/build.log";
     write_test_pbf(pbf, f.objects(), 1000);
     REQUIRE(gctest::run({GEOCODER_BUILD_INDEX_BIN, root.path() + "/out", pbf, "--multi-output", "--multi-quality"}, log));
-    const std::vector<char> bytes = file_bytes(root.path() + "/out/planet/admin-minimal/admin_polygons.bin");
+    const std::vector<uint8_t> rows = admin_polygon_files::read_rows(root.path() + "/out/planet/admin-minimal");
+    const std::vector<char> bytes(rows.begin(), rows.end());
     size_t towns = 0;
     for (size_t at = 0; at + sizeof(AdminPolygonRecord) <= bytes.size(); at += sizeof(AdminPolygonRecord)) {
         AdminPolygonRecord r;
@@ -641,8 +644,8 @@ TEST(a_linked_boundary_keeps_its_own_name_beside_the_english_one_it_goes_by) {
         string_files::decode(reinterpret_cast<const uint8_t*>(core_file.data()), core_file.size(),
                              [&](const char* p, size_t n) { core.append(p, n); });
         auto core_string = [&](uint32_t id) { return id < core.size() ? std::string(core.c_str() + id) : std::string(); };
-        const std::vector<char> polygons = file_bytes(dir + "quality/exact/admin_polygons.bin"),
-                                own = file_bytes(dir + "quality/exact/" + kAdminOwnNamesFile);
+        const std::vector<uint8_t> rows = admin_polygon_files::read_rows(dir + "quality/exact");
+        const std::vector<char> polygons(rows.begin(), rows.end()), own = file_bytes(dir + "quality/exact/" + kAdminOwnNamesFile);
         REQUIRE(own.size() == sizeof(AdminOwnName));
         CHECK(file_bytes(dir + "quality/simplified/" + kAdminOwnNamesFile) == own);
         AdminOwnName name;

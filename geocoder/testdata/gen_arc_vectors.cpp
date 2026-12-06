@@ -30,13 +30,13 @@ static void row(uint8_t k, const std::vector<PackedLocation>& v, const char* wha
 }
 
 int main() {
-    printf("# Arc blocks as the builder's encode_arc writes them (builder/src/arc_blocks.h): the grid exponent k,\n");
+    printf("# Arc blocks as the builder's encode_arc writes them (builder/src/arc_blocks.h): the grid index k,\n");
     printf("# what the case covers, the vertices in e7 units (lat,lng;...), and the block as hex. The builder's\n");
     printf("# tests encode each to the block and decode it back; the server's decode it to the vertices and its\n");
     printf("# test encoder (arc_fixture.rs) must write the same block. Regenerate with geocoder/testdata/gen_arc_vectors.cpp.\n");
     printf("k\tcase\tvertices\tblock\n");
     std::mt19937_64 rng(20261113);
-    for (uint8_t k : {uint8_t(0), uint8_t(2), uint8_t(3)}) {
+    for (uint8_t k : {uint8_t(0), uint8_t(1), uint8_t(2), uint8_t(3)}) {
         const int32_t step = grid_step(k);
         auto on_grid = [&](int64_t c) { return static_cast<int32_t>(c / step * step); };
         for (size_t n : {size_t(1), size_t(2), size_t(3), size_t(15), size_t(16), size_t(17), size_t(31), size_t(33), size_t(80)}) {

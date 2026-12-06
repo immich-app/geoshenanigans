@@ -1406,7 +1406,7 @@ mod tests {
     fn template_admin_minimal_takes_its_own_dir_and_its_landmarks() {
         let (v, c) = template();
         let files = ["admin_cells.bin", "admin_entries.bin", "admin_own_names.bin", "admin_polygons.bin",
-                     "admin_rings.bin", "admin_tags.bin", "arc_index.bin", "arc_vertices.bin", "attribution.json",
+                     "admin_ring_index.bin", "admin_rings.bin", "admin_tags.bin", "arc_index.bin", "arc_vertices.bin", "attribution.json",
                      "place_cells.bin", "place_hidden.bin", "place_nodes.bin", "place_tags.bin",
                      "strings_core.bin", "strings_layout.json", "strings_tags_core.bin"];
         let minimal: Vec<RegionSelection> = template_selections(&v).into_iter()
@@ -1647,9 +1647,9 @@ mod tests {
             .filter(|p| bucket.manifest.files.contains_key(p)).collect();
         let units: BTreeSet<&str> = paths.iter().filter_map(|p| bucket.manifest.files[p].unit.as_deref()).collect();
         assert_eq!(units, BTreeSet::from(["europe/admin/places.tt.zst", "europe/poi/major/pois.tt.zst",
-                                          "europe/quality/simplified/admin_polygons.tt.zst", "europe/quality/simplified/arcs.tt.zst",
-                                          "europe/islands/admin/admin_polygons.tt.zst", "europe/islands/admin/arcs.tt.zst",
-                                          "europe/antarctic-land/simplified/admin_polygons.tt.zst", "europe/antarctic-land/simplified/arcs.tt.zst"]));
+                                          "europe/quality/simplified/polygons.tt.zst", "europe/quality/simplified/arcs.tt.zst",
+                                          "europe/islands/admin/polygons.tt.zst", "europe/islands/admin/arcs.tt.zst",
+                                          "europe/antarctic-land/simplified/polygons.tt.zst", "europe/antarctic-land/simplified/arcs.tt.zst"]));
         let plain = paths.iter().filter(|p| bucket.manifest.files[*p].unit.is_none()).count();
         assert_eq!(bucket.files_served(), plain + units.len());
         let bytes: u64 = paths.iter().filter_map(|p| bucket.manifest.files[p].size_zst).sum::<u64>()
@@ -1911,8 +1911,9 @@ mod tests {
     async fn a_download_stopped_once_a_fetch_was_in_fetches_it_again_on_retry() {
         let bucket = test_bucket::serve(test_bucket::template_components()).await;
         for (s, unit, files) in [
-            (sel("europe", "admin", "simplified", "major"), FAILING_UNIT, ["poi_records.bin", "poi_vertices.bin"]),
-            (wet("europe", "admin", "simplified", "none", "all"), "europe/water/all/simplified/arcs.tt.zst", ["water/arc_index.bin", "water/arc_vertices.bin"]),
+            (sel("europe", "admin", "simplified", "major"), FAILING_UNIT, &["poi_records.bin", "poi_vertices.bin"][..]),
+            (wet("europe", "admin", "simplified", "none", "all"), "europe/water/all/simplified/arcs.tt.zst",
+             &["water/arc_index.bin", "water/arc_vertices.bin", "water/admin_rings.bin"][..]),
         ] {
             let (root, whole) = (ScratchDir::new(), ScratchDir::new());
             let before = bucket.files_served();
@@ -1924,11 +1925,11 @@ mod tests {
 
             let stopped = download(&bucket, &s, root.path()).await.map_err(|e| e.to_string());
             let came_down = bucket.files_served() - before - all;
-            let (lines, stamped) = (ledger_lines(&dir, &files), dir.join(BUILD_STAMP).exists());
+            let (lines, stamped) = (ledger_lines(&dir, files), dir.join(BUILD_STAMP).exists());
             download(&bucket, &s, root.path()).await.unwrap();
 
             assert_eq!(stopped, Err(format!("I/O error: stopped once {unit} was in place")));
-            assert_eq!(lines, files.map(|f| format!("{f} -")));
+            assert_eq!(lines, files.iter().map(|f| format!("{f} -")).collect::<Vec<_>>());
             assert!(!stamped, "{unit}");
             let retried = fetched_on_retry(&bucket, &s, unit);
             assert!(came_down > 1 && retried > 1 && came_down + retried <= all + 1, "{unit}: {came_down} and {retried} of {all}");
@@ -1953,14 +1954,14 @@ mod tests {
         for name in query_server::WATER_FILES.iter().chain(&["attribution.json"]) {
             assert_eq!(got.get(&format!("water/{name}")).map(Vec::as_slice), Some(bucket.file(&format!("europe/water/all/simplified/{name}"))), "{name}");
         }
-        for name in ["admin_polygons.bin", "admin_rings.bin", "arc_index.bin", "arc_vertices.bin"] {
+        for name in ["admin_polygons.bin", "admin_ring_index.bin", "admin_rings.bin", "arc_index.bin", "arc_vertices.bin"] {
             assert_eq!(got.get(name).map(Vec::as_slice), Some(bucket.file(&format!("europe/quality/simplified/{name}"))), "{name}");
         }
         let units: BTreeSet<&str> = resolve_files(&bucket.manifest, &s).unwrap().paths.iter()
             .filter(|p| p.starts_with("europe/water/"))
             .filter_map(|p| bucket.manifest.files[p].unit.as_deref())
             .collect();
-        assert_eq!(units, BTreeSet::from(["europe/water/all/simplified/admin_polygons.tt.zst", "europe/water/all/simplified/arcs.tt.zst"]));
+        assert_eq!(units, BTreeSet::from(["europe/water/all/simplified/polygons.tt.zst", "europe/water/all/simplified/arcs.tt.zst"]));
         let sha256 = &bucket.manifest.files["europe/water/all/simplified/arc_index.bin"].sha256;
         assert_eq!(ledger_lines(&dir, &["water/arc_index.bin"]), [format!("water/arc_index.bin {sha256}")]);
         assert!(got == files_of(&bucket, &s));
@@ -2200,7 +2201,7 @@ mod tests {
     // marked the unit's files unknown, and the switch to no water after it.
     #[tokio::test]
     async fn a_temp_name_beside_the_file_of_a_units_failed_fetch_stays() {
-        const UNIT: &str = "europe/water/all/simplified/admin_polygons.tt.zst";
+        const UNIT: &str = "europe/water/all/simplified/polygons.tt.zst";
         let (failing, bucket) = (failing_at(UNIT).await, test_bucket::serve(test_bucket::template_components()).await);
         let (all, none) = (wet("europe", "admin", "simplified", "none", "all"), sel("europe", "admin", "simplified", "none"));
         let root = ScratchDir::new();
@@ -2577,7 +2578,8 @@ mod tests {
     // the new selection takes no file the one before lacked (neither takes
     // chains; admin takes islands of its own beside POIs). The first download
     // stops once the pois unit is in (before the boundary files, which come
-    // after it), or completes.
+    // after it: no-addresses' are the quality dir's arcs unit, its polygons
+    // and its own names), or completes.
     #[tokio::test]
     async fn a_switch_leaves_none_of_the_files_of_the_selection_before_that_it_doesnt_take() {
         let bucket = test_bucket::serve(test_bucket::template_components()).await;
@@ -2599,7 +2601,7 @@ mod tests {
             if from == to && !stopped {
                 assert_eq!(fetched, 0, "{case}");
             } else {
-                assert!(fetched > 3, "{case}");
+                assert!(fetched >= 3, "{case}: {fetched}");
             }
             let served = bucket.files_served();
             download(&bucket, &after, root.path()).await.unwrap();
@@ -3007,12 +3009,15 @@ mod tests {
     async fn a_unit_with_one_bad_byte_fails_its_download_and_leaves_none_of_its_files() {
         let s = sel("europe", "admin", "simplified", "none");
         for (unit, at_end, why) in [
-            ("europe/quality/simplified/admin_polygons.tt.zst", true, "admin_polygons.bin's sha256 is "),
+            // The last record's area's top byte, before the chunk's country codes, levels and ranks
+            // (24 bytes of six records) and the section's end: its file's bytes, not the stream's (a
+            // rank or level would make a triple the code table lacks, running the file past its size).
+            ("europe/quality/simplified/polygons.tt.zst", true, "admin_polygons.bin's sha256 is "),
             ("europe/admin/places.tt.zst", false, "a unit of transport version "),
         ] {
             let bucket = test_bucket::serve_tampered(test_bucket::template_components(), |path, bytes| {
                 if path == unit {
-                    let at = if at_end { bytes.len() - 1 } else { 5 };
+                    let at = if at_end { bytes.len() - 33 } else { 5 };
                     bytes[at] ^= 0x10;
                 }
             }).await;

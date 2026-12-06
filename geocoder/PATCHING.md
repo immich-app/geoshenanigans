@@ -16,14 +16,13 @@ builds/
                        + patch.gcpatch
       no-addresses/    ... (places, street_ways units)
       admin/           ... (places unit)
-      admin-minimal/   ... (places, arcs, admin_polygons units)
+      admin-minimal/   ... (places, arcs, polygons units)
         poi/           poi_cells.bin.zst + poi_entries.bin.zst + poi_radius.bin.zst
                        + strings_poi.bin.zst + pois.tt.zst + strings_layout.json(.zst)
                        + poi_meta.json(.zst) + poi_attribution.json(.zst) + patch.gcpatch
                        (Cities' landmarks, in admin-minimal's strings)
       quality/
-        simplified/    admin_rings.bin.zst + arcs.tt.zst + admin_polygons.tt.zst
-                       + patch.gcpatch
+        simplified/    arcs.tt.zst + polygons.tt.zst + patch.gcpatch
         exact/         ...
       poi/
         major/         poi_cells.bin.zst + poi_entries.bin.zst + strings_poi.bin.zst
@@ -34,9 +33,9 @@ builds/
         all/           ...
       water/
         all/
-          simplified/  admin_rings.bin.zst + admin_cells.bin.zst + admin_entries.bin.zst
+          simplified/  admin_cells.bin.zst + admin_entries.bin.zst
                        + strings_core.bin.zst + water_cut_arcs.bin.zst + arcs.tt.zst
-                       + admin_polygons.tt.zst + strings_layout.json(.zst)
+                       + polygons.tt.zst + strings_layout.json(.zst)
                        + water_meta.json(.zst) + attribution.json(.zst) + patch.gcpatch
           exact/       ...
         major/
@@ -64,7 +63,7 @@ A complete geocoder index for a given region and configuration takes the followi
 | `full/` | 24 files (+6 optional) | Streets + addresses + interpolation + admin + postcodes |
 | `no-addresses/` | 17 files (+4 optional) | Streets + admin + postcodes (no address points) |
 | `admin/` | 9 files (+4 optional) | Admin cell indexes + place nodes + postcodes |
-| `admin-minimal/` | 13 files | The admin polygons of an answer's country, state, county and city, none below a city (countries, levels 3-8 and the settlements of levels 9-12 that answer as cities) + place nodes, with its own polygons over the minimal arc set, simplified to within 37.5 m on an 11 m grid (a ring that grid would collapse keeps the 1.1 m one; takes the place of the quality dir, so pick simplified), and only the core strings its records and its landmarks name. With POI tier `landmarks` alone |
+| `admin-minimal/` | 14 files | The admin polygons of an answer's country, state, county and city, none below a city (countries, levels 3-8 and the settlements of levels 9-12 that answer as cities) + place nodes, with its own polygons over the minimal arc set, simplified to within 37.5 m on an 11 m grid (a ring that grid would collapse keeps the 1.1 m one; takes the place of the quality dir, so pick simplified), and only the core strings its records and its landmarks name. With POI tier `landmarks` alone |
 
 Optional files are written only when the data has them; see `optional_files`
 under configurations.json below. `admin-minimal/`'s strings and polygon ids
@@ -94,14 +93,17 @@ the tier's `poi_attribution.json` beside it where the build has one.
 
 | Quality | Files | Description |
 |---------|-------|-------------|
-| `quality/simplified/` | 5 files | Admin boundaries simplified to within 37.5 m (less for small areas), on a 1.1 m grid |
-| `quality/exact/` | 5 files | Every OSM point of every admin boundary, with nothing simplified, snapped or capped |
+| `quality/simplified/` | 6 files | Admin boundaries simplified to within 37.5 m (less for small areas), on a 1.1 m grid |
+| `quality/exact/` | 6 files | Every OSM point of every admin boundary, with nothing simplified, snapped or capped |
 
 Both hold the admin polygons (postcode areas among them, at level 13) as
-`admin_polygons.bin` and their rings as `admin_rings.bin`: the same bytes in
-both. Each ring is a list of refs to the arcs of `arc_index.bin` and
+`admin_polygons.bin`, the same bytes in both, and their rings as
+`admin_rings.bin`, each ring block at the offset `admin_ring_index.bin` gives
+its slot. Each ring is a list of refs to the arcs of `arc_index.bin` and
 `arc_vertices.bin`, the borders the polygons on either side of them share, each
-stored once; those two files are what the tiers differ in.
+stored once; those two files are what the tiers differ in, and the boxes in
+`admin_rings.bin` (each chunk of refs is boxed by its arcs' vertices as the
+tier stores them), so each tier's rings and ring index are its own.
 `admin_own_names.bin` beside them (and in the admin-minimal dir) holds the
 own name of each polygon that goes by the English name of the place node it
 links, which the addr:city crosscheck and place search read too.
@@ -200,11 +202,11 @@ string layout and OSM attribution.
 
 | Water | Files | Description |
 |-------|-------|-------------|
-| `water/major/simplified/` | 11 files | The seas and oceans, in builds that pin the marine areas; every named water area of 100 km² or more, whatever its kind (lakes, reservoirs, wetlands, glaciers and the rest), and bays, straits, fjords, sounds, lagoons and harbours of 10 km² or more; whole rivers and canals whose areas sum to 100 km² (5 km² with a Wikidata item). Those are the thresholds to enter: one in the previous build's tier stays down to 90 km² (9 km² for coastal water, 4.5 km² for a river). Shores simplified with a tolerance of 37.5 m |
-| `water/all/simplified/` | 11 files | Every named water area, every river or canal area its waterway names, and the seas and oceans in builds that pin the marine areas. Shores simplified with a tolerance of 37.5 m |
-| `water/all/exact/` | 11 files | The same with every OSM point of every shore |
+| `water/major/simplified/` | 12 files | The seas and oceans, in builds that pin the marine areas; every named water area of 100 km² or more, whatever its kind (lakes, reservoirs, wetlands, glaciers and the rest), and bays, straits, fjords, sounds, lagoons and harbours of 10 km² or more; whole rivers and canals whose areas sum to 100 km² (5 km² with a Wikidata item). Those are the thresholds to enter: one in the previous build's tier stays down to 90 km² (9 km² for coastal water, 4.5 km² for a river). Shores simplified with a tolerance of 37.5 m |
+| `water/all/simplified/` | 12 files | Every named water area, every river or canal area its waterway names, and the seas and oceans in builds that pin the marine areas. Shores simplified with a tolerance of 37.5 m |
+| `water/all/exact/` | 12 files | The same with every OSM point of every shore |
 
-Water files: `admin_polygons.bin`, `admin_rings.bin`, `arc_index.bin`,
+Water files: `admin_polygons.bin`, `admin_ring_index.bin`, `admin_rings.bin`, `arc_index.bin`,
 `arc_vertices.bin`, `admin_cells.bin`, `admin_entries.bin`,
 `strings_core.bin`, `strings_layout.json`, `water_cut_arcs.bin` (a bit per
 arc slot, set for a cut between two pieces of one water, which the server's
@@ -241,8 +243,8 @@ has the format). Every dir holding all of a unit's files publishes the unit as
 |------|-------|------|
 | `places.tt.zst` | `place_cells.bin`, `place_nodes.bin`, `place_hidden.bin` | `full/`, `no-addresses/`, `admin/`, `admin-minimal/` |
 | `pois.tt.zst` | `poi_records.bin`, `poi_vertices.bin` | `poi/*/`, `admin-minimal/poi/` |
-| `arcs.tt.zst` | `arc_index.bin`, `arc_vertices.bin` | `quality/*/`, `admin-minimal/`, `water/*/*/` |
-| `admin_polygons.tt.zst` | `admin_polygons.bin` | `quality/*/`, `admin-minimal/`, `water/*/*/` |
+| `arcs.tt.zst` | `arc_index.bin`, `arc_vertices.bin`, `admin_rings.bin` | `quality/*/`, `admin-minimal/`, `water/*/*/`, `islands/*/`, `antarctic-land/*/` |
+| `polygons.tt.zst` | `admin_polygons.bin`, `admin_ring_index.bin` | `quality/*/`, `admin-minimal/`, `water/*/*/`, `islands/*/`, `antarctic-land/*/` |
 | `street_ways.tt.zst` | `street_ways.bin` | `full/`, `no-addresses/` |
 | `interp_ways.tt.zst` | `interp_ways.bin` | `full/` |
 | `addr_index.tt.zst` | `addr_index.bin` | `full/` |
@@ -526,12 +528,12 @@ also carries Nominatim's `licence` string (README.md).
    - builds/{date}/europe/full/…                (24 files + 3 optional:
      addr_cities.bin and the postcode centroids; the TIGER, grid and postal
      city files are only in a region holding the United States)
-   - builds/{date}/europe/quality/simplified/…  (4 files)
+   - builds/{date}/europe/quality/simplified/…  (5 files)
    - builds/{date}/europe/poi/notable/…         (7 files + 1 optional, with a POI tier;
      poi/notable/exact/… in its place with exact boundaries)
    - builds/{date}/europe/full/names-en/…       (core names and their row columns)
    - builds/{date}/europe/poi/notable/names-en/… (POI names and their row column)
-   - builds/{date}/europe/water/all/simplified/… (11 files, optional), into <dataset>/water/
+   - builds/{date}/europe/water/all/simplified/… (12 files, optional), into <dataset>/water/
    The JSON files (strings_layout.json, poi_meta.json, water_meta.json,
    attribution.json, poi_attribution.json) are part of the set: the server
    can't load a region without the first two, water_meta.json gives a water
@@ -597,10 +599,10 @@ Quality changes don't require patching — just download the new quality files:
 ```
 1. Download the files the quality.{new_quality} component lists for
    {current_date} (its `files` and the `optional_files` that appear in
-   `files`), each through its unit (arcs.tt.zst, admin_polygons.tt.zst) or
+   `files`), each through its unit (arcs.tt.zst, polygons.tt.zst) or
    as <path>.zst, as a fresh install does, and check it against its sha256
 2. Replace the local quality dir with them: admin_polygons.bin,
-   admin_rings.bin, arc_index.bin and arc_vertices.bin
+   admin_ring_index.bin, admin_rings.bin, arc_index.bin and arc_vertices.bin
 ```
 
 ### Switching Search Names

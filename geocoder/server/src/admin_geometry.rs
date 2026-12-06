@@ -5,9 +5,10 @@
 
 use crate::arc_blocks::{
     arc_box, arc_chunk_box, arc_vertices, ring_block_contains, walk_rings, ArcFiles, ArcMemo, ArcRef, ChunkBox,
-    RingVisitor, CHUNK_BOX_SLACK_E7,
+    RingVisitor,
 };
 use crate::exact_pip::{edge_crosses, on_edge, to_e7, PointE7};
+use crate::fixed_index::FixedIndex;
 use crate::{mmap_file, AdminPolygon, FileBytes, METRES_PER_DEGREE};
 use std::sync::Mutex;
 
@@ -117,6 +118,8 @@ impl BlockMemo {
 pub struct AdminGeometry {
     rings: FileBytes,
     arc_index: FileBytes,
+    /// arc_index.bin parsed (FixedIndex::parts); (0, 0), no slot, for a file that is no index.
+    arc_index_parts: (usize, usize),
     arc_vertices: FileBytes,
     surfaces: Mutex<SurfaceMemo>,
     insides: Mutex<InsideMemo>,
@@ -182,19 +185,21 @@ impl SurfaceMemo {
     }
 }
 
-/// The files `AdminGeometry::load` maps, by name.
-pub const ADMIN_GEOMETRY_FILES: [&str; 3] = ["admin_rings.bin", "arc_index.bin", "arc_vertices.bin"];
+/// The files a dir's boundaries are read from beside admin_polygons.bin, by name: the ring offsets
+/// of its records (lib.rs AdminRecords) and the three `AdminGeometry::load` maps.
+pub const ADMIN_GEOMETRY_FILES: [&str; 4] = [crate::ADMIN_RING_INDEX_FILE, "admin_rings.bin", "arc_index.bin", "arc_vertices.bin"];
 
 impl AdminGeometry {
     pub fn new(rings: FileBytes, arc_index: FileBytes, arc_vertices: FileBytes) -> Self {
+        let arc_index_parts = FixedIndex::parse(arc_index.as_slice()).map_or((0, 0), |ix| ix.parts());
         AdminGeometry {
-            rings, arc_index, arc_vertices, surfaces: Mutex::default(), insides: Mutex::default(), withins: Mutex::default(),
+            rings, arc_index, arc_index_parts, arc_vertices, surfaces: Mutex::default(), insides: Mutex::default(), withins: Mutex::default(),
         }
     }
 
     /// The geometry files of the index in `dir`; the error names a file that is missing.
     pub fn load(dir: &str) -> Result<Self, String> {
-        let [rings, arc_index, arc_vertices] = ADMIN_GEOMETRY_FILES.map(|name| mmap_file(&format!("{dir}/{name}")));
+        let [rings, arc_index, arc_vertices] = ["admin_rings.bin", "arc_index.bin", "arc_vertices.bin"].map(|name| mmap_file(&format!("{dir}/{name}")));
         Ok(AdminGeometry::new(rings?, arc_index?, arc_vertices?))
     }
 
@@ -204,7 +209,7 @@ impl AdminGeometry {
     }
 
     fn arcs(&self) -> ArcFiles<'_> {
-        ArcFiles { index: self.arc_index.as_slice(), vertices: self.arc_vertices.as_slice() }
+        ArcFiles::from_parts(self.arc_index.as_slice(), self.arc_index_parts, self.arc_vertices.as_slice())
     }
 
     /// The arc slots arc_index.bin holds, dead ones included.
@@ -259,9 +264,7 @@ impl AdminGeometry {
         }
         impl RingVisitor for Rays<'_> {
             fn wants_chunk(&mut self, b: &ChunkBox) -> bool {
-                self.points[0].lng < i64::from(b.max_lng) + CHUNK_BOX_SLACK_E7
-                    && self.points.last().unwrap().lng >= i64::from(b.min_lng) - CHUNK_BOX_SLACK_E7
-                    && self.south < i64::from(b.max_lat) + CHUNK_BOX_SLACK_E7
+                self.points[0].lng < i64::from(b.max_lng) && self.points.last().unwrap().lng >= i64::from(b.min_lng) && self.south < i64::from(b.max_lat)
             }
             fn arc(&mut self, r: ArcRef) -> Option<()> {
                 let block = self.arcs.block(r.slot)?;
@@ -697,7 +700,7 @@ struct NearCentre<'a, 'e> {
 
 impl RingVisitor for NearCentre<'_, '_> {
     fn wants_chunk(&mut self, bbox: &ChunkBox) -> bool {
-        deg(bbox.max_lat as i64 + CHUNK_BOX_SLACK_E7) > self.lo
+        deg(bbox.max_lat as i64) > self.lo
     }
 
     fn arc(&mut self, r: ArcRef) -> Option<()> {
@@ -1076,8 +1079,7 @@ struct WithinWalk<'a> {
 
 impl RingVisitor for WithinWalk<'_> {
     fn wants_chunk(&mut self, bbox: &ChunkBox) -> bool {
-        let slack = CHUNK_BOX_SLACK_E7;
-        !self.held.keeps_off(bbox.min_lng as i64 - slack, bbox.max_lng as i64 + slack, bbox.max_lat as i64 + slack)
+        !self.held.keeps_off(bbox.min_lng as i64, bbox.max_lng as i64, bbox.max_lat as i64)
     }
 
     fn arc(&mut self, r: ArcRef) -> Option<()> {

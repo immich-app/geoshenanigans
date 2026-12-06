@@ -17,6 +17,8 @@
 #include <tuple>
 #include <vector>
 
+#include "admin_polygon_files.h"
+#include "fixed_index.h"
 #include "geo_index.h"
 #include "in_place_edits.h"
 #include "merge_sequence.h"
@@ -956,6 +958,42 @@ TEST(decode_logical_writes_the_values_of_the_side_files_a_dir_holds) {
     r = decode(dir.path() + "/refused");
     CHECK(!r.first);
     CHECK(r.second.find("Malformed addr_postcodes.bin: no SDB1 in its footer") != std::string::npos);
+}
+
+// The admin geometry's slot files: --decode-logical writes admin_polygons.bin
+// (beside its admin_ring_index.bin and admin_rings.bin) as its 16-byte rows and
+// arc_index.bin as its slots' u32 offsets, and neither the ring index nor the
+// blocks; --logical-size maps both families at those logical sizes, the ring
+// index among them, and the blocks at theirs.
+TEST(decode_logical_writes_the_admin_polygon_rows_and_the_arc_offsets_and_logical_size_counts_them) {
+    ScratchDir dir("decode-logical-polygons");
+    const std::string log = dir.path() + "/tools.log", in = dir.path() + "/in";
+    auto tool = [&](const std::vector<std::string>& words) {
+        std::filesystem::remove(log);
+        const bool ok = run(words, log);
+        const std::vector<char> text = read_file(log);
+        return std::pair<bool, std::string>(ok, std::string(text.begin(), text.end()));
+    };
+    const std::vector<AdminPolygonRecord> rows = {{0, 11, 1.5f, 0x4152, 0x20, 4}, {5, 12, 2.5f, 0x4152, 0x40, 8}, {5, 13, 0.5f, 0, 0x80, 16}};
+    const auto [polygons, ring_index] = admin_polygon_files::encode(reinterpret_cast<const uint8_t*>(rows.data()), rows.size(), 9);
+    const std::vector<uint32_t> slots = {0, 4, 4};
+    const std::vector<uint8_t> arc_index = fixed_index::encode({0, 4, 4, 10});
+    const BuildDir d = {{"admin_polygons.bin", std::vector<char>(polygons.begin(), polygons.end())},
+                        {"admin_ring_index.bin", std::vector<char>(ring_index.begin(), ring_index.end())},
+                        {"admin_rings.bin", std::vector<char>(9, 'r')},
+                        {"arc_index.bin", std::vector<char>(arc_index.begin(), arc_index.end())},
+                        {"arc_vertices.bin", std::vector<char>(10, 'v')}};
+    REQUIRE(write_dir(in, d));
+
+    auto r = tool({GEOCODER_DIFF_BIN, "--decode-logical", in, dir.path() + "/out"});
+    CHECK(r.first);
+    CHECK(gctest::read_dir(dir.path() + "/out") == BuildDir({{"admin_polygons.bin", bytes_of(rows)}, {"arc_index.bin", bytes_of(slots)}}));
+    CHECK(r.second.find("  polygons: 48 logical bytes") != std::string::npos);
+    CHECK(r.second.find("  arc_index: 12 logical bytes") != std::string::npos);
+
+    r = tool({GEOCODER_DIFF_BIN, "--logical-size", in});
+    CHECK(r.first);
+    CHECK_EQ(r.second, std::to_string(48 + 12 + 9 + 10) + " " + std::to_string(48 + 12) + "\n");
 }
 
 // --decode-logical writes each way pair a dir holds as the merges read it:
@@ -2629,29 +2667,37 @@ TEST(patch_diff_refuses_a_cell_index_the_writer_wouldnt_write) {
 
 namespace {
 
-// A dir's admin geometry files as the builder lays them out: a 16-byte record
-// per polygon of keys (name and area the key) whose ring_offset starts its
+// A dir's admin geometry files as the builder lays them out: a record
+// (admin_polygon_files.h) per polygon of keys (name and area the key) whose ring_offset starts its
 // ring block in admin_rings.bin (the next one's ends it), of 8 + key % 5 bytes,
-// and n_arcs arc blocks of 16 + i % 7 bytes in arc_vertices.bin at the u32
-// offsets of arc_index.bin. The blocks' bytes come from seed: the patch tools
-// read none of them.
-BuildDir admin_geometry(const std::vector<uint32_t>& keys, uint32_t n_arcs, uint32_t seed) {
+// and n_arcs arc blocks of 16 + i % 7 bytes in arc_vertices.bin at the
+// offsets of arc_index.bin (a fixed index of them and the end). The blocks'
+// bytes come from seed: the patch tools read none of them. Without `rings`,
+// every ring block is empty.
+BuildDir admin_geometry(const std::vector<uint32_t>& keys, uint32_t n_arcs, uint32_t seed, bool with_rings = true) {
     std::mt19937 rng(seed);
     std::vector<AdminPolygonRecord> records;
-    std::vector<char> rings, index, arcs;
+    std::vector<char> rings, arcs;
+    std::vector<uint32_t> index;
     for (const uint32_t key : keys) {
         AdminPolygon p{};
         p.name_id = key;
         p.admin_level = 8;
         p.area = static_cast<float>(key);
         records.push_back(admin_polygon_record(p, static_cast<uint32_t>(rings.size())));
-        for (uint32_t b = 0; b < 8 + key % 5; b++) rings.push_back(static_cast<char>(rng()));
+        for (uint32_t b = 0; with_rings && b < 8 + key % 5; b++) rings.push_back(static_cast<char>(rng()));
     }
     for (uint32_t i = 0; i < n_arcs; i++) {
-        append(index, static_cast<uint32_t>(arcs.size()));
+        index.push_back(static_cast<uint32_t>(arcs.size()));
         for (uint32_t b = 0; b < 16 + i % 7; b++) arcs.push_back(static_cast<char>(rng()));
     }
-    return {{"admin_polygons.bin", bytes_of(records)}, {"admin_rings.bin", rings}, {"arc_index.bin", index}, {"arc_vertices.bin", arcs}};
+    index.push_back(static_cast<uint32_t>(arcs.size()));
+    const std::vector<uint8_t> oix = fixed_index::encode(index);
+    const auto [polygons, ring_index] =
+        admin_polygon_files::encode(reinterpret_cast<const uint8_t*>(records.data()), records.size(), static_cast<uint32_t>(rings.size()));
+    return {{"admin_polygons.bin", std::vector<char>(polygons.begin(), polygons.end())},
+            {"admin_ring_index.bin", std::vector<char>(ring_index.begin(), ring_index.end())}, {"admin_rings.bin", rings},
+            {"arc_index.bin", std::vector<char>(oix.begin(), oix.end())}, {"arc_vertices.bin", arcs}};
 }
 
 // Ten polygons by key.
@@ -2698,8 +2744,9 @@ TEST(patch_diff_counts_the_admin_geometry_records_against_the_limit) {
 // The parent sent the admin polygons whole.
 TEST(patch_round_trip_moves_no_admin_slot_by_admin_polygon_content) {
     auto day = [](const std::vector<uint32_t>& keys, const std::vector<uint32_t>& poi_parents, const std::vector<uint32_t>& place_parents) {
-        BuildDir d = admin_geometry(keys, 0, 7);
-        d.erase("admin_rings.bin");
+        // The records and their empty ring blocks: admin_rings.bin empty, which
+        // the ring index ends at.
+        BuildDir d = admin_geometry(keys, 0, 7, false);
         d.erase("arc_index.bin");
         d.erase("arc_vertices.bin");
         std::vector<PoiRecord> pois;

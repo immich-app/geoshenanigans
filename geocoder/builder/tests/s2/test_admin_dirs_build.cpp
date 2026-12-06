@@ -43,6 +43,7 @@
 #include <s2/s2latlng.h>
 #include <zlib.h>
 
+#include "admin_polygon_files.h"
 #include "addr_files.h"
 #include "country_code.h"
 #include "id_allocator.h"
@@ -174,6 +175,12 @@ std::vector<char> bytes_of(const fs::path& p) {
     return std::vector<char>(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
 }
 
+// The records an admin_polygons.bin holds (admin_polygon_files.h).
+size_t records_in(const std::vector<char>& polygons) {
+    const auto* p = reinterpret_cast<const uint8_t*>(polygons.data());
+    return size_t(admin_polygon_files::read_table(polygons.size() >= 2 ? p + polygons.size() - 2 : nullptr, polygons.size()).records);
+}
+
 // Every file under dir by its path there.
 std::map<std::string, std::vector<char>> tree(const std::string& dir) {
     std::map<std::string, std::vector<char>> files;
@@ -203,8 +210,8 @@ const std::set<std::string> kRegionsHeld = {"planet", "europe"};
 // has place nodes, its admin-minimal dir, the own names of the polygons
 // beside them.
 std::set<std::string> admin_dir_layout() {
-    const std::vector<std::string> client = {"admin_polygons.bin", "admin_rings.bin", "arc_index.bin", "arc_vertices.bin",
-                                             kAdminOwnNamesFile};
+    const std::vector<std::string> client = {"admin_polygons.bin", "admin_ring_index.bin", "admin_rings.bin", "arc_index.bin",
+                                             "arc_vertices.bin", kAdminOwnNamesFile};
     std::set<std::string> out;
     for (const std::string& region : kRegions)
         for (const char* dir : {"quality/simplified", "quality/exact", "admin-minimal"})
@@ -222,7 +229,7 @@ bool layer_path(const std::string& name) {
 bool admin_geometry(const std::string& name) {
     const std::string file = fs::path(name).filename().string();
     return !layer_path(name) &&
-           (file == "admin_polygons.bin" || file == "admin_rings.bin" || file == "arc_index.bin" ||
+           (file == "admin_polygons.bin" || file == "admin_ring_index.bin" || file == "admin_rings.bin" || file == "arc_index.bin" ||
             file == "arc_vertices.bin" || file == kAdminOwnNamesFile);
 }
 
@@ -581,7 +588,7 @@ std::string admin_preset_dir(const std::string& out, const std::string& region, 
     fs::create_directories(into);
     for (const auto& e : fs::directory_iterator(out + "/" + region + "/admin"))
         if (e.is_regular_file()) fs::copy_file(e.path(), into + "/" + e.path().filename().string());
-    for (const char* f : {"admin_polygons.bin", "admin_rings.bin", "arc_index.bin", "arc_vertices.bin"})
+    for (const char* f : {"admin_polygons.bin", "admin_ring_index.bin", "admin_rings.bin", "arc_index.bin", "arc_vertices.bin"})
         fs::copy_file(out + "/" + region + "/quality/exact/" + f, into + "/" + f, fs::copy_options::overwrite_existing);
     return into;
 }
@@ -686,11 +693,11 @@ TEST(build_index_writes_every_regions_admin_dirs_as_arcs_and_a_chained_build_wri
         CHECK(!files.count(region + "/quality/simplified/admin_polygons.osm_ids"));
     }
     auto file = [&](const std::string& region, const std::string& name) { return files.at(region + "/" + name); };
-    // The tiers' records and rings are one.
+    // The tiers' records are one file; each tier's ring blocks box its own
+    // vertices, so its rings and ring index are its own.
     CHECK(file("planet", "quality/simplified/admin_polygons.bin") == file("planet", "quality/exact/admin_polygons.bin"));
-    CHECK(file("planet", "quality/simplified/admin_rings.bin") == file("planet", "quality/exact/admin_rings.bin"));
     // In the shared slots, one 16 B record each: the seven boundaries.
-    CHECK_EQ(file("planet", "quality/exact/admin_polygons.bin").size(), 7 * sizeof(AdminPolygonRecord));
+    CHECK_EQ(records_in(file("planet", "quality/exact/admin_polygons.bin")), size_t(7));
     CHECK(file("planet", "quality/exact/arc_vertices.bin").size() > file("planet", "quality/simplified/arc_vertices.bin").size());
     CHECK(!file("planet", "admin-minimal/admin_rings.bin").empty());
     // Every polygon is in Europe, whose arcs are then the planet's in the
@@ -735,7 +742,7 @@ TEST(a_build_without_the_multi_flags_writes_whole_dirs_the_server_answers_from) 
     const ScratchDir root("admin-dirs-single-output");
     const std::string pbf = root.path() + "/fixture.osm.pbf", log = root.path() + "/build.log";
     write_test_pbf(pbf, fixture(), 1000);
-    const std::vector<std::string> geometry = {"admin_polygons.bin", "admin_rings.bin", "arc_index.bin",
+    const std::vector<std::string> geometry = {"admin_polygons.bin", "admin_ring_index.bin", "admin_rings.bin", "arc_index.bin",
                                                "arc_vertices.bin", kAdminOwnNamesFile};
     // The default invocation: the planet's dir, its mode's files and the
     // exact tier's admin geometry beside them; no boundary tier, no
@@ -756,7 +763,7 @@ TEST(a_build_without_the_multi_flags_writes_whole_dirs_the_server_answers_from) 
         CHECK(files.at("planet/" + f) == with_tiers.at("planet/quality/exact/" + f));
         CHECK(files.at("planet/" + f) == with_tiers.at("planet/" + f));
     }
-    CHECK_EQ(files.at("planet/admin_polygons.bin").size(), 7 * sizeof(AdminPolygonRecord));
+    CHECK_EQ(records_in(files.at("planet/admin_polygons.bin")), size_t(7));
     // Its side files hold a value for each street and each address: the
     // street's parent, one of the seven polygons, and no postcode or city,
     // of which the fixture has none; no interpolations, so no file of their
@@ -982,7 +989,7 @@ TEST(an_admin_polygon_is_built_whatever_simplifying_would_leave_of_its_ring) {
     REQUIRE(gctest::run({GEOCODER_BUILD_INDEX_BIN, out, pbf, "--multi-output", "--multi-quality"}, log));
     const auto files = tree(out);
     for (const char* dir : {"quality/simplified", "quality/exact"})
-        CHECK_EQ(files.at(std::string("planet/") + dir + "/admin_polygons.bin").size(), 8 * sizeof(AdminPolygonRecord));
+        CHECK_EQ(records_in(files.at(std::string("planet/") + dir + "/admin_polygons.bin")), size_t(8));
     const std::vector<char>& file = files.at("planet/full/strings_core.bin");
     std::string strings;
     string_files::decode(reinterpret_cast<const uint8_t*>(file.data()), file.size(),
@@ -2782,7 +2789,7 @@ TEST(a_regions_postal_cities_hold_the_planets_row_of_each_us_postcode_its_data_a
     fs::create_directories(full);
     for (const auto& e : fs::directory_iterator(out + "/europe/full"))
         if (e.is_regular_file()) fs::copy_file(e.path(), full + "/" + e.path().filename().string());
-    for (const char* f : {"admin_polygons.bin", "admin_rings.bin", "arc_index.bin", "arc_vertices.bin"})
+    for (const char* f : {"admin_polygons.bin", "admin_ring_index.bin", "admin_rings.bin", "arc_index.bin", "arc_vertices.bin"})
         fs::copy_file(out + "/europe/quality/exact/" + f, full + "/" + f, fs::copy_options::overwrite_existing);
     const S2LatLng h = cell.east.ToLatLng();
     const std::vector<std::pair<double, double>> points = {{h.lat().degrees() + 0.12, 11.61}, {h.lat().degrees(), h.lng().degrees()}};

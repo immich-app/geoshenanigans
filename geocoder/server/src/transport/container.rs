@@ -3,8 +3,9 @@
 
 use super::{Kind, Member};
 use std::fs::File;
-use std::io::{self, Read, Write};
-use std::path::Path;
+use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const MAGIC: [u8; 4] = *b"GTT1";
 /// The stream's layout: a reader refuses a unit of any other version.
@@ -156,10 +157,17 @@ impl<'a> Section<'a> {
     /// Starts a unit whose values take `raw` bytes of columns: the chunk so far is written first
     /// when the unit would take it past CHUNK_BYTES. Whether the unit is its chunk's first.
     pub fn unit(&mut self, w: &mut impl Write, raw: usize) -> io::Result<bool> {
-        if raw > MAX_CHUNK_BYTES {
-            return Err(invalid(format!("a unit of {raw} bytes of columns, past the {MAX_CHUNK_BYTES} a chunk holds")));
+        self.unit_up_to(w, raw, raw)
+    }
+
+    /// Starts a unit whose values take `raw` bytes of columns now and up to `most` once `grow`
+    /// adds what its place in the chunk decides: the chunk so far is written first when `most`
+    /// would take it past CHUNK_BYTES. Whether the unit is its chunk's first.
+    pub fn unit_up_to(&mut self, w: &mut impl Write, raw: usize, most: usize) -> io::Result<bool> {
+        if most > MAX_CHUNK_BYTES {
+            return Err(invalid(format!("a unit of {most} bytes of columns, past the {MAX_CHUNK_BYTES} a chunk holds")));
         }
-        if self.units > 0 && self.raw + raw > CHUNK_BYTES {
+        if self.units > 0 && self.raw + most > CHUNK_BYTES {
             self.flush(w)?;
         }
         self.units += 1;
@@ -168,6 +176,11 @@ impl<'a> Section<'a> {
             self.starts[c].push(self.cols[c].len());
         }
         Ok(self.units == 1)
+    }
+
+    /// The unit begun last takes `extra` bytes of columns more (at most what `unit_up_to` said).
+    pub fn grow(&mut self, extra: usize) {
+        self.raw += extra;
     }
 
     #[inline(always)]
@@ -599,6 +612,19 @@ impl<W: Write> Out<W> {
     }
 }
 
+/// A member as a writer, for the encoders that write to one (a fixed index's blocks); flush
+/// leaves the buffer to `finish`.
+impl<W: Write> Write for Out<W> {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        Out::bytes(self, b)?;
+        Ok(b.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// What the packers write to: a member (decode), or the bytes the encoder checks a unit's
 /// against.
 pub(crate) trait Pack {
@@ -750,4 +776,77 @@ pub(crate) fn read_tail<R: Read, W: Write>(r: &mut Input<R>, out: &mut Out<W>, b
         left -= k;
     }
     Ok(())
+}
+
+static TABLES: AtomicU64 = AtomicU64::new(0);
+
+/// A table a member's decode writes after its blocks (place_nodes.bin's block table, a fixed
+/// index's directory), in a file of its own in the scratch dir until the last block is written;
+/// removed when dropped. It holds nothing in memory but its write buffer.
+pub(crate) struct ScratchTable {
+    path: PathBuf,
+    file: BufWriter<File>,
+}
+
+impl ScratchTable {
+    pub fn create(dir: &Path, member: &str) -> io::Result<ScratchTable> {
+        loop {
+            let n = TABLES.fetch_add(1, Ordering::Relaxed);
+            let path = dir.join(format!(".{member}.table.{}.{n}", std::process::id()));
+            match File::options().read(true).write(true).create_new(true).open(&path) {
+                Ok(f) => return Ok(ScratchTable { path, file: BufWriter::with_capacity(OUT_BUFFER, f) }),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(io::Error::new(e.kind(), format!("{}: {e}", path.display()))),
+            }
+        }
+    }
+
+    pub fn put(&mut self, entry: &[u8]) -> io::Result<()> {
+        self.file.write_all(entry)
+    }
+
+    /// The table into `out`, read back through `buf`.
+    pub fn copy_into<W: Write>(mut self, out: &mut Out<W>, buf: &mut Vec<u8>) -> io::Result<()> {
+        self.file.flush()?;
+        let f = self.file.get_mut();
+        f.seek(SeekFrom::Start(0))?;
+        buf.clear();
+        buf.resize(OUT_BUFFER, 0);
+        loop {
+            let k = f.read(buf)?;
+            if k == 0 {
+                return Ok(());
+            }
+            out.bytes(&buf[..k])?;
+        }
+    }
+}
+
+impl ScratchTable {
+    /// The table as written, to be read back at random (an arcs unit's slot extents).
+    pub fn into_reader(mut self) -> io::Result<ScratchReader> {
+        self.file.flush()?;
+        Ok(ScratchReader { table: self })
+    }
+}
+
+impl Drop for ScratchTable {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// A scratch table written whole, read back at random; removed when dropped.
+pub(crate) struct ScratchReader {
+    table: ScratchTable,
+}
+
+impl ScratchReader {
+    /// The table's bytes from `at` into `buf`, all of them.
+    pub fn read_exact_at(&mut self, at: u64, buf: &mut [u8]) -> io::Result<()> {
+        // Nothing waits in the writer's buffer: into_reader flushed it.
+        let f = self.table.file.get_mut();
+        f.seek(SeekFrom::Start(at))?;
+        f.read_exact(buf)
+    }
 }

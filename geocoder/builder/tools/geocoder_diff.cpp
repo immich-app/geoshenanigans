@@ -63,6 +63,8 @@
 #include "identity_sidecar.h"
 #include "logical_decode.h"
 #include "merge_sequence.h"
+#include "fixed_index.h"
+#include "admin_polygon_files.h"
 #include "parallel.h"
 #include "patch_format.h"
 #include "place_files.h"
@@ -636,9 +638,12 @@ struct FileMergeResult {
 // stream as place_nodes.bin), postcode centroid files (postcode_files.h,
 // their logical stream as postcode_centroids.bin), the postcode grid
 // (postcode_grid.h, its runs as postcode_grid.bin), the postal cities
-// (postal_cities.h, their rows as postal_cities.bin) and side files
-// (side_blocks.h, each its u32 values) are decoded at the start into a
-// scratch dir of their own, which merge_path reads them from.
+// (postal_cities.h, their rows as postal_cities.bin), side files
+// (side_blocks.h, each its u32 values) and the admin geometry's slot files
+// (arc_index.bin, fixed_index.h, as its slots' u32 offsets, and
+// admin_polygons.bin with admin_ring_index.bin, admin_polygon_files.h, as
+// their 16-byte rows) are decoded at the start into a scratch dir of their
+// own, which merge_path reads them from.
 static std::map<std::string, std::string>& logical_dirs() {
     static std::map<std::string, std::string> dirs;
     return dirs;
@@ -943,6 +948,79 @@ static uint64_t side_logical_size(const LogicalFamily& family, const std::string
     unmap_file(m);
     return f.logical_bytes();
 }
+// Decodes dir's arc_index.bin (fixed_index.h: each slot's block offset,
+// then arc_vertices.bin's size) into its slots' u32 offsets in to, refusing
+// an end other than arc_vertices.bin's size; false: dir has no such file.
+static bool decode_arc_index_file(const LogicalFamily& family, const std::string& dir, const std::string& to) {
+    const char* name = family.files[0];
+    const std::string path = dir + "/" + name;
+    struct stat st;
+    if (stat(path.c_str(), &st) != 0) return false;
+    MappedFile m = mmap_file(path);
+    if (static_cast<uint64_t>(st.st_size) != m.size) throw std::runtime_error("Cannot read " + path);
+    struct stat vs;
+    const uint64_t vertices = stat((dir + "/arc_vertices.bin").c_str(), &vs) == 0 ? static_cast<uint64_t>(vs.st_size) : 0;
+    logical_decode::ScratchFile o(to + "/" + name);
+    uint32_t held = 0;
+    bool any = false;
+    fixed_index::decode(reinterpret_cast<const uint8_t*>(m.data), m.size, [&](uint32_t v) {
+        if (any) o.write(&held, 4);
+        held = v;
+        any = true;
+    });
+    if (m.data) unmap_file(m);
+    if (!any) throw std::runtime_error("Malformed fixed index: " + path + " holds no values, not even its end");
+    if (held != vertices)
+        throw std::runtime_error("Malformed fixed index: " + path + " ends at " + std::to_string(held) + ", arc_vertices.bin holds " +
+                                 std::to_string(vertices) + " bytes");
+    if (!o.flush()) throw std::runtime_error("Cannot write the decoded " + path);
+    return true;
+}
+// The bytes decode_arc_index_file writes for dir, 4 a slot, from the file's
+// footer alone; 0 without the file.
+static uint64_t arc_index_logical_size(const LogicalFamily& family, const std::string& dir) {
+    const std::string path = dir + "/" + family.files[0];
+    struct stat st;
+    if (stat(path.c_str(), &st) != 0) return 0;
+    MappedFile m = mmap_file(path);
+    if (static_cast<uint64_t>(st.st_size) != m.size) throw std::runtime_error("Cannot read " + path);
+    const uint8_t* tail = m.size >= fixed_index::FOOTER_BYTES ? reinterpret_cast<const uint8_t*>(m.data) + m.size - fixed_index::FOOTER_BYTES : nullptr;
+    const fixed_index::Footer f = fixed_index::read_footer(tail, m.size);
+    if (m.data) unmap_file(m);
+    if (f.count == 0) throw std::runtime_error("Malformed fixed index: " + path + " holds no values, not even its end");
+    return 4 * (uint64_t(f.count) - 1);
+}
+// Decodes dir's admin_polygons.bin and admin_ring_index.bin
+// (admin_polygon_files.h) into their 16-byte rows in to, refusing a ring index
+// that ends elsewhere than admin_rings.bin; false: dir has no such file.
+static bool decode_polygon_files(const LogicalFamily& family, const std::string& dir, const std::string& to) {
+    const char* name = family.files[0];
+    const std::string path = dir + "/" + name, ipath = dir + "/" + family.written[1];
+    struct stat st;
+    if (stat(path.c_str(), &st) != 0) return false;
+    MappedFile m = mmap_file(path), ix = mmap_file(ipath);
+    struct stat rs;
+    const uint64_t rings = stat((dir + "/admin_rings.bin").c_str(), &rs) == 0 ? static_cast<uint64_t>(rs.st_size) : 0;
+    logical_decode::ScratchFile o(to + "/" + name);
+    admin_polygon_files::decode(reinterpret_cast<const uint8_t*>(m.data), m.size, reinterpret_cast<const uint8_t*>(ix.data), ix.size, rings,
+                                [&](const uint8_t* row) { o.write(row, admin_polygon_files::ROW); });
+    if (m.data) unmap_file(m);
+    if (ix.data) unmap_file(ix);
+    if (!o.flush()) throw std::runtime_error("Cannot write the decoded " + path);
+    return true;
+}
+// The bytes decode_polygon_files writes for dir, 16 a record, from the code
+// table alone; 0 without the file.
+static uint64_t polygon_logical_size(const LogicalFamily& family, const std::string& dir) {
+    const std::string path = dir + "/" + family.files[0];
+    struct stat st;
+    if (stat(path.c_str(), &st) != 0) return 0;
+    MappedFile m = mmap_file(path);
+    const uint8_t* tail = m.size >= admin_polygon_files::COUNT_BYTES ? reinterpret_cast<const uint8_t*>(m.data) + m.size - admin_polygon_files::COUNT_BYTES : nullptr;
+    const admin_polygon_files::Table t = admin_polygon_files::read_table(tail, m.size);
+    if (m.data) unmap_file(m);
+    return admin_polygon_files::ROW * t.records;
+}
 static std::vector<LogicalFamily> encoded_logical_families() {
     std::vector<LogicalFamily> f = {
         {"streets", {"street_ways.bin", "street_nodes.bin"}, {"street_ways.bin", "street_nodes.bin"}, decode_way_files, way_logical_size},
@@ -968,6 +1046,12 @@ static std::vector<LogicalFamily> encoded_logical_families() {
     };
     for (const side_blocks::SideFile& s : side_blocks::SIDE_FILES)
         f.push_back({s.family, {s.file}, {s.file}, decode_side_file, side_logical_size});
+    // The admin geometry's slot files, which group 7 merges by slot; their
+    // blocks (arc_vertices.bin, admin_rings.bin) are read where they sit.
+    f.push_back({"arc_index", {"arc_index.bin"}, {"arc_index.bin"}, decode_arc_index_file, arc_index_logical_size});
+    // admin_polygons.bin's rows are its logical file; the ring index is written beside it.
+    f.push_back({"polygons", {admin_polygon_files::FILE_NAME}, {admin_polygon_files::FILE_NAME, admin_polygon_files::RING_INDEX},
+                 decode_polygon_files, polygon_logical_size});
     return f;
 }
 static const std::vector<LogicalFamily>& logical_families() {
@@ -1328,6 +1412,7 @@ static std::vector<ClientFile> list_client_files(const std::string& dir, std::li
     section_files.insert(std::begin(PLACE_SIDE_FILES), std::end(PLACE_SIDE_FILES));
     section_files.insert(std::begin(POSTCODE_SIDE_FILES), std::end(POSTCODE_SIDE_FILES));
     section_files.insert(std::begin(ADDR_SIDE_FILES), std::end(ADDR_SIDE_FILES));
+    section_files.insert(std::begin(POLYGON_SIDE_FILES), std::end(POLYGON_SIDE_FILES));
     // Ids that name no file name none of a dir's.
     for (uint32_t id = 0; id < uint32_t(PatchFileId::COUNT); id++)
         if (names_no_file(id)) section_files.erase(patch_file_names[id]);
@@ -2342,8 +2427,10 @@ static int run(int argc, char* argv[]) {
             const std::string slots_name = patch_file_names[static_cast<uint32_t>(family.slots)];
             const std::string blocks_name = patch_file_names[static_cast<uint32_t>(family.blocks)];
             const size_t stride = family.stride;
-            auto old_r = mmap_file_rw(old_dir + "/" + slots_name);
-            auto new_r = mmap_file(new_dir + "/" + slots_name);
+            // The slot files' logical streams (logical_families), the old one
+            // mapped private for the string remap; the blocks where they sit.
+            auto old_r = mmap_file_rw(merge_path(old_dir, slots_name));
+            auto new_r = mmap_file(merge_path(new_dir, slots_name));
             auto old_b = mmap_file(old_dir + "/" + blocks_name);
             auto new_b = mmap_file(new_dir + "/" + blocks_name);
             if (old_b.data) madvise(const_cast<char*>(old_b.data), old_b.size, MADV_SEQUENTIAL);
@@ -2502,7 +2589,7 @@ static int run(int argc, char* argv[]) {
     admin_files.push_back(&res_own);  // the own names beside them, the same way
     for (FileMergeResult* r : admin_files) {
         struct stat st;
-        if (stat((new_dir + "/" + r->name).c_str(), &st) == 0) {
+        if (stat(merge_path(new_dir, r->name).c_str(), &st) == 0) {
             if (st.st_size == 0) {
                 write_full_replacement_head(patch, static_cast<uint32_t>(r->id), r->old_size, 0);
                 std::cerr << "  " << r->name << ": full replace 0 bytes" << std::endl;

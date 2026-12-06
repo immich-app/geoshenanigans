@@ -17,6 +17,7 @@
 #include <string>
 #include <vector>
 
+#include "admin_polygon_files.h"
 #include "id_allocator.h"
 #include "marine_test_file.h"
 #include "pbf_test_objects.h"
@@ -133,7 +134,9 @@ std::vector<std::string> names_in(const std::vector<char>& file) {
 // The name of each slot of a water dir's admin_polygons.bin, from its
 // strings_core.bin: "" for a tombstone.
 std::vector<std::string> slot_names(const std::string& dir) {
-    const std::vector<char> core = bytes_of(dir + "/strings_core.bin"), records = bytes_of(dir + "/admin_polygons.bin");
+    const std::vector<char> core = bytes_of(dir + "/strings_core.bin");
+    const std::vector<uint8_t> rows = admin_polygon_files::read_rows(dir);
+    const std::vector<char> records(rows.begin(), rows.end());
     string_files::Decoder d(reinterpret_cast<const uint8_t*>(core.data()), core.size());
     std::vector<char> pool;
     while (d.next()) pool.insert(pool.end(), d.data(), d.data() + d.size());
@@ -164,7 +167,9 @@ std::map<int64_t, std::string> names_by_way(const std::string& dir) {
 // Each named slot's kind of a water dir, by its name: the class/type its
 // record's type code (country_code) has in the dir's water_meta.json.
 std::map<std::string, std::string> kinds_by_name(const std::string& dir) {
-    const std::vector<char> meta = bytes_of(dir + "/water_meta.json"), records = bytes_of(dir + "/admin_polygons.bin");
+    const std::vector<char> meta = bytes_of(dir + "/water_meta.json");
+    const std::vector<uint8_t> rows = admin_polygon_files::read_rows(dir);
+    const std::vector<char> records(rows.begin(), rows.end());
     const std::optional<std::vector<water::MetaType>> kinds = water::parse_meta_json(std::string(meta.begin(), meta.end()));
     if (!kinds) return {{"", "(water_meta.json unread)"}};
     std::map<uint16_t, std::string> by_code;
@@ -221,7 +226,7 @@ TEST(build_index_writes_every_regions_water_dirs_and_a_chained_build_writes_them
     const auto files = tree(first);
     for (const std::string& region : kRegions)
         for (const char* dir : {"water/all/simplified", "water/all/exact", "water/major/simplified"})
-            for (const char* f : {"admin_polygons.bin", "admin_rings.bin", "arc_index.bin", "arc_vertices.bin",
+            for (const char* f : {"admin_polygons.bin", "admin_ring_index.bin", "admin_rings.bin", "arc_index.bin", "arc_vertices.bin",
                                   "admin_cells.bin", "admin_entries.bin", "strings_core.bin", "strings_layout.json",
                                   "water_cut_arcs.bin", "water_meta.json", "attribution.json"})
                 CHECK(files.count(region + "/" + dir + "/" + f));
@@ -229,7 +234,7 @@ TEST(build_index_writes_every_regions_water_dirs_and_a_chained_build_writes_them
     // names, in Europe as on the planet; the river area nothing names is out.
     for (const char* region : {"planet", "europe"}) {
         const std::string dir = std::string(region) + "/water/all/exact/";
-        CHECK_EQ(files.at(dir + "admin_polygons.bin").size(), 4 * sizeof(AdminPolygonRecord));
+        CHECK_EQ(admin_polygon_files::read_rows(first + "/" + dir).size(), 4 * sizeof(AdminPolygonRecord));
         const std::vector<std::string> names = names_in(files.at(dir + "strings_core.bin"));
         CHECK(names == std::vector<std::string>({"Limmat", "Speicher", "Test Lake", "Weiher"}));
         // Each of its own kind.
@@ -367,8 +372,8 @@ TEST(a_build_without_multi_output_writes_the_exact_water_tier_beside_its_modes_f
     REQUIRE(gctest::run({GEOCODER_BUILD_INDEX_BIN, single, pbf}, log));
     REQUIRE(gctest::run({GEOCODER_BUILD_INDEX_BIN, tiers, pbf, "--continents", "--multi-output", "--multi-quality"}, log));
     const auto one = tree(single), multi = tree(tiers);
-    for (const char* f : {"admin_polygons.bin", "admin_rings.bin", "arc_index.bin", "arc_vertices.bin", "admin_cells.bin",
-                          "admin_entries.bin", "strings_core.bin", "strings_layout.json", "water_cut_arcs.bin",
+    for (const char* f : {"admin_polygons.bin", "admin_ring_index.bin", "admin_rings.bin", "arc_index.bin", "arc_vertices.bin",
+                          "admin_cells.bin", "admin_entries.bin", "strings_core.bin", "strings_layout.json", "water_cut_arcs.bin",
                           "water_meta.json", "attribution.json"}) {
         REQUIRE(one.count(std::string("planet/water/") + f));
         CHECK(one.at(std::string("planet/water/") + f) == multi.at(std::string("planet/water/all/exact/") + f));

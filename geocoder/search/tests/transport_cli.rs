@@ -86,7 +86,12 @@ fn fixture_dir() -> TempDir {
         let v: Vec<PointE7> = (0..2 + i * 3).map(|k| PointE7 { lat: 1000 * i + 7 * k, lng: -500 * i + 13 * k * (k % 3) }).collect();
         fx.arc(0, &v);
     }
-    let polygons: Vec<u8> = (0..100u32).flat_map(|i| [i * 48, i * 3, (0.25 * i as f32).to_bits(), 528 | 8 << 20].into_iter().flat_map(u32::to_le_bytes)).collect();
+    // Rings of refs to the first slots: one short, one of boxed chunks.
+    use query_server::arc_fixture::{record, Ref};
+    fx.polygon(record(1, 2, 1.0), &[vec![Ref::fwd(0), Ref::rev(1)]]);
+    fx.polygon(record(2, 4, 1.0), &[(0..20).filter(|s| s % 10 != 4).map(Ref::fwd).collect(), vec![Ref::fwd(3)]]);
+    // The records of those rings and their ring index (an arcs unit's encoder reads its offsets).
+    let (polygons, ring_index) = fx.polygon_files();
     for (name, bytes) in [
         ("place_cells.bin", places.cells),
         ("place_nodes.bin", places.nodes),
@@ -95,7 +100,9 @@ fn fixture_dir() -> TempDir {
         ("poi_vertices.bin", vertices),
         ("arc_index.bin", fx.arc_index()),
         ("arc_vertices.bin", fx.arc_vertices()),
+        ("admin_rings.bin", fx.ring_blocks().concat()),
         ("admin_polygons.bin", polygons),
+        ("admin_ring_index.bin", ring_index),
     ] {
         std::fs::write(d.0.join(name), bytes).unwrap();
     }
@@ -103,7 +110,7 @@ fn fixture_dir() -> TempDir {
 }
 
 fn units() -> Vec<(Kind, Option<&'static str>)> {
-    vec![(Kind::Places, None), (Kind::Pois, None), (Kind::Arcs, None), (Kind::Cols, Some("admin_polygons.bin"))]
+    vec![(Kind::Places, None), (Kind::Pois, None), (Kind::Arcs, None), (Kind::Polygons, None)]
 }
 
 fn members(kind: Kind, file: Option<&'static str>) -> Vec<&'static str> {
@@ -205,7 +212,7 @@ fn a_missing_file_a_wrong_kind_and_bad_arguments_are_refused() {
     let d = dir.0.to_str().unwrap();
     let out = run(&["encode", "streets", d], None);
     assert_eq!(out.status.code(), Some(1));
-    assert_eq!(String::from_utf8_lossy(&out.stderr), "geocoder-transport: streets is no kind: places, pois, arcs or cols\n");
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "geocoder-transport: streets is no kind: places, pois, arcs, cols or polygons\n");
     let out = run(&["encode", "cols", d, "street_ways.bin"], None);
     assert_eq!(out.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&out.stderr).contains("street_ways.bin"));

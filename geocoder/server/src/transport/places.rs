@@ -4,12 +4,10 @@
 //! goes, and appends the table and the footer after the last block.
 
 use super::cols::{decode_rows, encode_rows, Layout};
-use super::container::{bits_at, col, invalid, read_tail, Chunk, ColSpec, Input, Out, Pack, Packed, Section, Source, B, D, R, S};
+use super::container::{bits_at, col, invalid, read_tail, Chunk, ColSpec, Input, Out, Pack, Packed, ScratchTable, Section, Source, B, D, R, S};
 use crate::place_files::{refused_promotion, BLOCK_ROWS, CELLS_FILE, CELL_ROW_BYTES, FOOTER_BYTES, HIDDEN_FILE, HIDDEN_ROW_BYTES, MAGIC, NODES_FILE, TABLE_ENTRY_BYTES, TYPE_BITS};
-use std::fs::File;
-use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::io::{self, Read, Write};
+use std::path::Path;
 
 pub(super) const MEMBERS: [&str; 3] = [CELLS_FILE, NODES_FILE, HIDDEN_FILE];
 
@@ -127,7 +125,7 @@ pub(super) fn decode<R: Read, W: Write>(r: &mut Input<R>, chunk: &mut Chunk, out
 }
 
 fn decode_nodes<R: Read, W: Write>(r: &mut Input<R>, chunk: &mut Chunk, out: &mut Out<W>, scratch: &Path) -> io::Result<()> {
-    let mut table = Table::create(scratch)?;
+    let mut table = ScratchTable::create(scratch, NODES_FILE)?;
     let mut ended = false;
     while let Some(units) = chunk.read(r, &NODES)? {
         if ended {
@@ -178,51 +176,3 @@ fn decode_nodes<R: Read, W: Write>(r: &mut Input<R>, chunk: &mut Chunk, out: &mu
     read_tail(r, out, &mut chunk.buf)
 }
 
-static TABLES: AtomicU64 = AtomicU64::new(0);
-
-/// The block table of the place_nodes.bin being decoded, in a file of its own in the scratch dir
-/// until the last block is written; removed when dropped.
-struct Table {
-    path: PathBuf,
-    file: BufWriter<File>,
-}
-
-impl Table {
-    fn create(dir: &Path) -> io::Result<Table> {
-        loop {
-            let n = TABLES.fetch_add(1, Ordering::Relaxed);
-            let path = dir.join(format!(".{NODES_FILE}.table.{}.{n}", std::process::id()));
-            match File::options().read(true).write(true).create_new(true).open(&path) {
-                Ok(f) => return Ok(Table { path, file: BufWriter::with_capacity(super::container::OUT_BUFFER, f) }),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(io::Error::new(e.kind(), format!("{}: {e}", path.display()))),
-            }
-        }
-    }
-
-    fn put(&mut self, entry: &[u8]) -> io::Result<()> {
-        self.file.write_all(entry)
-    }
-
-    /// The table into `out`, read back through `buf`.
-    fn copy_into<W: Write>(mut self, out: &mut Out<W>, buf: &mut Vec<u8>) -> io::Result<()> {
-        self.file.flush()?;
-        let f = self.file.get_mut();
-        f.seek(SeekFrom::Start(0))?;
-        buf.clear();
-        buf.resize(super::container::OUT_BUFFER, 0);
-        loop {
-            let k = f.read(buf)?;
-            if k == 0 {
-                return Ok(());
-            }
-            out.bytes(&buf[..k])?;
-        }
-    }
-}
-
-impl Drop for Table {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
-    }
-}

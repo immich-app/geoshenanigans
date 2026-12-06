@@ -1366,16 +1366,16 @@ std::vector<uint64_t> share_bytes(const Layer& planet, const std::vector<uint8_t
         const uint8_t mask = of_polygon[p];
         if (!mask) continue;
         const AdminArcPolygon& poly = planet.arcs.polygons[p];
-        uint64_t bytes = kPolygonBytes + poly.blocks[0].size + poly.blocks[1].size +
-                         std::strlen(planet.names.data() + planet.records[p].name_id) + 1;
+        uint64_t bytes = kPolygonBytes + std::strlen(planet.names.data() + planet.records[p].name_id) + 1;
+        for (const BlockSpan& b : poly.blocks) bytes += b.size;
         for (uint32_t r = poly.first_ring; r < poly.first_ring + poly.ring_count; r++) {
             bytes += sizeof(uint32_t) + (set.ring_refs[r + 1] - set.ring_refs[r]) * sizeof(ArcRef);
             for (uint32_t k = set.ring_refs[r]; k < set.ring_refs[r + 1]; k++) of_arc[set.refs[k].arc] |= mask;
         }
         add(mask, bytes);
     }
-    // Each arc's: its box, keys and slots, and its blocks in every tier.
-    constexpr uint64_t kArcBytes = sizeof(ArcBox) + sizeof(uint64_t) + sizeof(ArcFallbackKeys) + 2 * sizeof(uint32_t) +
+    // Each arc's: its keys and slots, and its blocks in every tier.
+    constexpr uint64_t kArcBytes = sizeof(uint64_t) + sizeof(ArcFallbackKeys) + 2 * sizeof(uint32_t) +
                                    sizeof(gc::id_alloc::SidecarSlot);
     for (size_t a = 0; a < of_arc.size(); a++) {
         if (!of_arc[a]) continue;
@@ -1424,7 +1424,7 @@ std::string sitelinks_rows(const Build& b, const Layer& planet, const std::vecto
             if (!keep[b.object_of[p]]) continue;
             polygons++;
             const AdminArcPolygon& poly = planet.arcs.polygons[p];
-            ring_bytes += poly.blocks[0].size;
+            ring_bytes += poly.blocks[0].size;  // the simplified tier's
             for (uint32_t r = poly.first_ring; r < poly.first_ring + poly.ring_count; r++)
                 for (uint32_t k = set.ring_refs[r]; k < set.ring_refs[r + 1]; k++) arc_used[set.refs[k].arc] = 1;
         }
@@ -1505,8 +1505,15 @@ std::string write_set(const Layer& layer, const std::vector<uint32_t>& ids, cons
         local_of[id] = slot;
         codes.insert(layer.records[id].country_code);
     }
-    const size_t ring_bytes = write_ring_files(dirs, blocks, ArcSet::Full, at_slot, polygon_of);
-    for (const auto& [t, dir] : tier_dirs) write_arc_files(dir, blocks.set(ArcSet::Full), blocks.tiers[t]);
+    // Each dir its tier's: its ring blocks box the tier's own vertices.
+    if (dirs.size() != tier_dirs.size()) throw std::logic_error("water dirs out of step with their tiers");
+    size_t ring_bytes = 0;
+    for (size_t d = 0; d < dirs.size(); d++) {
+        const auto& [t, dir] = tier_dirs[d];
+        if (dir != dirs[d]) throw std::logic_error("water dirs out of step with their tiers");
+        ring_bytes += write_ring_files(dir, blocks, t, at_slot, polygon_of);
+        write_arc_files(dir, blocks.set(ArcSet::Full), blocks.tiers[t]);
+    }
     const bool water = blocks.stage == &kWaterArcStage;
     size_t cut_arcs = 0;
     if (water) {

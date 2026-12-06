@@ -1,13 +1,17 @@
 //! The blocks of the arc files, as the builder writes them (builder/src/arc_blocks.h).
 //! Integers are little-endian, varints LEB128, and signed values go through zigzag.
 //!
-//! `arc_vertices.bin` holds one arc block per arc slot, at the u32 offset `arc_index.bin` gives
-//! the slot; a block runs to the next slot's offset, the last to the end of the file, and a dead
-//! slot's is empty. An arc block is a flags byte (bits 0-1 the grid exponent k: coordinates are
-//! in units of 10^k e7; bit 2 second-order deltas; bits 3-6 the base width b / 2; bit 7 a box
-//! follows), the first vertex (i32 latitude, i32 longitude), the box of its vertices (i32 min
-//! longitude, max longitude, max latitude) when bit 7 says so, then its deltas in bit-packed
-//! groups of up to ARC_GROUP vertices. A delta is zz(Δ) of a vertex's coordinate and the one before
+//! `arc_vertices.bin` holds one arc block per arc slot, at the offset `arc_index.bin` gives the
+//! slot (a fixed index, fixed_index.rs, of each slot's offset and then the end of the file);
+//! a block runs to the next slot's offset, and a dead slot's is empty. An arc block is a flags byte (bits 0-1 k, the index of its grid step in
+//! GRID_STEPS: coordinates are in units of 1, 100, 1000 or 2000 e7; bit 2 second-order deltas;
+//! bits 3-6 the base width b / 2; bit 7 a box follows), the first vertex, the box of its vertices
+//! when bit 7 says so, then its deltas in bit-packed groups of up to ARC_GROUP vertices. The first
+//! vertex is lat_u | lng_u << FIRST_LAT_BITS[k] in FIRST_BYTES[k] little-endian bytes, lat_u and
+//! lng_u the latitude + 90 degrees and the longitude + 180 degrees in grid units. The box is a
+//! byte W (1 to 4), then d0, d1 and d2, W bytes each: the box is [lng0 - 16 d0, lng0 + 16 d1,
+//! lat0 + 16 d2] in grid units from the first vertex, rounded outward from its vertices' (a reader
+//! only skips work by it). A delta is zz(Δ) of a vertex's coordinate and the one before
 //! it, or with second-order deltas zz(Δ - the Δ before it) (0 before the first). A group is a
 //! header byte dl << 4 | dg, then its ARC_GROUP (fewer in the last group) latitude deltas at b + dl
 //! bits each and its longitude deltas at b + dg bits, LSB first, padded to a byte; a short last
@@ -15,21 +19,28 @@
 //!
 //! `admin_rings.bin` holds one ring block per polygon slot: its rings, the outer ring first, each
 //! one or more chunks of refs to arc slots. A chunk is a head varint (refs << 2 | has_box << 1 |
-//! last_in_ring); with a box, the i32 min longitude, max longitude and max latitude in e7 units
-//! of its arcs' raw vertices and a varint of the bytes of refs that follow; then each ref as
-//! varint(zz(slot - the slot before it in the chunk, 0 for the first) << 1 | reversed).
+//! last_in_ring); with a box, the box; then its first ref; with a box, a varint of the bytes of its
+//! other refs; then those. A box is the extent in e7 units of its arcs' vertices as the dir's arc
+//! blocks store them (min longitude, max longitude, max latitude) rounded outward to steps of
+//! CHUNK_BOX_UNIT, each side a varint of zz(its steps - that side of the box of the boxed chunk
+//! before it in the ring block, 0 for the first). The first ref is varint(zz(slot - the first slot
+//! of the chunk before it in the ring block, 0 for the first) << 1 | reversed), each other ref
+//! varint(zz(slot - the slot before it in the chunk) << 1 | reversed): a walk reads the first ref
+//! of a chunk it skips too.
 //!
 //! Every read here is bounds-checked: a truncated or overlong varint, an offset past the end of
 //! a file, a malformed head or a coordinate past i32 in e7 units (which the builder's decoder
 //! rejects too) reads as None, never a panic.
 
 use crate::exact_pip::{edge_crosses, PointE7};
+use crate::fixed_index::FixedIndex;
 
-/// How far, per axis in e7 units, a vertex an arc block stores may lie from the raw vertex a
-/// chunk's box spans: half the coarsest grid a tier may store (builder kChunkBoxSlackE7).
-pub(crate) const CHUNK_BOX_SLACK_E7: i64 = 500;
 /// The most refs a chunk holds (builder kRefChunkMax).
 pub(crate) const REF_CHUNK_MAX: u64 = 16;
+/// The e7 units a chunk's box side steps by (builder kChunkBoxUnit), and the steps a side may take:
+/// those whose e7 value fits i32.
+pub(crate) const CHUNK_BOX_UNIT: i64 = 1024;
+pub(crate) const CHUNK_BOX_STEPS: std::ops::RangeInclusive<i64> = (i32::MIN as i64 / CHUNK_BOX_UNIT)..=(i32::MAX as i64 / CHUNK_BOX_UNIT);
 /// An arc block's flags: the grid exponent k, second-order deltas, the base width b / 2 (bits
 /// 3-6), and that a box follows the first vertex.
 pub(crate) const GRID_MASK: u8 = 0x03;
@@ -38,9 +49,29 @@ pub(crate) const BASE_WIDTH_SHIFT: u32 = 3;
 pub(crate) const HAS_BOX: u8 = 0x80;
 /// Vertices (deltas) per bit-packed group.
 pub(crate) const ARC_GROUP: usize = 16;
-/// 10^k for each grid exponent k.
-const GRID_STEPS: [i64; 4] = [1, 10, 100, 1000];
-/// For each grid exponent k, the grid units whose e7 value fits i32.
+/// The grid step, in e7 units, of each grid index k (builder kGridSteps), ascending.
+pub(crate) const GRID_STEPS: [i64; 4] = [1, 100, 1000, 2000];
+/// Per k, the bits of the first vertex's latitude, and its bytes (builder kFirstLatBits,
+/// kFirstBytes).
+pub(crate) const FIRST_LAT_BITS: [u32; 4] = [31, 25, 21, 20];
+pub(crate) const FIRST_BYTES: [usize; 4] = [8, 7, 6, 6];
+/// 90 and 180 degrees in e7 units, which the first vertex is offset by.
+pub(crate) const LAT_OFFSET_E7: i64 = 900_000_000;
+pub(crate) const LNG_OFFSET_E7: i64 = 1_800_000_000;
+/// Per grid index k, 90 and 180 degrees in its grid units (a table: dividing by a step read from
+/// the block costs more than the rest of the head).
+const FIRST_OFFSETS: [(i64, i64); 4] = {
+    let mut offsets = [(0, 0); 4];
+    let mut k = 0;
+    while k < 4 {
+        offsets[k] = (LAT_OFFSET_E7 / GRID_STEPS[k], LNG_OFFSET_E7 / GRID_STEPS[k]);
+        k += 1;
+    }
+    offsets
+};
+/// The grid units a box side's stored step stands for.
+pub(crate) const BOX_UNIT: i64 = 16;
+/// For each grid index k, the grid units whose e7 value fits i32.
 const GRID_UNITS: [GridUnits; 4] = {
     let mut units = [GridUnits { lo: 0, span: 0 }; 4];
     let mut k = 0;
@@ -71,20 +102,26 @@ pub(crate) fn varint(bytes: &[u8], at: &mut usize) -> Option<u64> {
     None
 }
 
+/// `varint`, a value under 128 (most of a ring block's) read without its loop.
+#[inline(always)]
+fn varint_short(bytes: &[u8], at: &mut usize) -> Option<u64> {
+    match bytes.get(*at) {
+        Some(&b) if b < 0x80 => {
+            *at += 1;
+            Some(u64::from(b))
+        }
+        _ => varint(bytes, at),
+    }
+}
+
 #[inline]
 pub(crate) fn unzigzag(z: u64) -> i64 {
     (z >> 1) as i64 ^ -((z & 1) as i64)
 }
 
-#[inline]
-fn i32_at(bytes: &[u8], at: &mut usize) -> Option<i32> {
-    let b = bytes.get(*at..at.checked_add(4)?)?;
-    *at += 4;
-    Some(i32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-}
-
-/// A chunk's box: the extent in e7 units of its arcs' raw vertices along the three sides a north
-/// ray's skip reads.
+/// A chunk's box: the extent in e7 units of its arcs' vertices, as the dir's arc blocks store
+/// them, rounded outward to steps of CHUNK_BOX_UNIT, along the three sides a north ray's skip
+/// reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ChunkBox {
     pub min_lng: i32,
@@ -94,13 +131,11 @@ pub(crate) struct ChunkBox {
 
 impl ChunkBox {
     /// Whether no edge of the chunk's arcs can cross the ray from `p` towards +lat: every stored
-    /// vertex lies within CHUNK_BOX_SLACK_E7 of the box, so past the box and its slack in
-    /// longitude no edge straddles p, and north of it none passes north of p.
+    /// vertex lies in the box, so west of it or at or east of its east side no edge straddles p,
+    /// and at or north of its north side none passes north of p (arc_crossings_in's own box test).
     #[inline]
     pub fn excludes(&self, p: PointE7) -> bool {
-        p.lng < self.min_lng as i64 - CHUNK_BOX_SLACK_E7
-            || p.lng >= self.max_lng as i64 + CHUNK_BOX_SLACK_E7
-            || p.lat >= self.max_lat as i64 + CHUNK_BOX_SLACK_E7
+        p.lng < self.min_lng as i64 || p.lng >= self.max_lng as i64 || p.lat >= self.max_lat as i64
     }
 
     /// Whether, besides `excludes`, `p` is on no edge of the chunk's arcs.
@@ -110,12 +145,10 @@ impl ChunkBox {
     }
 
     /// Whether no edge of the chunk's arcs comes within `lat` e7 units of latitude and `lng` of
-    /// longitude of `p`: the box, with its slack, widened by those, misses `p`.
+    /// longitude of `p`: the box, widened by those, misses `p`.
     #[inline]
     pub fn excludes_within(&self, p: PointE7, lat: i64, lng: i64) -> bool {
-        p.lng < self.min_lng as i64 - CHUNK_BOX_SLACK_E7 - lng
-            || p.lng > self.max_lng as i64 + CHUNK_BOX_SLACK_E7 + lng
-            || p.lat > self.max_lat as i64 + CHUNK_BOX_SLACK_E7 + lat
+        p.lng < self.min_lng as i64 - lng || p.lng > self.max_lng as i64 + lng || p.lat > self.max_lat as i64 + lat
     }
 }
 
@@ -141,31 +174,50 @@ pub(crate) trait RingVisitor {
 
 /// Walks a ring block's chunks in order, handing `v` the refs of each chunk it wants. None for a
 /// malformed block: a truncated or overlong varint, a chunk of no refs or of more than
-/// REF_CHUNK_MAX, a box whose byte count runs past the block or disagrees with its refs, a slot
-/// outside u32, or a last chunk that ends no ring.
+/// REF_CHUNK_MAX, a box side past i32 in e7 units, a body whose byte count runs past the block or
+/// disagrees with its refs, a slot outside u32, or a last chunk that ends no ring.
 pub(crate) fn walk_rings(block: &[u8], v: &mut impl RingVisitor) -> Option<()> {
-    let mut at = 0;
-    let mut ring_open = false;
+    let (mut at, mut ring_open) = (0, false);
+    // The steps of the last box and the last first slot, which the next chunk's are coded against.
+    let (mut steps, mut first) = ([0i64; 3], 0i64);
     while at < block.len() {
-        let head = varint(block, &mut at)?;
+        let head = varint_short(block, &mut at)?;
         let refs = head >> 2;
         if refs == 0 || refs > REF_CHUNK_MAX {
             return None;
         }
         ring_open = true;
-        if head & 2 != 0 {
-            let bbox = ChunkBox { min_lng: i32_at(block, &mut at)?, max_lng: i32_at(block, &mut at)?, max_lat: i32_at(block, &mut at)? };
-            let body = usize::try_from(varint(block, &mut at)?).ok()?;
+        let boxed = head & 2 != 0;
+        if boxed {
+            // Each side its steps, wrapping: a side outside CHUNK_BOX_STEPS after it is refused,
+            // and none in range is any less a box (a reader only skips work by it).
+            for side in &mut steps {
+                *side = side.wrapping_add(unzigzag(varint_short(block, &mut at)?));
+            }
+            if !steps.iter().all(|s| CHUNK_BOX_STEPS.contains(s)) {
+                return None;
+            }
+        }
+        let z = varint_short(block, &mut at)?;
+        let slot = slot_after(first, z)?;
+        first = slot as i64;
+        let r0 = ArcRef { slot, reversed: z & 1 != 0 };
+        if boxed {
+            let body = usize::try_from(varint_short(block, &mut at)?).ok()?;
             let end = at.checked_add(body).filter(|&end| end <= block.len())?;
-            if v.wants_chunk(&bbox) {
-                read_refs(&block[..end], &mut at, refs, v)?;
+            // Each side's steps times the unit fits i32 (CHUNK_BOX_STEPS).
+            let [west, east, north] = steps.map(|s| (s * CHUNK_BOX_UNIT) as i32);
+            if v.wants_chunk(&ChunkBox { min_lng: west, max_lng: east, max_lat: north }) {
+                v.arc(r0)?;
+                read_refs(&block[..end], &mut at, r0.slot, refs - 1, v)?;
                 if at != end {
                     return None;
                 }
             }
             at = end;
         } else {
-            read_refs(block, &mut at, refs, v)?;
+            v.arc(r0)?;
+            read_refs(block, &mut at, r0.slot, refs - 1, v)?;
         }
         if head & 1 != 0 {
             v.ring_end()?;
@@ -175,12 +227,18 @@ pub(crate) fn walk_rings(block: &[u8], v: &mut impl RingVisitor) -> Option<()> {
     (!ring_open).then_some(())
 }
 
-fn read_refs(bytes: &[u8], at: &mut usize, refs: u64, v: &mut impl RingVisitor) -> Option<()> {
-    let mut prev = 0i64;
+/// The slot of a ref whose varint is `z` (zz(slot - before) << 1 | reversed); None outside u32.
+#[inline]
+fn slot_after(before: i64, z: u64) -> Option<u32> {
+    // |the difference| < 2^62 and before < 2^32: the sum can't overflow.
+    u32::try_from(before + unzigzag(z >> 1)).ok()
+}
+
+fn read_refs(bytes: &[u8], at: &mut usize, first: u32, refs: u64, v: &mut impl RingVisitor) -> Option<()> {
+    let mut prev = first as i64;
     for _ in 0..refs {
-        let z = varint(bytes, at)?;
-        // |delta| < 2^62 and prev < 2^32: the sum can't overflow.
-        let slot = u32::try_from(prev + unzigzag(z >> 1)).ok()?;
+        let z = varint_short(bytes, at)?;
+        let slot = slot_after(prev, z)?;
         prev = slot as i64;
         v.arc(ArcRef { slot, reversed: z & 1 != 0 })?;
     }
@@ -190,31 +248,34 @@ fn read_refs(bytes: &[u8], at: &mut usize, refs: u64, v: &mut impl RingVisitor) 
 /// The arc files a set of ring blocks refers to.
 #[derive(Clone, Copy)]
 pub(crate) struct ArcFiles<'a> {
-    /// arc_index.bin: a u32 offset into `vertices` per arc slot.
-    pub index: &'a [u8],
+    /// arc_index.bin: each arc slot's offset into `vertices`, then the end of the last block.
+    pub index: FixedIndex<'a>,
     /// arc_vertices.bin: the arc blocks.
     pub vertices: &'a [u8],
 }
 
 impl<'a> ArcFiles<'a> {
+    /// The arc files of these bytes: an arc_index.bin that is no fixed index holds no slot.
+    #[cfg(test)]
+    pub fn new(index: &'a [u8], vertices: &'a [u8]) -> Self {
+        ArcFiles { index: FixedIndex::parse(index).unwrap_or(FixedIndex::EMPTY), vertices }
+    }
+
+    /// The arc files of an index parsed once (`FixedIndex::parts`).
+    pub fn from_parts(index: &'a [u8], parts: (usize, usize), vertices: &'a [u8]) -> Self {
+        ArcFiles { index: FixedIndex::from_parts(index, parts), vertices }
+    }
+
     pub fn slots(&self) -> usize {
-        self.index.len() / 4
+        self.index.len().saturating_sub(1)
     }
 
-    fn offset(&self, slot: usize) -> Option<usize> {
-        let at = slot.checked_mul(4)?;
-        let b = self.index.get(at..at.checked_add(4)?)?;
-        usize::try_from(u32::from_le_bytes([b[0], b[1], b[2], b[3]])).ok()
-    }
-
-    /// Where arc slot `slot`'s block lies in `vertices`, from its offset to the next slot's (to
-    /// the end of the file for the last slot); None for a slot past the index, and a block empty
-    /// or past the end of the file.
+    /// Where arc slot `slot`'s block lies in `vertices`, from its offset to the next one; None
+    /// for a slot past the index, and a block empty or past the end of the file.
     #[inline]
     fn span(&self, slot: u32) -> Option<(usize, usize)> {
-        let slot = usize::try_from(slot).ok()?;
-        let start = self.offset(slot)?;
-        let end = if slot + 1 < self.slots() { self.offset(slot + 1)? } else { self.vertices.len() };
+        let (start, end) = self.index.pair(usize::try_from(slot).ok()?)?;
+        let (start, end) = (start as usize, end as usize);
         (start < end && end <= self.vertices.len()).then_some((start, end))
     }
 
@@ -263,14 +324,72 @@ impl GridUnits {
     }
 }
 
+/// The `n` (at most 8) little-endian bytes at `at` of `bytes`; None past its end.
+#[inline(always)]
+fn le_at(bytes: &[u8], at: usize, n: usize) -> Option<u64> {
+    let mask = if n == 8 { u64::MAX } else { (1u64 << (8 * n)) - 1 };
+    match bytes.get(at..at.checked_add(8)?) {
+        Some(b) => Some(u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]) & mask),
+        None => {
+            let b = bytes.get(at..at.checked_add(n)?)?;
+            let mut buf = [0u8; 8];
+            buf[..n].copy_from_slice(b);
+            Some(u64::from_le_bytes(buf))
+        }
+    }
+}
+
+/// An arc block's first vertex in grid units, at byte 1 of its block, for grid index k: None for
+/// one off the globe.
+#[inline(always)]
+pub(crate) fn first_vertex(block: &[u8], k: usize) -> Option<(i64, i64)> {
+    let packed = le_at(block, 1, FIRST_BYTES[k])?;
+    let (lat_off, lng_off) = FIRST_OFFSETS[k];
+    let lat_u = (packed & ((1u64 << FIRST_LAT_BITS[k]) - 1)) as i64;
+    let lng_u = (packed >> FIRST_LAT_BITS[k]) as i64;
+    (lat_u <= 2 * lat_off && lng_u <= 2 * lng_off).then_some((lat_u - lat_off, lng_u - lng_off))
+}
+
 #[inline(always)]
 fn arc_head(block: &[u8]) -> Option<ArcHead> {
-    let flags = *block.first()?;
-    let (step, units) = (GRID_STEPS[(flags & GRID_MASK) as usize], GRID_UNITS[(flags & GRID_MASK) as usize]);
-    let mut at = 1;
-    let mut coordinate = || i32_at(block, &mut at).map(i64::from).filter(|&c| units.hold(c));
-    let (lat, lng) = (coordinate()?, coordinate()?);
-    let bbox = if flags & HAS_BOX != 0 { Some([coordinate()?, coordinate()?, coordinate()?]) } else { None };
+    arc_head_in(block, block.len())
+}
+
+/// `arc_head` of the block in the first `len` of `bytes`, which may go on past it (as
+/// `arc_crossings_in`'s do), so that its fields load a word at a time.
+#[inline(always)]
+fn arc_head_in(bytes: &[u8], len: usize) -> Option<ArcHead> {
+    let flags = *bytes.get(..len)?.first()?;
+    let k = (flags & GRID_MASK) as usize;
+    let (step, units) = (GRID_STEPS[k], GRID_UNITS[k]);
+    let mut at = 1 + FIRST_BYTES[k];
+    if at > len {
+        return None;
+    }
+    let (lat, lng) = first_vertex(bytes, k)?;
+    let bbox = if flags & HAS_BOX != 0 {
+        let word = bytes.get(at..).and_then(<[u8]>::first_chunk::<8>).map(|b| u64::from_le_bytes(*b));
+        let w = usize::from(*bytes.get(at)?);
+        if !(1..=4).contains(&w) || at + 1 + 3 * w > len {
+            return None;
+        }
+        let (d0, d1, d2) = match word {
+            // The width byte and the three sides, at most 7 bytes, in one word (most boxes).
+            Some(x) if w <= 2 => {
+                let (bits, mask) = (8 * w as u32, (1u64 << (8 * w)) - 1);
+                ((x >> 8 & mask) as i64, (x >> (8 + bits) & mask) as i64, (x >> (8 + 2 * bits) & mask) as i64)
+            }
+            _ => (le_at(bytes, at + 1, w)? as i64, le_at(bytes, at + 1 + w, w)? as i64, le_at(bytes, at + 1 + 2 * w, w)? as i64),
+        };
+        at += 1 + 3 * w;
+        let side = [lng - BOX_UNIT * d0, lng + BOX_UNIT * d1, lat + BOX_UNIT * d2];
+        if !side.iter().all(|&c| units.hold(c)) {
+            return None;
+        }
+        Some(side)
+    } else {
+        None
+    };
     let (second_order, base_width) = (flags & SECOND_ORDER != 0, 2 * u32::from(flags >> BASE_WIDTH_SHIFT & 15));
     Some(ArcHead { step, lat, lng, bbox, deltas: at, units, second_order, base_width })
 }
@@ -418,7 +537,7 @@ fn arc_crossings(block: &[u8], p: PointE7) -> Option<ArcCrossings> {
 /// against the grid's range.
 #[inline(never)]
 fn arc_crossings_in(bytes: &[u8], len: usize, p: PointE7) -> Option<ArcCrossings> {
-    let head = arc_head(bytes.get(..len)?)?;
+    let head = arc_head_in(bytes, len)?;
     let step = head.step;
     if let Some([min_lng, max_lng, max_lat]) = head.bbox {
         if p.lng < min_lng * step || p.lng >= max_lng * step || p.lat >= max_lat * step {
@@ -457,9 +576,9 @@ fn arc_crossings_in(bytes: &[u8], len: usize, p: PointE7) -> Option<ArcCrossings
 fn first_east_of(step: i64, p: PointE7) -> i64 {
     let floored = match step {
         1 => p.lng,
-        10 => p.lng.div_euclid(10),
         100 => p.lng.div_euclid(100),
-        _ => p.lng.div_euclid(1000),
+        1000 => p.lng.div_euclid(1000),
+        _ => p.lng.div_euclid(2000),
     };
     floored.clamp(-(1 << 40), 1 << 40) + 1
 }
@@ -498,7 +617,8 @@ impl Default for ArcMemo {
 }
 
 impl ArcMemo {
-    /// Marks a free entry; no ring's ref names it (it would need a 16 GiB arc_index.bin).
+    /// Marks a free entry; no ring's ref names it (arc_index.bin's u32 count holds the slots and
+    /// the end, so a slot is at most 2^32 - 3).
     const FREE: u32 = u32::MAX;
 
     /// How many arcs and vertices were read at this point.

@@ -10,12 +10,17 @@
 //! The kinds and their members, in order:
 //! - places: place_cells.bin, place_nodes.bin (its PNL5 blocks unpacked), place_hidden.bin;
 //! - pois: poi_records.bin (R2's rows), poi_vertices.bin (its V2 blocks unpacked);
-//! - arcs: arc_index.bin and arc_vertices.bin (the arc blocks unpacked, the index computed);
-//! - cols: one fixed-width file (COLS_FILES), its rows split into their fields.
+//! - arcs: arc_index.bin, arc_vertices.bin (the arc blocks unpacked, the index computed: a fixed
+//!   index of each slot's offset and the end, its directory in a scratch file until the last block
+//!   is written) and admin_rings.bin (its chunks' boxes and lengths computed);
+//! - cols: one fixed-width file (COLS_FILES), its rows split into their fields;
+//! - polygons: admin_polygons.bin (its records as rows of today's fields, their codes and code
+//!   table computed) and admin_ring_index.bin (computed from the rows' ring block lengths, its
+//!   directory in a scratch file until the last block is written).
 //!
 //! A unit's stream, integers little-endian:
 //! - "GTT1", the transport version (u32, TRANSPORT_VERSION) and the kind (u8: 1 places, 2 pois,
-//!   3 arcs, 4 cols);
+//!   3 arcs, 4 cols, 5 polygons);
 //! - the members: their count (u8), then each one's name (a u8 length and its bytes) and size
 //!   (u64), in the kind's order;
 //! - cols only: the row's fields, their count (u16), then each one's width in bytes (u8: 1, 2, 4
@@ -52,15 +57,32 @@
 //!   stored vertices, q_lat and q_lng as u16 P P (encodings 0 to 2) or as u32 p s (encoding 3);
 //!   the tail is the pad.
 //! - arcs: an arc slot a unit: its vertex count B (0: an empty block); then each arc's flags R and
-//!   its first vertex as the zigzagged differences from the last vertex of the arc before it in
-//!   the chunk ((0, 0) for the first) B B (u64); then the arcs' group header bytes R; then their
-//!   deltas zl, zg B B (u64), as their blocks hold them.
+//!   its first vertex's ref B (u16: 0, or one of the last 4,096 arcs' endpoints in the chunk,
+//!   arcs.rs); for an arc of ref 0 its first vertex as the zigzagged differences from the last
+//!   vertex of the arc before it in the chunk ((0, 0) for the first) B B (u64); then the arcs'
+//!   deltas zl, zg B B (u64), as their blocks hold them; then the chunk's header exceptions, each
+//!   its group's place among the chunk's groups D (u32) and its header byte R. Every other
+//!   group's header is the one the builder's rule gives its deltas, which decode works out. rings,
+//!   a ring chunk a unit: its head varint's value << 1 | whether a ring block starts at it R (u8),
+//!   its first ref as zz(slot - the first slot of the chunk before it in the transport chunk, 0 for
+//!   the first) << 1 | reversed B (u64), its other refs as the chunk stores them B (u64); decode
+//!   writes a boxed chunk's box (the extent of its arcs rounded outward, each slot's from the arc
+//!   section, kept in a scratch file of 12 bytes a slot and read back a page at a time) and the
+//!   bytes its other refs take, its box and first ref coded against the chunk before it in its
+//!   ring block.
 //! - cols: a row a unit, each field in its column, a column holding one field or one the row
 //!   repeats (cols.rs gives each file's columns and their encodings); the tail is the bytes after
 //!   the last whole row.
+//! - polygons: a record a unit: its ring block's length B (u32), name S, area B, country code R
+//!   (u16), level byte R and rank R (u8); decode gives each (country code, level, rank) its code
+//!   in the order they are first seen (at most 65,535, a table of 512 KiB of decode's heap at the
+//!   cap), writes the code table and count after the records, and the ring index of the running
+//!   sum of the lengths from 0 and its end.
 //!
-//! Decode holds one chunk and a small buffer for each member it writes, at most
-//! max(CHUNK_BYTES, the largest unit's columns) + DECODE_OVERHEAD bytes of heap. It refuses a
+//! Decode holds one chunk and a small buffer for each member it writes (a fixed index's block
+//! of 256 values, an arcs unit's window of 4,096 arcs' endpoints, 64 KiB, and the 64 pages of its
+//! slot extents it holds, 192 KiB, besides), at most max(CHUNK_BYTES, the largest unit's columns)
+//! + DECODE_OVERHEAD bytes of heap. It refuses a
 //! malformed stream with an error, never a panic, and writes nothing to a member past the error
 //! or past the member's size.
 
@@ -69,8 +91,9 @@ mod cols;
 mod container;
 mod places;
 mod pois;
+mod polygons;
 
-use crate::lower_hex;
+use crate::{lower_hex, ADMIN_RING_INDEX_FILE};
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -88,10 +111,11 @@ pub enum Kind {
     Pois,
     Arcs,
     Cols,
+    Polygons,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 4] = [Kind::Places, Kind::Pois, Kind::Arcs, Kind::Cols];
+    pub const ALL: [Kind; 5] = [Kind::Places, Kind::Pois, Kind::Arcs, Kind::Cols, Kind::Polygons];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -99,6 +123,7 @@ impl Kind {
             Kind::Pois => "pois",
             Kind::Arcs => "arcs",
             Kind::Cols => "cols",
+            Kind::Polygons => "polygons",
         }
     }
 
@@ -112,6 +137,7 @@ impl Kind {
             Kind::Pois => 2,
             Kind::Arcs => 3,
             Kind::Cols => 4,
+            Kind::Polygons => 5,
         }
     }
 
@@ -127,6 +153,7 @@ impl Kind {
             Kind::Pois => &pois::MEMBERS,
             Kind::Arcs => &arcs::MEMBERS,
             Kind::Cols => &[],
+            Kind::Polygons => &polygons::MEMBERS,
         }
     }
 }
@@ -146,8 +173,9 @@ pub struct Decoded<W> {
 }
 
 /// Writes the unit of `kind` for the member files in `dir` to `out`: the stream before zstd. A
-/// cols unit is of `file` (one of COLS_FILES); the other kinds take none. An error for a file
-/// the stream can't give back byte for byte.
+/// cols unit is of `file` (one of COLS_FILES); the other kinds take none. An arcs unit reads where
+/// the ring blocks start from the dir's admin_ring_index.bin too, when admin_rings.bin holds any.
+/// An error for a file the stream can't give back byte for byte.
 pub fn encode(kind: Kind, dir: &Path, file: Option<&str>, out: impl Write) -> io::Result<()> {
     let names: Vec<&str> = match (kind, file) {
         (Kind::Cols, Some(f)) => vec![cols::layout_of(f)?.0],
@@ -168,13 +196,24 @@ pub fn encode(kind: Kind, dir: &Path, file: Option<&str>, out: impl Write) -> io
             pois::encode(&mut w, &files[0], &files[1])?
         }
         Kind::Arcs => {
+            // Where admin_rings.bin's ring blocks start, from the ring offsets beside it: no
+            // member, as decode needs only a bit per chunk of them.
+            let starts = if files[2].len() == 0 {
+                Vec::new()
+            } else {
+                arcs::ring_block_starts(&container::Source::open(&dir.join(ADMIN_RING_INDEX_FILE))?, files[2].len())?
+            };
             container::write_head(&mut w, kind, &members, None)?;
-            arcs::encode(&mut w, &files[0], &files[1])?
+            arcs::encode(&mut w, &files[0], &files[1], &files[2], &starts)?
         }
         Kind::Cols => {
             let layout = cols::layout_of(names[0])?.1;
             container::write_head(&mut w, kind, &members, Some(&layout.fields()))?;
             cols::encode(&mut w, &files[0], layout)?
+        }
+        Kind::Polygons => {
+            container::write_head(&mut w, kind, &members, None)?;
+            polygons::encode(&mut w, &files[0], &files[1])?
         }
     }
     w.flush()
@@ -195,8 +234,9 @@ pub fn decode<W: Write>(input: impl Read, scratch: &Path, mut member: impl FnMut
     match head.kind {
         Kind::Places => places::decode(&mut r, &mut chunk, &mut outs, scratch)?,
         Kind::Pois => pois::decode(&mut r, &mut chunk, &mut outs)?,
-        Kind::Arcs => arcs::decode(&mut r, &mut chunk, &mut outs)?,
+        Kind::Arcs => arcs::decode(&mut r, &mut chunk, &mut outs, scratch)?,
         Kind::Cols => cols::decode(&mut r, &mut chunk, &mut outs[0], head.fields.as_deref().unwrap_or(&[]))?,
+        Kind::Polygons => polygons::decode(&mut r, &mut chunk, &mut outs, scratch)?,
     }
     r.end()?;
     let mut members = Vec::with_capacity(outs.len());

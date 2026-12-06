@@ -1,6 +1,6 @@
 //! geocoder-transport encode <kind> <dir> [<file>]
 //!   writes the transport unit of the member files in <dir> to stdout: the stream before zstd
-//!   (query_server::transport). <kind> is places, pois, arcs or cols; cols takes its file, one of
+//!   (query_server::transport). <kind> is places, pois, arcs, cols or polygons; cols takes its file, one of
 //!   transport::COLS_FILES.
 //! geocoder-transport decode <unit.tt.zst | -> <dir>
 //!   decodes a unit (zstd-compressed; - reads it from stdin) into its members in <dir>, each
@@ -42,7 +42,7 @@ fn summary(verb: &str, kind: Kind, members: &[Member]) -> String {
 }
 
 fn encode(kind: &str, dir: &str, file: Option<&str>) -> io::Result<String> {
-    let kind = Kind::from_name(kind).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("{kind} is no kind: places, pois, arcs or cols")))?;
+    let kind = Kind::from_name(kind).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("{kind} is no kind: places, pois, arcs, cols or polygons")))?;
     let mut out = io::stdout().lock();
     transport::encode(kind, Path::new(dir), file, &mut out)?;
     out.flush()?;

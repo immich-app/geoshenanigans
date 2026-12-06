@@ -2,7 +2,7 @@
 //! the `fixtures` feature, for the crates that read them: arcs given as e7 vertices, admin polygon
 //! records whose rings are refs to those arcs, and the four files they make.
 
-use crate::arc_blocks::{ARC_GROUP, BASE_WIDTH_SHIFT, HAS_BOX, SECOND_ORDER};
+use crate::arc_blocks::{ARC_GROUP, BASE_WIDTH_SHIFT, BOX_UNIT, FIRST_BYTES, FIRST_LAT_BITS, GRID_STEPS, HAS_BOX, LAT_OFFSET_E7, LNG_OFFSET_E7, SECOND_ORDER};
 use crate::exact_pip::{to_e7, PointE7};
 use crate::{AdminPolygon, NO_DATA};
 
@@ -67,26 +67,27 @@ impl Ref {
     }
 }
 
-/// The extent in e7 units of an arc's raw vertices, along the three sides a chunk's box keeps.
+/// The extent in e7 units of an arc's vertices as its block stores them, along the three sides a
+/// chunk's box keeps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RawBox {
+pub struct ArcExtent {
     pub min_lng: i32,
     pub max_lng: i32,
     pub max_lat: i32,
 }
 
-impl RawBox {
-    pub const EMPTY: RawBox = RawBox { min_lng: i32::MAX, max_lng: i32::MIN, max_lat: i32::MIN };
+impl ArcExtent {
+    pub const EMPTY: ArcExtent = ArcExtent { min_lng: i32::MAX, max_lng: i32::MIN, max_lat: i32::MIN };
 
-    pub fn of(vertices: &[PointE7]) -> RawBox {
-        let mut b = RawBox::EMPTY;
+    pub fn of(vertices: &[PointE7]) -> ArcExtent {
+        let mut b = ArcExtent::EMPTY;
         for v in vertices {
-            b.add(RawBox { min_lng: v.lng as i32, max_lng: v.lng as i32, max_lat: v.lat as i32 });
+            b.add(ArcExtent { min_lng: v.lng as i32, max_lng: v.lng as i32, max_lat: v.lat as i32 });
         }
         b
     }
 
-    pub fn add(&mut self, o: RawBox) {
+    pub fn add(&mut self, o: ArcExtent) {
         self.min_lng = self.min_lng.min(o.min_lng);
         self.max_lng = self.max_lng.max(o.max_lng);
         self.max_lat = self.max_lat.max(o.max_lat);
@@ -150,14 +151,45 @@ pub fn pack_groups(zl: &[u64], zg: &[u64], b: u32) -> Vec<u8> {
     out
 }
 
-/// The arc block of `vertices` (e7 units, each a multiple of 10^k, at least one), with the box of
-/// its vertices when `boxed`, its deltas first- or second-order whichever takes fewer bytes (first
-/// on a tie), as the builder's encode_arc.
+/// The grid step, in e7 units, of grid index k (builder kGridSteps: 1, 100, 1000, 2000).
+pub fn grid_step(k: u8) -> i64 {
+    GRID_STEPS[k as usize]
+}
+
+/// An arc block's flags byte and first vertex (grid units, on the globe) as the builder writes
+/// them: the flags, then lat + 90 degrees | (lng + 180 degrees) << FIRST_LAT_BITS[k] in
+/// FIRST_BYTES[k] bytes.
+pub fn head_bytes(flags: u8, lat: i64, lng: i64) -> Vec<u8> {
+    let k = (flags & 3) as usize;
+    let step = GRID_STEPS[k];
+    let (lat_u, lng_u) = (lat + LAT_OFFSET_E7 / step, lng + LNG_OFFSET_E7 / step);
+    assert!((0..=2 * LAT_OFFSET_E7 / step).contains(&lat_u) && (0..=2 * LNG_OFFSET_E7 / step).contains(&lng_u), "a first vertex off the globe");
+    let packed = lat_u as u64 | (lng_u as u64) << FIRST_LAT_BITS[k];
+    let mut out = vec![flags];
+    out.extend(&packed.to_le_bytes()[..FIRST_BYTES[k]]);
+    out
+}
+
+/// A box's bytes as the builder writes them: the width W (the fewest of 1 to 4 bytes that hold
+/// the sides) and the sides d0, d1, d2 (`sides`), W bytes each.
+pub fn box_bytes(sides: [u64; 3]) -> Vec<u8> {
+    let widest = sides[0].max(sides[1]).max(sides[2]);
+    let w = (1..4).find(|&w| widest >> (8 * w) == 0).unwrap_or(4);
+    let mut out = vec![w as u8];
+    for d in sides {
+        out.extend(&d.to_le_bytes()[..w]);
+    }
+    out
+}
+
+/// The arc block of `vertices` (e7 units, each a multiple of grid_step(k), on the globe, at least
+/// one), with the box of its vertices when `boxed`, its deltas first- or second-order whichever
+/// takes fewer bytes (first on a tie), as the builder's encode_arc.
 pub fn encode_arc(k: u8, vertices: &[PointE7], boxed: bool) -> Vec<u8> {
     assert!(k <= 3 && !vertices.is_empty());
-    let step = 10i64.pow(k as u32);
+    let step = grid_step(k);
     let unit = |c: i64| {
-        assert_eq!(c % step, 0, "a vertex off the 10^{k} grid");
+        assert_eq!(c % step, 0, "a vertex off the grid of {step} e7");
         i32::try_from(c / step).expect("a coordinate past i32 grid units")
     };
     let units: Vec<(i64, i64)> = vertices.iter().map(|v| (unit(v.lat) as i64, unit(v.lng) as i64)).collect();
@@ -169,67 +201,98 @@ pub fn encode_arc(k: u8, vertices: &[PointE7], boxed: bool) -> Vec<u8> {
     let ((first, b1), (second, b2)) = (pick(false), pick(true));
     let second_order = second.len() < first.len();
     let (groups, b) = if second_order { (second, b2) } else { (first, b1) };
-    let mut out = vec![k | if second_order { SECOND_ORDER } else { 0 } | ((b / 2) as u8) << BASE_WIDTH_SHIFT | if boxed { HAS_BOX } else { 0 }];
-    out.extend((units[0].0 as i32).to_le_bytes());
-    out.extend((units[0].1 as i32).to_le_bytes());
+    let flags = k | if second_order { SECOND_ORDER } else { 0 } | ((b / 2) as u8) << BASE_WIDTH_SHIFT | if boxed { HAS_BOX } else { 0 };
+    let (lat0, lng0) = units[0];
+    let mut out = head_bytes(flags, lat0, lng0);
     if boxed {
         let pts: Vec<PointE7> = units.iter().map(|&(lat, lng)| PointE7 { lat, lng }).collect();
-        let bx = RawBox::of(&pts);
-        for c in [bx.min_lng, bx.max_lng, bx.max_lat] {
-            out.extend(c.to_le_bytes());
-        }
+        let bx = ArcExtent::of(&pts);
+        let up = |span: i64| (span as u64).div_ceil(BOX_UNIT as u64);
+        out.extend(box_bytes([up(lng0 - bx.min_lng as i64), up(bx.max_lng as i64 - lng0), up(bx.max_lat as i64 - lat0)]));
     }
     out.extend(groups);
     out
 }
 
-/// An arc block of grid exponent `k`, first vertex `first` (grid units) and first-order `deltas`
-/// (grid units), packed at the narrowest base width as given: no range check, for blocks a
-/// decoder must refuse.
-pub fn arc_block_of_deltas(k: u8, first: (i32, i32), deltas: &[(i64, i64)]) -> Vec<u8> {
+/// An arc block of grid index `k`, first vertex `first` (grid units, on the globe) and
+/// first-order `deltas` (grid units), packed at the narrowest base width as given: no range check
+/// of the vertices after the first, for blocks a decoder must refuse.
+pub fn arc_block_of_deltas(k: u8, first: (i64, i64), deltas: &[(i64, i64)]) -> Vec<u8> {
     let zl: Vec<u64> = deltas.iter().map(|d| zigzag(d.0)).collect();
     let zg: Vec<u64> = deltas.iter().map(|d| zigzag(d.1)).collect();
     let b = base_width(&zl, &zg);
-    let mut out = vec![k | ((b / 2) as u8) << BASE_WIDTH_SHIFT];
-    out.extend(first.0.to_le_bytes());
-    out.extend(first.1.to_le_bytes());
+    let mut out = head_bytes(k | ((b / 2) as u8) << BASE_WIDTH_SHIFT, first.0, first.1);
     out.extend(pack_groups(&zl, &zg, b));
     out
 }
 
-/// One ring's chunks as the builder cuts them, a boxed chunk spanning `box_of` each of its arcs.
-pub fn encode_ring(refs: &[Ref], box_of: impl Fn(u32) -> RawBox) -> Vec<u8> {
-    let mut out = Vec::new();
-    let mut chunk = |refs: &[Ref], boxed: bool, last: bool| {
-        put_varint((refs.len() as u64) << 2 | (boxed as u64) << 1 | last as u64, &mut out);
+/// A ring block's chunks as they are written, one after another: what the next chunk's box (in
+/// steps of 1024 e7) and first ref are coded against (builder RingBlockWriter).
+#[derive(Default)]
+pub struct RingBlockWriter {
+    steps: [i64; 3],
+    first: i64,
+}
+
+impl RingBlockWriter {
+    /// One chunk of `refs`, boxed by `bbox` (e7, rounded outward to steps of 1024 as it is written)
+    /// when `boxed`, the last of its ring when `last`.
+    pub fn chunk(&mut self, refs: &[Ref], boxed: bool, bbox: ArcExtent, last: bool, out: &mut Vec<u8>) {
+        put_varint((refs.len() as u64) << 2 | (boxed as u64) << 1 | last as u64, out);
+        if boxed {
+            let unit = crate::arc_blocks::CHUNK_BOX_UNIT;
+            let steps = [(bbox.min_lng as i64).div_euclid(unit), (bbox.max_lng as i64 + unit - 1).div_euclid(unit), (bbox.max_lat as i64 + unit - 1).div_euclid(unit)];
+            for (s, was) in steps.iter().zip(self.steps) {
+                put_varint(zigzag(s - was), out);
+            }
+            self.steps = steps;
+        }
+        put_varint(zigzag(refs[0].slot as i64 - self.first) << 1 | refs[0].reversed as u64, out);
+        self.first = refs[0].slot as i64;
         let mut body = Vec::new();
-        let mut prev = 0i64;
-        for r in refs {
-            put_varint(zigzag(r.slot as i64 - prev) << 1 | r.reversed as u64, &mut body);
-            prev = r.slot as i64;
+        for w in refs.windows(2) {
+            put_varint(zigzag(w[1].slot as i64 - w[0].slot as i64) << 1 | w[1].reversed as u64, &mut body);
         }
         if boxed {
-            let mut b = RawBox::EMPTY;
-            refs.iter().for_each(|r| b.add(box_of(r.slot)));
-            for c in [b.min_lng, b.max_lng, b.max_lat] {
-                out.extend(c.to_le_bytes());
-            }
-            put_varint(body.len() as u64, &mut out);
+            put_varint(body.len() as u64, out);
         }
         out.extend(body);
-    };
-    if refs.len() <= CHUNK_BOX_MIN_REFS {
-        chunk(refs, false, true);
-        return out;
     }
-    let mut first = 0;
-    for i in 0..refs.len() {
-        let count = i - first + 1;
-        let cut = count == REF_CHUNK_MAX || (count >= REF_CHUNK_MIN && mix64(refs[i].slot as u64) & REF_CHUNK_CUT_MASK == REF_CHUNK_CUT_MASK);
-        if i + 1 == refs.len() || cut {
-            chunk(&refs[first..=i], true, i + 1 == refs.len());
-            first = i + 1;
+
+    /// One ring's chunks as the builder cuts them, a boxed chunk spanning `box_of` each of its arcs
+    /// (the builder's: the extent of the arc's vertices as the dir stores them).
+    pub fn ring(&mut self, refs: &[Ref], box_of: &impl Fn(u32) -> ArcExtent, out: &mut Vec<u8>) {
+        let mut chunk = |w: &mut Self, refs: &[Ref], boxed: bool, last: bool| {
+            let mut b = ArcExtent::EMPTY;
+            refs.iter().for_each(|r| b.add(box_of(r.slot)));
+            w.chunk(refs, boxed, b, last, out);
+        };
+        if refs.len() <= CHUNK_BOX_MIN_REFS {
+            chunk(self, refs, false, true);
+            return;
         }
+        let mut first = 0;
+        for i in 0..refs.len() {
+            let count = i - first + 1;
+            let cut = count == REF_CHUNK_MAX || (count >= REF_CHUNK_MIN && mix64(refs[i].slot as u64) & REF_CHUNK_CUT_MASK == REF_CHUNK_CUT_MASK);
+            if i + 1 == refs.len() || cut {
+                chunk(self, &refs[first..=i], true, i + 1 == refs.len());
+                first = i + 1;
+            }
+        }
+    }
+}
+
+/// A ring block of one ring.
+pub fn encode_ring(refs: &[Ref], box_of: impl Fn(u32) -> ArcExtent) -> Vec<u8> {
+    encode_ring_block(&[refs.to_vec()], box_of)
+}
+
+/// A ring block of these rings, the outer first: each chunk coded against the one before it.
+pub fn encode_ring_block(rings: &[Vec<Ref>], box_of: impl Fn(u32) -> ArcExtent) -> Vec<u8> {
+    let (mut w, mut out) = (RingBlockWriter::default(), Vec::new());
+    for r in rings {
+        w.ring(r, &box_of, &mut out);
     }
     out
 }
@@ -286,7 +349,7 @@ pub fn exact_area(rings: &[Vec<PointE7>]) -> f32 {
 /// Admin polygons and the arcs their rings are made of, in slot order.
 #[derive(Default)]
 pub struct ArcFixture {
-    arcs: Vec<(Vec<u8>, RawBox)>,
+    arcs: Vec<Vec<u8>>,
     polygons: Vec<(AdminPolygon, Vec<Vec<Ref>>)>,
 }
 
@@ -295,21 +358,32 @@ impl ArcFixture {
         Self::default()
     }
 
-    /// An arc of `vertices`, boxed from ARC_BBOX_MIN_VERTICES on as the builder boxes one, its
-    /// raw vertices the stored ones; its slot.
+    /// An arc of `vertices`, boxed from ARC_BBOX_MIN_VERTICES on as the builder boxes one; its
+    /// slot.
     pub fn arc(&mut self, k: u8, vertices: &[PointE7]) -> u32 {
-        self.arc_block(encode_arc(k, vertices, vertices.len() >= ARC_BBOX_MIN_VERTICES), RawBox::of(vertices))
+        self.arc_block(encode_arc(k, vertices, vertices.len() >= ARC_BBOX_MIN_VERTICES))
     }
 
-    /// An arc slot holding `block` as given, whose raw vertices `raw` spans; its slot.
-    pub fn arc_block(&mut self, block: Vec<u8>, raw: RawBox) -> u32 {
-        self.arcs.push((block, raw));
+    /// An arc slot holding `block` as given; its slot.
+    pub fn arc_block(&mut self, block: Vec<u8>) -> u32 {
+        self.arcs.push(block);
         self.arcs.len() as u32 - 1
     }
 
     /// A dead arc slot: an empty block.
     pub fn dead_arc(&mut self) -> u32 {
-        self.arc_block(Vec::new(), RawBox::EMPTY)
+        self.arc_block(Vec::new())
+    }
+
+    /// The extent of slot `slot`'s stored vertices; empty for a dead slot and a block that
+    /// doesn't decode.
+    pub fn extent(&self, slot: u32) -> ArcExtent {
+        let block = self.arcs.get(slot as usize).map_or(&[][..], |b| &b[..]);
+        let mut e = ArcExtent::EMPTY;
+        match crate::arc_blocks::arc_vertices(block, |v| e.add(ArcExtent::of(&[v]))) {
+            Some(_) => e,
+            None => ArcExtent::EMPTY,
+        }
     }
 
     /// A polygon whose rings, outer first, are the refs given (none: a polygon without rings).
@@ -330,24 +404,30 @@ impl ArcFixture {
         self.polygon(AdminPolygon { name_id: NO_DATA, ..record(0, 0, 0.0) }, &[])
     }
 
+    /// The arc slots, dead ones included.
+    pub fn arc_slots(&self) -> usize {
+        self.arcs.len()
+    }
+
+    /// arc_index.bin: each slot's block offset, then the end, as a fixed index.
     pub fn arc_index(&self) -> Vec<u8> {
         let mut offset = 0u32;
-        let mut index = Vec::new();
-        for (block, _) in &self.arcs {
-            index.extend(offset.to_le_bytes());
+        let mut offsets = Vec::with_capacity(self.arcs.len() + 1);
+        for block in &self.arcs {
+            offsets.push(offset);
             offset += block.len() as u32;
         }
-        index
+        offsets.push(offset);
+        crate::fixed_index::encode(&offsets).expect("offsets ascend")
     }
 
     pub fn arc_vertices(&self) -> Vec<u8> {
-        self.arcs.iter().flat_map(|(block, _)| block.iter().copied()).collect()
+        self.arcs.iter().flat_map(|block| block.iter().copied()).collect()
     }
 
-    /// The ring block of each polygon, in slot order.
+    /// The ring block of each polygon, in slot order, each chunk boxed by its arcs' extents.
     pub fn ring_blocks(&self) -> Vec<Vec<u8>> {
-        let box_of = |slot: u32| self.arcs.get(slot as usize).map_or(RawBox::EMPTY, |a| a.1);
-        self.polygons.iter().map(|(_, rings)| rings.iter().flat_map(|r| encode_ring(r, box_of)).collect()).collect()
+        self.polygons.iter().map(|(_, rings)| encode_ring_block(rings, |slot| self.extent(slot))).collect()
     }
 
     /// Each polygon's record as written: its ring block's offset and length in admin_rings.bin
@@ -361,10 +441,19 @@ impl ArcFixture {
         }).collect()
     }
 
-    /// admin_polygons.bin, admin_rings.bin, arc_index.bin and arc_vertices.bin, by name.
-    pub fn files(&self) -> [(&'static str, Vec<u8>); 4] {
+    /// admin_polygons.bin and admin_ring_index.bin of the records (lib.rs admin_polygon_files).
+    pub fn polygon_files(&self) -> (Vec<u8>, Vec<u8>) {
+        let rings: usize = self.ring_blocks().iter().map(Vec::len).sum();
+        crate::admin_polygon_files(&self.records(), rings as u64)
+    }
+
+    /// admin_polygons.bin, admin_ring_index.bin, admin_rings.bin, arc_index.bin and
+    /// arc_vertices.bin, by name.
+    pub fn files(&self) -> [(&'static str, Vec<u8>); 5] {
+        let (polygons, ring_index) = self.polygon_files();
         [
-            ("admin_polygons.bin", self.records().iter().flat_map(record_bytes).collect()),
+            ("admin_polygons.bin", polygons),
+            (crate::ADMIN_RING_INDEX_FILE, ring_index),
             ("admin_rings.bin", self.ring_blocks().concat()),
             ("arc_index.bin", self.arc_index()),
             ("arc_vertices.bin", self.arc_vertices()),

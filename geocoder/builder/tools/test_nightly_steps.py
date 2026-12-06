@@ -1291,7 +1291,7 @@ class AdminGateStepTest(unittest.TestCase):
     def test_the_exact_tier_comes_down_before_the_build_and_the_fetch_beside_it_skips_it(self):
         download = step_script("Download PBF and previous indexes")
         self.assertIn('--only "$WORKDIR/exact.keys"', download)
-        for key in ("admin_polygons.tt.zst", "arcs.tt.zst", "admin_rings.bin.zst"):
+        for key in ("polygons.tt.zst", "arcs.tt.zst", "admin_rings.bin.zst", "admin_ring_index.bin.zst"):
             self.assertIn(key, download)
         build = step_script("Build geocoder index")
         wait, late = build.index('until [ -s "$WORKDIR/exact.status" ]'), build.index('"$WORKDIR/old-output.status"')
@@ -1309,7 +1309,8 @@ class AdminGateStepTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, root)
         exact = os.path.join(root, "old-output/planet/quality/exact")
         os.makedirs(exact)
-        for name in ("admin_polygons.bin", "admin_rings.bin", "arc_index.bin", "arc_vertices.bin", "arc_index.osm_ids"):
+        for name in ("admin_polygons.bin", "admin_ring_index.bin", "admin_rings.bin", "arc_index.bin", "arc_vertices.bin",
+                     "arc_index.osm_ids"):
             open(os.path.join(exact, name), "w").close()
         if status is not None:
             with open(os.path.join(root, "exact.status"), "w") as f:
@@ -1331,7 +1332,7 @@ class AdminGateStepTest(unittest.TestCase):
         root_keys = "--skip"
         skip, left = self.run_exact_wait(0)
         self.assertTrue(skip.startswith(root_keys + " ") and skip.endswith("/exact.keys"), skip)
-        self.assertEqual(len(left), 5)
+        self.assertEqual(len(left), 6)
         for status in (1, None):
             with self.subTest(status=status):
                 skip, left = self.run_exact_wait(status)

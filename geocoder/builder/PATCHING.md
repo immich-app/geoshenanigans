@@ -258,9 +258,10 @@ geocoder-patch old/ patch.gcpatch → new/  (must be byte-identical to fresh bui
   (one way and its nodes in flight, 512 KiB of them at most), the address files (a block of 16
   records, an index row and one footprint in flight, 256 KiB of it at most; an escaped footprint,
   of any size, a piece at a time), the side files (a block of 64 values in flight, the new
-  file's block table in a scratch file beside it until the file is closed) and the postcode
+  file's block table in a scratch file beside it until the file is closed), the postcode
   centroid files (a block of 32 rows and a parent record of the cells index in flight, the new
-  table in a scratch file until the blocks are written). An encoded family's
+  table in a scratch file until the blocks are written) and the admin geometry's slot files
+  (`arc_index.bin` and `admin_polygons.bin`, 16 KiB in flight). An encoded family's
   records and their child stream replay together; a family whose every section a patch sends as
   unchanged goes through no codec: its files are copied from the old dir as they sit, those no
   section names with them. A way pair a patch changes replays on its two files as they sit: the
@@ -547,7 +548,7 @@ own order as slots, with none of the sidecars (`*.osm_ids`) the patches'
 slots come from. Each is made of file names the patch format has a section
 for, the admin geometry's and one of its own (file id 39, GCPATCH v24):
 
-- `admin_polygons.bin` and `admin_rings.bin`: one 16-byte record per polygon
+- `admin_polygons.bin`, `admin_ring_index.bin` and `admin_rings.bin`: one record per polygon
   (an outer ring of an OSM object, with the holes inside it), its name in the
   dir's own `strings_core.bin`, its type code in the `country_code` field
   (`water_meta.json` gives each code's class, type and Nominatim rank), the
@@ -697,12 +698,12 @@ namesakes are those of either name.
 #### Publishing
 
 `tools/compress_index.py` publishes the water dirs as any other: the `arcs`
-and `admin_polygons` transport units (every dir holding all of a unit's files
+and `polygons` transport units (every dir holding all of a unit's files
 publishes it), the other `.bin` files as `.zst`, and `water_meta.json` and
 `attribution.json` among the JSON files (compressed and kept raw). The
 template's `water` axis takes `none`, `major`, `all` or `all-exact`: `none`
 selects no files, and each of the other three is a component of one dir's
-eleven client files with `"dir": "water"` and that dir's own patch. A client
+twelve client files with `"dir": "water"` and that dir's own patch. A client
 puts them in `<dataset>/water/` and patches that dir with it
 (`generate_patches.sh` diffs every dir holding `.bin` files, these among
 them). `component_sizes` in configurations.json gives each region's
@@ -910,8 +911,10 @@ them, whichever way a client got them.
 
 - **Kinds**: `places` (place_cells, place_nodes with its L4 blocks unpacked,
   place_hidden), `pois` (R2's rows, poi_vertices with its V2 blocks
-  unpacked), `arcs` (the arc blocks unpacked; arc_index is computed) and
-  `cols` (one of admin_polygons, street_ways, interp_ways and addr_index,
+  unpacked), `arcs` (the arc blocks unpacked, arc_index computed, and
+  admin_rings' chunks of refs, their boxes and lengths computed) and
+  `polygons` (admin_polygons as rows of today's fields, its code table and
+  admin_ring_index computed) and `cols` (one of street_ways, interp_ways and addr_index,
   its rows split into their fields). The template's `transport` block names
   each unit and its files. postcode_centroids.bin is no unit: its PCC1
   blocks go as its `.zst`, within 0.14 MiB on the planet of what a unit of
@@ -920,7 +923,22 @@ them, whichever way a client got them.
   the places unit to PNL4, whose type field holds a promoted node's bit.
   Version 3 decodes PNL5. Its five-bit visible field holds a four-bit
   place type and the promotion bit. A hidden row uses four bits for the
-  type and its parent polygon identifies a label.
+  type and its parent polygon identifies a label. Version 4 (build 34)
+  decodes compact arc heads: k indexes the grid steps 1, 100, 1000 and 2000
+  e7, the first vertex is one field of its step's bytes, and a box is the
+  vertices' extent rounded outward from the first vertex in steps of 16 grid
+  units, in the fewest bytes (`builder/src/arc_blocks.h`). The stream still
+  carries the first vertex as grid-unit deltas. Version 5 (build 34) puts
+  admin_rings.bin in the arcs unit: a ring chunk's box is the extent of its
+  arcs' vertices as the dir's tier stores them rounded outward to 1024 e7
+  units (no reader slack), stored as deltas from the box of the chunk before
+  it in its ring block, and its first ref is coded against that chunk's, so
+  the decoder computes the box from the arcs it just wrote (each slot's
+  extent spilled to its scratch dir, 12 bytes a slot, and read back a page
+  at a time) and the stream sends only each chunk's head and refs, its first
+  ref as a difference from the chunk before it's, and with the head a bit
+  that marks a ring block's first chunk, which the encoder takes from the
+  dir's ring offsets beside the unit's members.
 - **The stream**: `GTT1`, the transport version, the kind and the members'
   names and sizes, then each member's section: chunks of byte-aligned
   columns (at most 1 MiB, or one polygon or arc larger than that alone), each
@@ -934,9 +952,22 @@ them, whichever way a client got them.
   widths, an arc's flags, base width and group headers), so the decoder packs
   each value at the width it is given. What it computes is a field's
   definition, never a choice: where a block starts (where the ones before it
-  end) and an arc's box (the extent of its own vertices). There is no second
+  end), an arc's box (the extent of its own vertices, rounded outward by
+  the format's rule) and a ring chunk's box and length (its arcs' extent,
+  its refs' bytes). There is no second
   implementation of the builder's encoders, only of the bit layout the
-  server's readers already read.
+  server's readers already read. The arcs unit bends this in one place
+  (transport version 4): an arc group's header byte is the one the
+  builder's rule gives its deltas (`put_arc_groups`, the short group's
+  padding to 8 bits included), which the device works out itself instead of
+  reading it, and a header the rule doesn't give travels in the chunk's
+  exception list, by the group's place in the chunk. The device applies a
+  fixed rule and takes the exceptions from the host, so it still chooses
+  nothing; a canonical build sends no exception. An arc's first vertex goes
+  as a ref to an endpoint of one of the last 4,096 arcs of its chunk where
+  one is the same point (the encoder takes the least ref, a choice the
+  stream carries), else as before; the window starts empty with each chunk
+  and holds 64 KiB of decode's heap.
 - **What keeps the two in step**: the shared vectors (`geocoder/testdata`:
   `place_files.tsv`, `arc_blocks.tsv` and `poi_files.tsv`, which the builder's
   tests hold its encoders to and the transport tests its decoder), the golden
@@ -1412,7 +1443,7 @@ own names beside the admin polygons.
 | 22 | `way_postcodes.bin` | parallel delta along street_ways, remap kind 2 |
 | 23 | `postcode_centroids.bin` | merge of the postcode centroid files' logical rows (`builder/src/postcode_files.h`, decoded) at stride 20 (v19; was a sparse delta, remap kind 3), string field `postcode_id`; the patcher encodes `postcode_centroids.bin` and `postcode_centroid_cells.bin` from them, whose sizes the client list gives |
 | 24, 25 | none (v19; were `postcode_centroid_cells.bin` and `postcode_centroid_entries.bin`, a cell list delta) | never: a section naming either is refused ("Unknown file 24") |
-| 26 | `arc_index.bin` | merge by slot at stride 4, the record its block's offset (v14; v13: `postal_polygons.bin`) |
+| 26 | `arc_index.bin` | merge by slot at stride 4, the record its block's offset (v14; v13: `postal_polygons.bin`), of the file's logical form: the file is a fixed index of the offsets and the end (build 33, `builder/src/fixed_index.h`), which the patcher decodes and encodes ("arc_index" family) and whose size and hash the client list gives |
 | 27 | `arc_vertices.bin` | child stream of arc_index, at stride 1 (v14; v13: `postal_vertices.bin`) |
 | 28 | `addr_vertices.bin` | child stream of addr_points, of the footprints' logical stream, at stride 2 (v18; was 1); whole in a dir whose address family has no record on either day |
 | 29-33 | `strings_core.bin` … `strings_poi.bin` | the strings section, of the decoded pools; a tier the old dir lacks, whole (its FCC2 file) |
@@ -1496,6 +1527,50 @@ death's a DELETE. The patcher replays them as any merge section. A file the
 new dir lacks gets no section, so a dir without admin geometry carries none;
 an empty one (Antarctica's dirs) goes as a full replacement of nothing, as
 COPY_OLD never stands for an empty file.
+
+The two slot files, `arc_index.bin` and `admin_polygons.bin`, are encoded
+families ("arc_index" and "polygons" in `gcs_patch.h` and in the diff's
+logical families). Their logical forms are what the patch has always merged:
+a u32 offset per arc slot and a 16-byte record per polygon slot. On disk
+`admin_polygons.bin` (build 34, `builder/src/admin_polygon_files.h`) is a
+10-byte record a slot (name_id, area and a u16 code of its country code,
+level byte and rank) and the table of those triples, in the order the slots
+first give them, with its count (at most 65,535, the format's cap); its ring
+offsets and the end of admin_rings.bin are `admin_ring_index.bin`, written
+beside it (a fixed index, as `arc_index.bin` is: the Elias-Fano offset
+index was 0.73 bytes a record against 1.17 on Cities, but slowed Cities'
+warm find_admin median by 10.6% over the C7 tree on the city points where
+the fixed index costs 2.9%).
+The codes follow from the rows alone, so the decoder (which reads the table
+by pread before it streams, at most 256 KiB) and the encoder (which holds
+the code map, at most 512 KiB) agree with no builder state, and a day that
+renumbers them changes no patch byte. Like arc_index, the family holds more
+than its logical stream (the ring index's end), so the patcher never copies
+it as its files sit. On disk
+`arc_index.bin` is a fixed index (build 33, `builder/src/fixed_index.h`:
+blocks of 256 values, each value's residual from its block's line at a fixed
+width, the blocks' origins, spans, offsets and widths in a directory; the
+Elias-Fano offset index, `offset_index.h`, is a third smaller but its
+lookups slowed an admin lookup, which reads an arc's span per ref, past its
+budget, and its bits pack no tighter to a general-purpose compressor): the
+offsets and then the end,
+arc_vertices.bin's size, which the decoder holds to the old dir's file and
+the encoder takes from the client list; the encoder spills the index's
+directory to a scratch file and appends it after the last block. The file
+holds more than the logical stream: a day that changes only the last arc's
+block keeps every slot's offset, so arc_index goes as COPY_OLD while its end
+moves. The patcher therefore never copies the family as its file sits; it
+decodes the offsets and encodes them again with the new end. The diff's
+group 7 reads both through `merge_path`, the old one mapped private for its
+string remap; the blocks (`arc_vertices.bin`, `admin_rings.bin`) are read
+where they sit. The patcher reads each old slot file once, front to back,
+through its family's decoder, and writes the new one through its encoder.
+The GCPATCH bytes and the patcher's memory bound do not change, so the
+on-disk forms can: the "derived section" of the disk size work (arc_index
+written while arc_vertices streams) is built this way, with no new section
+kind. A true derived section, with arc_index absent from the patch, was
+rejected: it saves only the offset fixup runs, a few KB a day, and needs a
+merge of arc_vertices structured by slot.
 
 `admin_own_names.bin` follows them the same way (v25): a record of 8 bytes
 (`types.h` AdminOwnName) for each polygon that goes by the English name of

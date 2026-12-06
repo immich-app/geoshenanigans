@@ -1,5 +1,5 @@
 // admin-minimal on the 11 m grid (kMinimalCoarseGridE7, admin_arcs.h's
-// arc_grid): its arcs stored at k = 3, every junction on that grid in every
+// arc_grid): its arcs stored at kCoarseK (11 m), every junction on that grid in every
 // arc that ends there; a ring valid on the 1.1 m grid that the 11 m grid
 // would collapse keeping its arcs and its junctions fine, every arc that ends
 // at one of those junctions fine too, round after round; the repair on the
@@ -22,6 +22,10 @@
 using gctest::refusal_of;
 
 namespace {
+
+// The grid indices (arc_blocks kGridSteps) of the 1.1 m and the 11 m grids.
+const int kFineK = arc_blocks::grid_exponent(kSimplifiedGridE7);
+const int kCoarseK = arc_blocks::grid_exponent(kMinimalCoarseGridE7);
 
 using Ring = std::vector<PackedLocation>;
 
@@ -122,9 +126,9 @@ arc_blocks::DecodedArc block_of(const AdminArcBlocks& blocks, size_t t, uint32_t
 // starts.
 std::vector<Ring> decoded_rings(const AdminArcBlocks& blocks, ArcSet set, size_t t, uint32_t p, bool& chained) {
     const ArcSetBlocks& s = blocks.set(set);
-    const BlockSpan span = blocks.polygons[p].blocks[static_cast<size_t>(set)];
+    const BlockSpan span = blocks.polygons[p].blocks[t];
     std::vector<std::vector<arc_blocks::SlotRef>> refs;
-    REQUIRE(arc_blocks::decode_rings(s.ring_blocks.data() + span.offset, span.size, refs));
+    REQUIRE(arc_blocks::decode_rings(blocks.ring_block(p, t), span.size, refs));
     const std::vector<uint32_t> arc_of = arc_at_slot(s);
     std::vector<Ring> rings;
     for (const auto& ring : refs) {
@@ -166,7 +170,7 @@ bool same_ring(const Ring& a, const Ring& b) {
 }
 
 // The blocks with tier t's block of arc `a` holding `vertices` at grid
-// exponent k instead.
+// index k instead.
 AdminArcBlocks with_block(const AdminArcBlocks& from, size_t t, uint32_t a, const Ring& vertices, uint8_t k) {
     AdminArcBlocks out = from;
     const ArcBlocks& old = from.tiers[t];
@@ -219,7 +223,7 @@ struct Triangle {
 
 }  // namespace
 
-TEST(minimal_arcs_are_stored_at_k_3_on_the_11_m_grid) {
+TEST(minimal_arcs_are_stored_at_the_11_m_grids_k) {
     // A 3 x 3 lattice of cells 0.02 degrees wide, off both grids, each edge
     // zigzagging 2 km either side of the line, so every vertex stays.
     const int n = 3, side = 200000, bow = 20000;
@@ -248,18 +252,18 @@ TEST(minimal_arcs_are_stored_at_k_3_on_the_11_m_grid) {
     REQUIRE(b.arcs.minimal.arcs.size() > 0);
     for (uint32_t a = 0; a < b.arcs.minimal.arcs.size(); a++) {
         const arc_blocks::DecodedArc d = block_of(b.blocks, m, a);
-        CHECK_EQ(int(d.k), 3);
+        CHECK_EQ(int(d.k), kCoarseK);
         // Every raw vertex of the arc stays, in order, on the 11 m grid.
         CHECK(d.vertices == snapped_ring(minimal_raw(b, a), kCoarse));
     }
-    for (uint32_t a = 0; a < b.arcs.arcs.size(); a++) CHECK_EQ(int(block_of(b.blocks, f, a).k), 2);
+    for (uint32_t a = 0; a < b.arcs.arcs.size(); a++) CHECK_EQ(int(block_of(b.blocks, f, a).k), kFineK);
     CHECK_EQ(state.counts.fine_rings, size_t(0));
     CHECK(state.fine_junctions.empty());
     CHECK_EQ(state.counts.fine_arcs, size_t(0));
     CHECK_EQ(state.counts.degenerate_rings, size_t(0));
 }
 
-TEST(a_tiny_islet_keeps_k_2_and_still_holds_its_interior_point) {
+TEST(a_tiny_islet_keeps_the_1_1_m_grids_k_and_still_holds_its_interior_point) {
     // The islet's three corners snap to one point on the 11 m grid, not on
     // the 1.1 m one; a speck beside it is degenerate on both, so it stays as
     // the 1.1 m tier has it: on the 11 m grid, degenerate.
@@ -272,10 +276,10 @@ TEST(a_tiny_islet_keeps_k_2_and_still_holds_its_interior_point) {
     const uint32_t big_arc = minimal_arc_through(b, big[1]), islet_arc = minimal_arc_through(b, islet[1]),
                    speck_arc = minimal_arc_through(b, speck[1]);
     REQUIRE(big_arc != UINT32_MAX && islet_arc != UINT32_MAX && speck_arc != UINT32_MAX);
-    CHECK_EQ(int(block_of(b.blocks, m, big_arc).k), 3);
-    CHECK_EQ(int(block_of(b.blocks, m, speck_arc).k), 3);
+    CHECK_EQ(int(block_of(b.blocks, m, big_arc).k), kCoarseK);
+    CHECK_EQ(int(block_of(b.blocks, m, speck_arc).k), kCoarseK);
     const arc_blocks::DecodedArc d = block_of(b.blocks, m, islet_arc);
-    CHECK_EQ(int(d.k), 2);
+    CHECK_EQ(int(d.k), kFineK);
     CHECK(same_ring(d.vertices, islet));
     bool chained = true;
     const std::vector<Ring> rings = decoded_rings(b.blocks, ArcSet::Minimal, m, 1, chained);
@@ -289,7 +293,7 @@ TEST(a_tiny_islet_keeps_k_2_and_still_holds_its_interior_point) {
     CHECK(state.fine_junctions.empty());  // a closed arc has none
 }
 
-TEST(an_all_junction_ring_keeps_its_junctions_fine_and_every_arc_that_ends_there_at_k_2) {
+TEST(an_all_junction_ring_keeps_its_junctions_fine_and_every_arc_that_ends_there_at_the_1_1_m_grids_k) {
     const Triangle tri;
     const Built b = built(tri.polygons());
     const size_t m = minimal_tier(), f = full_simplified_tier();
@@ -299,21 +303,21 @@ TEST(an_all_junction_ring_keeps_its_junctions_fine_and_every_arc_that_ends_there
     CHECK(state.fine_junctions == corners);
     CHECK_EQ(state.counts.fine_rings, size_t(1));
     CHECK_EQ(state.counts.fine_junctions, size_t(3));
-    // Its three arcs, at k = 2 as they are; the spokes at k = 2, the corner
+    // Its three arcs, at kFineK (1.1 m) as they are; the spokes at kFineK (1.1 m), the corner
     // they end at fine, their square's corner on the 11 m grid; the rest at
-    // k = 3.
+    // kCoarseK (11 m).
     for (auto [from, to] : Pairs{{tri.c1, tri.c2}, {tri.c2, tri.c3}, {tri.c3, tri.c1}}) {
         const uint32_t a = minimal_arc(b, from, to);
         REQUIRE(a != UINT32_MAX);
         const arc_blocks::DecodedArc d = block_of(b.blocks, m, a);
-        CHECK_EQ(int(d.k), 2);
+        CHECK_EQ(int(d.k), kFineK);
         CHECK(d.vertices == minimal_raw(b, a));
     }
     for (auto [corner, far] : Pairs{{tri.c1, tri.sw}, {tri.c2, tri.nw}, {tri.c3, tri.se}}) {
         const uint32_t a = minimal_arc(b, corner, far);
         REQUIRE(a != UINT32_MAX);
         const arc_blocks::DecodedArc d = block_of(b.blocks, m, a);
-        CHECK_EQ(int(d.k), 2);
+        CHECK_EQ(int(d.k), kFineK);
         Ring want = {corner, on_grid(far, kCoarse)};
         if (minimal_raw(b, a).front() != corner) std::reverse(want.begin(), want.end());
         CHECK(d.vertices == want);
@@ -321,7 +325,7 @@ TEST(an_all_junction_ring_keeps_its_junctions_fine_and_every_arc_that_ends_there
     for (auto [from, to] : Pairs{{tri.sw, tri.nw}, {tri.nw, tri.se}, {tri.se, tri.sw}}) {
         const uint32_t a = minimal_arc(b, from, to);
         REQUIRE(a != UINT32_MAX);
-        CHECK_EQ(int(block_of(b.blocks, m, a).k), 3);
+        CHECK_EQ(int(block_of(b.blocks, m, a).k), kCoarseK);
     }
     CHECK_EQ(state.counts.fine_arcs, size_t(6));
     // Every ring's chain closes, and the triangle comes back as the 1.1 m
@@ -346,14 +350,14 @@ TEST(a_kept_fine_arc_and_a_coarse_arc_meet_at_a_bit_identical_junction) {
     const Built b = built(tri.polygons());
     const size_t m = minimal_tier();
     // At each outer corner a spoke kept fine meets two square sides at
-    // k = 3: all three store it at the same point, the 11 m one, though the
+    // kCoarseK (11 m): all three store it at the same point, the 11 m one, though the
     // 1.1 m grid puts it elsewhere.
     for (auto [kept_fine, corner] : Pairs{{tri.c1, tri.sw}, {tri.c2, tri.nw}, {tri.c3, tri.se}}) {
         CHECK(on_grid(corner, kFine) != on_grid(corner, kCoarse));
         const uint32_t spoke = minimal_arc(b, kept_fine, corner);
         REQUIRE(spoke != UINT32_MAX);
         const arc_blocks::DecodedArc fine = block_of(b.blocks, m, spoke);
-        CHECK_EQ(int(fine.k), 2);
+        CHECK_EQ(int(fine.k), kFineK);
         const PackedLocation at = minimal_raw(b, spoke).front() == corner ? fine.vertices.front() : fine.vertices.back();
         CHECK(at == on_grid(corner, kCoarse));
         size_t sides = 0;
@@ -361,7 +365,7 @@ TEST(a_kept_fine_arc_and_a_coarse_arc_meet_at_a_bit_identical_junction) {
             const Ring raw = minimal_raw(b, a);
             if (a == spoke || (raw.front() != corner && raw.back() != corner)) continue;
             const arc_blocks::DecodedArc d = block_of(b.blocks, m, a);
-            CHECK_EQ(int(d.k), 3);
+            CHECK_EQ(int(d.k), kCoarseK);
             sides++;
             const PackedLocation there = raw.front() == corner ? d.vertices.front() : d.vertices.back();
             CHECK(there.lat_e7 == at.lat_e7 && there.lon_e7 == at.lon_e7);
@@ -489,8 +493,8 @@ TEST(the_loop_ends_on_random_fixtures_and_no_ring_valid_on_the_1_1_m_grid_comes_
         fine_rings += state.counts.fine_rings;
         for (uint32_t a = 0; a < b.arcs.minimal.arcs.size(); a++) {
             const int k = block_of(b.blocks, m, a).k;
-            fine_arcs += k == 2;
-            coarse_arcs += k == 3;
+            fine_arcs += k == kFineK;
+            coarse_arcs += k == kCoarseK;
         }
     }
     // The fixtures keep rings fine, and leave most arcs coarse.
@@ -525,7 +529,7 @@ TEST(the_repair_on_the_11_m_grid_gives_back_a_vertex_on_its_arcs_grid) {
     const uint32_t a = minimal_arc_through(b, pt(-1400, 50000));
     REQUIRE(a != UINT32_MAX);
     const arc_blocks::DecodedArc d = block_of(b.blocks, m, a);
-    CHECK_EQ(int(d.k), 3);
+    CHECK_EQ(int(d.k), kCoarseK);
     CHECK(std::find(d.vertices.begin(), d.vertices.end(), pt(-1000, 50000)) != d.vertices.end());
     // The 1.1 m tier keeps the border straight.
     const uint32_t full = full_arc_through(b, pt(-1400, 50000));
@@ -538,21 +542,21 @@ TEST(the_stage_aborts_on_a_ring_valid_on_the_1_1_m_grid_that_collapses_or_a_coar
     const Built b = built(tri.polygons());
     const size_t m = minimal_tier();
     CHECK_EQ(refusal_of([&] { check_coarsened_tier(b.arcs, b.store, m, b.blocks.tiers[m], 2); }), std::string());
-    // The triangle's arcs at k = 2 but on the 11 m grid: it collapses.
+    // The triangle's arcs at kFineK (1.1 m) but on the 11 m grid: it collapses.
     AdminArcBlocks collapsed = b.blocks;
     for (auto [from, to] : Pairs{{tri.c1, tri.c2}, {tri.c2, tri.c3}, {tri.c3, tri.c1}}) {
         const uint32_t a = minimal_arc(b, from, to);
         REQUIRE(a != UINT32_MAX);
-        collapsed = with_block(collapsed, m, a, snapped_ring(minimal_raw(b, a), kCoarse), 2);
+        collapsed = with_block(collapsed, m, a, snapped_ring(minimal_raw(b, a), kCoarse), uint8_t(kFineK));
     }
     CHECK(refusal_of([&] { check_coarsened_tier(b.arcs, b.store, m, collapsed.tiers[m], 2); })
               .find("valid on the fine grid, collapses in admin-minimal") != std::string::npos);
-    // A spoke at k = 3, its corner of the triangle moved onto the 11 m grid.
+    // A spoke at kCoarseK (11 m), its corner of the triangle moved onto the 11 m grid.
     const uint32_t spoke = minimal_arc(b, tri.c1, tri.sw);
     REQUIRE(spoke != UINT32_MAX);
-    const AdminArcBlocks coarse = with_block(b.blocks, m, spoke, snapped_ring(minimal_raw(b, spoke), kCoarse), 3);
+    const AdminArcBlocks coarse = with_block(b.blocks, m, spoke, snapped_ring(minimal_raw(b, spoke), kCoarse), uint8_t(kCoarseK));
     CHECK(refusal_of([&] { check_coarsened_tier(b.arcs, b.store, m, coarse.tiers[m], 2); })
-              .find("ends at a junction kept fine but is stored at k = 3") != std::string::npos);
+              .find("ends at a junction kept fine but is stored at k = " + std::to_string(kCoarseK)) != std::string::npos);
 }
 
 TEST(a_crossing_the_11_m_grid_makes_with_nothing_to_give_back_puts_both_arcs_back_as_the_1_1_m_tier_has_them) {
@@ -573,7 +577,7 @@ TEST(a_crossing_the_11_m_grid_makes_with_nothing_to_give_back_puts_both_arcs_bac
         const uint32_t a = minimal_arc_through(b, (*ring)[1]);
         REQUIRE(a != UINT32_MAX);
         const arc_blocks::DecodedArc d = block_of(b.blocks, m, a);
-        CHECK_EQ(int(d.k), 2);
+        CHECK_EQ(int(d.k), kFineK);
         CHECK(same_ring(d.vertices, *ring));
     }
 }
@@ -599,7 +603,7 @@ TEST(a_hole_the_11_m_grid_puts_on_its_outer_ring_goes_back_to_the_1_1_m_tier_not
     for (const Ring* ring : {&outer, &hole}) {
         const uint32_t a = minimal_arc_through(b, (*ring)[1]);
         REQUIRE(a != UINT32_MAX);
-        CHECK_EQ(int(block_of(b.blocks, m, a).k), 2);
+        CHECK_EQ(int(block_of(b.blocks, m, a).k), kFineK);
     }
 }
 
@@ -626,7 +630,7 @@ TEST(a_polygon_the_11_m_grid_unnests_without_a_crossing_goes_back_to_the_1_1_m_t
     CHECK(same_ring(rings[1], snapped_ring(hole, kFine)));
     const uint32_t a = minimal_arc_through(b, outer[1]);
     REQUIRE(a != UINT32_MAX);
-    CHECK_EQ(int(block_of(b.blocks, m, a).k), 2);
+    CHECK_EQ(int(block_of(b.blocks, m, a).k), kFineK);
 }
 
 TEST(an_arc_put_back_drops_the_vertex_the_11_m_repair_gave_it) {
@@ -646,7 +650,7 @@ TEST(an_arc_put_back_drops_the_vertex_the_11_m_repair_gave_it) {
     const uint32_t a = minimal_arc_through(b, square[1]);
     REQUIRE(a != UINT32_MAX);
     const arc_blocks::DecodedArc d = block_of(b.blocks, m, a);
-    CHECK_EQ(int(d.k), 2);
+    CHECK_EQ(int(d.k), kFineK);
     CHECK(same_ring(d.vertices, closed({pt(0, 0), pt(0, 100000), pt(-100000, 100000), pt(-100000, 0)})));
 }
 
@@ -669,7 +673,7 @@ TEST(an_arc_put_back_that_meets_a_coarse_one_puts_that_one_back_in_another_round
         const uint32_t a = minimal_arc_through(b, (*ring)[1]);
         REQUIRE(a != UINT32_MAX);
         const arc_blocks::DecodedArc d = block_of(b.blocks, m, a);
-        CHECK_EQ(int(d.k), 2);
+        CHECK_EQ(int(d.k), kFineK);
         CHECK(same_ring(d.vertices, snapped_ring(*ring, kFine)));
     }
 }
@@ -713,10 +717,10 @@ TEST(a_ring_kept_fine_that_the_11_m_repair_collapses_again_goes_back_to_the_1_1_
     const uint32_t bc = minimal_arc(b, B, C), q = minimal_arc_through(b, Q[1]);
     REQUIRE(bc != UINT32_MAX && q != UINT32_MAX);
     const arc_blocks::DecodedArc arc = block_of(b.blocks, m, bc);
-    CHECK_EQ(int(arc.k), 2);
+    CHECK_EQ(int(arc.k), kFineK);
     CHECK(std::find(arc.vertices.begin(), arc.vertices.end(), D) == arc.vertices.end());
     const arc_blocks::DecodedArc square = block_of(b.blocks, m, q);
-    CHECK_EQ(int(square.k), 2);
+    CHECK_EQ(int(square.k), kFineK);
     CHECK(same_ring(square.vertices, Q));
 }
 

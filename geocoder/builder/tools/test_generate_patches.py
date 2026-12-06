@@ -677,8 +677,8 @@ class WaterDirPatchTest(unittest.TestCase):
     def test_a_water_dir_diffs_patches_and_verifies_on_its_own(self):
         self.assertEqual(self.run_.returncode, 0, self.run_.stdout + self.run_.stderr)
         result = read(os.path.join(self.results, "r_water_all_exact")).split()
-        # All eleven client files, the JSON ones among them, as the new day's.
-        self.assertEqual(result[:2], ["PASS", "11"], result)
+        # All twelve client files, the JSON ones among them, as the new day's.
+        self.assertEqual(result[:2], ["PASS", "12"], result)
         self.assertTrue(os.path.getsize(os.path.join(self.new, "r", "water", "all", "exact", "patch.gcpatch")) > 0)
         self.assertEqual(read(os.path.join(self.results, "r_full")).split(), ["SKIP"])
         # Its strings are its core alone, three dirs down from the mode dirs: its estimate holds no street tier.
@@ -720,8 +720,8 @@ class WaterDirKindsPatchTest(unittest.TestCase):
             self.assertNotEqual(before, after, name)
         self.assertEqual(self.run_.returncode, 0, self.run_.stdout + self.run_.stderr)
         result = read(os.path.join(self.results, "r_water_all_exact")).split()
-        # All eleven client files as the new day's, the changed JSON ones among them.
-        self.assertEqual(result[:2], ["PASS", "11"], result)
+        # All twelve client files as the new day's, the changed JSON ones among them.
+        self.assertEqual(result[:2], ["PASS", "12"], result)
         log = read(os.path.join(self.logs, "r_water_all_exact.log"))
         self.assertRegex(log, r"admin_polygons\.bin by slot: match=\d+ replace=\d+ insert=[1-9]")
         # The side the sea's tiles share is a cut, of a slot the day before didn't have: the one word of the
@@ -747,7 +747,7 @@ class WaterDirCutArcsPatchTest(unittest.TestCase):
         self.assertTrue(any(new[len(old):]), new)
         patch_water_days(self, "day3", "day4")
         self.assertEqual(self.run_.returncode, 0, self.run_.stdout + self.run_.stderr)
-        self.assertEqual(read(os.path.join(self.results, "r_water_all_exact")).split()[:2], ["PASS", "11"])
+        self.assertEqual(read(os.path.join(self.results, "r_water_all_exact")).split()[:2], ["PASS", "12"])
         log = read(os.path.join(self.logs, "r_water_all_exact.log"))
         # A change of the delta for each word past day 3's and each of its own that gained a cut.
         changes = len(new) - len(old) + sum(o != n for o, n in zip(old, new))
@@ -756,7 +756,7 @@ class WaterDirCutArcsPatchTest(unittest.TestCase):
     def test_a_day_that_first_holds_the_cut_arcs_sends_them_whole(self):
         patch_water_days(self, "day2", "day3", old_lacks=["water_cut_arcs.bin"])
         self.assertEqual(self.run_.returncode, 0, self.run_.stdout + self.run_.stderr)
-        self.assertEqual(read(os.path.join(self.results, "r_water_all_exact")).split()[:2], ["PASS", "11"])
+        self.assertEqual(read(os.path.join(self.results, "r_water_all_exact")).split()[:2], ["PASS", "12"])
         log = read(os.path.join(self.logs, "r_water_all_exact.log"))
         self.assertIn("water_cut_arcs.bin: no old file, using full replace (4 bytes)", log)
 

@@ -1,11 +1,15 @@
 use super::*;
-use crate::arc_fixture::{arc_block_of_deltas, encode_arc, encode_ring, mix64, put_varint, zigzag, ArcFixture, RawBox, Ref, CHUNK_BOX_MIN_REFS, REF_CHUNK_MIN};
+use crate::arc_fixture::{
+    arc_block_of_deltas, box_bytes, encode_arc, encode_ring, encode_ring_block, grid_step, head_bytes, mix64, put_varint, zigzag, ArcFixture, ArcExtent, Ref,
+    CHUNK_BOX_MIN_REFS,
+    REF_CHUNK_MIN,
+};
 use crate::test_rng::Rng;
 
-/// A random walk of `n` vertices on the 10^k grid from `start` (e7, on that grid), steps of up to
+/// A random walk of `n` vertices on grid k's grid from `start` (e7, on that grid), steps of up to
 /// `reach` grid units.
 pub(crate) fn random_arc(rng: &mut Rng, k: u8, n: usize, start: PointE7, reach: i64) -> Vec<PointE7> {
-    let step = 10i64.pow(k as u32);
+    let step = grid_step(k);
     let mut v = vec![start];
     while v.len() < n {
         let last = *v.last().unwrap();
@@ -54,11 +58,11 @@ fn decoded(block: &[u8]) -> Option<Vec<PointE7>> {
 fn arc_blocks_decode_at_every_grid_with_and_without_a_box() {
     let mut rng = Rng::new(20261103);
     let mut boxed_reads = 0;
-    for k in [0u8, 2, 3] {
-        let step = 10i64.pow(k as u32);
+    for k in [0u8, 1, 2, 3] {
+        let step = grid_step(k);
         for n in [1, 2, 15, 16, 17, 200] {
             for boxed in [false, true] {
-                let start = PointE7 { lat: 471_234 * step, lng: -1_224_194 * step / 10 * 10 };
+                let start = PointE7 { lat: 471_234_000 / step * step, lng: -1_224_194_000 / step * step };
                 let v = random_arc(&mut rng, k, n, start, 300);
                 let block = encode_arc(k, &v, boxed);
                 assert_eq!(block[0] & (GRID_MASK | HAS_BOX), k | if boxed { HAS_BOX } else { 0 });
@@ -104,13 +108,24 @@ fn arc_blocks_decode_to_the_shared_vectors_and_the_test_encoder_writes_them() {
 
 #[test]
 fn an_arcs_box_skips_exactly_the_points_its_edges_cannot_cross() {
-    // A box's three sides at grid 3: points on the west side and south of the top are read, points
-    // east of the east side or at its longitude, or at or north of the top, are not.
-    let v = [PointE7 { lat: 0, lng: 0 }, PointE7 { lat: 5000, lng: 3000 }, PointE7 { lat: 1000, lng: 6000 }];
-    let block = encode_arc(3, &v, true);
+    // A box's three sides at grid 2 (1000 e7), each a whole number of box units (16 grid units)
+    // from the first vertex, so the stored box is the vertices': points on the west side and
+    // south of the top are read, points east of the east side or at its longitude, or at or north
+    // of the top, are not.
+    let u = 16_000;
+    let v = [PointE7 { lat: 0, lng: 0 }, PointE7 { lat: 5 * u, lng: 3 * u }, PointE7 { lat: u, lng: 6 * u }];
+    let block = encode_arc(2, &v, true);
+    assert_eq!(arc_box(&block), Some([0, 6 * u, 5 * u]));
     let read = |lat, lng| matches!(arc_crossings(&block, PointE7 { lat, lng }), Some(ArcCrossings::Read { .. }));
-    assert!(read(-10, 0) && read(4999, 5999) && read(-10, 1));
-    assert!(!read(-10, -1) && !read(-10, 6000) && !read(5000, 3000) && !read(1 << 40, 10));
+    assert!(read(-10, 0) && read(5 * u - 1, 6 * u - 1) && read(-10, 1));
+    assert!(!read(-10, -1) && !read(-10, 6 * u) && !read(5 * u, 3 * u) && !read(1 << 40, 10));
+    // A box off the units is rounded outward from the first vertex: a point between the
+    // vertices' east side and the stored one is read, and its parity is the edges'.
+    let w = [PointE7 { lat: 0, lng: 0 }, PointE7 { lat: 5 * u, lng: 3 * u }, PointE7 { lat: u, lng: 6 * u - 1000 }];
+    let block = encode_arc(2, &w, true);
+    assert_eq!(arc_box(&block), Some([0, 6 * u, 5 * u]));
+    let p = PointE7 { lat: -10, lng: 6 * u - 500 };
+    assert_eq!(arc_crossings(&block, p), Some(ArcCrossings::Read { odd: odd_crossings(&w, p), vertices: 3 }));
 }
 
 #[test]
@@ -143,31 +158,37 @@ fn truncated_overlong_and_empty_arc_blocks_never_panic() {
 fn arc_blocks_past_i32_e7_are_malformed_as_the_builder_reads_them() {
     let p = PointE7 { lat: 0, lng: 5 };
     // A closed arc whose second vertex is one unit past i32, at the first grid and the coarsest.
-    for (k, past) in [(0u8, i32::MAX as i64 + 1), (3, i32::MAX as i64 / 1000 + 1)] {
+    for k in [0u8, 3] {
+        let past = i32::MAX as i64 / grid_step(k) + 1;
         let edge = |lat: i64| arc_block_of_deltas(k, (0, 0), &[(lat, 10), (-lat, 10), (0, -20)]);
         assert!(decoded(&edge(past - 1)).is_some() && arc_crossings(&edge(past - 1), p).is_some(), "k {k}");
         assert_eq!(decoded(&edge(past)), None, "k {k}");
         assert_eq!(arc_crossings(&edge(past), p), None, "k {k}");
     }
-    // Vertices that climb to the edge of the range or past it and come back, in the middle of the
-    // arc and across groups, at every grid and on every side.
+    // Vertices that jump from the globe to the edge of the range or past it, climb along it and
+    // come back, in the middle of the arc and across groups, at every grid and on every side.
     for k in [0u8, 1, 2, 3] {
         let units = GRID_UNITS[k as usize];
         let (lo, hi) = (units.lo, units.lo + units.span);
-        let walk = |lat0: i64, lng0: i64, d_lat: i64, d_lng: i64, steps: usize| {
-            let deltas: Vec<(i64, i64)> = std::iter::repeat((d_lat, d_lng)).take(steps).chain(std::iter::repeat((-d_lat, -d_lng)).take(steps)).collect();
-            arc_block_of_deltas(k, (lat0 as i32, lng0 as i32), &deltas)
+        let step = grid_step(k);
+        let (pole, anti) = (LAT_OFFSET_E7 / step, LNG_OFFSET_E7 / step);
+        let walk = |first: (i64, i64), at: (i64, i64), d: (i64, i64), steps: usize| {
+            let mut deltas = vec![(at.0 - first.0, at.1 - first.1)];
+            deltas.extend(std::iter::repeat_n(d, steps));
+            deltas.extend(std::iter::repeat_n((-d.0, -d.1), steps));
+            deltas.push((first.0 - at.0, first.1 - at.1));
+            arc_block_of_deltas(k, first, &deltas)
         };
         for steps in [1i64, 2, 5, 40] {
-            for (at_edge, past, d_lat, d_lng) in [
-                ((hi - steps * 8191, 0), (hi - steps * 8191 + 1, 0), 8191, 0),
-                ((lo + steps * 8192, 0), (lo + steps * 8192 - 1, 0), -8192, 0),
-                ((0, hi - steps * 8191), (0, hi - steps * 8191 + 1), 0, 8191),
-                ((0, lo + steps * 8192), (0, lo + steps * 8192 - 1), 0, -8192),
+            for (first, at_edge, past, d) in [
+                ((pole, 0), (hi - steps * 8191, 0), (hi - steps * 8191 + 1, 0), (8191, 0)),
+                ((-pole, 0), (lo + steps * 8192, 0), (lo + steps * 8192 - 1, 0), (-8192, 0)),
+                ((0, anti), (0, hi - steps * 8191), (0, hi - steps * 8191 + 1), (0, 8191)),
+                ((0, -anti), (0, lo + steps * 8192), (0, lo + steps * 8192 - 1), (0, -8192)),
             ] {
-                let fits = walk(at_edge.0, at_edge.1, d_lat, d_lng, steps as usize);
+                let fits = walk(first, at_edge, d, steps as usize);
                 assert!(decoded(&fits).is_some() && arc_crossings(&fits, p).is_some(), "k {k} steps {steps} {at_edge:?}");
-                let over = walk(past.0, past.1, d_lat, d_lng, steps as usize);
+                let over = walk(first, past, d, steps as usize);
                 assert_eq!(decoded(&over), None, "k {k} steps {steps} {past:?}");
                 assert_eq!(arc_crossings(&over, p), None, "k {k} steps {steps} {past:?}");
             }
@@ -182,16 +203,33 @@ fn arc_blocks_past_i32_e7_are_malformed_as_the_builder_reads_them() {
     widest[0] |= 15 << BASE_WIDTH_SHIFT;
     widest.extend([0xff; 13]);
     assert_eq!((decoded(&widest), arc_crossings(&widest, p)), (None, None));
-    // A first vertex or a box past i32 once scaled by the grid.
-    let head = |k: u8, lat: i32, lng: i32| [&[k][..], &lat.to_le_bytes(), &lng.to_le_bytes()].concat();
-    let far = i32::MAX / 1000 + 1;
-    assert_eq!(decoded(&head(3, far, 0)), None);
-    assert_eq!(decoded(&head(3, 0, -far)), None);
-    assert!(decoded(&head(3, far - 1, 1 - far)).is_some());
-    for b in [[far, 0, 0], [0, far, 0], [0, 0, far]] {
-        let boxed = [&[3 | HAS_BOX][..], &0i32.to_le_bytes(), &0i32.to_le_bytes(), &b[0].to_le_bytes(), &b[1].to_le_bytes(), &b[2].to_le_bytes()].concat();
-        assert_eq!(decoded(&boxed), None, "{b:?}");
-        assert_eq!(arc_crossings(&boxed, p), None, "{b:?}");
+    // A first vertex off the globe: a latitude or a longitude unit past 180 or 360 degrees, at
+    // each grid; the globe's corners read.
+    for k in 0..4u8 {
+        let step = grid_step(k);
+        let (lat_u, lng_u) = (2 * LAT_OFFSET_E7 / step, 2 * LNG_OFFSET_E7 / step);
+        let raw = |lat_u: i64, lng_u: i64| {
+            let packed = lat_u as u64 | (lng_u as u64) << FIRST_LAT_BITS[k as usize];
+            [&[k][..], &packed.to_le_bytes()[..FIRST_BYTES[k as usize]]].concat()
+        };
+        assert_eq!(decoded(&raw(lat_u, lng_u)), Some(vec![PointE7 { lat: LAT_OFFSET_E7, lng: LNG_OFFSET_E7 }]), "k {k}");
+        assert_eq!(decoded(&raw(0, 0)), Some(vec![PointE7 { lat: -LAT_OFFSET_E7, lng: -LNG_OFFSET_E7 }]), "k {k}");
+        assert_eq!(decoded(&raw(lat_u + 1, 0)), None, "k {k}");
+        assert_eq!(decoded(&raw(0, lng_u + 1)), None, "k {k}");
+        assert_eq!(arc_crossings(&raw(lat_u + 1, 0), p), None, "k {k}");
+    }
+    // A box side past i32 once scaled by the grid, and a box of no width of 1 to 4 bytes.
+    let far = ((i32::MAX as i64 / 2000 + 1 + 15) / 16) as u64;
+    for sides in [[far, 0, 0], [0, far, 0], [0, 0, far]] {
+        let boxed = [head_bytes(3 | HAS_BOX, 0, 0), box_bytes(sides)].concat();
+        assert_eq!(decoded(&boxed), None, "{sides:?}");
+        assert_eq!(arc_crossings(&boxed, p), None, "{sides:?}");
+    }
+    let near = [head_bytes(3 | HAS_BOX, 0, 0), box_bytes([far - 1, far - 1, far - 1])].concat();
+    assert!(decoded(&near).is_some());
+    for w in [0u8, 5] {
+        let bad = [head_bytes(3 | HAS_BOX, 0, 0), vec![w, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]].concat();
+        assert_eq!(decoded(&bad), None, "width {w}");
     }
 }
 
@@ -202,7 +240,7 @@ fn arc_slots_resolve_only_to_blocks_inside_the_file() {
     let dead = fx.dead_arc();
     let b = fx.arc(0, &[PointE7 { lat: 5, lng: 5 }]);
     let (index, vertices) = (fx.arc_index(), fx.arc_vertices());
-    let arcs = ArcFiles { index: &index, vertices: &vertices };
+    let arcs = ArcFiles::new(&index, &vertices);
     assert_eq!(arcs.slots(), 3);
     assert_eq!(arcs.block(a).map(|b| b.len()), Some(11));
     assert_eq!(arcs.block(dead), None);
@@ -211,16 +249,24 @@ fn arc_slots_resolve_only_to_blocks_inside_the_file() {
     for slot in [3, u32::MAX] {
         assert_eq!(arcs.block(slot), None);
     }
-    // Offsets past the end of the file, or going backwards.
-    let mut past = index.clone();
-    past[8..12].copy_from_slice(&1000u32.to_le_bytes());
-    assert_eq!(ArcFiles { index: &past, vertices: &vertices }.block(b), None);
-    let mut backwards = index.clone();
-    backwards[4..8].copy_from_slice(&2u32.to_le_bytes());
-    backwards[8..12].copy_from_slice(&1u32.to_le_bytes());
-    assert_eq!(ArcFiles { index: &backwards, vertices: &vertices }.block(dead), None);
-    // A torn last index entry is no slot.
-    assert_eq!(ArcFiles { index: &index[..10], vertices: &vertices }.slots(), 2);
+    // An index whose blocks run past the end of the file, one that is no fixed index, and one
+    // torn short of its footer: no slot resolves past the file.
+    let past = crate::fixed_index::encode(&[0, 11, 11, 1000]).unwrap();
+    assert_eq!(ArcFiles::new(&past, &vertices).block(b), None);
+    assert_eq!(ArcFiles::new(&past, &vertices).block(a).map(|b| b.len()), Some(11));
+    assert_eq!(ArcFiles::new(&index[..index.len() - 1], &vertices).slots(), 0);
+    assert_eq!(ArcFiles::new(&[], &vertices).block(a), None);
+    let mut wild = index.clone();
+    let n = wild.len();
+    for x in &mut wild[..n - 8] {
+        *x = 0xff;
+    }
+    let files = ArcFiles::new(&wild, &vertices);
+    for slot in 0..4 {
+        if let Some(block) = files.block(slot) {
+            assert!(block.len() <= vertices.len());
+        }
+    }
 }
 
 /// Everything `walk_rings` hands its visitor.
@@ -276,9 +322,19 @@ fn arc_refs(refs: &[Ref]) -> Vec<ArcRef> {
     refs.iter().map(|r| ArcRef { slot: r.slot, reversed: r.reversed }).collect()
 }
 
-fn slot_box(slot: u32) -> RawBox {
+fn slot_box(slot: u32) -> ArcExtent {
     let c = slot as i32 * 100;
-    RawBox { min_lng: c - 10, max_lng: c + 10, max_lat: c }
+    ArcExtent { min_lng: c - 10, max_lng: c + 10, max_lat: c }
+}
+
+/// The box a chunk stores of an extent: rounded outward to steps of CHUNK_BOX_UNIT.
+fn rounded(e: ArcExtent) -> ChunkBox {
+    let u = CHUNK_BOX_UNIT;
+    ChunkBox {
+        min_lng: ((e.min_lng as i64).div_euclid(u) * u) as i32,
+        max_lng: ((e.max_lng as i64 + u - 1).div_euclid(u) * u) as i32,
+        max_lat: ((e.max_lat as i64 + u - 1).div_euclid(u) * u) as i32,
+    }
 }
 
 #[test]
@@ -309,9 +365,12 @@ fn a_longer_ring_is_cut_into_boxed_chunks_where_its_slots_say() {
             let cut = |s: u32| mix64(s as u64) & 7 == 7;
             assert!(last || chunk.len() == 16 || (chunk.len() >= REF_CHUNK_MIN && cut(chunk.last().unwrap().slot)), "{n} refs chunk {i}");
             assert!(chunk[..chunk.len() - 1].iter().enumerate().all(|(j, r)| j + 1 < REF_CHUNK_MIN || !cut(r.slot)));
-            let mut want = RawBox::EMPTY;
+            let mut want = ArcExtent::EMPTY;
             chunk.iter().for_each(|r| want.add(slot_box(r.slot)));
-            assert_eq!(*bbox, Some(ChunkBox { min_lng: want.min_lng, max_lng: want.max_lng, max_lat: want.max_lat }));
+            // Rounded outward, so it holds the arcs' extent.
+            let b = bbox.unwrap();
+            assert_eq!(b, rounded(want));
+            assert!(b.min_lng <= want.min_lng && b.max_lng >= want.max_lng && b.max_lat >= want.max_lat);
         }
         assert_eq!(at, n as usize);
         // Skipped, a boxed chunk's refs are jumped over, and the ring still ends.
@@ -323,7 +382,10 @@ fn a_longer_ring_is_cut_into_boxed_chunks_where_its_slots_say() {
 #[test]
 fn a_block_of_several_rings_walks_them_in_order() {
     let (outer, hole) = (refs(40), refs(3));
-    let block = [encode_ring(&outer, slot_box), encode_ring(&hole, slot_box)].concat();
+    let block = encode_ring_block(&[outer.clone(), hole.clone()], slot_box);
+    // The hole's chunk goes on from the outer ring's (its first ref against that ring's last
+    // chunk's), so the block is not the two rings' blocks back to back.
+    assert_ne!(block, [encode_ring(&outer, slot_box), encode_ring(&hole, slot_box)].concat());
     let w = Walk::of(&block).unwrap();
     let walked: Vec<ArcRef> = w.chunks.iter().flat_map(|c| c.1.iter().copied()).collect();
     assert_eq!(walked, [arc_refs(&outer), arc_refs(&hole)].concat());
@@ -335,10 +397,10 @@ fn a_block_of_several_rings_walks_them_in_order() {
 
 #[test]
 fn truncated_and_malformed_ring_blocks_never_panic() {
-    let block = [encode_ring(&refs(40), slot_box), encode_ring(&refs(3), slot_box)].concat();
+    let block = encode_ring_block(&[refs(40), refs(3)], slot_box);
     let ends: Vec<usize> = { let first = encode_ring(&refs(40), slot_box).len(); vec![first, block.len()] };
     let (index, vertices) = (vec![0u8; 4000], vec![0u8; 9]);
-    let arcs = ArcFiles { index: &index, vertices: &vertices };
+    let arcs = ArcFiles::new(&index, &vertices);
     for len in 0..block.len() {
         let prefix = &block[..len];
         // Only a prefix ending a ring is well formed.
@@ -352,21 +414,30 @@ fn truncated_and_malformed_ring_blocks_never_panic() {
         b
     };
     let ref_bytes = |delta: i64| { let mut b = Vec::new(); put_varint(zigzag(delta) << 1, &mut b); b };
-    let boxed = |refs: u64, body: u64, refs_bytes: &[u8]| {
-        let mut rest = [1i32, 2, 3].iter().flat_map(|c| c.to_le_bytes()).collect::<Vec<u8>>();
+    // A boxed chunk of box steps (0, 1, 1) (0 to 1024 e7, below 1024), a first ref to slot 0, then
+    // `body` and the other refs' bytes.
+    let boxed_by = |east: i64, refs: u64, body: u64, refs_bytes: &[u8]| {
+        let mut rest = Vec::new();
+        for d in [0, east, 1] {
+            put_varint(zigzag(d), &mut rest);
+        }
+        rest.push(0);
         put_varint(body, &mut rest);
         rest.extend(refs_bytes);
         chunk(refs << 2 | 3, &rest)
     };
+    let boxed = |refs: u64, body: u64, refs_bytes: &[u8]| boxed_by(1, refs, body, refs_bytes);
     for bad in [
         chunk(1, &[0]),                       // a chunk of no refs
         chunk(17 << 2 | 1, &[0; 17]),         // more than REF_CHUNK_MAX
         chunk(1 << 2, &[0]),                  // ends no ring
         chunk(1 << 2 | 1, &ref_bytes(-1)),    // a slot below 0
         chunk(2 << 2 | 1, &[ref_bytes(u32::MAX as i64), ref_bytes(1)].concat()), // past u32
-        boxed(1, 5, &[0]),                    // a body past the block
+        boxed(1, 5, &[]),                     // a body past the block
         boxed(1, 2, &[0, 0]),                 // a body longer than its refs
-        boxed(2, 1, &[0, 0]),                 // a body shorter than its refs
+        boxed(3, 1, &[0, 0]),                 // a body shorter than its refs
+        boxed_by(1 << 21, 1, 0, &[]),         // a box side past i32 in e7
+        boxed_by(i64::MIN / 2, 1, 0, &[]),    // a box side far past it
         chunk(1 << 2 | 1, &[0x80; 11]),       // an overlong ref
         chunk(u64::MAX, &[]),                 // a head past every count
     ] {
@@ -374,16 +445,56 @@ fn truncated_and_malformed_ring_blocks_never_panic() {
         // A point inside the boxed chunks' box, so they are read.
         assert_eq!(ring_block_contains(&bad, arcs, PointE7 { lat: 0, lng: 1 }, None), None, "{bad:?}");
     }
+    // A box side at the last step i32 holds is one.
+    assert!(Walk::of(&boxed_by((1 << 21) - 1, 1, 0, &[])).is_some());
     // The largest slot is a slot, but none the arc files hold.
     let top = chunk(1 << 2 | 1, &ref_bytes(u32::MAX as i64));
     assert_eq!(Walk::of(&top).unwrap().chunks[0].1, [ArcRef { slot: u32::MAX, reversed: false }]);
     assert_eq!(ring_block_contains(&top, arcs, PointE7 { lat: 0, lng: 0 }, Some(&mut ArcMemo::default())), None);
 }
 
-/// A square ring of `per_side` arcs a side, each of `vertices` vertices on the 10^k grid along
+/// Reads every chunk but its first boxed one.
+#[derive(Default)]
+struct AllButFirst {
+    boxed: usize,
+    refs: Vec<ArcRef>,
+}
+
+impl RingVisitor for AllButFirst {
+    fn wants_chunk(&mut self, _: &ChunkBox) -> bool {
+        self.boxed += 1;
+        self.boxed > 1
+    }
+
+    fn arc(&mut self, r: ArcRef) -> Option<()> {
+        self.refs.push(r);
+        Some(())
+    }
+}
+
+#[test]
+fn a_skipped_chunks_first_ref_is_read_for_the_chunk_after_it() {
+    // A ring of boxed chunks: each chunk's first ref is coded against the one before it, so a walk
+    // that skips the first chunk by its box still gets the second's slots right.
+    let r = refs(60);
+    let block = encode_ring(&r, slot_box);
+    let all = Walk::of(&block).unwrap();
+    assert!(all.chunks.len() >= 3);
+    let mut v = AllButFirst::default();
+    walk_rings(&block, &mut v).unwrap();
+    assert_eq!(v.boxed, all.chunks.len());
+    assert_eq!(v.refs, arc_refs(&r[all.chunks[0].1.len()..]));
+    // The same refs as a second ring of the block, after the first: decoded the same.
+    let block = encode_ring_block(&[refs(20), r.clone()], slot_box);
+    let w = Walk::of(&block).unwrap();
+    let walked: Vec<ArcRef> = w.chunks.iter().flat_map(|c| c.1.iter().copied()).collect();
+    assert_eq!(walked, [arc_refs(&refs(20)), arc_refs(&r)].concat());
+}
+
+/// A square ring of `per_side` arcs a side, each of `vertices` vertices on grid k's grid along
 /// it, as arcs of `fx`: its refs (every other one reversed) and its vertices in ring order.
 pub(crate) fn square_of_arcs(fx: &mut ArcFixture, k: u8, side: i64, per_side: i64, vertices: i64) -> (Vec<Ref>, Vec<PointE7>) {
-    let step = 10i64.pow(k as u32);
+    let step = grid_step(k);
     let corners = [(0, 0), (0, side), (side, side), (side, 0), (0, 0)];
     let (mut refs, mut ring) = (Vec::new(), vec![PointE7 { lat: 0, lng: 0 }]);
     for c in corners.windows(2) {
@@ -409,9 +520,9 @@ fn reversed_refs_cross_as_their_arcs_do() {
     let mut rng = Rng::new(11);
     let mut fx = ArcFixture::new();
     let (r, ring) = square_of_arcs(&mut fx, 0, 1_000_000, 15, 5);
-    let block = encode_ring(&r, |s| RawBox::of(&ring[s as usize * 4..s as usize * 4 + 5]));
+    let block = encode_ring(&r, |s| ArcExtent::of(&ring[s as usize * 4..s as usize * 4 + 5]));
     let (index, vertices) = (fx.arc_index(), fx.arc_vertices());
-    let arcs = ArcFiles { index: &index, vertices: &vertices };
+    let arcs = ArcFiles::new(&index, &vertices);
     assert!(r.iter().any(|r| r.reversed));
     for p in probes(&mut rng, &ring, 2000) {
         assert_eq!(ring_block_contains(&block, arcs, p, None), Some(odd_crossings(&ring, p)), "{p:?}");
@@ -419,27 +530,29 @@ fn reversed_refs_cross_as_their_arcs_do() {
 }
 
 #[test]
-fn a_point_outside_a_chunks_box_and_slack_reads_none_of_its_arcs() {
+fn a_point_outside_a_chunks_box_reads_none_of_its_arcs() {
     let mut fx = ArcFixture::new();
     // 60 arcs of five vertices: below kArcBboxMinVertices, so every arc of a chunk read is read.
     let (r, ring) = square_of_arcs(&mut fx, 0, 1_000_000, 15, 5);
-    let raw = |s: u32| RawBox::of(&ring[s as usize * 4..s as usize * 4 + 5]);
-    let block = encode_ring(&r, raw);
+    let block = encode_ring(&r, |s| fx.extent(s));
     let (index, vertices) = (fx.arc_index(), fx.arc_vertices());
-    let arcs = ArcFiles { index: &index, vertices: &vertices };
+    let arcs = ArcFiles::new(&index, &vertices);
     let w = Walk::of(&block).unwrap();
     assert!(w.chunks.len() > 4);
-    let h = CHUNK_BOX_SLACK_E7;
-    let mut skipped = 0;
+    let (mut skipped, mut flat) = (0, 0);
     for (bbox, chunk) in &w.chunks {
         let b = bbox.unwrap();
-        let (west, east, top) = (b.min_lng as i64 - h, b.max_lng as i64 + h, b.max_lat as i64 + h);
+        let (west, east, top) = (b.min_lng as i64, b.max_lng as i64, b.max_lat as i64);
         let mid_lng = (b.min_lng as i64 + b.max_lng as i64) / 2;
+        // A chunk along a meridian (the square's sides of one longitude) is of no width: no edge
+        // of it straddles any longitude, so every point is west of it or at or past its east side.
+        let zero_width = west == east;
+        flat += usize::from(zero_width);
         // (point, whether the chunk's box rules it out)
         for (p, out) in [
-            (PointE7 { lat: -5, lng: west - 1 }, true), (PointE7 { lat: -5, lng: west }, false),
-            (PointE7 { lat: -5, lng: east }, true), (PointE7 { lat: -5, lng: east - 1 }, false),
-            (PointE7 { lat: top, lng: mid_lng }, true), (PointE7 { lat: top - 1, lng: mid_lng }, false),
+            (PointE7 { lat: -5, lng: west - 1 }, true), (PointE7 { lat: -5, lng: west }, zero_width),
+            (PointE7 { lat: -5, lng: east }, true), (PointE7 { lat: -5, lng: east - 1 }, zero_width),
+            (PointE7 { lat: top, lng: mid_lng }, true), (PointE7 { lat: top - 1, lng: mid_lng }, zero_width),
         ] {
             let mut memo = ArcMemo::default();
             assert_eq!(ring_block_contains(&block, arcs, p, Some(&mut memo)), Some(odd_crossings(&ring, p)), "{p:?}");
@@ -450,28 +563,39 @@ fn a_point_outside_a_chunks_box_and_slack_reads_none_of_its_arcs() {
             skipped += out as usize;
         }
     }
-    assert_eq!(skipped, 3 * w.chunks.len());
+    assert!(flat > 0 && flat < w.chunks.len());
+    assert_eq!(skipped, 3 * w.chunks.len() + 3 * flat);
 }
 
 #[test]
-fn the_slack_covers_stored_vertices_off_their_raw_box() {
-    // The builder stores a vertex up to 500 e7 units off the raw one its chunk's box spans (half
-    // the coarsest grid a tier may take, 1e-4 degrees): answers at the box's sides are still the
-    // stored arcs'.
-    const BUILDER_SLACK_E7: i32 = 500;
-    let mut rng = Rng::new(5);
-    let mut fx = ArcFixture::new();
-    let (r, ring) = square_of_arcs(&mut fx, 2, 1_000_000, 15, 5);
-    let h = BUILDER_SLACK_E7;
-    let shrunk = |s: u32| {
-        let b = RawBox::of(&ring[s as usize * 4..s as usize * 4 + 5]);
-        RawBox { min_lng: b.min_lng + h, max_lng: b.max_lng - h, max_lat: b.max_lat - h }
-    };
-    let block = encode_ring(&r, shrunk);
-    let (index, vertices) = (fx.arc_index(), fx.arc_vertices());
-    let arcs = ArcFiles { index: &index, vertices: &vertices };
-    for p in probes(&mut rng, &ring, 2000) {
-        assert_eq!(ring_block_contains(&block, arcs, p, None), Some(odd_crossings(&ring, p)), "{p:?}");
+fn points_on_and_beside_a_chunks_box_answer_as_its_arcs_do() {
+    // A chunk's box is its arcs' stored extent rounded outward, read with no slack: points on
+    // their vertices and a unit off them either way, and on the box's sides, get the stored arcs'
+    // answers, on each grid.
+    for k in 0..4u8 {
+        let mut fx = ArcFixture::new();
+        let (r, ring) = square_of_arcs(&mut fx, k, 1_000_000, 15, 5);
+        let block = encode_ring(&r, |s| fx.extent(s));
+        let (index, vertices) = (fx.arc_index(), fx.arc_vertices());
+        let arcs = ArcFiles::new(&index, &vertices);
+        let w = Walk::of(&block).unwrap();
+        for (bbox, chunk) in &w.chunks {
+            let b = bbox.unwrap();
+            let (west, east, north) = (b.min_lng as i64, b.max_lng as i64, b.max_lat as i64);
+            for a in chunk {
+                let s = a.slot as usize;
+                for v in &ring[s * 4..s * 4 + 5] {
+                    // The vertex and its neighbours, and the points on the box's sides level with it.
+                    let mut probes = vec![PointE7 { lat: v.lat, lng: west }, PointE7 { lat: v.lat, lng: east }, PointE7 { lat: north, lng: v.lng }];
+                    for (dl, dg) in [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 0), (0, 1), (1, -1), (1, 0), (1, 1)] {
+                        probes.push(PointE7 { lat: v.lat + dl, lng: v.lng + dg });
+                    }
+                    for p in probes {
+                        assert_eq!(ring_block_contains(&block, arcs, p, None), Some(odd_crossings(&ring, p)), "k {k} {p:?}");
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -571,20 +695,20 @@ fn the_vertex_loops_read_what_a_bit_at_a_time_reads() {
     let mut rng = Rng::new(20261113);
     let (mut whole, mut malformed) = (0, 0);
     for case in 0..2000 {
-        let k = [0u8, 2, 3][case % 3];
-        let units = GRID_UNITS[k as usize];
+        let k = (case % 4) as u8;
+        let step = grid_step(k);
         let boxed = case % 5 == 0;
         let base = if rng.next() % 6 == 0 { 2 * (rng.next() % 16) as u32 } else { 0 };
         let second = rng.next() % 3 == 0;
-        let coordinate = |rng: &mut Rng| (rng.next() % units.span as u64) as i64 + units.lo;
-        let mut block = vec![k | if second { SECOND_ORDER } else { 0 } | ((base / 2) as u8) << BASE_WIDTH_SHIFT | if boxed { HAS_BOX } else { 0 }];
-        let (lat0, lng0) = (coordinate(&mut rng) / 2, coordinate(&mut rng) / 2);
-        block.extend((lat0 as i32).to_le_bytes());
-        block.extend((lng0 as i32).to_le_bytes());
+        let on_globe = |rng: &mut Rng, half: i64| (rng.next() % (2 * half as u64 + 1)) as i64 - half;
+        let flags = k | if second { SECOND_ORDER } else { 0 } | ((base / 2) as u8) << BASE_WIDTH_SHIFT | if boxed { HAS_BOX } else { 0 };
+        let (lat0, lng0) = (on_globe(&mut rng, LAT_OFFSET_E7 / step), on_globe(&mut rng, LNG_OFFSET_E7 / step));
+        let mut block = head_bytes(flags, lat0, lng0);
         if boxed {
-            for _ in 0..3 {
-                block.extend((coordinate(&mut rng) as i32).to_le_bytes());
-            }
+            // Sides of 1 to 4 bytes, some of them past the range once scaled.
+            let w = 1 + rng.next() % 4;
+            let sides = [0; 3].map(|_: u64| rng.next() % (1u64 << (8 * w)));
+            block.extend(box_bytes(sides));
         }
         let groups = rng.next() % 5;
         for g in 0..groups {
@@ -599,7 +723,7 @@ fn the_vertex_loops_read_what_a_bit_at_a_time_reads() {
                 block.push(if rng.next() % 3 == 0 { rng.next() as u8 } else { (rng.next() % 4) as u8 });
             }
         }
-        let p = PointE7 { lat: lat0 * 10i64.pow(k as u32), lng: lng0 * 10i64.pow(k as u32) + 1 };
+        let p = PointE7 { lat: lat0 * step, lng: lng0 * step + 1 };
         let mut check = |b: &[u8]| {
             let want = vertices_bitwise(b);
             assert_eq!(decoded(b), want, "case {case} {} bytes", b.len());
