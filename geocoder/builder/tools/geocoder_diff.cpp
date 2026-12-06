@@ -133,9 +133,13 @@ static std::vector<std::string> tier_paths(const std::string& dir, const std::op
     std::vector<std::string> paths = {source + "/" + STRING_TIER_FILES[tier]};
     auto component = std::filesystem::path(source).lexically_normal();
     if (component.filename().empty()) component = component.parent_path();
-    // Admin-minimal has a local string space.
-    if (component.filename() != "admin-minimal" && component.filename() != EN_NAMES_DIR &&
-        component.filename() != ALL_NAMES_DIR) {
+    // Admin-minimal has a local string space, which its landmarks
+    // (admin-minimal/poi, and their names dirs by their parent) name too:
+    // its core is in the dir above, never full's.
+    if (component.filename() == "poi" && component.parent_path().filename() == "admin-minimal") {
+        paths.push_back(source + "/../" + STRING_TIER_FILES[tier]);
+    } else if (component.filename() != "admin-minimal" && component.filename() != EN_NAMES_DIR &&
+               component.filename() != ALL_NAMES_DIR) {
         paths.push_back(source + "/../full/" + STRING_TIER_FILES[tier]);
         paths.push_back(source + "/../../full/" + STRING_TIER_FILES[tier]);
     }

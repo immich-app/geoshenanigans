@@ -17,6 +17,10 @@ builds/
       no-addresses/    ... (places, street_ways units)
       admin/           ... (places unit)
       admin-minimal/   ... (places, arcs, admin_polygons units)
+        poi/           poi_cells.bin.zst + poi_entries.bin.zst + poi_radius.bin.zst
+                       + strings_poi.bin.zst + pois.tt.zst + strings_layout.json(.zst)
+                       + poi_meta.json(.zst) + poi_attribution.json(.zst) + patch.gcpatch
+                       (Cities' landmarks, in admin-minimal's strings)
       quality/
         simplified/    admin_rings.bin.zst + arcs.tt.zst + admin_polygons.tt.zst
                        + patch.gcpatch
@@ -60,14 +64,21 @@ A complete geocoder index for a given region and configuration takes the followi
 | `full/` | 24 files (+6 optional) | Streets + addresses + interpolation + admin + postcodes |
 | `no-addresses/` | 17 files (+4 optional) | Streets + admin + postcodes (no address points) |
 | `admin/` | 9 files (+4 optional) | Admin cell indexes + place nodes + postcodes |
-| `admin-minimal/` | 13 files | The admin polygons of an answer's country, state, county and city, none below a city (countries, levels 3-8 and the settlements of levels 9-12 that answer as cities) + place nodes, with its own polygons over the minimal arc set, simplified to within 37.5 m on an 11 m grid (a ring that grid would collapse keeps the 1.1 m one; takes the place of the quality dir, so pick simplified), and only the core strings its records name. With POI tier `none` alone |
+| `admin-minimal/` | 13 files | The admin polygons of an answer's country, state, county and city, none below a city (countries, levels 3-8 and the settlements of levels 9-12 that answer as cities) + place nodes, with its own polygons over the minimal arc set, simplified to within 37.5 m on an 11 m grid (a ring that grid would collapse keeps the 1.1 m one; takes the place of the quality dir, so pick simplified), and only the core strings its records and its landmarks name. With POI tier `landmarks` alone |
 
 Optional files are written only when the data has them; see `optional_files`
 under configurations.json below. `admin-minimal/`'s strings and polygon ids
 are its own, so no other dir's offsets or ids can be read against it: the
-admin-minimal mode takes no POI tier, whose parent polygons and names point
-into the shared ones (for landmarks, admin mode adds postcodes and suburbs
-too).
+admin-minimal mode takes no shared POI tier, whose parent polygons and names
+point into the shared ones, but its own, `landmarks` (`admin-minimal/poi/`,
+which no other mode takes): the 250,000 landmarks of the major tier with the
+most Wikidata sitelinks (a continent's, those of the planet's in it; one in
+yesterday's set stays while it ranks within 275,000), each a point with a
+radius byte in `poi_radius.bin` (0 a point, 1 no circle, 2-255 a circle of
+0.5 m × 2^((byte − 2)/12)), its parent in admin-minimal's slots and its name
+in admin-minimal's core or in the dir's own `strings_poi.bin`, the POI tier
+of admin-minimal's layout. Both dirs write the same `strings_layout.json`;
+the download takes admin-minimal's.
 
 The place nodes come as three files: `place_cells.bin` (each admin cell's
 first row), `place_nodes.bin` (the visible nodes in cell order, bit-packed)
@@ -102,6 +113,7 @@ links, which the addr:city crosscheck and place search read too.
 | `poi/major/` | 7 files | Major POIs only (airports, national parks, cathedrals, volcanoes, etc.) |
 | `poi/notable/` | 7 files | Major + notable POIs (museums, castles, stadiums, beaches, etc.) |
 | `poi/all/` | 7 files | All POIs including minor ones (picnic sites, small galleries, etc.) |
+| `admin-minimal/poi/` | 7 files | Cities' landmarks, admin-minimal's alone: points with a radius byte (`poi_radius.bin` in place of `strings_layout.json`, which admin-minimal's serves), no outlines |
 
 POI files: `poi_records.bin`, `poi_vertices.bin`, `poi_cells.bin`, `poi_entries.bin`, `strings_poi.bin`, `strings_layout.json`, `poi_meta.json`, and `poi_attribution.json` (optional: Wikidata's credit, where its sitelinks ranked a POI of the tier, and the Wikipedia importance's, where it scored one; Attribution, below). POIs with Wikipedia/Wikidata tags are promoted one tier.
 
@@ -228,7 +240,7 @@ has the format). Every dir holding all of a unit's files publishes the unit as
 | Unit | Files | Dirs |
 |------|-------|------|
 | `places.tt.zst` | `place_cells.bin`, `place_nodes.bin`, `place_hidden.bin` | `full/`, `no-addresses/`, `admin/`, `admin-minimal/` |
-| `pois.tt.zst` | `poi_records.bin`, `poi_vertices.bin` | `poi/*/` |
+| `pois.tt.zst` | `poi_records.bin`, `poi_vertices.bin` | `poi/*/`, `admin-minimal/poi/` |
 | `arcs.tt.zst` | `arc_index.bin`, `arc_vertices.bin` | `quality/*/`, `admin-minimal/`, `water/*/*/` |
 | `admin_polygons.tt.zst` | `admin_polygons.bin` | `quality/*/`, `admin-minimal/`, `water/*/*/` |
 | `street_ways.tt.zst` | `street_ways.bin` | `full/`, `no-addresses/` |

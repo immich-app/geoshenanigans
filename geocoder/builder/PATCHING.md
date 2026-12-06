@@ -570,7 +570,8 @@ for, the admin geometry's and one of its own (file id 39, GCPATCH v24):
   the whole cell; the admin cell-index delta.
 - `strings_core.bin` and a `strings_layout.json` of that core alone, as
   `admin-minimal/` has: the dir resolves no other dir's strings and no other
-  dir resolves its. The diff looks for the other tiers beside the dir, then
+  dir resolves its (`admin-minimal/`'s landmarks alone, in
+  `admin-minimal/poi/`, resolve its core). The diff looks for the other tiers beside the dir, then
   in `../full` and `../../full`; three levels down there are none, so they
   are empty pools.
 - `water_meta.json` and `attribution.json`: small JSON, carried inline.
@@ -990,8 +991,8 @@ files, old file sizes and strings sections are read by position, everything
 after them by marker):
 
 ```
-Header: "GCPATCH\0" (8) + version=32 (u32) + flags=0 (u32)
-  (a v32 patcher accepts only v32 patches; the v8 to v32 changes are marked
+Header: "GCPATCH\0" (8) + version=33 (u32) + flags=0 (u32)
+  (a v33 patcher accepts only v33 patches; the v8 to v33 changes are marked
   below)
 
 Client Files: marker 0xFFFFFFF2 (u32) + n (u32)
@@ -1429,6 +1430,7 @@ own names beside the admin polygons.
 | 47–49 | `place_imp.bin`, `admin_imp.bin`, `poi_imp.bin` | SDB1 importance values and fallback overrides, no remap |
 | 50 | `search_chains.bin` | tuple source runs, inserted tuples and polygon slot edits |
 | 51–53 | `place_chains.bin`, `admin_chains.bin`, `poi_chains.bin` | SDB1 chain ids, remapped row merges |
+| 54 | `poi_radius.bin` | a Cities landmark's radius byte (`admin-minimal/poi/`): SDB1, parallel delta along poi_records, carrying its merge runs inline, remap kind 0 (v33) |
 
 Only the immich-profile core's device build reads chains, so only the
 selections that build that core take them: a mode dir beside every POI. The

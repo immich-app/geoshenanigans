@@ -128,7 +128,11 @@ side_weight_kib() {
   for tier in core street addr postcode poi tags_core tags_poi poi_everything; do
     source=$parent
     [[ "$tier" == tags_* ]] && source=$dir
-    for f in "$source" "$source/../full" "$source/../../full"; do
+    # Admin-minimal's landmarks (admin-minimal/poi) name its strings, the dir
+    # above, never full's (geocoder_diff.cpp tier_paths).
+    local fallbacks=("$source/../full" "$source/../../full")
+    [[ "$source" == */admin-minimal/poi ]] && fallbacks=("$source/..")
+    for f in "$source" "${fallbacks[@]}"; do
       if [[ "$f" != "$source" && ( "$source" == */admin-minimal || "$source" == */names-en || "$source" == */names-all || "$tier" == tags_* || "$tier" == poi_everything ) ]]; then break; fi
       if [ -s "$f/strings_$tier.bin" ]; then strings=$((strings + $(size_kib "$f/strings_$tier.bin"))); break; fi
     done

@@ -419,7 +419,8 @@ TEST(patch_format_hashed_old_files_are_the_ones_a_replay_copies_unread_or_copies
 
 TEST(patch_format_magic_and_version) {
     // GCPATCH_VERSION is bound to the value actually emitted/checked by the
-    // diff/patch tools. v32 adds the land directories, v31 the eighth
+    // diff/patch tools. v33 adds the Cities landmarks' radius bytes, v32 the
+    // land directories, v31 the eighth
     // string tier, v30 the four place type bits, v29 the search chain
     // dictionary and columns, v28 the detached tag columns' row runs, v27 the
     // sparse tag columns and v26 the tag tiers and search columns.
@@ -428,7 +429,7 @@ TEST(patch_format_magic_and_version) {
     // logical stream; v22: the address points' addr:city side file; v20: the
     // postcode grid's logical stream; v19: the postcode centroids'). The
     // patcher accepts this version only.
-    CHECK_EQ(GCPATCH_VERSION, uint32_t(32));
+    CHECK_EQ(GCPATCH_VERSION, uint32_t(33));
     const char expect[8] = {'G','C','P','A','T','C','H','\0'};
     for (int i = 0; i < 8; i++) CHECK_EQ(GCPATCH_MAGIC[i], expect[i]);
 }
@@ -492,13 +493,16 @@ TEST(chain_edits_refuse_runs_outside_the_declared_inputs) {
 
 TEST(patch_format_fileid_count_and_names_aligned) {
     // The names table must have exactly COUNT entries (one per PatchFileId).
-    CHECK_EQ(static_cast<uint32_t>(PatchFileId::COUNT), uint32_t(54));
+    CHECK_EQ(static_cast<uint32_t>(PatchFileId::COUNT), uint32_t(55));
     const size_t n_names = sizeof(patch_file_names) / sizeof(patch_file_names[0]);
     CHECK_EQ(n_names, static_cast<size_t>(PatchFileId::COUNT));
     CHECK(std::string(patch_file_names[50]) == "search_chains.bin");
     CHECK(std::string(patch_file_names[51]) == "place_chains.bin");
     CHECK(std::string(patch_file_names[52]) == "admin_chains.bin");
     CHECK(std::string(patch_file_names[53]) == "poi_chains.bin");
+    // v33: Cities' landmarks' radius bytes.
+    CHECK(std::string(patch_file_names[54]) == "poi_radius.bin");
+    CHECK_EQ(static_cast<uint32_t>(PatchFileId::POI_RADIUS), uint32_t(54));
     // Spot-check that index lines up with the enum value.
     CHECK(std::string(patch_file_names[static_cast<uint32_t>(PatchFileId::STRINGS)]) == "strings.bin");
     CHECK(std::string(patch_file_names[static_cast<uint32_t>(PatchFileId::POI_RECORDS)]) == "poi_records.bin");
@@ -912,7 +916,13 @@ TEST(patch_format_string_fields_match_the_record_layouts) {
     CHECK(strings == std::vector<std::string>({"addr_postcodes.bin", "way_postcodes.bin", "interp_postcodes.bin",
                                                "addr_cities.bin", "place_tags.bin", "admin_tags.bin", "poi_tags.bin"}));
     CHECK(raw == std::vector<std::string>({"admin_parents.bin", "way_parents.bin", "water_cut_arcs.bin",
-                                           "place_imp.bin", "admin_imp.bin", "poi_imp.bin"}));
+                                           "place_imp.bin", "admin_imp.bin", "poi_imp.bin", "poi_radius.bin"}));
+    // A landmark's radius byte follows its record's merge, raw (v33).
+    const ParallelDeltaFile* radius = parallel_delta_file(PatchFileId::POI_RADIUS);
+    REQUIRE(radius != nullptr);
+    CHECK(radius->parent == PatchFileId::POI_RECORDS);
+    CHECK_EQ(radius->value_stride, 4u);
+    CHECK_EQ(radius->remap_kind, 0u);
 }
 
 // v19: the postcode centroids merge under file id 23 as their logical rows,

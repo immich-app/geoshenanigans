@@ -1105,7 +1105,7 @@ test('a patch child applies the directory command and propagates a failed patch'
   writeFileSync(
     delta,
     Buffer.from(
-      'KLUv/QRoLQUAgoocIZDPZpxz8f//////c2tj/DZ6jLKRUZoaRv3DBrskFiEyBXd3DQsJd6f62ceetbK6vl5OuX3S8cftjdgVJ0+EPFC74PasdsDDse+ulXER8VBS+6DwsXiwGal0GlVIJREqFRKZUCjQxbG7W43cZDoYTkYTHagQECvcOXsHwBVqNiBCIyjj//+8G5qzv5R/P4k+Ofe9ffbcd255OKQ0OJN4ukMCVTM5ZQ==',
+      'KLUv/QRoLQUAgoocIZDPZpxz8f//////c2tj/DZ6jLKRURoIau3ggbdAkCUyBXd3DQsJd6f62ceetbK6vl5OuX3S8cftjdgVJ0+EPFC74PasdsDDse+ulXER8VBS+6DwsXiwGal0GlVIJREqFRKZUCjQxbG7W43cZDoYTkYTHagQECvcOXsHwBVqNiBCIyjj//+8G5qzv5R/P4k+Ofe9ffbcd255OKQ0OJN4ukMCej3vGw==',
       'base64',
     ),
   );

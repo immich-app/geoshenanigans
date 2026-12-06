@@ -1328,6 +1328,153 @@ TEST(patch_round_trip_merges_the_admin_own_names_as_records_of_a_string_field) {
     CHECK(logged(gone, std::string(kAdminOwnNamesFile) + ": full replace 0 bytes"));
 }
 
+namespace {
+
+// A region's dirs by their path under it ("admin-minimal", "admin-minimal/poi").
+using Tree = std::map<std::string, BuildDir>;
+
+// Each of `dirs`, in order, diffed old -> new and its patch applied to the
+// old tree's dir into the out tree's; each patched dir's files compared with
+// the new one's (its sub-dirs aside). The trees are whole beside them: a dir
+// may read the dir above it.
+struct TreeTrip {
+    std::vector<std::string> mismatches;
+    std::map<std::string, std::string> logs;
+    std::map<std::string, std::vector<char>> patches;
+};
+
+TreeTrip tree_trip(const Tree& old_tree, const Tree& new_tree, const std::vector<std::string>& dirs) {
+    ScratchDir root("patch-tree");
+    TreeTrip t;
+    auto& bad = t.mismatches;
+    for (const auto& [day, tree] : {std::pair<std::string, const Tree*>{"old", &old_tree}, {"new", &new_tree}})
+        for (const auto& [path, files] : *tree)
+            if (!write_dir(root.path() + "/" + day + "/" + path, files)) bad.push_back("fixture not written: " + path);
+    for (size_t k = 0; k < dirs.size() && bad.empty(); k++) {
+        const std::string& d = dirs[k];
+        const std::string patch = root.path() + "/" + std::to_string(k) + ".gcpatch", log = patch + ".log";
+        const std::string out = root.path() + "/out/" + d;
+        std::filesystem::create_directories(std::filesystem::path(out).parent_path());
+        if (!run({GEOCODER_DIFF_BIN, root.path() + "/old/" + d, root.path() + "/new/" + d, "-o", patch}, log))
+            bad.push_back("diff failed: " + d);
+        else if (!run({GEOCODER_PATCH_BIN, root.path() + "/old/" + d, patch, "-o", out}, log))
+            bad.push_back("patch failed: " + d);
+        auto text = read_file(log);
+        t.logs[d].assign(text.begin(), text.end());
+        t.patches[d] = read_file(patch);
+    }
+    for (size_t k = 0; k < dirs.size() && bad.empty(); k++) {
+        const std::string& d = dirs[k];
+        const std::string out = root.path() + "/out/" + d;
+        const BuildDir want = gctest::as_written(new_tree.at(d));
+        for (const auto& [name, bytes] : want)
+            if (!std::filesystem::exists(out + "/" + name) || read_file(out + "/" + name) != bytes) bad.push_back(d + "/" + name);
+        for (const auto& e : std::filesystem::directory_iterator(out))
+            if (e.is_regular_file() && !want.count(e.path().filename().string()))
+                bad.push_back("extra " + d + "/" + e.path().filename().string());
+    }
+    if (!bad.empty()) {
+        for (const auto& b : bad) std::printf("    tree trip: %s\n", b.c_str());
+        for (const auto& [d, log] : t.logs) std::printf("%s:\n%s\n", d.c_str(), log.c_str());
+    }
+    return t;
+}
+
+// A strings_layout.json of core, POI and tag tiers of these sizes, the rest
+// empty, as the builder writes it.
+std::vector<char> layout_json(uint32_t core, uint32_t poi, uint32_t tags_core, uint32_t tags_poi) {
+    const uint32_t ends[] = {core, core, core, core, core + poi, core + poi + tags_core, core + poi + tags_core + tags_poi};
+    const char* names[] = {"core", "street", "addr", "postcode", "poi", "tags_core", "tags_poi"};
+    std::string json = "{\n  \"tiers\": [\n";
+    uint32_t start = 0;
+    for (size_t t = 0; t < std::size(ends); t++) {
+        json += "    {\"name\": \"" + std::string(names[t]) + "\", \"file\": \"" + STRING_TIER_FILES[t] +
+                "\", \"start\": " + std::to_string(start) + ", \"end\": " + std::to_string(ends[t]) + "}" +
+                (t + 1 < std::size(ends) ? "," : "") + "\n";
+        start = ends[t];
+    }
+    json += "  ]\n}\n";
+    return {json.begin(), json.end()};
+}
+
+// A Cities landmark: a point at its own latitude, named `name`.
+PoiRecord landmark(uint32_t name, float lat) {
+    PoiRecord p = poi(name);
+    p.lat = lat;
+    p.parent_street_id = p.parent_postcode_id = NO_DATA;
+    return p;
+}
+
+}  // namespace
+
+// admin-minimal/ and its landmarks, admin-minimal/poi/, whose names are in
+// admin-minimal's core or in the landmarks' POI tier after it, and whose
+// names dir follows the landmarks' rows. Day 2 renames a core name (Alpha,
+// which shifts Bridge), moves Dome from the POI tier into the core, inserts
+// Fort before the first landmark, drops Castle and changes Eiffel's radius.
+// Each dir patches to the new one's bytes; the landmarks merge by content
+// against admin-minimal's strings (full/'s, a decoy, would remap Bridge
+// wrong), and their radius bytes and tag rows follow that merge.
+TEST(patch_round_trip_of_admin_minimal_and_its_landmarks) {
+    const std::string old_core("Alpha\0Bridge\0Castle\0", 20), new_core("Alpine\0Bridge\0Castle\0Dome\0", 26);
+    const std::string old_poi("Dome\0Eiffel\0", 12), new_poi("Eiffel\0Fort\0", 12);
+    const std::string decoy("Zulu\0Bridge\0Alpha\0", 19);
+    const std::string old_tags("a\x1fx\0", 4), new_tags("a\x1fy\0a\x1fx\0", 8);
+    REQUIRE(TAG_KEY_SEP == '\x1f');
+    const uint32_t old_c = 20, new_c = 26;
+    Tree old_tree, new_tree;
+    for (auto [tree, core] : {std::pair<Tree*, const std::string*>{&old_tree, &old_core}, {&new_tree, &new_core}}) {
+        BuildDir& minimal = (*tree)["admin-minimal"];
+        minimal["strings_core.bin"].assign(core->begin(), core->end());
+        put_places(minimal, {place(0)});
+        (*tree)["full"]["strings_core.bin"].assign(decoy.begin(), decoy.end());
+    }
+    BuildDir& old_l = old_tree["admin-minimal/poi"];
+    BuildDir& new_l = new_tree["admin-minimal/poi"];
+    old_l["strings_poi.bin"].assign(old_poi.begin(), old_poi.end());
+    new_l["strings_poi.bin"].assign(new_poi.begin(), new_poi.end());
+    // Bridge (core), Dome (POI tier), Eiffel (POI tier), Castle (core).
+    old_l["poi_records.bin"] = bytes_of(std::vector<PoiRecord>{landmark(6, 48.1f), landmark(old_c + 0, 48.2f),
+                                                               landmark(old_c + 5, 48.3f), landmark(13, 48.4f)});
+    old_l["poi_radius.bin"] = bytes_of(std::vector<uint32_t>{40, 0, 90, 1});
+    // Fort (POI tier), Bridge, Dome (now core), Eiffel.
+    new_l["poi_records.bin"] = bytes_of(std::vector<PoiRecord>{landmark(new_c + 7, 48.0f), landmark(7, 48.1f),
+                                                               landmark(21, 48.2f), landmark(new_c + 0, 48.3f)});
+    new_l["poi_radius.bin"] = bytes_of(std::vector<uint32_t>{70, 40, 0, 91});
+    put_cell_index(old_l, "poi", {0, 1, 2, 3});
+    put_cell_index(new_l, "poi", {0, 1, 2, 3});
+    for (auto [tree, core, poi_size] : {std::tuple<Tree*, uint32_t, uint32_t>{&old_tree, old_c, 12}, {&new_tree, new_c, 12}})
+        (*tree)["admin-minimal"]["strings_layout.json"] = (*tree)["admin-minimal/poi"]["strings_layout.json"] =
+            layout_json(core, poi_size, 0, tree == &old_tree ? 4 : 8);
+    BuildDir& old_n = old_tree["admin-minimal/poi/names-en"];
+    BuildDir& new_n = new_tree["admin-minimal/poi/names-en"];
+    old_n["strings_tags_poi.bin"].assign(old_tags.begin(), old_tags.end());
+    new_n["strings_tags_poi.bin"].assign(new_tags.begin(), new_tags.end());
+    old_n["poi_tags.bin"] = bytes_of(std::vector<uint32_t>{0, NO_DATA, NO_DATA, 0});
+    new_n["poi_tags.bin"] = bytes_of(std::vector<uint32_t>{0, 4, NO_DATA, NO_DATA});
+
+    const TreeTrip t = tree_trip(old_tree, new_tree, {"admin-minimal", "admin-minimal/poi", "admin-minimal/poi/names-en"});
+
+    REQUIRE(t.mismatches.empty());
+    // Bridge, Dome and Eiffel kept, Fort in, Castle out: by admin-minimal's
+    // core (full/'s decoy would keep Bridge at 6, which names Bridge no more).
+    RoundTrip landmarks;
+    landmarks.log = t.logs.at("admin-minimal/poi");
+    CHECK_EQ(merge_records(landmarks, "poi_records.bin"), std::string("m/i/d/r=3/1/1/0"));
+    // The radius bytes along that merge: Fort's inserted, Eiffel's changed.
+    CHECK(logged(landmarks, "poi_radius.bin: parallel delta along poi_records.bin, 1 inserted values, 1 changes of 4"));
+    // The tag rows along it too, its runs inline: their dir is patched apart.
+    std::vector<char> header;
+    append(header, uint32_t(PatchFileId::POI_TAGS));
+    append(header, DETACHED_PARALLEL_STRIDE);
+    append(header, uint64_t(4 * sizeof(uint32_t)));
+    append(header, uint64_t(4 * sizeof(uint32_t)));
+    append(header, uint32_t(PatchFileId::POI_RECORDS));
+    append(header, uint32_t(sizeof(uint32_t)));
+    append(header, uint32_t(2));
+    CHECK(find_once(unpacked(t.patches.at("admin-minimal/poi/names-en")), header) != std::string::npos);
+}
+
 // --decode-logical writes a dir's postcode grid as its 24-byte rows, and none
 // for a dir without one; a grid the encoder would not write is refused.
 TEST(decode_logical_writes_the_postcode_grids_rows) {
