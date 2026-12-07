@@ -119,9 +119,12 @@ fn byte_at(m: &Option<Mmap>, i: u32) -> u8 {
 struct EntityBuf {
     id: u32,
     imp: f32,
-    /// Polygon that holds the entity's country code (read only to transliterate a name: country
-    /// codes are random reads into admin_polygons).
+    /// Polygon that holds the entity's country code, or whose admin parents do (read only to
+    /// transliterate a name: country codes are random reads into admin_polygons).
     cc_poly: u32,
+    /// The point whose boundaries answer the country where `cc_poly` and its chain do not
+    /// (`parent_cc`): a POI's or a place node's own, a boundary's label point.
+    cc_point: Option<(f32, f32)>,
     /// (class, ord, transliterate?, name)
     names: Vec<(u8, u8, bool, String)>,
 }
@@ -250,7 +253,7 @@ impl<'a> PlacesSource<'a> {
             if self.area_proxy {
                 e.imp += W_AREA_PROXY * area_proxy(ap.area, s.lat);
             }
-            e.cc_poly = s.poly;
+            (e.cc_poly, e.cc_point) = (s.poly, Some((s.lat, s.lng)));
             let (primary, own) = slot_name_ids(geo, &s);
             if let Some(own) = own {
                 let n = geo.get_string(own);
@@ -275,7 +278,7 @@ impl<'a> PlacesSource<'a> {
         let typ = PLACE_NODE_TYPES.get(pn.place_type as usize).copied().unwrap_or("place");
         e.id = i;
         e.imp = W_TYPE * type_base(kind, typ, 0) + extra_importance(byte_at(&self.imp_places, i));
-        e.cc_poly = pn.parent_poly_id;
+        (e.cc_poly, e.cc_point) = (pn.parent_poly_id, Some((pn.lat, pn.lng)));
         let bundle = self.name_bundles.and_then(|files| files.bundle(kind, i));
         fill_names(self.geo, self.extras, &[record_ref(KIND_PLACE_NODE, i)], pn.name_id, bundle, e)
     }
@@ -345,7 +348,7 @@ impl<'a> PoiSource<'a> {
         }
         e.id = pos;
         e.imp = poi_importance(r.importance, byte_at(&self.imp_poi, pos));
-        e.cc_poly = r.parent_poly_id;
+        (e.cc_poly, e.cc_point) = (r.parent_poly_id, Some((r.lat, r.lng)));
         let bundle = self.name_bundles.and_then(|files| files.bundle(Kind::Poi, pos));
         Ok(fill_names(self.geo, self.extras, &[record_ref(KIND_POI, pos)], r.name_id, bundle, e))
     }
@@ -418,7 +421,7 @@ fn keys_of(geo: &Index, e: &EntityBuf, out: &mut Vec<(String, u8, bool, u8)>) {
             by_class.push((*class, *ord, t));
         }
         if *tr {
-            if let Some(latin) = transliterate(name, || cc.get_or_insert_with(|| cc_str(&parent_cc(geo, e.cc_poly)).to_string()).clone()) {
+            if let Some(latin) = transliterate(name, || cc.get_or_insert_with(|| cc_str(&parent_cc(geo, e.cc_poly, e.cc_point)).to_string()).clone()) {
                 let t = tokens(&latin);
                 if !t.is_empty() {
                     by_class.push((TRANSLITERATION_CLASS, *ord, t));
@@ -2115,5 +2118,58 @@ mod tests {
 
         assert_eq!(found("Hartley Brook"), [brook | POI_BIT]);
         assert_eq!(found("Quenby Mere"), [0u32; 0]);
+    }
+
+    #[test]
+    fn a_name_is_spelled_by_the_country_up_its_parent_chain_or_at_its_point() {
+        use crate::fixture::{Geo, TempDir};
+        use query_server::FileBytes;
+        // Only countries carry a code: a POI in Kyiv's polygon is Ukrainian through Kyiv's admin
+        // parent, or, in a set without admin_parents.bin, through the boundaries at its point; a
+        // place node no boundary claims (no parent) through those at its point.
+        let mut g = Geo::default();
+        let ua = g.boundary("Україна", 2, [44.0, 22.0, 52.0, 40.0]);
+        g.country(ua, *b"ua");
+        let kyiv = g.boundary("Київ", 8, [50.3, 30.2, 50.6, 30.8]);
+        let street = g.poi("Хрещатик", 50.45, 30.52, 0);
+        // Its point outside every boundary, where only the chain knows the country.
+        let stray = g.poi("Хрещатик", 0.5, 0.5, 0);
+        g.poi_parent_poly(street, kyiv);
+        g.poi_parent_poly(stray, kyiv);
+        g.place("Гостомель", 1, 50.59, 30.26);
+        let dir = TempDir::new("cc-walkup");
+        let mut geo = g.load(&dir.0.join("geo"));
+        let opts = BuildOpts::new(dir.0.join("tmp"));
+        let translit = |geo: &Index, e: &EntityBuf| {
+            let mut keys = Vec::new();
+            keys_of(geo, e, &mut keys);
+            keys.into_iter().filter(|k| k.3 == TRANSLITERATION_CLASS).map(|k| k.0).collect::<Vec<_>>()
+        };
+        let spelled = |geo: &Index, poi: u32| {
+            let mut e = EntityBuf::default();
+            assert!(PoiSource::new(geo, &opts, None).unwrap().fill(poi, &mut e).unwrap());
+            translit(geo, &e)
+        };
+        let parents = |links: &[u32]| Some(FileBytes::Owned(links.iter().flat_map(|p| p.to_le_bytes()).collect()));
+
+        // Ukrainian и is y and г is h; without a country they are i and g.
+        assert_eq!((spelled(&geo, street), spelled(&geo, stray)), (vec!["khreshchatyk".to_string()], vec!["khreshchatik".to_string()]));
+        let places = PlacesSource::new(&geo, &opts, None, &dir.0.join("places.bnd")).unwrap();
+        let mut nodes = Vec::new();
+        places.for_each_entity(0, places.len(), &mut EntityBuf::default(), &mut |e: &EntityBuf| -> Result<(), String> {
+            if e.id < places.n_place_nodes {
+                nodes.push((e.cc_poly, translit(&geo, e)));
+            }
+            Ok(())
+        }).unwrap();
+        drop(places);
+        assert_eq!(nodes, [(NO_DATA, vec!["hostomel".to_string()])]);
+        assert_eq!(parent_cc(&geo, NO_DATA, Some((0.5, 0.5))), [0, 0]);
+        geo.admin_parents = parents(&[NO_DATA, ua]);
+        assert_eq!(spelled(&geo, stray), ["khreshchatyk"]);
+        // A chain that loops ends, and the point answers after it.
+        geo.admin_parents = parents(&[NO_DATA, kyiv]);
+        assert_eq!(parent_cc(&geo, kyiv, Some((0.5, 0.5))), [0, 0]);
+        assert_eq!(parent_cc(&geo, kyiv, Some((50.45, 30.52))), *b"UA");
     }
 }
