@@ -4231,7 +4231,7 @@ impl Index {
     fn grid_postcode<'a>(&'a self, lat: f64, lng: f64, country_code: Option<[u8; 2]>) -> Option<Cow<'a, str>> {
         let (grid, cc) = (self.postcode_grid.as_ref()?, country_code?);
         let (country, code) = grid.postcode_at(cell_id_at_level(lat, lng, grid.level()))?;
-        (country == cc && postcode_looks_valid(&cc, code)).then_some(Cow::Borrowed(code))
+        (country == cc && postcode_looks_valid(&cc, &code)).then(|| Cow::Owned(code.as_str().to_owned()))
     }
 
     /// The postcode of the postcode centroid nearest the point (lat, lng) whose box holds it,

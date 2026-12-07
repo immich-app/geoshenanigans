@@ -298,27 +298,139 @@ TEST(a_regions_grid_is_the_planets_runs_a_query_routed_there_reads) {
     CHECK(postcode_grid::region_rows({}, L, 17, served_17(0)).empty());
 }
 
-TEST(the_grid_file_is_run_coded_as_the_format_lays_it_out) {
-    // A run of 19026 from cell 1000 and none from 1003, at level 16.
-    const std::vector<uint8_t> file = postcode_grid::encode_file({row(1000, US, "19026"), none(1003)});
-    std::vector<uint8_t> want = {
-        2,                                       // two entries,
-        0, 0, 0,                                 // no postcode,
-        'S', 'U', '1', '9', '0', '2', '6', 0,    // then US 19026 (0x5553 LE)
-        0,                                       // parameter 0: a step of 3 is 2, "001"
-        0x09,                                    // row 0's entry 1, then the step; no rank of one other entry
-    };
+// A file of one block, `block`, of `rows` rows from cell(first) at level 16:
+// the block, its table entry and the footer.
+std::vector<uint8_t> one_block(std::vector<uint8_t> block, uint64_t first, uint32_t rows) {
     uint8_t entry[12];
-    postcode_grid::put64(entry, cell(1000));
+    postcode_grid::put64(entry, cell(first));
     postcode_grid::put32(entry + 8, 0);
-    want.insert(want.end(), entry, entry + 12);
-    for (uint8_t b : {2, 0, 0, 0, 16, 0, 0, 0}) want.push_back(b);
-    for (char c : {'P', 'G', 'R', '1'}) want.push_back(uint8_t(c));
-    CHECK(file == want);
+    block.insert(block.end(), entry, entry + 12);
+    uint8_t n[4];
+    postcode_grid::put32(n, rows);
+    block.insert(block.end(), n, n + 4);
+    for (uint8_t b : {16, 0, 0, 0}) block.push_back(b);
+    for (char c : {'P', 'G', 'R', '2'}) block.push_back(uint8_t(c));
+    return block;
+}
+// The block of a file of one block.
+std::vector<uint8_t> block_of(const std::vector<uint8_t>& file) {
+    return std::vector<uint8_t>(file.begin(), file.end() - postcode_grid::TABLE_ENTRY_BYTES - postcode_grid::FOOTER_BYTES);
+}
+
+TEST(the_grid_file_is_run_coded_as_the_format_lays_it_out) {
+    // A run of 19026 from cell 1000 and none from 1003, at level 16: its
+    // entries take the numeric mode.
+    const std::vector<uint8_t> file = postcode_grid::encode_file({row(1000, US, "19026"), none(1003)});
+    CHECK(file == one_block(
+                      {
+                          1,                 // numeric:
+                          1,                 // the entry of no postcode among them,
+                          'S', 'U',          // US (0x5553 LE),
+                          1,                 // one code,
+                          0,                 // the codes' parameter, 0 for one,
+                          0x52, 0x4A, 0x00,  // and 19026 (0x4A52) in 17 bits;
+                          0,                 // parameter 0: a step of 3 is 2, "001"
+                          0x09,              // row 0's entry 1, then the step; no rank of one other entry
+                      },
+                      1000, 2));
     CHECK(same(decode(file), {row(1000, US, "19026"), none(1003)}));
+    // The same runs of a Canadian code take the text mode.
+    const std::vector<uint8_t> text = postcode_grid::encode_file({row(1000, CA, "K1A 0B1"), none(1003)});
+    CHECK(text == one_block(
+                      {
+                          0,                                            // text:
+                          2,                                            // two entries,
+                          0, 0, 0,                                      // no postcode,
+                          'A', 'C', 'K', '1', 'A', ' ', '0', 'B', '1', 0,  // then CA K1A 0B1 (0x4341 LE)
+                          0,                                            // parameter 0
+                          0x09,                                         // row 0's entry 1, then the step
+                      },
+                      1000, 2));
+    CHECK(same(decode(text), {row(1000, CA, "K1A 0B1"), none(1003)}));
+    // Two codes 47 apart: the step of 46 is "001" and 1110 at the least
+    // parameter of the fewest bits, 4 (7 bits, as at 5 and 6).
+    const std::vector<uint8_t> two = postcode_grid::encode_file({row(1000, US, "19026"), row(1001, US, "19073"), none(1002)});
+    const std::vector<uint8_t> two_block = block_of(two);
+    REQUIRE(two_block.size() > 9);
+    CHECK(std::vector<uint8_t>(two_block.begin(), two_block.begin() + 9) == std::vector<uint8_t>({1, 1, 'S', 'U', 2, 4, 0x52, 0x4A, 0xE8}));
     // No rows: the footer alone, of level 0.
-    CHECK(postcode_grid::encode_file({}) == std::vector<uint8_t>({0, 0, 0, 0, 0, 0, 0, 0, 'P', 'G', 'R', '1'}));
+    CHECK(postcode_grid::encode_file({}) == std::vector<uint8_t>({0, 0, 0, 0, 0, 0, 0, 0, 'P', 'G', 'R', '2'}));
     CHECK(decode(postcode_grid::encode_file({})).empty());
+}
+
+TEST(a_block_takes_the_numeric_mode_exactly_where_it_applies) {
+    auto mode = [](const std::vector<LogicalRow>& rows) { return postcode_grid::encode_file(rows)[0]; };
+    // Five-digit codes of one country, with or without the entry of no
+    // postcode, the least and the largest codes among them.
+    CHECK(mode({row(5, US, "19026")}) == postcode_grid::MODE_NUMERIC);
+    CHECK(mode({row(5, US, "00000"), none(6), row(7, US, "99999")}) == postcode_grid::MODE_NUMERIC);
+    // Another length, a non-digit, two countries, or no code but the entry of
+    // no postcode: text.
+    CHECK(mode({row(5, US, "1902")}) == postcode_grid::MODE_TEXT);
+    CHECK(mode({row(5, US, "190260")}) == postcode_grid::MODE_TEXT);
+    CHECK(mode({row(5, US, "19026"), row(6, US, "1902A")}) == postcode_grid::MODE_TEXT);
+    CHECK(mode({row(5, US, "19026"), row(6, US, "1902 ")}) == postcode_grid::MODE_TEXT);
+    CHECK(mode({row(5, US, "19026"), row(6, CA, "19026")}) == postcode_grid::MODE_TEXT);
+    // A second block of one row of no postcode alone.
+    std::vector<LogicalRow> rows;
+    for (uint64_t i = 0; i < postcode_grid::BLOCK_ROWS; i++) rows.push_back(row(5 + i, US, i % 2 ? "19073" : "19026"));
+    rows.push_back(none(5 + postcode_grid::BLOCK_ROWS));
+    const std::vector<uint8_t> file = postcode_grid::encode_file(rows);
+    CHECK(file[0] == postcode_grid::MODE_NUMERIC);
+    const postcode_grid::Footer f = postcode_grid::read_footer(file.data() + file.size() - postcode_grid::FOOTER_BYTES, file.size());
+    REQUIRE(f.blocks == 2);
+    CHECK(file[postcode_grid::get32(file.data() + f.table_at + postcode_grid::TABLE_ENTRY_BYTES + 8)] == postcode_grid::MODE_TEXT);
+    CHECK(same(decode(file), rows));
+    // Codes that step from 0 to 99999 and back across a block: the long
+    // step takes the Rice code's escape.
+    std::vector<LogicalRow> wide;
+    for (uint64_t i = 0; i < 2 * postcode_grid::BLOCK_ROWS; i++) {
+        const uint32_t v = i % 40 == 39 ? postcode_grid::NUMERIC_MAX : uint32_t(i % 40);
+        wide.push_back(row(100 + i, US, postcode_grid::numeric_code(v)));
+    }
+    const std::vector<uint8_t> wide_file = postcode_grid::encode_file(wide);
+    CHECK(wide_file[0] == postcode_grid::MODE_NUMERIC);
+    CHECK(same(decode(wide_file), wide));
+    CHECK(postcode_grid::numeric_code(501) == "00501");
+}
+
+TEST(the_decoder_refuses_a_block_of_another_mode_or_parameter_than_the_encoders) {
+    const std::vector<LogicalRow> rows = {row(1000, US, "19026"), row(1001, US, "19073"), none(1002)};
+    const std::vector<uint8_t> block = block_of(postcode_grid::encode_file(rows));
+    REQUIRE(block.size() == 11);
+    REQUIRE(same(decode(one_block(block, 1000, 3)), rows));
+    // The same codes at parameter 5, the step of 46 as "01" and 01110: as
+    // short, but not the least parameter of the fewest bits.
+    std::vector<uint8_t> k5 = block;
+    k5[5] = 5;
+    k5[8] = 0x74;
+    CHECK(refusal(one_block(k5, 1000, 3)).find("parameter of its codes is not the least of the fewest bits") != std::string::npos);
+    // The same entries as text.
+    std::vector<uint8_t> text = {0, 3, 0, 0, 0, 'S', 'U', '1', '9', '0', '2', '6', 0, 'S', 'U', '1', '9', '0', '7', '3', 0};
+    text.insert(text.end(), block.begin() + 9, block.end());
+    CHECK(refusal(one_block(text, 1000, 3)).find("is in mode text where numeric applies") != std::string::npos);
+    // A numeric block of country 0, which the text mode would hold.
+    const std::vector<uint8_t> nowhere = {1, 0, 0, 0, 1, 0, 0x52, 0x4A, 0x00, 0};
+    CHECK(refusal(one_block(nowhere, 1000, 1)).find("is in mode numeric where text applies") != std::string::npos);
+    // A mode of neither, a flag past 1, and codes past 99999.
+    std::vector<uint8_t> bad = block;
+    bad[0] = 2;
+    CHECK(refusal(one_block(bad, 1000, 3)).find("neither text nor numeric") != std::string::npos);
+    bad = block;
+    bad[1] = 2;
+    CHECK(refusal(one_block(bad, 1000, 3)).find("flag of the entry of no postcode is past 1") != std::string::npos);
+    // 100000 (0x186A0) in 17 bits.
+    const std::vector<uint8_t> big = {1, 0, 'S', 'U', 1, 0, 0xA0, 0x86, 0x01, 0};
+    CHECK(refusal(one_block(big, 1000, 1)).find("a code past 99999") != std::string::npos);
+    // 99999 (0x1869F) and a step of 1 past it.
+    const std::vector<uint8_t> step = {1, 0, 'S', 'U', 2, 0, 0x9F, 0x86, 0x03, 0, 0};
+    CHECK(refusal(one_block(step, 1000, 2)).find("a code past 99999") != std::string::npos);
+    // Codes more than the rows, and a count of none.
+    bad = block;
+    bad[4] = 3;
+    CHECK(refusal(one_block(bad, 1000, 3)).find("no count of its codes") != std::string::npos);
+    bad[4] = 0;
+    CHECK(refusal(one_block(bad, 1000, 3)).find("no count of its codes") != std::string::npos);
 }
 
 TEST(the_encoders_file_decodes_to_its_rows_and_a_stream_has_one_encoding) {
@@ -401,8 +513,8 @@ TEST(the_decoder_refuses_a_file_the_encoder_would_not_write) {
     CHECK(!refusal(padded).empty());
     CHECK(refusal(std::vector<uint8_t>(file.begin(), file.begin() + 6)).find("shorter than its footer") != std::string::npos);
     std::vector<uint8_t> magic = file;
-    magic.back() = '2';
-    CHECK(refusal(magic).find("no PGR1 footer") != std::string::npos);
+    magic.back() = '1';
+    CHECK(refusal(magic).find("no PGR2 footer") != std::string::npos);
 }
 
 TEST(postcode_grid_is_the_shared_vectors_byte_for_byte) {
