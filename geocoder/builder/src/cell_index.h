@@ -159,10 +159,19 @@ void write_exact_admin_geometry(const ParsedData& data, const std::string& dir);
 
 // Writes the place files of mode's dir into dir (place_files.h): the visible
 // nodes of the types it keeps (mode_keeps_place) stably sorted by their admin
-// cell (at kAdminCellLevel), then every hidden one in their order.
+// cell (at kAdminCellLevel), then every hidden one in their order. A label
+// whose name is polygon_name(its parent), the name of its polygon's record in
+// the dir's ids (NO_DATA for none), carries NO_DATA, which readers take from
+// the record.
 std::vector<uint32_t> place_file_order(const std::vector<PlaceNode>& nodes, std::vector<uint32_t>& keys,
                                        IndexMode mode = IndexMode::Full);
-void write_place_files(const std::string& dir, const std::vector<PlaceNode>& nodes, IndexMode mode = IndexMode::Full);
+void write_place_files(const std::string& dir, const std::vector<PlaceNode>& nodes,
+                       const std::function<uint32_t(uint32_t)>& polygon_name, IndexMode mode = IndexMode::Full);
+
+// The name of polygon `id`'s record in the boundary tiers' and the exact
+// geometry's shared slots, which the mode dirs' place parents name: its own
+// where a full-set tier holds its rings, else NO_DATA (a tombstone's).
+uint32_t shared_record_name(const ParsedData& data, uint32_t id);
 
 // Writes admin-minimal, the smallest useful set, in admin-minimal/ under
 // region_dir. It holds the minimal arc set (admin_minimal_keeps' polygons:

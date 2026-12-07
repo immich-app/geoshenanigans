@@ -53,11 +53,21 @@
 //     (u8);
 //   footer, FOOTER_BYTES: the rows (u32), "PNL6".
 //   A bit reader's 8-byte loads past the last block's bits land in the table.
-// place_hidden.bin, HIDDEN_ROW_BYTES a hidden node, in the logical order: lat,
-//   lng (f32), name_id | place_type << 28 (u32, name_id below
-//   2^28, place_type below 2^HIDDEN_TYPE_BITS), parent_poly_id (u32): a
-//   label's (PLACE_FLAG_LABEL_OF) boundary polygon, else NO_DATA. A hidden
-//   node's logical rank_address is 0.
+// place_hidden.bin, the hidden nodes in the logical order:
+//   the rows, HIDDEN_POINT_BYTES + ceil((wp + wt) / 8) bytes a node: lat, lng
+//     (f32), then LSB first its parent_poly_id + 1 (wp bits: a label's
+//     (PLACE_FLAG_LABEL_OF) boundary polygon plus one, 0 for a node that
+//     labels none) and place_type (wt bits), the last byte filled with zero
+//     bits;
+//   the names, NAME_BYTES a node that names itself, by row: its row (u32,
+//     from 0 in this file) and its name_id (u32, never NO_DATA). A label
+//     whose name is its polygon's record's (in the dir's own ids) has none:
+//     its logical name_id is NO_DATA, which a reader takes from the polygon's
+//     record; every other node names itself;
+//   footer, HIDDEN_FOOTER_BYTES: the rows (u32), the names (u32), wp and wt
+//     (u8: the widths of the largest parent_poly_id + 1 and place_type), two
+//     0 bytes, "PHD1".
+//   A hidden node's logical rank_address is 0.
 #pragma once
 
 #include <algorithm>
@@ -76,8 +86,11 @@
 namespace place_files {
 
 inline constexpr size_t LOGICAL_STRIDE = 24, BLOCK_ROWS = 64, TABLE_ENTRY_BYTES = 16, FOOTER_BYTES = 8, MASK_BYTES = 4,
-                        HIDDEN_ROW_BYTES = 16, SAMPLE_CELLS = 64, SAMPLE_BYTES = 8, CELLS_FOOTER_BYTES = 20;
-inline constexpr uint32_t TYPE_BITS = 5, HIDDEN_TYPE_BITS = 4, HIDDEN_NAME_BITS = 28;
+                        SAMPLE_CELLS = 64, SAMPLE_BYTES = 8, CELLS_FOOTER_BYTES = 20, HIDDEN_POINT_BYTES = 8, NAME_BYTES = 8,
+                        HIDDEN_FOOTER_BYTES = 16;
+inline constexpr uint32_t TYPE_BITS = 5, HIDDEN_TYPE_BITS = 4;
+// A hidden node as an Encoder spills it: its PlaceNode.
+inline constexpr size_t SPILL_BYTES = sizeof(PlaceNode);
 // The type field's bit of a promoted node.
 inline constexpr uint32_t PROMOTED_BIT = 1u << HIDDEN_TYPE_BITS;
 // The grid exponent of a block whose coordinates are all on the place grid:
@@ -88,6 +101,7 @@ inline constexpr uint8_t GRID_K = 16;
 inline constexpr uint32_t MAX_CELL_SHIFT = 29;
 inline constexpr char MAGIC[4] = {'P', 'N', 'L', '6'};
 inline constexpr char CELLS_MAGIC[4] = {'P', 'C', 'L', '1'};
+inline constexpr char HIDDEN_MAGIC[4] = {'P', 'H', 'D', '1'};
 inline constexpr const char* CELLS_FILE = "place_cells.bin";
 inline constexpr const char* NODES_FILE = "place_nodes.bin";
 inline constexpr const char* HIDDEN_FILE = "place_hidden.bin";
@@ -207,11 +221,13 @@ inline BlockEntry read_entry(const uint8_t* in) {
 // Where an Encoder's bytes go: each file front to back is what its sinks get,
 // one after the other in this order. place_cells.bin: keys (the offset
 // index's blocks), dir (its directory and footer), counts, samples (and the
-// footer); place_nodes.bin: blocks, table (and the footer);
-// place_hidden.bin: hidden.
+// footer); place_nodes.bin: blocks, table (and the footer). spill gets each
+// hidden node's PlaceNode (SPILL_BYTES: its cell key is NO_DATA), for a
+// HiddenEncoder of the widths the Encoder gives once they are all in
+// (hidden_widths).
 template <class Sink>
 struct Sinks {
-    Sink keys, dir, counts, samples, blocks, table, hidden;
+    Sink keys, dir, counts, samples, blocks, table, spill;
 };
 
 // A sink into a vector.
@@ -322,6 +338,65 @@ private:
     size_t len_ = 0;
 };
 
+// place_hidden.bin's widths: wp for parent + 1, wt for place_type.
+struct HiddenWidths {
+    uint32_t wp = 0, wt = 0;
+    // A row's bytes.
+    size_t row_bytes() const { return HIDDEN_POINT_BYTES + (wp + wt + 7) / 8; }
+};
+
+// place_hidden.bin's writer, given its widths up front (the largest parent +
+// 1's and type's of the nodes it will get): the hidden nodes in order (the
+// Encoder checks each), then finish(). The rows go to `rows`, and the names
+// and the footer, which follow them in the file, to `names`. Holds nothing
+// but a row.
+template <class Sink>
+class HiddenEncoder {
+public:
+    HiddenEncoder(HiddenWidths w, Sink rows, Sink names) : w_(w), rows_sink_(std::move(rows)), names_(std::move(names)) {
+        if (w.wp > 32 || w.wt > HIDDEN_TYPE_BITS) malformed("place_hidden.bin's widths past a parent's or a type's");
+    }
+
+    void add(const PlaceNode& n) {
+        const uint32_t parent = n.parent_poly_id + 1, type = n.place_type;
+        if (width_of(parent) > w_.wp || width_of(type) > w_.wt) malformed("a hidden node past its file's widths");
+        if (rows_ == UINT32_MAX) malformed("more than 2^32 - 1 hidden place nodes");
+        uint8_t row[HIDDEN_POINT_BYTES + 8] = {};
+        put32(row, bits_of(n.lat));
+        put32(row + 4, bits_of(n.lng));
+        const uint64_t v = uint64_t(parent) | uint64_t(type) << w_.wp;
+        std::memcpy(row + HIDDEN_POINT_BYTES, &v, 8);
+        rows_sink_(row, w_.row_bytes());
+        if (n.name_id != NO_DATA) {
+            uint8_t e[NAME_BYTES];
+            put32(e, rows_);
+            put32(e + 4, n.name_id);
+            names_(e, NAME_BYTES);
+            names_count_++;
+        }
+        parent_max_ = std::max(parent_max_, parent);
+        type_max_ = std::max(type_max_, type);
+        rows_++;
+    }
+
+    // The footer, after the names; refuses widths the nodes didn't take.
+    void finish() {
+        if (width_of(parent_max_) != w_.wp || width_of(type_max_) != w_.wt) malformed("place_hidden.bin's widths are not its nodes' largest");
+        uint8_t f[HIDDEN_FOOTER_BYTES] = {};
+        put32(f, rows_);
+        put32(f + 4, names_count_);
+        f[8] = uint8_t(w_.wp);
+        f[9] = uint8_t(w_.wt);
+        std::memcpy(f + 12, HIDDEN_MAGIC, 4);
+        names_(f, HIDDEN_FOOTER_BYTES);
+    }
+
+private:
+    HiddenWidths w_;
+    Sink rows_sink_, names_;
+    uint32_t rows_ = 0, names_count_ = 0, parent_max_ = 0, type_max_ = 0;
+};
+
 // The logical stream in, the three files out through the sinks (Sinks says
 // which bytes go where), front to back. Refuses a stream the files can't
 // hold. finish() writes the last block and every file's end.
@@ -329,7 +404,7 @@ template <class Sink>
 class Encoder {
 public:
     explicit Encoder(Sinks<Sink> s)
-        : blocks_(std::move(s.blocks)), table_(std::move(s.table)), hidden_(std::move(s.hidden)),
+        : blocks_(std::move(s.blocks)), table_(std::move(s.table)), spill_(std::move(s.spill)),
           cells_(std::move(s.keys), std::move(s.dir), std::move(s.counts), std::move(s.samples)) {}
 
     void add(const LogicalPlace& p) {
@@ -337,9 +412,9 @@ public:
         const PlaceNode& n = p.node;
         if (n.place_type >= 1u << HIDDEN_TYPE_BITS) malformed("a place type past " + std::to_string(HIDDEN_TYPE_BITS) + " bits");
         if (n._pad2) malformed("a node with its reserved bytes set");
-        if (n.name_id == NO_DATA) malformed("a node without a name");
         if (uint64_t(rows_) + hidden_rows_ >= UINT32_MAX) malformed("more than 2^32 - 1 place nodes: their ids are u32");
         if (is_visible(n)) {
+            if (n.name_id == NO_DATA) malformed("a node without a name");
             if (hidden_rows_) malformed("a visible node after a hidden one");
             if (p.cell_key == NO_DATA) malformed("a visible node without a cell");
             if (rows_ && p.cell_key < last_key_) malformed("visible nodes out of cell order");
@@ -359,13 +434,13 @@ public:
             malformed("a node neither visible nor hidden");
         const bool label = n._pad1 & PLACE_FLAG_LABEL_OF;
         if (label != (n.parent_poly_id != NO_DATA)) malformed("a hidden node's parent without its label, or its label without one");
-        if (n.name_id >> HIDDEN_NAME_BITS) malformed("a hidden node's name_id past " + std::to_string(HIDDEN_NAME_BITS) + " bits");
-        uint8_t row[HIDDEN_ROW_BYTES];
-        put32(row, bits_of(n.lat));
-        put32(row + 4, bits_of(n.lng));
-        put32(row + 8, n.name_id | uint32_t(n.place_type) << HIDDEN_NAME_BITS);
-        put32(row + 12, n.parent_poly_id);
-        hidden_(row, HIDDEN_ROW_BYTES);
+        // Only a label takes its name from its polygon.
+        if (!label && n.name_id == NO_DATA) malformed("a hidden node without a name that labels no polygon");
+        parent_max_ = std::max(parent_max_, n.parent_poly_id + 1);
+        type_max_ = std::max<uint32_t>(type_max_, n.place_type);
+        uint8_t row[SPILL_BYTES];
+        std::memcpy(row, &n, SPILL_BYTES);
+        spill_(row, SPILL_BYTES);
         hidden_rows_++;
     }
 
@@ -385,6 +460,8 @@ public:
     uint32_t rows() const { return rows_; }
     uint64_t hidden_rows() const { return hidden_rows_; }
     uint64_t block_bytes() const { return offset_; }
+    // place_hidden.bin's widths: those of the largest parent + 1 and type of the hidden nodes so far.
+    HiddenWidths hidden_widths() const { return {width_of(parent_max_), width_of(type_max_)}; }
 
 private:
     void flush_block() {
@@ -446,12 +523,12 @@ private:
         block_.clear();
     }
 
-    Sink blocks_, table_, hidden_;
+    Sink blocks_, table_, spill_;
     CellsEncoder<Sink> cells_;
     std::vector<PlaceNode> block_;
     std::vector<uint8_t> bytes_;
     uint64_t offset_ = 0, hidden_rows_ = 0;
-    uint32_t rows_ = 0, last_key_ = 0;
+    uint32_t rows_ = 0, last_key_ = 0, parent_max_ = 0, type_max_ = 0;
     bool finished_ = false;
 };
 
@@ -469,13 +546,34 @@ public:
     MemoryEncoder(const MemoryEncoder&) = delete;
     MemoryEncoder& operator=(const MemoryEncoder&) = delete;
     void add(const LogicalPlace& p) { enc_.add(p); }
+    // The files. place_hidden.bin's rows and names go into vectors of their
+    // whole size, so the spilled nodes are all it holds beside them.
     Files finish() {
         enc_.finish();
         Files f;
-        for (int i : {0, 1, 2, 3}) f.cells.insert(f.cells.end(), v_[i].begin(), v_[i].end());
+        for (int i : {0, 1, 2, 3}) {
+            f.cells.insert(f.cells.end(), v_[i].begin(), v_[i].end());
+            std::vector<uint8_t>().swap(v_[i]);
+        }
         f.nodes = std::move(v_[4]);
         f.nodes.insert(f.nodes.end(), v_[5].begin(), v_[5].end());
-        f.hidden = std::move(v_[6]);
+        std::vector<uint8_t>().swap(v_[5]);
+        const std::vector<uint8_t>& spilled = v_[6];
+        auto node = [&](size_t at) {
+            PlaceNode n;
+            std::memcpy(&n, spilled.data() + at, SPILL_BYTES);
+            return n;
+        };
+        size_t named = 0;
+        for (size_t at = 0; at < spilled.size(); at += SPILL_BYTES) named += node(at).name_id != NO_DATA;
+        const HiddenWidths w = enc_.hidden_widths();
+        std::vector<uint8_t> names;
+        names.reserve(named * NAME_BYTES + HIDDEN_FOOTER_BYTES);
+        f.hidden.reserve(spilled.size() / SPILL_BYTES * w.row_bytes() + names.capacity());
+        HiddenEncoder<Into> hidden(w, Into{&f.hidden}, Into{&names});
+        for (size_t at = 0; at < spilled.size(); at += SPILL_BYTES) hidden.add(node(at));
+        hidden.finish();
+        f.hidden.insert(f.hidden.end(), names.begin(), names.end());
         return f;
     }
 
@@ -571,7 +669,7 @@ struct ByteSource {
     const uint8_t* p;
     uint64_t n;
     const uint8_t* take(size_t k) {
-        if (k > n) malformed("place_cells.bin ends inside a section");
+        if (k > n) malformed("a place file ends inside a section");
         const uint8_t* at = p;
         p += k;
         n -= k;
@@ -684,20 +782,96 @@ inline PlaceNode visible_node(float lat, float lng, uint32_t type, uint32_t name
     return n;
 }
 
-inline LogicalPlace hidden_place(const uint8_t* row) {
-    const uint32_t w = get32(row + 8);
-    LogicalPlace p;
-    PlaceNode& n = p.node;
-    n = PlaceNode{};
-    n.lat = float_of(get32(row));
-    n.lng = float_of(get32(row + 4));
-    n.name_id = w & ((1u << HIDDEN_NAME_BITS) - 1);
-    n.place_type = uint8_t(w >> HIDDEN_NAME_BITS & ((1u << HIDDEN_TYPE_BITS) - 1));
-    n.parent_poly_id = get32(row + 12);
-    n._pad1 = uint8_t(PLACE_FLAG_HIDDEN | (n.parent_poly_id != NO_DATA ? PLACE_FLAG_LABEL_OF : 0));
-    p.cell_key = NO_DATA;
-    return p;
+// The footer of a place_hidden.bin of size bytes (its last HIDDEN_FOOTER_BYTES
+// at tail): its rows, names and widths, and where its sections start.
+struct HiddenFooter {
+    uint32_t rows = 0, names = 0;
+    HiddenWidths w;
+    uint64_t names_at = 0, footer_at = 0;
+};
+inline HiddenFooter read_hidden_footer(const uint8_t* tail, uint64_t size) {
+    if (size < HIDDEN_FOOTER_BYTES) malformed("place_hidden.bin is shorter than its footer");
+    if (std::memcmp(tail + 12, HIDDEN_MAGIC, 4) != 0 || tail[10] || tail[11]) malformed("place_hidden.bin's footer has no PHD1");
+    HiddenFooter f;
+    f.rows = get32(tail);
+    f.names = get32(tail + 4);
+    f.w = {tail[8], tail[9]};
+    if (f.w.wp > 32 || f.w.wt > HIDDEN_TYPE_BITS) malformed("place_hidden.bin's widths past a parent's or a type's");
+    if (f.names > f.rows) malformed("place_hidden.bin names more nodes than it holds");
+    f.footer_at = size - HIDDEN_FOOTER_BYTES;
+    f.names_at = uint64_t(f.rows) * f.w.row_bytes();
+    if (f.names_at + uint64_t(f.names) * NAME_BYTES != f.footer_at) malformed("place_hidden.bin is not its rows, names and footer");
+    return f;
 }
+
+// place_hidden.bin's nodes in order (next), from its rows and its names
+// (sources with take(n) and left(), each one section); finish() after the
+// last. Refuses a file the encoder would not write.
+template <class Src>
+class HiddenDecoder {
+public:
+    HiddenDecoder(const HiddenFooter& f, Src& rows, Src& names) : f_(f), rows_(rows), names_(names) { next_name(); }
+
+    bool done() const { return row_ == f_.rows; }
+
+    LogicalPlace next() {
+        if (done()) throw std::logic_error("place_files::HiddenDecoder: past the last row");
+        const uint8_t* r = rows_.take(f_.w.row_bytes());
+        uint64_t v = 0;
+        std::memcpy(&v, r + HIDDEN_POINT_BYTES, f_.w.row_bytes() - HIDDEN_POINT_BYTES);
+        const uint32_t bits = f_.w.wp + f_.w.wt;
+        if (bits < 64 && (v >> bits)) malformed("place_hidden.bin's row " + std::to_string(row_) + " has bits set past its fields");
+        const uint32_t parent = uint32_t(v & ((uint64_t(1) << f_.w.wp) - 1)), type = uint32_t(v >> f_.w.wp);
+        LogicalPlace p;
+        PlaceNode& n = p.node;
+        n = PlaceNode{};
+        n.lat = float_of(get32(r));
+        n.lng = float_of(get32(r + 4));
+        n.place_type = uint8_t(type);
+        n.parent_poly_id = parent - 1;
+        n._pad1 = uint8_t(PLACE_FLAG_HIDDEN | (parent ? PLACE_FLAG_LABEL_OF : 0));
+        n.name_id = NO_DATA;
+        if (name_row_ == row_) {
+            n.name_id = name_;
+            next_name();
+        } else if (!parent) {
+            malformed("place_hidden.bin's row " + std::to_string(row_) + " labels no polygon and has no name");
+        }
+        p.cell_key = NO_DATA;
+        parent_max_ = std::max(parent_max_, parent);
+        type_max_ = std::max(type_max_, type);
+        row_++;
+        return p;
+    }
+
+    // After the last row: every name read, and widths the rows take.
+    void finish() {
+        if (!done() || names_read_ != f_.names || rows_.left() || names_.left()) malformed("place_hidden.bin's sections don't end together");
+        if (width_of(parent_max_) != f_.w.wp || width_of(type_max_) != f_.w.wt) malformed("place_hidden.bin's widths are not its nodes' largest");
+    }
+
+private:
+    void next_name() {
+        if (names_read_ == f_.names) {
+            name_row_ = UINT64_MAX;
+            return;
+        }
+        const uint8_t* e = names_.take(NAME_BYTES);
+        const uint32_t row = get32(e);
+        if (names_read_ && row <= name_row_) malformed("place_hidden.bin's names out of row order");
+        if (row >= f_.rows) malformed("place_hidden.bin names a row past its last");
+        name_row_ = row;
+        name_ = get32(e + 4);
+        if (name_ == NO_DATA) malformed("place_hidden.bin names a node NO_DATA");
+        names_read_++;
+    }
+
+    HiddenFooter f_;
+    Src& rows_;
+    Src& names_;
+    uint32_t row_ = 0, names_read_ = 0, name_ = 0, parent_max_ = 0, type_max_ = 0;
+    uint64_t name_row_ = UINT64_MAX;
+};
 
 // Block b's rows (its entry e, rows of them, its mask and its row bits [p, p +
 // e.row_bytes(rows, rank_width(mask))), to put(const LogicalPlace&), each with
@@ -759,7 +933,7 @@ void decode(const uint8_t* cells, size_t cells_size, const uint8_t* nodes, size_
     CellsFooter cf = read_cells_footer(cells + cells_size - CELLS_FOOTER_BYTES, cells_size);
     check_keys(cf, cells + cf.keys_footer_at());
     if (cf.rows != f.rows) malformed("place_cells.bin and place_nodes.bin disagree on the visible rows");
-    if (hidden_size % HIDDEN_ROW_BYTES) malformed("place_hidden.bin is not whole rows");
+    const HiddenFooter hf = read_hidden_footer(hidden + hidden_size - std::min(hidden_size, HIDDEN_FOOTER_BYTES), hidden_size);
     ByteSource kb{cells, cf.keys.dir_at}, kd{cells + cf.keys.dir_at, cf.keys_footer_at() - cf.keys.dir_at},
         cn{cells + cf.counts_at, cf.samples_at - cf.counts_at}, sm{cells + cf.samples_at, cf.footer_at - cf.samples_at};
     CellsDecoder<ByteSource> cursor(cf, kb, kd, cn, sm);
@@ -777,7 +951,21 @@ void decode(const uint8_t* cells, size_t cells_size, const uint8_t* nodes, size_
     }
     if (at != f.table_at) malformed("place_nodes.bin has bytes between its blocks and its table");
     cursor.finish();
-    for (size_t h = 0; h < hidden_size; h += HIDDEN_ROW_BYTES) put(hidden_place(hidden + h));
+    ByteSource hr{hidden, hf.names_at}, hn{hidden + hf.names_at, hf.footer_at - hf.names_at};
+    HiddenDecoder<ByteSource> h(hf, hr, hn);
+    while (!h.done()) put(h.next());
+    h.finish();
+}
+
+// place_hidden.bin's nodes alone (whole, in memory), as decode gives them.
+inline std::vector<LogicalPlace> decode_hidden(const uint8_t* hidden, size_t size) {
+    const HiddenFooter hf = read_hidden_footer(hidden + size - std::min(size, HIDDEN_FOOTER_BYTES), size);
+    ByteSource hr{hidden, hf.names_at}, hn{hidden + hf.names_at, hf.footer_at - hf.names_at};
+    HiddenDecoder<ByteSource> h(hf, hr, hn);
+    std::vector<LogicalPlace> out;
+    while (!h.done()) out.push_back(h.next());
+    h.finish();
+    return out;
 }
 
 }  // namespace place_files

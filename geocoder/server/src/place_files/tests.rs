@@ -42,6 +42,10 @@ fn random_nodes(rng: &mut Rng, n: usize) -> Vec<PlaceNode> {
                     pn._pad1 = PLACE_FLAG_HIDDEN | PLACE_FLAG_LABEL_OF;
                     pn.parent_poly_id = (rng.next() % 5000) as u32;
                     pn.rank_address = 0;
+                    // Most labels carry their polygon's name.
+                    if rng.next() % 4 != 0 {
+                        pn.name_id = NO_DATA;
+                    }
                 }
                 1 => {
                     pn._pad1 = PLACE_FLAG_HIDDEN;
@@ -221,15 +225,17 @@ fn damaged_blocks_and_cells_read_without_a_panic() {
         }
     };
     for _ in 0..2000 {
-        let (mut cells, mut nodes) = (bytes.cells.clone(), bytes.nodes.clone());
+        let (mut cells, mut nodes, mut hidden) = (bytes.cells.clone(), bytes.nodes.clone(), bytes.hidden.clone());
         for _ in 0..1 + rng.next() % 4 {
-            // Keep the footers, so the files open with whole cells.
+            // Keep the footers, so the files open with whole cells and hidden rows.
             let at = (rng.next() % (nodes.len() as u64 - 8)) as usize;
             nodes[at] = rng.next() as u8;
             let c = (rng.next() % (cells.len() - CELLS_FOOTER_BYTES) as u64) as usize;
             cells[c] = rng.next() as u8;
+            let h = (rng.next() % (hidden.len() - HIDDEN_FOOTER_BYTES) as u64) as usize;
+            hidden[h] = rng.next() as u8;
         }
-        let open = |cells: &[u8]| PlaceFiles::open(FileBytes::Owned(cells.to_vec()), FileBytes::Owned(nodes.clone()), FileBytes::Owned(bytes.hidden.clone()));
+        let open = |cells: &[u8]| PlaceFiles::open(FileBytes::Owned(cells.to_vec()), FileBytes::Owned(nodes.clone()), FileBytes::Owned(hidden.clone()));
         read(&open(&bytes.cells).unwrap());
         // Damaged cells may not open (the keys' footer or directory); when they do, they read.
         if let Ok(f) = open(&cells) {
@@ -399,4 +405,64 @@ fn a_block_of_grid_coordinates_holds_their_units_and_one_off_it_its_order_keys()
     assert_eq!(grid_units(90.0, LAT_OFFSET), Some(180 << 16));
     assert_eq!(grid_units(180.0, LNG_OFFSET), Some(360 << 16));
     assert_eq!(grid_units(90.0 + unit, LAT_OFFSET), None);
+}
+
+#[test]
+fn place_hidden_round_trips_through_the_strict_decoder_which_refuses_any_other_file() {
+    let mut rng = Rng::new(20261207);
+    for n in [0usize, 1, 2, 50, 700] {
+        let rows: Vec<HiddenRow> = (0..n)
+            .map(|i| {
+                let parent = if rng.next() % 3 == 0 { 0 } else { 1 + (rng.next() % 40_000) as u32 };
+                let name = if parent != 0 && rng.next() % 4 != 0 { NO_DATA } else { (rng.next() as u32) >> (2 + rng.next() % 30) };
+                HiddenRow { lat: (i as f32 * 0.5).to_bits(), lng: rng.next() as u32, parent, place_type: (rng.next() % 12) as u32, name }
+            })
+            .collect();
+        let file = encode_hidden(&rows).unwrap();
+        let (back, wp, wt) = decode_hidden(&file).unwrap();
+        assert_eq!(back, rows, "{n} rows");
+        assert_eq!((wp, wt), hidden_widths(&rows));
+        let h = Hidden::read(&file).unwrap();
+        assert_eq!(h.rows as usize, n);
+        assert_eq!(h.names, rows.iter().filter(|r| r.name != NO_DATA).count());
+        for _ in 0..200 {
+            let mut bad = file.clone();
+            let at = (rng.next() % file.len() as u64) as usize;
+            bad[at] ^= 1 << (rng.next() % 8);
+            // A flip is refused, or is another set's encoding (a coordinate's bit, say).
+            if let Ok((r, _, _)) = decode_hidden(&bad) {
+                assert_ne!(r, rows, "{n} rows, byte {at}");
+                assert_eq!(encode_hidden(&r).unwrap(), bad, "{n} rows, byte {at}");
+            }
+        }
+        assert!(decode_hidden(&file[..file.len() - 1]).is_err());
+    }
+    // A node that labels no polygon names itself.
+    let unnamed = HiddenRow { lat: 0, lng: 0, parent: 0, place_type: 1, name: NO_DATA };
+    assert!(encode_hidden(&[unnamed]).unwrap_err().to_string().contains("labels no polygon"));
+    // The footer alone, for none.
+    assert_eq!(encode_hidden(&[]).unwrap(), [&[0u8; 12][..], HIDDEN_MAGIC].concat());
+}
+
+#[test]
+fn a_label_of_its_polygons_name_reads_no_name_in_every_walk() {
+    let mut nodes = vec![node(52.37, 4.89, 1, 0)];
+    for (i, name) in [NO_DATA, 7, NO_DATA, 9].into_iter().enumerate() {
+        nodes.push(PlaceNode { _pad1: PLACE_FLAG_HIDDEN | PLACE_FLAG_LABEL_OF, parent_poly_id: 10 + i as u32, rank_address: 0, name_id: name, ..node(1.0, 2.0, 0, 3) });
+    }
+    nodes.push(PlaceNode { _pad1: PLACE_FLAG_HIDDEN, rank_address: 0, ..node(3.0, 4.0, 11, 2) });
+    let (bytes, ids) = encode(&nodes, DEFAULT_ADMIN_CELL_LEVEL);
+    let f = files(&bytes);
+    for (pn, &id) in nodes.iter().zip(&ids) {
+        assert!(same(&f.node(id).unwrap(), pn), "node {id}");
+    }
+    let mut walked = Vec::new();
+    f.for_nodes(0, f.count(), |id, pn| walked.push((id, pn.name_id)));
+    assert_eq!(walked.iter().map(|w| w.1).collect::<Vec<_>>(), [1, NO_DATA, 7, NO_DATA, 9, 11]);
+    let mut from_third = Vec::new();
+    f.for_nodes(3, f.count(), |_, pn| from_third.push(pn.name_id));
+    assert_eq!(from_third, [NO_DATA, 9, 11]);
+    let mut labels = Vec::new();
+    f.for_each_label(|polygon, pn| labels.push((polygon, pn.name_id)));
+    assert_eq!(labels, [(10, NO_DATA), (11, 7), (12, NO_DATA), (13, 9)]);
 }

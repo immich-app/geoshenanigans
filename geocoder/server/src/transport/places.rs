@@ -1,15 +1,17 @@
 //! The places unit: place_cells.bin's cells as rows (key, first row) and its visible rows after
-//! them, place_nodes.bin's blocks unpacked, place_hidden.bin as rows (place_files.rs lays the
-//! files out). Decode writes place_cells.bin's keys as they come and its directory, counts and
-//! samples to scratch files, appended after the last cell; it packs each block's mask and rows
-//! at its entry's widths, puts the entry, its offset where the blocks before it end, in a scratch
-//! file as it goes, and appends the table and the footer after the last block.
+//! them, place_nodes.bin's blocks unpacked, place_hidden.bin's widths and then its nodes as rows
+//! (place_files.rs lays the files out). Decode writes place_cells.bin's keys as they come and its
+//! directory, counts and samples to scratch files, appended after the last cell; it packs each
+//! block's mask and rows at its entry's widths, puts the entry, its offset where the blocks
+//! before it end, in a scratch file as it goes, and appends the table and the footer after the
+//! last block; it packs each hidden row at the widths the stream gave, its name (where it names
+//! itself) to a scratch file, appended with the footer after the last row.
 
-use super::cols::{decode_rows, encode_rows, Layout};
+use super::cols::{encode_rows, Layout};
 use super::container::{bits_at, col, invalid, read_tail, Chunk, ColSpec, Input, Out, Pack, Packed, ScratchTable, Section, Source, B, D, R, S};
 use crate::place_files::{
-    decode_cells, field_of_rank, rank_of_field, rank_width, refused_promotion, CellOuts, CellsEncoder, BLOCK_ROWS, CELLS_FILE, FOOTER_BYTES, GRID_K,
-    HIDDEN_FILE, HIDDEN_ROW_BYTES, MAGIC, MASK_BYTES, NODES_FILE, TABLE_ENTRY_BYTES,
+    decode_cells, decode_hidden, field_of_rank, rank_of_field, rank_width, refused_promotion, CellOuts, CellsEncoder, HiddenEncoder, HiddenRow,
+    BLOCK_ROWS, CELLS_FILE, FOOTER_BYTES, GRID_K, HIDDEN_FILE, MAGIC, MASK_BYTES, NODES_FILE, TABLE_ENTRY_BYTES,
 };
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -19,7 +21,10 @@ pub(super) const MEMBERS: [&str; 3] = [CELLS_FILE, NODES_FILE, HIDDEN_FILE];
 /// A cell's key and first row.
 const CELLS: [ColSpec; 2] = [col(4, S), col(4, D)];
 const CELL_ROW_BYTES: usize = 8;
-const HIDDEN: [ColSpec; 4] = [col(4, D), col(4, B), col(4, S), col(4, D)];
+/// A hidden node's lat and lng (f32 bits), parent + 1 (0 for a node that labels none), type and
+/// name (NO_DATA for a label of its polygon's name).
+const HIDDEN: [ColSpec; 5] = [col(4, D), col(4, B), col(4, D), col(1, R), col(4, S)];
+const HIDDEN_ROW_COLS: usize = 4 + 4 + 4 + 1 + 4;
 /// A block's entry (lat base, lng base, wl, wg, wn, k), then its rows' fields (lat and lng less
 /// the bases, type field, name); the block's mask is its rows' type fields'.
 const NODES: [ColSpec; 10] = [col(4, D), col(4, D), col(1, D), col(1, D), col(1, R), col(1, R), col(4, D), col(4, D), col(1, R), col(4, S)];
@@ -65,9 +70,17 @@ pub(super) fn encode(w: &mut impl Write, cells: &Source, nodes: &Source, hidden:
     }
     encode_rows(w, &rows, list.len(), &Layout::of(&CELLS), &visible.to_le_bytes())?;
     encode_nodes(w, nodes)?;
-    let h = hidden.bytes();
-    let rows = h.len() / HIDDEN_ROW_BYTES;
-    encode_rows(w, h, rows, &Layout::of(&HIDDEN), &h[rows * HIDDEN_ROW_BYTES..])
+    let (hid, wp, wt) = decode_hidden(hidden.bytes()).map_err(|e| hidden.refuse(e))?;
+    w.write_all(&[wp as u8, wt as u8])?;
+    let mut rows = Vec::with_capacity(hid.len() * HIDDEN_ROW_COLS);
+    for r in &hid {
+        for v in [r.lat, r.lng, r.parent] {
+            rows.extend_from_slice(&v.to_le_bytes());
+        }
+        rows.push(r.place_type as u8);
+        rows.extend_from_slice(&r.name.to_le_bytes());
+    }
+    encode_rows(w, &rows, hid.len(), &Layout::of(&HIDDEN), &[])
 }
 
 fn encode_nodes(w: &mut impl Write, nodes: &Source) -> io::Result<()> {
@@ -146,7 +159,32 @@ pub(super) fn decode<R: Read, W: Write>(r: &mut Input<R>, chunk: &mut Chunk, out
     let [cells, nodes, hidden] = outs else { return Err(invalid("a places unit without its three members")) };
     decode_cells_rows(r, chunk, cells, scratch)?;
     decode_nodes(r, chunk, nodes, scratch)?;
-    decode_rows(r, chunk, hidden, &Layout::of(&HIDDEN))
+    decode_hidden_rows(r, chunk, hidden, scratch)
+}
+
+/// place_hidden.bin from its widths and rows: each row into `out` as it comes, the names into a
+/// scratch file until the last row, then them and the footer.
+fn decode_hidden_rows<R: Read, W: Write>(r: &mut Input<R>, chunk: &mut Chunk, out: &mut Out<W>, scratch: &Path) -> io::Result<()> {
+    let mut widths = [0u8; 2];
+    r.exact(&mut widths)?;
+    let mut enc = HiddenEncoder::new(u32::from(widths[0]), u32::from(widths[1]))?;
+    let mut names = ScratchTable::create(scratch, "place_hidden.names")?;
+    while let Some(units) = chunk.read(r, &HIDDEN)? {
+        for c in 0..HIDDEN.len() {
+            chunk.expect(c, u64::from(units), "a hidden place node's field")?;
+        }
+        let buf = &chunk.buf;
+        let mut c: [_; 5] = std::array::from_fn(|i| chunk.col(i));
+        for _ in 0..units {
+            let [lat, lng, parent, place_type, name] = std::array::from_fn(|i| c[i].next(buf) as u32);
+            enc.add(&mut *out, &mut names, HiddenRow { lat, lng, parent, place_type, name })?;
+        }
+    }
+    if r.u32()? != 0 {
+        return Err(invalid("hidden place nodes with bytes after them"));
+    }
+    enc.finish(&mut names)?;
+    names.copy_into(out, &mut chunk.buf)
 }
 
 /// place_cells.bin from its rows: the keys into `out` as they come, the directory, counts and

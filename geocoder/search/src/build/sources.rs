@@ -310,7 +310,7 @@ impl<'a> CoreRecords<'a> {
         if let Some(areas) = self.areas.filter(|a| a.profile == crate::profile::Profile::Immich) {
             let hidden = (areas.device_label(slot) >> 1).checked_sub(1)?;
             let places = self.geo.places.as_ref()?;
-            return places.node(places.visible().checked_add(hidden)?);
+            return self.geo.place_node_record(places.visible().checked_add(hidden)?);
         }
         let labels = self.display_labels.get_or_init(|| {
             let mut labels = Vec::new();

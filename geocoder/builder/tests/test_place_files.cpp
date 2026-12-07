@@ -2,6 +2,7 @@
 // stream it took, one stream has one encoding, and the streams and files the
 // format can't hold are refused, a rank past a node's type's and its
 // promotion among them.
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
@@ -59,7 +60,7 @@ LogicalPlace hidden(float lat, float lng, uint32_t name, uint8_t type, uint32_t 
 
 // n visible nodes in cells of ascending keys (several to a cell, some cells
 // far apart), names of every width, then n / 5 hidden ones, half of them
-// labels.
+// labels, most of those taking their name from their polygon (NO_DATA).
 std::vector<LogicalPlace> random_stream(std::mt19937_64& rng, size_t n) {
     std::vector<LogicalPlace> rows;
     uint32_t cell = uint32_t(rng() % 1000);
@@ -86,11 +87,13 @@ std::vector<LogicalPlace> random_stream(std::mt19937_64& rng, size_t n) {
         rows.push_back(visible(zero ? -0.0f : lat, lng, name, type, key, promoted));
     }
     for (size_t i = 0; i < n / 5; i++) {
-        const uint32_t name = uint32_t(rng() % (1u << 28));
+        const uint64_t shift = 32 + rng() % 32;
+        const uint32_t own = uint32_t(rng() >> shift) % NO_DATA;
         const uint8_t type = uint8_t(rng() % 8);
         const bool label = rng() % 2;
         const uint32_t parent = label ? uint32_t(rng() % 50000) : NO_DATA;
-        rows.push_back(hidden(float(i) * 0.01f, -float(i), name, type, parent));
+        const bool inherits = label && rng() % 4 != 0;
+        rows.push_back(hidden(float(i) * 0.01f, -float(i), inherits ? NO_DATA : own, type, parent));
     }
     return rows;
 }
@@ -116,7 +119,13 @@ TEST(place_files_decode_to_the_stream_the_encoder_took) {
         // The footer counts the visible rows, the table an entry a block of 64.
         const size_t visible = n, blocks = (visible + 63) / 64;
         CHECK_EQ(place_files::get32(f.nodes.data() + f.nodes.size() - 8), uint32_t(visible));
-        CHECK_EQ(f.hidden.size(), (n / 5) * place_files::HIDDEN_ROW_BYTES);
+        // place_hidden.bin: its rows, a name each for the nodes that name themselves, the footer.
+        size_t named = 0;
+        for (const LogicalPlace& p : rows) named += !place_files::is_visible(p.node) && p.node.name_id != NO_DATA;
+        const auto hf = place_files::read_hidden_footer(f.hidden.data() + f.hidden.size() - 16, f.hidden.size());
+        CHECK_EQ(hf.rows, uint32_t(n / 5));
+        CHECK_EQ(hf.names, uint32_t(named));
+        CHECK_EQ(f.hidden.size(), (n / 5) * hf.w.row_bytes() + named * place_files::NAME_BYTES + place_files::HIDDEN_FOOTER_BYTES);
         CHECK(f.nodes.size() >= blocks * place_files::TABLE_ENTRY_BYTES + place_files::FOOTER_BYTES);
         CHECK_EQ(place_files::get32(f.cells.data() + f.cells.size() - 16), uint32_t(visible));
     }
@@ -376,7 +385,7 @@ TEST(the_encoder_refuses_a_stream_the_files_cant_hold) {
         {{with(h, [](LogicalPlace& p) { p.node.rank_address = 16; })}, "a hidden node with a rank"},
         {{with(h, [](LogicalPlace& p) { p.node._pad1 |= PLACE_FLAG_LABEL_OF; })}, "a hidden node's parent without its label"},
         {{with(h, [](LogicalPlace& p) { p.node.parent_poly_id = 3; })}, "a hidden node's parent without its label"},
-        {{with(h, [](LogicalPlace& p) { p.node.name_id = 1u << 28; })}, "a hidden node's name_id past 28 bits"},
+        {{with(h, [](LogicalPlace& p) { p.node.name_id = NO_DATA; })}, "a hidden node without a name that labels no polygon"},
         {{with(h, [](LogicalPlace& p) { p.node._pad1 = PLACE_FLAG_HIDDEN | 0x10; })}, "a node neither visible nor hidden"},
         {{with(h, [](LogicalPlace& p) { p.node._pad1 = PLACE_FLAG_LABEL_OF; p.node.parent_poly_id = 2; })},
          "a node neither visible nor hidden"},
@@ -388,6 +397,8 @@ TEST(the_encoder_refuses_a_stream_the_files_cant_hold) {
     }
     CHECK_EQ(refusal({v, h}), std::string());
     CHECK_EQ(refusal({visible(1, 1, 3, 1, 10, true), visible(1, 1, 3, 6, 10, true)}), std::string());
+    // A label may take its name from its polygon.
+    CHECK_EQ(refusal({v, hidden(1, 1, NO_DATA, 1, 7)}), std::string());
 }
 
 TEST(a_visible_rows_top_type_bit_promotes_the_node_by_2) {
@@ -487,9 +498,108 @@ TEST(place_files_are_the_shared_vectors_byte_for_byte) {
 
 TEST(place_files_preserve_four_type_bits_in_visible_hidden_and_label_rows) {
     const std::vector<LogicalPlace> rows{visible(1, 2, 0, 8, key10(10)), hidden(1, 2, 1, 9, NO_DATA),
-                                          hidden(1, 2, (1u << 28) - 1, 11, 7)};
+                                          hidden(1, 2, NO_DATA - 1, 11, 7)};
     const Files files = encode(rows);
     CHECK(std::string(files.nodes.end() - 4, files.nodes.end()) == "PNL6");
     CHECK(std::string(files.cells.end() - 4, files.cells.end()) == "PCL1");
+    CHECK(std::string(files.hidden.end() - 4, files.hidden.end()) == "PHD1");
     CHECK(same(decode(files), rows));
+}
+
+namespace {
+
+// place_hidden.bin put together by hand: rows of (lat, lng, parent + 1, type) at widths wp and wt,
+// the names (row, name) and a footer of `rows` rows (the rows' count unless given).
+std::vector<uint8_t> hidden_file(uint32_t wp, uint32_t wt, const std::vector<std::array<uint32_t, 4>>& rows,
+                                 const std::vector<std::pair<uint32_t, uint32_t>>& names, int64_t count = -1) {
+    std::vector<uint8_t> f;
+    auto put = [&](uint32_t v) {
+        uint8_t b[4];
+        place_files::put32(b, v);
+        f.insert(f.end(), b, b + 4);
+    };
+    const size_t hb = (wp + wt + 7) / 8;
+    for (const auto& r : rows) {
+        put(r[0]);
+        put(r[1]);
+        const uint64_t v = uint64_t(r[2]) | uint64_t(r[3]) << wp;
+        for (size_t k = 0; k < hb; k++) f.push_back(uint8_t(v >> (8 * k)));
+    }
+    for (const auto& [row, name] : names) {
+        put(row);
+        put(name);
+    }
+    put(count < 0 ? uint32_t(rows.size()) : uint32_t(count));
+    put(uint32_t(names.size()));
+    f.push_back(uint8_t(wp));
+    f.push_back(uint8_t(wt));
+    f.push_back(0);
+    f.push_back(0);
+    f.insert(f.end(), {'P', 'H', 'D', '1'});
+    return f;
+}
+
+std::string hidden_refusal(const std::vector<uint8_t>& f) {
+    try {
+        place_files::decode_hidden(f.data(), f.size());
+    } catch (const std::runtime_error& e) {
+        return e.what();
+    }
+    return "";
+}
+
+}  // namespace
+
+TEST(place_hidden_holds_parents_and_types_at_their_widths_and_only_the_names_a_polygon_doesnt_give) {
+    // A label of polygon 5 named as it (NO_DATA), one of polygon 2 named 9, a node that labels
+    // none named 4: parent + 1 up to 6 (3 bits), types up to 3 (2 bits), one byte a row's fields.
+    const std::vector<LogicalPlace> rows{visible(1, 1, 1, 0, key10(1)), hidden(1.5f, 2.5f, NO_DATA, 3, 5), hidden(3, 4, 9, 1, 2),
+                                          hidden(5, 6, 4, 2, NO_DATA)};
+    const Files f = encode(rows);
+    const auto want = hidden_file(3, 2, {{place_files::bits_of(1.5f), place_files::bits_of(2.5f), 6, 3},
+                                         {place_files::bits_of(3.f), place_files::bits_of(4.f), 3, 1},
+                                         {place_files::bits_of(5.f), place_files::bits_of(6.f), 0, 2}},
+                                  {{1, 9}, {2, 4}});
+    CHECK(f.hidden == want);
+    CHECK(same(decode(f), rows));
+    // No hidden nodes: a footer alone.
+    const Files none = encode({visible(1, 1, 1, 0, key10(1))});
+    CHECK(none.hidden == hidden_file(0, 0, {}, {}));
+    CHECK(place_files::decode_hidden(none.hidden.data(), none.hidden.size()).empty());
+}
+
+TEST(place_hidden_files_the_encoder_would_not_write_are_refused) {
+    const uint32_t a = place_files::bits_of(1.f), b = place_files::bits_of(2.f);
+    CHECK_EQ(hidden_refusal(hidden_file(3, 2, {{a, b, 6, 3}, {a, b, 0, 2}}, {{1, 4}})), std::string());
+    struct Case {
+        std::vector<uint8_t> file;
+        std::string refusal;
+    };
+    std::vector<uint8_t> bad_magic = hidden_file(0, 0, {}, {});
+    bad_magic.back() = '2';
+    std::vector<uint8_t> fill = hidden_file(3, 2, {{a, b, 6, 3}}, {});
+    fill[8] |= 0x80;
+    const Case cases[] = {
+        {{1, 2, 3}, "shorter than its footer"},
+        {bad_magic, "has no PHD1"},
+        // A parent's width past its largest, and a type's.
+        {hidden_file(4, 2, {{a, b, 6, 3}}, {}), "widths are not its nodes' largest"},
+        {hidden_file(3, 3, {{a, b, 6, 3}}, {}), "widths are not its nodes' largest"},
+        {hidden_file(3, 5, {{a, b, 6, 3}}, {}), "widths past"},
+        {fill, "bits set past its fields"},
+        // A node that labels no polygon without a name, names out of order or past the rows, a
+        // name of NO_DATA.
+        {hidden_file(3, 2, {{a, b, 6, 3}, {a, b, 0, 2}}, {}), "labels no polygon and has no name"},
+        {hidden_file(3, 2, {{a, b, 6, 3}, {a, b, 6, 2}}, {{1, 4}, {0, 4}}), "out of row order"},
+        {hidden_file(3, 2, {{a, b, 6, 3}}, {{0, 4}, {0, 5}}), "names more nodes than it holds"},
+        {hidden_file(3, 2, {{a, b, 6, 3}, {a, b, 6, 2}}, {{0, 4}, {2, 5}}), "names a row past its last"},
+        {hidden_file(3, 2, {{a, b, 0, 3}}, {{0, NO_DATA}}), "names a node NO_DATA"},
+        // A footer whose rows don't fit the bytes.
+        {hidden_file(3, 2, {{a, b, 6, 3}}, {}, 2), "not its rows, names and footer"},
+    };
+    for (const Case& c : cases) {
+        const std::string got = hidden_refusal(c.file);
+        CHECK(got.find(c.refusal) != std::string::npos);
+        if (got.find(c.refusal) == std::string::npos) std::printf("    want %s, got %s\n", c.refusal.c_str(), got.c_str());
+    }
 }

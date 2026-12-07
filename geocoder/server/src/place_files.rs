@@ -4,8 +4,10 @@
 //! Elias-gamma code; a sample of the rows and the code's bit every SAMPLE_CELLS cells; a footer);
 //! place_nodes.bin, the visible nodes in cell order, bit-packed in blocks of BLOCK_ROWS rows, each
 //! with the mask of the type fields it holds, with a table of the blocks and a footer after them;
-//! and place_hidden.bin, a row per node a boundary hides. A node's id is its row: a visible
-//! node's, or a hidden one's after the visible rows. A visible row's type field holds the place
+//! and place_hidden.bin, a row per node a boundary hides (its point, its parent + 1 and type at
+//! the file's widths), the names of the nodes that name themselves and a footer: a label without
+//! one carries its polygon's name, NO_DATA here, which Index reads from the polygon's record. A
+//! node's id is its row: a visible node's, or a hidden one's after the visible rows. A visible row's type field holds the place
 //! type in its low bits and, in PROMOTED_BIT, whether the node is promoted: its rank_address is
 //! its type's, PLACE_NODE_PROMOTION more where it is, which only a type of a rank a relation
 //! promotes (PROMOTABLE_RANKS) is: a row promoting another is none the builder writes, which the
@@ -24,7 +26,10 @@ pub const BLOCK_ROWS: usize = 64;
 pub(crate) const TABLE_ENTRY_BYTES: usize = 16;
 pub(crate) const FOOTER_BYTES: usize = 8;
 pub(crate) const MASK_BYTES: usize = 4;
-pub(crate) const HIDDEN_ROW_BYTES: usize = 16;
+pub(crate) const HIDDEN_POINT_BYTES: usize = 8;
+pub(crate) const NAME_BYTES: usize = 8;
+pub(crate) const HIDDEN_FOOTER_BYTES: usize = 16;
+pub(crate) const HIDDEN_MAGIC: &[u8; 4] = b"PHD1";
 pub(crate) const SAMPLE_CELLS: usize = 64;
 pub(crate) const SAMPLE_BYTES: usize = 8;
 pub(crate) const CELLS_FOOTER_BYTES: usize = 20;
@@ -32,11 +37,10 @@ pub(crate) const CELLS_FOOTER_BYTES: usize = 20;
 pub(crate) const MAX_CELL_SHIFT: u32 = 29;
 /// The grid exponent of a block whose coordinates are all on the place grid.
 pub(crate) const GRID_K: u32 = 16;
-/// A hidden row's place type bits.
-const HIDDEN_TYPE_BITS: u32 = 4;
+/// A place type's bits.
+pub(crate) const HIDDEN_TYPE_BITS: u32 = 4;
 /// The type field's bit of a promoted node.
 const PROMOTED_BIT: u32 = 1 << HIDDEN_TYPE_BITS;
-const HIDDEN_NAME_BITS: u32 = 28;
 
 /// The rank_address of a place type, 0 for one no place node has.
 fn base_rank(place_type: u8) -> u8 {
@@ -188,6 +192,74 @@ impl Cells {
     }
 }
 
+/// place_hidden.bin's footer: its rows, names and widths, and where the names start.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Hidden {
+    pub rows: u32,
+    pub names: usize,
+    pub wp: u32,
+    pub wt: u32,
+    pub row_bytes: usize,
+    pub names_at: usize,
+}
+
+impl Hidden {
+    /// The footer of a file of `bytes`, checked against its size.
+    pub fn read(bytes: &[u8]) -> Result<Hidden, String> {
+        let at = bytes.len().checked_sub(HIDDEN_FOOTER_BYTES).ok_or_else(|| format!("{HIDDEN_FILE} has no footer"))?;
+        let f = &bytes[at..];
+        if &f[12..] != HIDDEN_MAGIC || f[10..12] != [0, 0] {
+            return Err(format!("{HIDDEN_FILE} has no PHD1 footer"));
+        }
+        let (rows, names, wp, wt) = (u32_at(f, 0), u32_at(f, 4) as usize, u32::from(f[8]), u32::from(f[9]));
+        if wp > 32 || wt > HIDDEN_TYPE_BITS || names > rows as usize {
+            return Err(format!("{HIDDEN_FILE}'s footer is not one the builder writes"));
+        }
+        let row_bytes = HIDDEN_POINT_BYTES + (wp + wt).div_ceil(8) as usize;
+        let names_at = (rows as usize).checked_mul(row_bytes).filter(|&n| n.checked_add(names * NAME_BYTES) == Some(at));
+        let names_at = names_at.ok_or_else(|| format!("{HIDDEN_FILE} is not its rows, names and footer"))?;
+        Ok(Hidden { rows, names, wp, wt, row_bytes, names_at })
+    }
+
+    /// Row k's point, parent + 1 and type; None past the rows.
+    fn row(&self, bytes: &[u8], k: usize) -> Option<(u32, u32, u32, u32)> {
+        let r = bytes.get(k * self.row_bytes..(k + 1) * self.row_bytes)?;
+        let mut v = [0u8; 8];
+        v[..self.row_bytes - HIDDEN_POINT_BYTES].copy_from_slice(&r[HIDDEN_POINT_BYTES..]);
+        let v = u64::from_le_bytes(v);
+        Some((u32_at(r, 0), u32_at(r, 4), (v & ((1u64 << self.wp) - 1)) as u32, (v >> self.wp) as u32))
+    }
+
+    /// Name entry j: its row and name; None past the names.
+    fn name(&self, bytes: &[u8], j: usize) -> Option<(u32, u32)> {
+        let e = bytes.get(self.names_at + j * NAME_BYTES..self.names_at + (j + 1) * NAME_BYTES)?;
+        Some((u32_at(e, 0), u32_at(e, 4)))
+    }
+
+    /// The first name entry of a row at or past `k`.
+    fn names_from(&self, bytes: &[u8], k: u32) -> usize {
+        let (mut lo, mut hi) = (0, self.names);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if self.name(bytes, mid).is_some_and(|(row, _)| row < k) { lo = mid + 1 } else { hi = mid }
+        }
+        lo
+    }
+}
+
+/// A hidden node from its row's fields and its name (NO_DATA for a label of its polygon's).
+fn hidden_place(lat: u32, lng: u32, parent: u32, place_type: u32, name: u32) -> PlaceNode {
+    PlaceNode {
+        lat: f32::from_bits(lat),
+        lng: f32::from_bits(lng),
+        name_id: name,
+        place_type: place_type as u8,
+        _pad1: PLACE_FLAG_HIDDEN | u8::from(parent != 0) * PLACE_FLAG_LABEL_OF,
+        rank_address: 0,
+        parent_poly_id: parent.wrapping_sub(1),
+    }
+}
+
 /// The Elias-gamma code at bit `bit` of `b`: its value and its bits; None for one past 32 bits.
 #[inline(always)]
 fn gamma_at(b: &[u8], bit: usize) -> Option<(u32, usize)> {
@@ -257,9 +329,9 @@ pub struct PlaceFiles {
     nodes: FileBytes,
     hidden: FileBytes,
     visible: u32,
-    hidden_rows: u32,
     table_at: usize,
     cell: Cells,
+    hid: Hidden,
 }
 
 impl PlaceFiles {
@@ -277,14 +349,11 @@ impl PlaceFiles {
             .checked_sub(blocks * TABLE_ENTRY_BYTES)
             .ok_or_else(|| format!("{NODES_FILE} is shorter than its block table"))?;
         let cell = Cells::read(cells.as_slice(), visible)?;
-        if hidden.len() % HIDDEN_ROW_BYTES as u64 != 0 {
-            return Err(format!("{HIDDEN_FILE} is not whole rows"));
+        let hid = Hidden::read(hidden.as_slice())?;
+        if hid.rows.checked_add(visible).is_none() {
+            return Err("more than 2^32 - 1 place nodes".to_string());
         }
-        let hidden_rows = u32::try_from(hidden.len() / HIDDEN_ROW_BYTES as u64)
-            .ok()
-            .filter(|h| h.checked_add(visible).is_some())
-            .ok_or_else(|| "more than 2^32 - 1 place nodes".to_string())?;
-        Ok(PlaceFiles { cells, nodes, hidden, visible, hidden_rows, table_at, cell })
+        Ok(PlaceFiles { cells, nodes, hidden, visible, table_at, cell, hid })
     }
 
     /// The visible nodes: ids below this.
@@ -294,7 +363,7 @@ impl PlaceFiles {
 
     /// Every node, visible and hidden.
     pub fn count(&self) -> u32 {
-        self.visible + self.hidden_rows
+        self.visible + self.hid.rows
     }
 
     /// The visible rows of the admin cell `cell` (an id ending in 32 zero bits): [first, end),
@@ -432,51 +501,55 @@ impl PlaceFiles {
     }
 
     /// Calls `f` with each node of ids [first, end) and its id, in id order: the visible rows,
-    /// then the hidden ones.
+    /// then the hidden ones. A label of its polygon's name reads NO_DATA.
     pub fn for_nodes(&self, first: u32, end: u32, mut f: impl FnMut(u32, PlaceNode)) {
         self.for_rows(first, end, &mut f);
-        for id in first.max(self.visible)..end.min(self.count()) {
-            if let Some(pn) = self.hidden_node(id) {
-                f(id, pn);
-            }
+        let (from, to) = (first.max(self.visible), end.min(self.count()));
+        if from < to {
+            self.for_hidden(from - self.visible, to - self.visible, |k, pn| f(self.visible + k, pn));
         }
     }
 
-    /// Node `id`, visible or hidden; None past the last.
+    /// Node `id`, visible or hidden; None past the last. A label of its polygon's name reads
+    /// NO_DATA.
     pub fn node(&self, id: u32) -> Option<PlaceNode> {
         if id < self.visible {
             let mut out = None;
             self.for_rows(id, id + 1, |_, pn| out = Some(pn));
             return out;
         }
-        self.hidden_node(id)
+        let k = id - self.visible;
+        let mut out = None;
+        self.for_hidden(k, k.checked_add(1)?, |_, pn| out = Some(pn));
+        out
     }
 
     /// Calls `f` with the polygon of each hidden node a polygon claims (PLACE_FLAG_LABEL_OF: the
     /// boundary that links it) and the node, in row order.
     pub fn for_each_label(&self, mut f: impl FnMut(u32, PlaceNode)) {
-        for k in 0..self.hidden.as_slice().len() / HIDDEN_ROW_BYTES {
-            if let Some(pn) = self.hidden_node(self.visible + k as u32).filter(|pn| pn._pad1 & PLACE_FLAG_LABEL_OF != 0) {
+        self.for_hidden(0, self.hid.rows, |_, pn| {
+            if pn._pad1 & PLACE_FLAG_LABEL_OF != 0 {
                 f(pn.parent_poly_id, pn);
             }
-        }
+        });
     }
 
-    /// The hidden node of id `id` (at or past the visible rows); None past the last.
-    fn hidden_node(&self, id: u32) -> Option<PlaceNode> {
-        let at = (id - self.visible) as usize * HIDDEN_ROW_BYTES;
-        let r = self.hidden.as_slice().get(at..at + HIDDEN_ROW_BYTES)?;
-        let w = u32_at(r, 8);
-        let parent_poly_id = u32_at(r, 12);
-        Some(PlaceNode {
-            lat: f32::from_bits(u32_at(r, 0)),
-            lng: f32::from_bits(u32_at(r, 4)),
-            name_id: w & ((1 << HIDDEN_NAME_BITS) - 1),
-            place_type: (w >> HIDDEN_NAME_BITS & ((1 << HIDDEN_TYPE_BITS) - 1)) as u8,
-            _pad1: PLACE_FLAG_HIDDEN | u8::from(parent_poly_id != NO_DATA) * PLACE_FLAG_LABEL_OF,
-            rank_address: 0,
-            parent_poly_id,
-        })
+    /// Calls `f` with each hidden row in [first, end) (rows of place_hidden.bin) and its node, its
+    /// names walked beside the rows from the first at or past `first`.
+    fn for_hidden(&self, first: u32, end: u32, mut f: impl FnMut(u32, PlaceNode)) {
+        let (h, bytes) = (&self.hid, self.hidden.as_slice());
+        let mut j = h.names_from(bytes, first);
+        for k in first..end.min(h.rows) {
+            let Some((lat, lng, parent, place_type)) = h.row(bytes, k as usize) else { return };
+            let mut name = NO_DATA;
+            while let Some((row, n)) = h.name(bytes, j).filter(|&(row, _)| row <= k) {
+                j += 1;
+                if row == k {
+                    name = n;
+                }
+            }
+            f(k, hidden_place(lat, lng, parent, place_type, name));
+        }
     }
 }
 
@@ -719,11 +792,127 @@ pub(crate) fn decode_cells(bytes: &[u8]) -> Result<(Vec<(u32, u32)>, u32), Strin
     Ok((cells, rows))
 }
 
+/// A hidden node as place_hidden.bin holds it: its point's bits, its parent + 1 (0 for a node
+/// that labels none), its type and its name (NO_DATA for a label of its polygon's).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct HiddenRow {
+    pub lat: u32,
+    pub lng: u32,
+    pub parent: u32,
+    pub place_type: u32,
+    pub name: u32,
+}
+
+/// place_hidden.bin as the builder's encoder writes it (place_files.h HiddenEncoder), given its
+/// widths up front: each row in order to `rows`, and the names and the footer, which follow the
+/// rows in the file, to `names`. Holds nothing but counts.
+pub(crate) struct HiddenEncoder {
+    wp: u32,
+    wt: u32,
+    rows: u32,
+    names: u32,
+    parent_max: u32,
+    type_max: u32,
+}
+
+impl HiddenEncoder {
+    pub fn new(wp: u32, wt: u32) -> io::Result<HiddenEncoder> {
+        if wp > 32 || wt > HIDDEN_TYPE_BITS {
+            return Err(refuse("place_hidden.bin's widths past a parent's or a type's"));
+        }
+        Ok(HiddenEncoder { wp, wt, rows: 0, names: 0, parent_max: 0, type_max: 0 })
+    }
+
+    pub fn add(&mut self, rows: &mut dyn Write, names: &mut dyn Write, r: HiddenRow) -> io::Result<()> {
+        if width(r.parent) > self.wp || width(r.place_type) > self.wt {
+            return Err(refuse("a hidden node past its file's widths"));
+        }
+        if r.parent == 0 && r.name == NO_DATA {
+            return Err(refuse("a hidden node without a name that labels no polygon"));
+        }
+        if self.rows == u32::MAX {
+            return Err(refuse("more than 2^32 - 1 hidden place nodes"));
+        }
+        let mut row = [0u8; HIDDEN_POINT_BYTES + 8];
+        row[..4].copy_from_slice(&r.lat.to_le_bytes());
+        row[4..8].copy_from_slice(&r.lng.to_le_bytes());
+        row[8..].copy_from_slice(&(u64::from(r.parent) | u64::from(r.place_type) << self.wp).to_le_bytes());
+        rows.write_all(&row[..HIDDEN_POINT_BYTES + (self.wp + self.wt).div_ceil(8) as usize])?;
+        if r.name != NO_DATA {
+            names.write_all(&self.rows.to_le_bytes())?;
+            names.write_all(&r.name.to_le_bytes())?;
+            self.names += 1;
+        }
+        self.parent_max = self.parent_max.max(r.parent);
+        self.type_max = self.type_max.max(r.place_type);
+        self.rows += 1;
+        Ok(())
+    }
+
+    /// The footer, after the names; refuses widths the rows didn't take.
+    pub fn finish(&mut self, names: &mut dyn Write) -> io::Result<()> {
+        if width(self.parent_max) != self.wp || width(self.type_max) != self.wt {
+            return Err(refuse("place_hidden.bin's widths are not its nodes' largest"));
+        }
+        let mut f = [0u8; HIDDEN_FOOTER_BYTES];
+        f[..4].copy_from_slice(&self.rows.to_le_bytes());
+        f[4..8].copy_from_slice(&self.names.to_le_bytes());
+        f[8] = self.wp as u8;
+        f[9] = self.wt as u8;
+        f[12..].copy_from_slice(HIDDEN_MAGIC);
+        names.write_all(&f)
+    }
+}
+
+/// The widths of place_hidden.bin of `rows`: of the largest parent + 1 and type.
+pub(crate) fn hidden_widths(rows: &[HiddenRow]) -> (u32, u32) {
+    (width(rows.iter().map(|r| r.parent).max().unwrap_or(0)), width(rows.iter().map(|r| r.place_type).max().unwrap_or(0)))
+}
+
+/// A whole place_hidden.bin of `rows`.
+pub(crate) fn encode_hidden(rows: &[HiddenRow]) -> io::Result<Vec<u8>> {
+    let (wp, wt) = hidden_widths(rows);
+    let (mut out, mut names) = (Vec::new(), Vec::new());
+    let mut enc = HiddenEncoder::new(wp, wt)?;
+    for &r in rows {
+        enc.add(&mut out, &mut names, r)?;
+    }
+    enc.finish(&mut names)?;
+    out.extend_from_slice(&names);
+    Ok(out)
+}
+
+/// The rows of a place_hidden.bin and its widths, refusing a file the builder's encoder would not
+/// write: the strict decoder, which writes the rows again and compares.
+pub(crate) fn decode_hidden(bytes: &[u8]) -> Result<(Vec<HiddenRow>, u32, u32), String> {
+    let h = Hidden::read(bytes)?;
+    let mut rows = Vec::with_capacity(h.rows as usize);
+    let mut j = 0;
+    for k in 0..h.rows {
+        let (lat, lng, parent, place_type) = h.row(bytes, k as usize).ok_or("a row past the file")?;
+        let mut name = NO_DATA;
+        if let Some((row, n)) = h.name(bytes, j).filter(|&(row, _)| row == k) {
+            (j, name) = (j + 1, n);
+            if n == NO_DATA || row != k {
+                return Err("a name the builder doesn't write".into());
+            }
+        }
+        rows.push(HiddenRow { lat, lng, parent, place_type, name });
+    }
+    if j != h.names || hidden_widths(&rows) != (h.wp, h.wt) {
+        return Err("names or widths the builder doesn't write".into());
+    }
+    if encode_hidden(&rows).map_err(|e| e.to_string())? != bytes {
+        return Err("not the builder's encoding of its rows".into());
+    }
+    Ok((rows, h.wp, h.wt))
+}
+
 /// The files of nodes in their logical order with their cell keys (NO_DATA for a hidden node), as
 /// the builder's encoder writes them. Panics on a set it refuses.
 #[cfg(any(test, feature = "fixtures"))]
 pub fn encode_logical(rows: &[(PlaceNode, u32)]) -> PlaceFileBytes {
-    let (mut cells, mut blocks, mut table, mut hidden) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut cells, mut blocks, mut table) = (Vec::new(), Vec::new(), Vec::new());
     let vis: Vec<&(PlaceNode, u32)> = rows.iter().filter(|(pn, _)| pn._pad1 == 0 && pn.parent_poly_id == NO_DATA).collect();
     assert!(rows[..vis.len()].iter().all(|(pn, _)| pn._pad1 == 0 && pn.parent_poly_id == NO_DATA), "visible nodes first");
     for (row, (_, key)) in vis.iter().enumerate() {
@@ -784,17 +973,17 @@ pub fn encode_logical(rows: &[(PlaceNode, u32)]) -> PlaceFileBytes {
             blocks.push(acc as u8);
         }
     }
+    let mut hid = Vec::new();
     for (pn, key) in &rows[vis.len()..] {
         assert_eq!(*key, NO_DATA);
-        assert!(pn._pad1 & PLACE_FLAG_HIDDEN != 0 && pn.name_id < 1 << HIDDEN_NAME_BITS && pn.place_type < 1 << HIDDEN_TYPE_BITS);
+        assert!(pn._pad1 & PLACE_FLAG_HIDDEN != 0 && pn.place_type < 1 << HIDDEN_TYPE_BITS);
         assert_eq!(pn.rank_address, 0, "a hidden node with a rank");
         let label = pn._pad1 & PLACE_FLAG_LABEL_OF != 0;
         assert_eq!(label, pn.parent_poly_id != NO_DATA);
-        hidden.extend_from_slice(&pn.lat.to_bits().to_le_bytes());
-        hidden.extend_from_slice(&pn.lng.to_bits().to_le_bytes());
-        hidden.extend_from_slice(&(pn.name_id | (pn.place_type as u32) << HIDDEN_NAME_BITS).to_le_bytes());
-        hidden.extend_from_slice(&pn.parent_poly_id.to_le_bytes());
+        assert!(label || pn.name_id != NO_DATA, "a hidden node without a name that labels no polygon");
+        hid.push(HiddenRow { lat: pn.lat.to_bits(), lng: pn.lng.to_bits(), parent: pn.parent_poly_id.wrapping_add(1), place_type: pn.place_type.into(), name: pn.name_id });
     }
+    let hidden = encode_hidden(&hid).expect("hidden nodes the encoder takes");
     let visible = vis.len() as u32;
     blocks.extend_from_slice(&table);
     blocks.extend_from_slice(&visible.to_le_bytes());

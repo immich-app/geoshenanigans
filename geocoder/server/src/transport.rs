@@ -9,7 +9,7 @@
 //!
 //! The kinds and their members, in order:
 //! - places: place_cells.bin (its cells as rows, its PCL1 sections computed), place_nodes.bin
-//!   (its PNL6 blocks unpacked), place_hidden.bin;
+//!   (its PNL6 blocks unpacked), place_hidden.bin (its PHD1 rows unpacked);
 //! - pois: poi_records.bin (R2's rows), poi_vertices.bin (its V2 blocks unpacked);
 //! - arcs: arc_index.bin, arc_vertices.bin (the arc blocks unpacked, the index computed: a fixed
 //!   index of each slot's offset and the end, its directory in a scratch file until the last block
@@ -55,7 +55,11 @@
 //!   bits, bit 4 set for a node promoted inside a relation of its rank), name S; decode computes
 //!   each block's mask from its rows' type fields and writes each row's rank among it, writes each
 //!   block's table entry to a scratch file as it goes, and the table after the blocks, then the
-//!   tail (the PNL6 footer). hidden, a row a unit: lat D, lng B, word S, parent D.
+//!   tail (the PNL6 footer). hidden: its widths wp and wt (two bytes) ahead of its chunks, then a
+//!   row a unit: lat D, lng B (f32 bits), parent + 1 D (0 for a node that labels no polygon),
+//!   type R, name S (NO_DATA for a label of its polygon's name); decode packs each row at the
+//!   widths, writes each name to a scratch file and those and the footer after the last row,
+//!   refusing widths that are not the rows' largest. Its tail is empty.
 //! - pois: records, an R2 row a unit: lat D, lng B, voff S, name S, street R, the three bytes of
 //!   poly D R R, postcode R, combo B; the tail is the dictionaries and the footer. vertices, a V2
 //!   block a unit: tag R, m B, the bbox varints' values B B (u64), wl R, wg R, then the blocks'

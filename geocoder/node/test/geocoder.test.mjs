@@ -277,7 +277,8 @@ function writeDataset(dir, names, ring = COUNTRY) {
     'admin_entries.bin': adminEntries,
     'place_cells.bin': placeCellsFile,
     'place_nodes.bin': nodes,
-    'place_hidden.bin': Buffer.alloc(0),
+    // No hidden nodes: place_hidden.bin's footer alone (no rows, no names, widths 0, "PHD1").
+    'place_hidden.bin': Buffer.concat([Buffer.alloc(12), Buffer.from('PHD1')]),
     'strings_core.bin': fcc4(strings),
     'strings_layout.json': coreLayout(size),
   };

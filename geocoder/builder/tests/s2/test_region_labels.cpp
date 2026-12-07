@@ -13,10 +13,13 @@ TEST(state_and_province_labels_carry_the_boundary_and_the_node_position) {
     write_test_pbf(pbf, f.objects(), 1000);
     REQUIRE(gctest::run({GEOCODER_BUILD_INDEX_BIN, out, pbf}, out + ".log"));
     const auto bytes = read_file(out + "/planet/place_hidden.bin");
-    REQUIRE(bytes.size() == 3 * place_files::HIDDEN_ROW_BYTES);
-    for (size_t at = 0; at < bytes.size(); at += place_files::HIDDEN_ROW_BYTES) {
-        const auto node = place_files::hidden_place(reinterpret_cast<const uint8_t*>(bytes.data() + at)).node;
+    const auto hidden = place_files::decode_hidden(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size());
+    REQUIRE(hidden.size() == 3);
+    for (const place_files::LogicalPlace& p : hidden) {
+        const PlaceNode& node = p.node;
         CHECK(node.parent_poly_id != NO_DATA);
+        // Label is not its boundary's name: each names itself.
+        CHECK(node.name_id != NO_DATA);
         CHECK(node.lng == 5.2f);
         CHECK(node.lat == 51.f || node.lat == 52.f || node.lat == 53.f);
     }
@@ -34,8 +37,9 @@ TEST(a_county_label_stays_hidden_when_its_boundary_is_outside_the_continent) {
     if (!built) print_failure("build-index", out + ".log");
     REQUIRE(built);
     const auto rows = read_file(out + "/europe/place_hidden.bin");
-    REQUIRE(rows.size() == place_files::HIDDEN_ROW_BYTES);
-    const auto label = place_files::hidden_place(reinterpret_cast<const uint8_t*>(rows.data())).node;
+    const auto hidden = place_files::decode_hidden(reinterpret_cast<const uint8_t*>(rows.data()), rows.size());
+    REQUIRE(hidden.size() == 1);
+    const PlaceNode label = hidden[0].node;
     CHECK(label.lat == 51.2f);
     CHECK(label.parent_poly_id == NO_DATA);
     CHECK(label._pad1 & PLACE_FLAG_HIDDEN);

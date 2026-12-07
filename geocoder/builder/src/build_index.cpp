@@ -1351,7 +1351,7 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
             if (!d.place_nodes.empty()) {
                 auto write_places_in = [&](const std::string& dir, IndexMode m) {
                     ensure_dir(dir);
-                    write_place_files(dir, d.place_nodes, m);
+                    write_place_files(dir, d.place_nodes, [&](uint32_t id) { return shared_record_name(d, id); }, m);
                 };
 
                 if (multi_output) {

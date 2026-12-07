@@ -203,8 +203,11 @@ inline uint64_t water_arc_slots_past(const water::ArcCounts& previous, const wat
 // scratch (4 bytes each), and the three files in memory until they are
 // written (a visible row is under 13 bytes; a block's mask 4 and table entry
 // 16 for 64 rows; a cell under 8, its key's bits, its rows' code and its
-// share of a sample; a hidden node 16), in vectors that hold up to three
-// times their bytes while they grow: at most 74 bytes a node.
+// share of a sample), in vectors that hold up to three times their bytes
+// while they grow: at most 74 bytes a node. A hidden node waits as its 20
+// bytes in such a vector (60 while it grows) until the widths of its row are
+// known, and its row (under 14 bytes) and name (8) then go into vectors of
+// their whole size beside the spill's 40 at most: 73 bytes.
 constexpr uint64_t kPlaceWriterTimes = 4;
 
 // A continent's records can run past its share of the planet's cell pairs

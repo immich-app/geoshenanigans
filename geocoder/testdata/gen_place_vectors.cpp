@@ -81,6 +81,9 @@ int main() {
     row("signed zeros and the edges of the globe",
         {visible(-0.0f, 0.0f, 1, 0, 0x10000000), visible(0.0f, -0.0f, 1, 0, 0x10000000), visible(-90.0f, -180.0f, 2, 3, 0x30000000),
          visible(90.0f, 180.0f, (1u << 31) + 5, 5, 0x50000000), hidden(-90.0f, 180.0f, (1u << 28) - 1, 7, 0xFFFFFFFEu)});
+    row("labels named by their polygons beside one named itself and a node that labels none",
+        {visible(1.0f, 2.0f, 5, 1, 0x10000000), hidden(1.5f, 2.5f, NO_DATA, 3, 40), hidden(3.0f, 4.0f, NO_DATA, 1, 0),
+         hidden(5.0f, 6.0f, 9, 2, 40), hidden(7.0f, 8.0f, NO_DATA - 1, 0, NO_DATA)});
     row("rows on the place grid and a block off it",
         {visible(-90.0f, -180.0f, 1, 1, 0x10000000), visible(90.0f, 180.0f, 2, 1, 0x10000000),
          visible(float(1.0 / 65536 - 90), float(180 - 1.0 / 65536), 3, 2, 0x30000000)});
@@ -105,7 +108,8 @@ int main() {
             const uint8_t type = uint8_t(rng() % 7);
             const bool label = rng() % 2;
             const uint32_t parent = label ? uint32_t(rng() % 100000) : NO_DATA;
-            rows.push_back(hidden(float(i), float(i) / 3.0f, name, type, parent));
+            const bool inherits = label && rng() % 3 != 0;
+            rows.push_back(hidden(float(i), float(i) / 3.0f, inherits ? NO_DATA : name, type, parent));
         }
         row((std::to_string(n) + " visible nodes, " + std::to_string(n / 7) + " hidden").c_str(), rows);
     }
