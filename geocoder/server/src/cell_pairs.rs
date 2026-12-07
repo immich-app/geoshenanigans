@@ -183,7 +183,8 @@ impl CellPairs {
         }
         let layout = Self::checked(&cells, entries.as_slice(), format, level, 0)?;
         let dictionaries = if layout.is_some_and(|l| l.format.dict) {
-            (0..rd32(&cells, cells.len() - FOOTER_BYTES)).map(|_| OnceLock::new()).collect()
+            let c = cells.as_slice();
+            (0..rd32(c, c.len() - FOOTER_BYTES)).map(|_| OnceLock::new()).collect()
         } else {
             Box::default()
         };
