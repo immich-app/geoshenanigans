@@ -1275,7 +1275,11 @@ test(
     const current = await api.open(seed);
     const local = current.info();
     assert.equal(local.buildDate, latest.previous);
-    assert.equal(await current.openPlaceSearch({ build: 'never' }), 'current');
+    // The seed ships no place index; Immich builds it on first start outside the read-only seed.
+    await assert.rejects(current.openPlaceSearch({ build: 'never' }), /missing search index/);
+    const indexDir = join(mkdtempSync(join(root, 'seed-search-')), 'seed-search');
+    assert.equal(await current.openPlaceSearch({ build: 'ifStale', indexDir, background: true }), 'built');
+    assert.match(await current.searchPlaces('Gamla stan', 1), /Gamla stan/);
     const bundled = manifest.presets.find((p) => p.default);
     assert.equal(bundled.id, 'cities');
     const wanted = api.resolveSelection(manifest, bundled.id, {}, 'immich');

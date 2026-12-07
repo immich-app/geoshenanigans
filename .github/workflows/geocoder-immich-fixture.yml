@@ -57,8 +57,14 @@ jobs:
             --target-dir "$TMPDIR/search" --bin place-search --bin geocoder-transport
           cargo build --manifest-path geocoder/server/Cargo.toml --release --locked \
             --target-dir "$TMPDIR/server" --example grid_query
+          cargo build --manifest-path geocoder/node/Cargo.toml --locked --release --target-dir "$TMPDIR/node"
           printf '%s\n' "$GITHUB_WORKSPACE/.zstd-prefix/bin" "$TMPDIR/builder" "$TMPDIR/search/release" \
             "$TMPDIR/server/release/examples" >> "$GITHUB_PATH"
+          echo "GEOCODER_NODE=$TMPDIR/node/release/libgeocoder_node.so" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: geocoder/node/.nvmrc
+          package-manager-cache: false
       - name: Build and verify fixture twice
         run: |
           fixture="$GITHUB_WORKSPACE/geocoder/testdata/immich-e2e"
@@ -76,13 +82,9 @@ jobs:
           mv "$TMPDIR/first.tar.gz" "$TMPDIR/artifact/immich-geocoder-fixture.tar.gz"
           cd "$TMPDIR/artifact"
           sha256sum immich-geocoder-fixture.tar.gz > immich-geocoder-fixture.tar.gz.sha256
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version-file: geocoder/node/.nvmrc
       - name: Patch the read-only seed through the Node binding
         run: |
-          cargo build --manifest-path geocoder/node/Cargo.toml --locked --release --target-dir "$TMPDIR/node"
-          GEOCODER_TEST_FIXTURE="$TMPDIR/first" GEOCODER_NODE="$TMPDIR/node/release/libgeocoder_node.so" \
+          GEOCODER_TEST_FIXTURE="$TMPDIR/first" \
             node --test --test-name-pattern='an image seed' geocoder/node/test/geocoder.test.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -23,7 +23,6 @@ DAY_ONE = "2026-12-02"
 DAY_TWO = "2026-12-03"
 REGION = "test"
 PRESETS = {"cities", "standard", "streets", "addresses"}
-SEED_SEARCH_FORMAT = 2
 SORT_MEMORY_MIB = 32
 CORE_BUILD_METRICS = {"chain_s", "emit_s", "fst_s", "members_s", "merge_s", "prefix_s", "sort_s", "vm_hwm_kb", "wall_s"}
 
@@ -119,18 +118,11 @@ def copy_selection(raw, dataset, manifest, selection):
     return sources
 
 
-def build_seed(raw, day, manifest, seed, scratch):
+def build_seed(raw, day, manifest, seed):
+    # No place index: Immich builds the seed's on first start, outside the
+    # read-only seed.
     cities = next(p["selections"] for p in manifest["presets"] if p["id"] == "cities")
     sources = copy_selection(raw, seed, manifest, cities)
-    run("place-search", "build", seed, seed / "search", "--threads", "1",
-        "--mem-mb", str(SORT_MEMORY_MIB), "--tmp", scratch / "v2-sort")
-    # The CLI records build duration and RSS in these diagnostics blocks: the
-    # places' and, with Cities' landmarks, the POIs'.
-    meta_path = seed / "search/search_meta.json"
-    meta = read_json(meta_path)
-    del meta["places"]
-    meta.pop("poi", None)
-    write_json(meta_path, meta)
     shutil.copyfile(HERE / "ODbL-1.0.txt", seed / "ODbL-1.0.txt")
     files = {
         p.relative_to(seed).as_posix(): {"size": p.stat().st_size, "sha256": sha256(p)}
@@ -142,7 +134,6 @@ def build_seed(raw, day, manifest, seed, scratch):
         "build": manifest["build"],
         "manifest_sha256": sha256(day / "configurations.json"),
         "attribution": manifest["attribution"],
-        "search_format": SEED_SEARCH_FORMAT,
         "files": files,
     })
     # The publisher may prune this date before the first patch from the image.
@@ -203,7 +194,7 @@ def build(bundle, scratch):
         "oldest_patches": DAY_ONE,
         "updated_at": new["build"]["built_at"],
     })
-    build_seed(first, builds / DAY_ONE, old, bundle / "seed/cities", scratch)
+    build_seed(first, builds / DAY_ONE, old, bundle / "seed/cities")
 
 
 def main():
