@@ -104,6 +104,81 @@ fn random_sequences_round_trip_and_read_at_random() {
     }
 }
 
+/// The index of a value asked alone.
+fn find(ix: &OffsetIndex, v: u32) -> Option<usize> {
+    ix.find_ascending(v, &mut Ascending::default())
+}
+
+#[test]
+fn find_gives_the_first_index_of_each_value_held_and_none_for_the_rest() {
+    let mut rng = Rng::new(20261206);
+    for round in 0..300 {
+        let n = (rng.next() % 3000) as usize;
+        let step = 1u64 << (rng.next() % 33);
+        let dead = rng.next() % 5;
+        let v = random_values(&mut rng, n, step, dead);
+        let file = encode(&v).unwrap();
+        let ix = OffsetIndex::parse(&file).unwrap();
+        for (i, &x) in v.iter().enumerate() {
+            let first = v.partition_point(|&y| y < x);
+            assert_eq!(find(&ix, x), Some(first), "round {round} value {i}");
+            for miss in [x.wrapping_sub(1), x.wrapping_add(1)] {
+                if v.binary_search(&miss).is_err() {
+                    assert_eq!(find(&ix, miss), None, "round {round} near value {i}");
+                }
+            }
+        }
+        for _ in 0..50 {
+            let x = rng.next() as u32;
+            assert_eq!(find(&ix, x), v.binary_search(&x).ok().map(|_| v.partition_point(|&y| y < x)), "round {round}");
+        }
+        for x in [0, u32::MAX] {
+            assert_eq!(find(&ix, x), v.binary_search(&x).ok().map(|_| v.partition_point(|&y| y < x)), "round {round}");
+        }
+        // Ascending values, held or not, near each other or far apart, asked with one Ascending.
+        let mut asked: Vec<u32> = (0..200)
+            .map(|_| match rng.next() % 3 {
+                0 if !v.is_empty() => v[(rng.next() % v.len() as u64) as usize],
+                1 if !v.is_empty() => v[(rng.next() % v.len() as u64) as usize].wrapping_add(1),
+                _ => rng.next() as u32,
+            })
+            .collect();
+        asked.extend([0, u32::MAX]);
+        asked.sort_unstable();
+        asked.dedup();
+        let mut at = Ascending::default();
+        for &x in &asked {
+            assert_eq!(ix.find_ascending(x, &mut at), v.binary_search(&x).ok().map(|_| v.partition_point(|&y| y < x)), "round {round} value {x}");
+        }
+        // Runs of neighbouring values, in a bucket or the next few.
+        let mut at = Ascending::default();
+        let mut x = v.first().copied().unwrap_or(0);
+        for _ in 0..300 {
+            assert_eq!(ix.find_ascending(x, &mut at), v.binary_search(&x).ok().map(|_| v.partition_point(|&y| y < x)), "round {round} value {x}");
+            x = match x.checked_add(1 + (rng.next() % 4) as u32 * (step.min(1 << 20) as u32 / 2)) {
+                Some(y) => y,
+                None => break,
+            };
+        }
+    }
+    // Damaged files find without a panic.
+    let v = random_values(&mut rng, 2000, 1000, 3);
+    let file = encode(&v).unwrap();
+    for _ in 0..3000 {
+        let mut bad = file.clone();
+        for _ in 0..1 + rng.next() % 4 {
+            let at = (rng.next() % (file.len() as u64 - FOOTER_BYTES as u64)) as usize;
+            bad[at] = rng.next() as u8;
+        }
+        if let Some(ix) = OffsetIndex::parse(&bad) {
+            for _ in 0..20 {
+                let _ = find(&ix, v[(rng.next() % v.len() as u64) as usize]);
+                let _ = find(&ix, rng.next() as u32);
+            }
+        }
+    }
+}
+
 #[test]
 fn encoder_refuses_a_decreasing_value() {
     assert!(encode(&[5, 5, 4]).unwrap_err().to_string().contains("a decreasing value"));

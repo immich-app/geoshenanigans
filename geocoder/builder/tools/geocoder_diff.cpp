@@ -827,8 +827,8 @@ static bool decode_place_files(const LogicalFamily&, const std::string& dir, con
     if (!o.flush()) throw std::runtime_error("Cannot write the decoded place files of " + dir);
     return true;
 }
-// The bytes decode_place_files writes for dir, from place_nodes.bin's footer
-// and place_hidden.bin's size alone; 0 without place_nodes.bin.
+// The bytes decode_place_files writes for dir, from place_nodes.bin's and
+// place_hidden.bin's footers alone; 0 without place_nodes.bin.
 static uint64_t place_logical_size(const LogicalFamily&, const std::string& dir) {
     const std::string np = dir + "/" + place_files::NODES_FILE, hp = dir + "/" + place_files::HIDDEN_FILE;
     struct stat st;
@@ -838,7 +838,16 @@ static uint64_t place_logical_size(const LogicalFamily&, const std::string& dir)
     const place_files::Footer f = place_files::read_footer(
         reinterpret_cast<const uint8_t*>(n.data) + n.size - std::min<size_t>(n.size, place_files::FOOTER_BYTES), n.size);
     unmap_file(n);
-    const uint64_t hidden = stat(hp.c_str(), &st) == 0 ? static_cast<uint64_t>(st.st_size) / place_files::HIDDEN_ROW_BYTES : 0;
+    uint64_t hidden = 0;
+    if (stat(hp.c_str(), &st) == 0) {
+        MappedFile h = mmap_file(hp);
+        if (static_cast<uint64_t>(st.st_size) != h.size) throw std::runtime_error("Cannot read " + hp);
+        const auto* bytes = reinterpret_cast<const uint8_t*>(h.data);
+        uint8_t tail[place_files::HIDDEN_FOOTER_BYTES] = {};
+        if (h.size >= place_files::HIDDEN_FOOTER_BYTES) std::memcpy(tail, bytes + h.size - place_files::HIDDEN_FOOTER_BYTES, sizeof tail);
+        if (h.data) unmap_file(h);
+        hidden = place_files::read_hidden_footer(tail, st.st_size).rows;
+    }
     return place_files::LOGICAL_STRIDE * (uint64_t{f.rows} + hidden);
 }
 // Decodes dir's postcode centroid files into to's postcode_centroids.bin,

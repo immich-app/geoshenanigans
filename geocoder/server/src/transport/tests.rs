@@ -135,14 +135,18 @@ fn sections_of(unit: &[u8]) -> Sections {
     let head = container::read_head(&mut r).unwrap();
     let at = |r: &Input<&[u8]>| r.pos() as usize;
     let columns: Vec<usize> = match head.kind {
-        Kind::Places => vec![2, 9, 4],
+        Kind::Places => vec![2, 10, 5],
         Kind::Pois => vec![10, 10],
         Kind::Arcs => vec![arcs::SLOTS.len(), arcs::RINGS.len()],
         Kind::Cols => vec![head.fields.unwrap().iter().map(|f| f.1 as usize + 1).max().unwrap()],
         Kind::Polygons => vec![polygons::ROWS.len()],
     };
     let mut out = Vec::new();
-    for n in columns {
+    for (i, n) in columns.into_iter().enumerate() {
+        // place_hidden.bin's widths come before its section.
+        if head.kind == Kind::Places && i == 2 {
+            r.exact(&mut [0; 2]).unwrap();
+        }
         let mut chunks = Vec::new();
         loop {
             let start = at(&r);
@@ -263,6 +267,17 @@ fn place_files_of_the_shared_vectors_come_back_byte_for_byte() {
         round_trip(Kind::Places, None, &members_of(Kind::Places, vec![hex(&r[2]), hex(&r[3]), hex(&r[4])]));
     }
     assert!(rows.len() >= 9);
+}
+
+#[test]
+fn a_place_block_without_a_type_is_refused_by_the_encoder() {
+    let row = testdata_rows("place_files.tsv").into_iter().find(|r| r[0] == "one visible node").unwrap();
+    let mut nodes = hex(&row[3]);
+    nodes[..crate::place_files::MASK_BYTES].fill(0);
+    let dir = dir_of(&members_of(Kind::Places, vec![hex(&row[2]), nodes, hex(&row[4])]));
+    let err = encode(Kind::Places, dir.path(), None, &mut Vec::new()).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    assert!(err.to_string().contains("block 0 holds no type"));
 }
 
 /// The bits of the widest zz delta of `k`-grid vertices, first- or second-order.
@@ -750,28 +765,75 @@ fn a_chunk_past_chunk_bytes_is_refused_before_its_bytes_are_read() {
     }
 }
 
-/// A places unit of no cells and no hidden nodes whose one block has entry `entry` (lat base,
-/// lng base, wl, wg, wn) and the rows `rows`.
-fn place_block(entry: [u64; 5], rows: &[[u64; 4]], nodes_size: u64) -> Vec<u8> {
+/// A places unit of one cell holding the rows of its one block, of entry `entry` (lat base, lng
+/// base, wl, wg, wn, k) and rows `rows` (lat and lng less the bases, type field, name), and no
+/// hidden nodes.
+fn place_block(entry: [u64; 6], rows: &[[u64; 4]], nodes_size: u64) -> Vec<u8> {
     let field = |i: usize, w: usize| raw(w, &rows.iter().map(|r| r[i]).collect::<Vec<_>>());
-    let cols = [raw(4, &[entry[0]]), raw(4, &[entry[1]]), raw(1, &[entry[2]]), raw(1, &[entry[3]]), raw(1, &[entry[4]]), field(0, 4), field(1, 4), field(2, 1), field(3, 4)];
-    Stream::head(Kind::Places, &[("place_cells.bin", 0), ("place_nodes.bin", nodes_size), ("place_hidden.bin", 0)], None)
-        .end(&[])
+    let cols = [raw(4, &[entry[0]]), raw(4, &[entry[1]]), raw(1, &[entry[2]]), raw(1, &[entry[3]]), raw(1, &[entry[4]]), raw(1, &[entry[5]]), field(0, 4), field(1, 4), field(2, 1), field(3, 4)];
+    let n = rows.len() as u32;
+    let cells = crate::place_files::encode_cells(&[(0x100, 0)], n).unwrap();
+    let mut s = Stream::head(Kind::Places, &[("place_cells.bin", cells.len() as u64), ("place_nodes.bin", nodes_size), ("place_hidden.bin", 16)], None)
+        .chunk(1, &[raw(4, &[0x100]), raw(4, &[0])])
+        .end(&n.to_le_bytes())
         .chunk(1, &cols)
-        .end(&[1, 0, 0, 0, b'P', b'N', b'L', b'5'])
-        .end(&[])
-        .0
+        .end(&[&n.to_le_bytes()[..], b"PNL6"].concat());
+    // No hidden nodes: widths 0 and 0, no rows.
+    s.0.extend([0, 0]);
+    s.end(&[]).0
+}
+
+/// A places unit of no visible nodes and these hidden rows (lat, lng, parent + 1, type, name) at
+/// widths `widths`, its hidden section's tail `tail`.
+fn hidden_unit(widths: [u8; 2], rows: &[[u64; 5]], hidden_size: u64, tail: &[u8]) -> Vec<u8> {
+    let cells = crate::place_files::encode_cells(&[], 0).unwrap();
+    let field = |i: usize, w: usize| raw(w, &rows.iter().map(|r| r[i]).collect::<Vec<_>>());
+    let mut s = Stream::head(Kind::Places, &[("place_cells.bin", cells.len() as u64), ("place_nodes.bin", 8), ("place_hidden.bin", hidden_size)], None)
+        .end(&0u32.to_le_bytes())
+        .end(&[&0u32.to_le_bytes()[..], b"PNL6"].concat());
+    s.0.extend(widths);
+    if !rows.is_empty() {
+        s = s.chunk(rows.len() as u32, &[field(0, 4), field(1, 4), field(2, 4), field(3, 1), field(4, 4)]);
+    }
+    s.end(tail).0
+}
+
+#[test]
+fn hidden_rows_pack_at_the_widths_the_stream_gives_which_must_be_their_largest() {
+    let no = u64::from(NO_DATA);
+    let rows = [[1, 2, 6, 3, no], [3, 4, 0, 2, 4]];
+    let (_, m) = decoded(&hidden_unit([3, 2], &rows, 2 * 9 + 8 + 16, &[])).unwrap_or_else(|(e, _)| panic!("{e}"));
+    let want: Vec<crate::place_files::HiddenRow> = rows
+        .iter()
+        .map(|r| crate::place_files::HiddenRow { lat: r[0] as u32, lng: r[1] as u32, parent: r[2] as u32, place_type: r[3] as u32, name: r[4] as u32 })
+        .collect();
+    assert_eq!(m[2].1, crate::place_files::encode_hidden(&want).unwrap());
+    assert_eq!(refusal(&hidden_unit([2, 2], &rows, 42, &[])), "place files: a hidden node past its file's widths");
+    assert_eq!(refusal(&hidden_unit([4, 2], &rows, 42, &[])), "place files: place_hidden.bin's widths are not its nodes' largest");
+    assert_eq!(refusal(&hidden_unit([3, 5], &rows, 42, &[])), "place files: place_hidden.bin's widths past a parent's or a type's");
+    assert_eq!(refusal(&hidden_unit([3, 2], &[[1, 2, 0, 3, no]], 42, &[])), "place files: a hidden node without a name that labels no polygon");
+    assert_eq!(refusal(&hidden_unit([3, 2], &rows, 42, &[1])), "transport: hidden place nodes with bytes after them");
+    // None: the footer alone.
+    let (_, m) = decoded(&hidden_unit([0, 0], &[], 16, &[])).unwrap_or_else(|(e, _)| panic!("{e}"));
+    assert_eq!(m[2].1, crate::place_files::encode_hidden(&[]).unwrap());
 }
 
 #[test]
 fn a_width_past_its_familys_most_or_a_value_past_its_width_is_refused() {
-    // One row of a 7-bit name: a byte of bits, the 16-byte table entry, the footer.
-    let ok = place_block([5, 6, 0, 0, 3], &[[0, 0, 2, 7]], 1 + 16 + 8);
+    // One row of a 7-bit name: the block's mask (its one type, so no rank bits), a byte of bits,
+    // the 16-byte table entry, the footer.
+    let ok = place_block([5, 6, 0, 0, 3, 0], &[[0, 0, 2, 7]], 4 + 1 + 16 + 8);
     let (_, m) = decoded(&ok).unwrap_or_else(|(e, _)| panic!("{e}"));
-    assert_eq!(m[1].1, [&[0xe2][..], &5u32.to_le_bytes(), &6u32.to_le_bytes(), &[0, 0, 0, 0, 0, 0, 3, 0], &[1, 0, 0, 0], b"PNL5"].concat());
-    assert_eq!(refusal(&place_block([5, 6, 33, 0, 3], &[[0, 0, 2, 7]], 25)), "transport: a place block's width past 32 bits");
-    assert_eq!(refusal(&place_block([5, 6, 0, 0, 2], &[[0, 0, 2, 7]], 25)), "transport: a value of 7 in a field of 2 bits");
-    assert_eq!(refusal(&place_block([5, 6, 0, 0, 3], &[[0, 0, 32, 7]], 25)), "transport: a value of 32 in a field of 5 bits");
+    assert_eq!(m[1].1, [&[4, 0, 0, 0, 7][..], &5u32.to_le_bytes(), &6u32.to_le_bytes(), &[0, 0, 0, 0, 0, 0, 3, 0], &[1, 0, 0, 0], b"PNL6"].concat());
+    assert_eq!(m[0].1, crate::place_files::encode_cells(&[(0x100, 0)], 1).unwrap());
+    // A block on the place grid keeps its k; the rank among a mask of two types takes a bit.
+    let grid = place_block([5, 6, 1, 0, 3, 16], &[[0, 0, 2, 7], [1, 0, 6, 1]], 4 + 2 + 16 + 8);
+    let (_, m) = decoded(&grid).unwrap_or_else(|(e, _)| panic!("{e}"));
+    assert_eq!(m[1].1, [&[0x44, 0, 0, 0, 0xFC, 0][..], &5u32.to_le_bytes(), &6u32.to_le_bytes(), &[0, 0, 0, 0, 1, 0, 3, 16], &[2, 0, 0, 0], b"PNL6"].concat());
+    assert_eq!(refusal(&place_block([5, 6, 33, 0, 3, 0], &[[0, 0, 2, 7]], 29)), "transport: a place block's width past 32 bits");
+    assert_eq!(refusal(&place_block([5, 6, 0, 0, 3, 15], &[[0, 0, 2, 7]], 29)), "transport: a place block's grid exponent of 15");
+    assert_eq!(refusal(&place_block([5, 6, 0, 0, 2, 0], &[[0, 0, 2, 7]], 29)), "transport: a value of 7 in a field of 2 bits");
+    assert_eq!(refusal(&place_block([5, 6, 0, 0, 3, 0], &[[0, 0, 32, 7]], 29)), "transport: a place row's type field past 31");
     // A polygon of encoding 0 at 17 bits a latitude: u16 vertices are 16 bits at most.
     // One vertex (1, 1): a 6-byte header, its bits, the pad.
     let polygon = |tag: u64, wl: u64| {
@@ -1213,12 +1275,23 @@ fn files_the_stream_cant_give_back_are_refused_by_encode() {
     };
     // A place block with a bit set past its last row.
     let (p, _) = crate::place_files::encode(&[PlaceNode { lat: 1.0, lng: 2.0, name_id: 3, place_type: 1, _pad1: 0, rank_address: 16, parent_poly_id: NO_DATA }], 10);
+    // (Its mask, then its row: a 2-bit name, on the grid.)
     let mut nodes = p.nodes.clone();
-    nodes[0] |= 0x80;
+    nodes[4] |= 0x80;
     assert_eq!(refused(Kind::Places, &members_of(Kind::Places, vec![p.cells.clone(), nodes, p.hidden.clone()])), "transport: place_nodes.bin: block 0 has bits set past its last row");
     let mut nodes = p.nodes.clone();
     nodes.truncate(nodes.len() - 1);
-    assert!(refused(Kind::Places, &members_of(Kind::Places, vec![p.cells.clone(), nodes, p.hidden.clone()])).contains("no PNL5 footer"));
+    assert!(refused(Kind::Places, &members_of(Kind::Places, vec![p.cells.clone(), nodes, p.hidden.clone()])).contains("no PNL6 footer"));
+    // A mask bit no row's type gives, and cells the builder doesn't write.
+    let mut nodes = p.nodes.clone();
+    nodes[0] |= 0x08;
+    assert!(refused(Kind::Places, &members_of(Kind::Places, vec![p.cells.clone(), nodes, p.hidden.clone()])).contains("place_nodes.bin: block 0"));
+    let mut cells = p.cells.clone();
+    cells.insert(0, 0);
+    assert!(refused(Kind::Places, &members_of(Kind::Places, vec![cells, p.nodes.clone(), p.hidden.clone()])).starts_with("transport: place_cells.bin: "));
+    let mut hidden = p.hidden.clone();
+    hidden.insert(0, 0);
+    assert!(refused(Kind::Places, &members_of(Kind::Places, vec![p.cells.clone(), p.nodes.clone(), hidden])).starts_with("transport: place_hidden.bin: "));
     // An arc block whose box is not its vertices', and slots out of order.
     let mut fx = ArcFixture::new();
     let line: Vec<PointE7> = (0..20).map(|i| PointE7 { lat: 100 * i, lng: -50 * i }).collect();
@@ -2146,11 +2219,11 @@ fn a_chunk_reader_reads_a_channels_chunks_as_one_stream() {
 fn a_place_row_promoting_a_node_no_relation_promotes_is_refused() {
     // A neighbourhood (24) and a node of no place type (15, 0) with the promoted bit, which the
     // builder's decoder refuses (place_files.h): decode refuses the unit, encode the files.
-    assert_eq!(refusal(&place_block([5, 6, 0, 0, 3], &[[0, 0, 21, 7]], 25)), "transport: a place block promotes a node of rank 24");
-    assert_eq!(refusal(&place_block([5, 6, 0, 0, 3], &[[0, 0, 31, 7]], 25)), "transport: a place block promotes a node of rank 0");
+    assert_eq!(refusal(&place_block([5, 6, 0, 0, 3, 0], &[[0, 0, 21, 7]], 29)), "transport: a place block promotes a node of rank 24");
+    assert_eq!(refusal(&place_block([5, 6, 0, 0, 3, 0], &[[0, 0, 31, 7]], 29)), "transport: a place block promotes a node of rank 0");
     let (p, _) = crate::place_files::encode(&[PlaceNode { lat: 1.0, lng: 2.0, name_id: 7, place_type: 5, _pad1: 0, rank_address: 24, parent_poly_id: NO_DATA }], 10);
     let mut nodes = p.nodes.clone();
-    nodes[0] |= 0x10;
+    nodes[..4].copy_from_slice(&(1u32 << 21).to_le_bytes());
     let dir = dir_of(&members_of(Kind::Places, vec![p.cells.clone(), nodes, p.hidden.clone()]));
     let e = encode(Kind::Places, dir.path(), None, io::sink()).err().expect("encoded a promoted neighbourhood");
     assert_eq!(e.to_string(), "transport: place_nodes.bin: block 0 promotes a node of rank 24");

@@ -122,6 +122,24 @@ int main() {
         row("the first cell of the curve and its last", {at(0, US, "00501"), at(end - 1, 0, "")});
     }
     {
+        // Numeric codes from 00000 to 99999 a block: their parameter is 0,
+        // and the step to 99999 takes the Rice code's escape.
+        std::vector<LogicalRow> rows;
+        for (uint64_t i = 0; i < 40; i++) rows.push_back(at(2000 + i, US, postcode_grid::numeric_code(i % 8 == 7 ? 99999 : uint32_t(i % 8))));
+        row("numeric codes past the Rice code's escape", rows);
+    }
+    // Four-digit codes, and five-digit codes of two countries: text entries.
+    row("four-digit codes", {at(3000, US, "1902"), at(3001, US, "1907"), at(3002, 0, "")});
+    row("five-digit codes of two countries", {at(3100, US, "19026"), at(3101, pack_country_code('D', 'E'), "10115")});
+    {
+        // A block of numeric codes, then a last one of no postcode alone,
+        // text.
+        std::vector<LogicalRow> rows;
+        for (uint64_t i = 0; i < postcode_grid::BLOCK_ROWS; i++) rows.push_back(at(4000 + 2 * i, US, i % 2 ? "19073" : "19026"));
+        rows.push_back(at(4000 + 2 * postcode_grid::BLOCK_ROWS, 0, ""));
+        row("a last block of no postcode alone", rows);
+    }
+    {
         // A random US grid of 1000 rows.
         std::mt19937_64 rng(5);
         std::vector<LogicalRow> rows;

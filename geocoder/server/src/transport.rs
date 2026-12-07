@@ -8,7 +8,8 @@
 //! checks it decodes to its members; a client checks each member's sha256.
 //!
 //! The kinds and their members, in order:
-//! - places: place_cells.bin, place_nodes.bin (its PNL5 blocks unpacked), place_hidden.bin;
+//! - places: place_cells.bin (its cells as rows, its PCL1 sections computed), place_nodes.bin
+//!   (its PNL6 blocks unpacked), place_hidden.bin (its PHD1 rows unpacked);
 //! - pois: poi_records.bin (R2's rows), poi_vertices.bin (its V2 blocks unpacked);
 //! - arcs: arc_index.bin, arc_vertices.bin (the arc blocks unpacked, the index computed: a fixed
 //!   index of each slot's offset and the end, its directory in a scratch file until the last block
@@ -45,12 +46,20 @@
 //! - P, p: as D and d, but the value before each unit's first is 0 (the POI vertex columns).
 //!
 //! The sections and their columns, each at the encoding the encoder writes it in:
-//! - places: cells, a row a unit: key S, first row D. nodes, a PNL5 block a unit: lat base D, lng
-//!   base D, wl D, wg D, wn R, then the blocks' rows (BLOCK_ROWS a block, the file's last block
-//!   fewer): lat less the base D, lng less the base D, type R (the place type in its low four
-//!   bits, bit 4 set for a node promoted inside a relation of its rank), name S; decode writes each
+//! - places: cells, a row a unit: key S, first row D; the tail is the visible rows (u32), and
+//!   decode writes the keys' Elias-Fano blocks as it goes, their directory, the rows' gamma codes
+//!   and the samples to scratch files, and those and the footer after the last cell. nodes, a PNL6
+//!   block a unit: lat base D, lng base D, wl D, wg D, wn R, k R (0, or GRID_K for a block on the
+//!   place grid), then the blocks' rows (BLOCK_ROWS a block, the file's last block fewer): lat
+//!   less the base D, lng less the base D, type R (the type field: the place type in its low four
+//!   bits, bit 4 set for a node promoted inside a relation of its rank), name S; decode computes
+//!   each block's mask from its rows' type fields and writes each row's rank among it, writes each
 //!   block's table entry to a scratch file as it goes, and the table after the blocks, then the
-//!   tail (the PNL5 footer). hidden, a row a unit: lat D, lng B, word S, parent D.
+//!   tail (the PNL6 footer). hidden: its widths wp and wt (two bytes) ahead of its chunks, then a
+//!   row a unit: lat D, lng B (f32 bits), parent + 1 D (0 for a node that labels no polygon),
+//!   type R, name S (NO_DATA for a label of its polygon's name); decode packs each row at the
+//!   widths, writes each name to a scratch file and those and the footer after the last row,
+//!   refusing widths that are not the rows' largest. Its tail is empty.
 //! - pois: records, an R2 row a unit: lat D, lng B, voff S, name S, street R, the three bytes of
 //!   poly D R R, postcode R, combo B; the tail is the dictionaries and the footer. vertices, a V2
 //!   block a unit: tag R, m B, the bbox varints' values B B (u64), wl R, wg R, then the blocks'

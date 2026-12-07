@@ -24,6 +24,11 @@ fn at(g: &PostcodeGrid, pos: u64) -> Option<String> {
     })
 }
 
+/// The postcode of a cell as text.
+fn postcode(g: &PostcodeGrid, cell: u64) -> Option<([u8; 2], String)> {
+    g.postcode_at(cell).map(|(country, code)| (country, code.as_str().to_string()))
+}
+
 #[test]
 fn postcode_grid_reads_as_the_shared_vectors_say_and_the_test_encoder_writes_them() {
     let rows = crate::exact_pip::tests::testdata_rows("postcode_grid.tsv");
@@ -52,15 +57,15 @@ fn postcode_grid_reads_as_the_shared_vectors_say_and_the_test_encoder_writes_the
         assert_eq!(g.rows() as usize, logical.len(), "{}", r[0]);
         // Each row's cell has its postcode, and the cell before it the row before it's.
         for (k, row) in logical.iter().enumerate() {
-            let want = (row.country_code != 0).then(|| (row.country_code.to_be_bytes(), row.code.as_str()));
-            assert_eq!(g.postcode_at(row.cell), want, "{} row {k}", r[0]);
+            let want = (row.country_code != 0).then(|| (row.country_code.to_be_bytes(), row.code.clone()));
+            assert_eq!(postcode(&g, row.cell), want, "{} row {k}", r[0]);
             let before = match k {
                 0 => None,
-                _ => (logical[k - 1].country_code != 0).then(|| (logical[k - 1].country_code.to_be_bytes(), logical[k - 1].code.as_str())),
+                _ => (logical[k - 1].country_code != 0).then(|| (logical[k - 1].country_code.to_be_bytes(), logical[k - 1].code.clone())),
             };
             let step = 1u64 << (row.cell.trailing_zeros() + 1);
             if row.cell > step {
-                assert_eq!(g.postcode_at(row.cell - step), before, "{} before row {k}", r[0]);
+                assert_eq!(postcode(&g, row.cell - step), before, "{} before row {k}", r[0]);
             }
         }
         zero |= logical.is_empty();
@@ -118,7 +123,7 @@ fn a_grid_no_builder_writes_is_refused_at_open_and_a_garbled_block_reads_without
     let file = encode(&rows);
     let open = |b: Vec<u8>| PostcodeGrid::open(FileBytes::Owned(b));
     assert!(open(file[..file.len() - 13].to_vec()).is_err());
-    assert!(open(file[..6].to_vec()).err().unwrap().contains("no PGR1 footer"));
+    assert!(open(file[..6].to_vec()).err().unwrap().contains("no PGR2 footer"));
     let mut level = file.clone();
     let n = level.len();
     // The footer alone: its 300 rows' table of three blocks is not in the file.
@@ -154,31 +159,84 @@ fn one_block(block: &[u8], first: u64, rows: u32) -> Vec<u8> {
     b
 }
 
+/// The block of a file of one block.
+fn block_of(file: &[u8]) -> Vec<u8> {
+    file[..file.len() - ENTRY_BYTES - FOOTER_BYTES].to_vec()
+}
+
 #[test]
 fn a_block_whose_parameter_is_past_63_reads_as_malformed() {
-    // Two runs, 19026 and 19073, a cell apart: the block's entries, its parameter (0) at byte 17,
-    // and its bits, row 0's entry and the step's Rice code. With a parameter of 65 and enough
-    // bytes after it for the step's 65 low bits, the block is no encoder's.
-    let file = encode(&[run(100, "19026"), run(101, "19073")]);
-    let block = &file[..file.len() - ENTRY_BYTES - FOOTER_BYTES];
-    assert_eq!((block.len(), block[17]), (19, 0));
+    // Two runs, 1902A and 1907A, a cell apart: the block's mode (text), its entries, its parameter
+    // (0) at byte 18, and its bits, row 0's entry and the step's Rice code. With a parameter of 65
+    // and enough bytes after it for the step's 65 low bits, the block is no encoder's.
+    let block = block_of(&encode(&[run(100, "1902A"), run(101, "1907A")]));
+    assert_eq!((block.len(), block[0], block[18]), (20, MODE_TEXT, 0));
     let mut bad = block.to_vec();
-    bad[17] = 65;
+    bad[18] = 65;
     bad.extend_from_slice(&[0; 9]);
     let g = PostcodeGrid::open(FileBytes::Owned(one_block(&bad, cell(100), 2))).unwrap();
     assert_eq!(at(&g, 101), None);
     assert!(!g.for_rows(|_| {}));
+    // 19026 and 19073: numeric, its codes' parameter (4) at byte 5, its parameter (0) at byte 9.
+    let block = block_of(&encode(&[run(100, "19026"), run(101, "19073")]));
+    assert_eq!((block.len(), block[0], block[5], block[9]), (11, MODE_NUMERIC, 4, 0));
+    let g = PostcodeGrid::open(FileBytes::Owned(one_block(&block, cell(100), 2))).unwrap();
+    assert_eq!((at(&g, 100).as_deref(), at(&g, 101).as_deref()), (Some("19026"), Some("19073")));
+    for (byte, value) in [(5, 64), (9, 64)] {
+        let mut bad = block.to_vec();
+        bad[byte] = value;
+        bad.extend_from_slice(&[0; 9]);
+        let g = PostcodeGrid::open(FileBytes::Owned(one_block(&bad, cell(100), 2))).unwrap();
+        assert_eq!(at(&g, 101), None, "byte {byte}");
+        assert!(!g.for_rows(|_| {}), "byte {byte}");
+    }
+}
+
+#[test]
+fn a_numeric_block_reads_its_codes_and_one_of_neither_mode_or_past_99999_reads_as_malformed() {
+    // The least and the largest codes, the step between them past the Rice code's escape, and the
+    // entry of no postcode.
+    let rows = [run(100, "00000"), run(101, "99999"), run(102, ""), run(103, "00501")];
+    let file = encode(&rows);
+    assert_eq!(file[0], MODE_NUMERIC);
+    let g = grid(&rows);
+    for (pos, want) in [(100, Some("00000")), (101, Some("99999")), (102, None), (103, Some("00501"))] {
+        assert_eq!(at(&g, pos).as_deref(), want, "cell {pos}");
+    }
+    let mut got = Vec::new();
+    assert!(g.for_rows(|r| got.push(r)));
+    assert_eq!(got, rows);
+    // A mode of neither.
+    let block = block_of(&encode(&[run(100, "19026"), run(101, "19073")]));
+    let mut bad = block.clone();
+    bad[0] = 2;
+    assert_eq!(at(&PostcodeGrid::open(FileBytes::Owned(one_block(&bad, cell(100), 2))).unwrap(), 100), None);
+    // A flag of the entry of no postcode past 1.
+    let mut bad = block.clone();
+    bad[1] = 2;
+    assert_eq!(at(&PostcodeGrid::open(FileBytes::Owned(one_block(&bad, cell(100), 2))).unwrap(), 100), None);
+    // A count of codes past the rows.
+    let mut bad = block.clone();
+    bad[4] = 3;
+    assert_eq!(at(&PostcodeGrid::open(FileBytes::Owned(one_block(&bad, cell(100), 2))).unwrap(), 100), None);
+    // One code, 100000 (0x186A0) in 17 bits, and one of 99999 (0x1869F) and a step of 1 past it.
+    let big = [MODE_NUMERIC, 0, b'S', b'U', 1, 0, 0xA0, 0x86, 0x01, 0];
+    assert_eq!(at(&PostcodeGrid::open(FileBytes::Owned(one_block(&big, cell(100), 1))).unwrap(), 100), None);
+    let step = [MODE_NUMERIC, 0, b'S', b'U', 2, 0, 0x9F, 0x86, 0x03, 0, 0];
+    assert_eq!(at(&PostcodeGrid::open(FileBytes::Owned(one_block(&step, cell(100), 2))).unwrap(), 100), None);
+    // 99999 alone reads.
+    let max = [MODE_NUMERIC, 0, b'S', b'U', 1, 0, 0x9F, 0x86, 0x01, 0];
+    assert_eq!(at(&PostcodeGrid::open(FileBytes::Owned(one_block(&max, cell(100), 1))).unwrap(), 100).as_deref(), Some("99999"));
 }
 
 #[test]
 fn a_block_that_breaks_off_after_its_first_row_reads_as_no_postcode() {
-    // Two runs a cell apart, 19026 and 19073, the block's bits all 0: row 0 reads as 19026, and
+    // Two runs a cell apart, 1902A and 1907A, the block's bits all 0: row 0 reads as 1902A, and
     // the step's Rice code runs past the block, so where the next run starts is not known. No cell
     // of the block reads a postcode, past row 0 neither.
-    let file = encode(&[run(100, "19026"), run(101, "19073")]);
-    let mut block = file[..file.len() - ENTRY_BYTES - FOOTER_BYTES].to_vec();
-    assert_eq!((block.len(), block[17]), (19, 0));
-    block[18] = 0;
+    let mut block = block_of(&encode(&[run(100, "1902A"), run(101, "1907A")]));
+    assert_eq!((block.len(), block[18]), (20, 0));
+    block[19] = 0;
     let g = PostcodeGrid::open(FileBytes::Owned(one_block(&block, cell(100), 2))).unwrap();
     for pos in [100, 101, 200] {
         assert_eq!(at(&g, pos), None, "cell {pos}");
@@ -205,9 +263,9 @@ fn a_block_past_the_blocks_or_longer_than_its_rows_take_reads_as_malformed() {
     assert_eq!(at(&open(reversed), 101), None);
     // A block of two rows with more bytes than two rows can take (postcode_grid.h's
     // max_block_bytes): the bytes after its bits are no encoder's either. Two rows take at most
-    // 80 bytes: 10 of the count, 2 * 17 of entries, 1 of the parameter and 35 of bits (a row's
-    // index of 64 bits at most and an escaped step of 12 + 64, 2 * 140 bits).
-    const TWO_ROW_LIMIT: usize = 80;
+    // 81 bytes: 1 of the mode, 10 of the count, 2 * 17 of entries, 1 of the parameter and 35 of
+    // bits (a row's index of 64 bits at most and an escaped step of 12 + 64, 2 * 140 bits).
+    const TWO_ROW_LIMIT: usize = 81;
     assert_eq!(max_block_bytes(2), TWO_ROW_LIMIT);
     let two = encode(&[run(100, "19026"), run(101, "19073")]);
     let mut long = two[..two.len() - ENTRY_BYTES - FOOTER_BYTES].to_vec();
@@ -220,13 +278,13 @@ fn a_block_past_the_blocks_or_longer_than_its_rows_take_reads_as_malformed() {
 #[test]
 fn an_entry_whose_code_runs_past_the_longest_reads_as_malformed() {
     // One run of a code of CODE_BYTES + 1 bytes: no encoder writes it.
-    let mut block = vec![1u8];
+    let mut block = vec![MODE_TEXT, 1];
     block.extend_from_slice(&US.to_le_bytes());
     block.extend_from_slice(&[b'1'; CODE_BYTES + 1]);
     block.extend_from_slice(&[0, 0]);
     assert_eq!(at(&PostcodeGrid::open(FileBytes::Owned(one_block(&block, cell(100), 1))).unwrap(), 100), None);
     // The longest code reads.
-    let mut longest = vec![1u8];
+    let mut longest = vec![MODE_TEXT, 1];
     longest.extend_from_slice(&US.to_le_bytes());
     longest.extend_from_slice(&[b'1'; CODE_BYTES]);
     longest.extend_from_slice(&[0, 0]);

@@ -317,11 +317,14 @@ TEST(admin_minimal_ships_only_the_core_strings_its_records_name) {
     const std::vector<PlaceNode> places = places_of(r.own_dir);
     const size_t kept_places[] = {Region::MILL_VILLAGE, Region::FORD_HAMLET, Region::ATLANTIS_TOWN, Region::HARBOUR_CITY};
     REQUIRE(places.size() == std::size(kept_places));
-    for (size_t k = 0; k < places.size(); k++)
+    for (size_t k = 0; k < 3; k++)
         CHECK(name_in(r.own_dir, places[k].name_id) == r.shared_name(r.data.place_nodes[kept_places[k]].name_id));
-    // The city labels its polygon in admin-minimal's own slot.
+    // The city labels its polygon in admin-minimal's own slot, and takes its name, Harbour, from
+    // the polygon's record.
     CHECK_EQ(places[3].parent_poly_id, 1u);
     CHECK_EQ(places[3]._pad1, uint8_t(PLACE_FLAG_HIDDEN | PLACE_FLAG_LABEL_OF));
+    CHECK_EQ(places[3].name_id, NO_DATA);
+    CHECK(name_in(r.own_dir, polygons[1].name_id) == r.shared_name(r.data.place_nodes[Region::HARBOUR_CITY].name_id));
 }
 
 TEST(the_minimal_set_is_written_once_in_its_own_dir_with_its_own_arcs) {

@@ -226,17 +226,24 @@ class NightlyTransportTest(unittest.TestCase):
         self.assertIsNotNone(previous)
         with open(TEMPLATE) as f:
             version = jq(expected, json.load(f))
-        self.assertEqual(version, "5")
+        self.assertEqual(version, "6")
         unit = lambda v: {"kind": "places", "transport_version": v, "size": 1, "files": []}  # noqa: E731
         for cfg, compatible in [
-            ({"units": {"a/places.tt.zst": unit(5), "b/arcs.tt.zst": unit(5)}}, True),
-            ({"units": {"a/places.tt.zst": unit(4)}}, False),
-            ({"units": {"a/places.tt.zst": unit(5), "b/arcs.tt.zst": unit(4)}}, False),
+            ({"units": {"a/places.tt.zst": unit(6), "b/arcs.tt.zst": unit(6)}}, True),
+            ({"units": {"a/places.tt.zst": unit(5)}}, False),
+            ({"units": {"a/places.tt.zst": unit(6), "b/arcs.tt.zst": unit(5)}}, False),
             ({"units": {}}, False),
             ({"files": {}}, False),
         ]:
             self.assertEqual(jq(previous, cfg) == version, compatible, cfg)
         self.assertIn('[ "$PREV_TRANSPORT" = "$EXPECTED_TRANSPORT_VERSION" ]', nightly())
+
+    def test_patching_guide_matches_the_template_transport_version(self):
+        with open(TEMPLATE) as f:
+            version = json.load(f)["transport"]["version"]
+        with open(os.path.join(HERE, "..", "PATCHING.md")) as f:
+            documented = re.findall(r"transport version, (\d+) \(the template's", f.read())
+        self.assertEqual(documented, [str(version)])
 
     def test_a_failed_unit_in_either_compress_keeps_latest_json_and_the_older_builds(self):
         # The test portal fetches a unit's files only as the unit: latest.json must not name a build

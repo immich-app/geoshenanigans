@@ -9,27 +9,42 @@
 // no postcode, ascending by cell, each of another (country, code) than the
 // row before it, the first of a postcode. A run holds every cell from its
 // own to the next row's, the last one every cell after it; a cell before the
-// first row has no postcode. The grid holds its postcodes as text, so it
-// reads alike beside any dir's strings. The encoding has no choices, so a
-// logical stream has one encoding, and the decoder refuses any other.
+// first row has no postcode. The grid holds its postcodes itself, as text or
+// as numbers, so it reads alike beside any dir's strings. The encoding has no
+// choices, so a logical stream has one encoding, and the decoder refuses any
+// other.
 //
 // postcode_grid.bin:
 //   the blocks, back to back, each from a byte: the rows in blocks of
 //     BLOCK_ROWS, the last one shorter. A block holds its entries, the
-//     distinct (country, code) of its rows: their count (a varint), then
-//     each one's country (u16) and code's bytes and a 0 byte, ascending by
-//     country and then by the code's bytes; its parameter (a byte); and its
-//     bits, LSB first, the last byte filled with zero bits: row 0's entry (its
-//     index, in index_bits(count) bits), then per row after it its step, the
-//     cells from the row before it's less 1, as the Rice code of the
-//     parameter (put_rice64), and its entry's rank among the entries other
-//     than the row before it's (in index_bits(count - 1) bits). The parameter
-//     is the least k of the fewest bits for the block's steps (best_rice64_k),
-//     0 for a block of one row.
+//     distinct (country, code) of its rows ascending by country and then by
+//     the code's bytes, the first one of no postcode where a row has none;
+//     its parameter (a byte); and its bits, LSB first, the last byte filled
+//     with zero bits: row 0's entry (its index, in index_bits(count) bits),
+//     then per row after it its step, the cells from the row before it's
+//     less 1, as the Rice code of the parameter (BitWriter::rice), and its
+//     entry's rank among the entries other than the row before it's (in
+//     index_bits(count - 1) bits). The parameter is the least k of the
+//     fewest bits for the block's steps (best_rice64_k), 0 for a block of
+//     one row. The entries come first, in one of two modes (a byte), the one
+//     that applies (numeric_applies):
+//       MODE_NUMERIC where the entries other than the one of no postcode are
+//         at least one, of one country, and each a code of NUMERIC_DIGITS
+//         decimal digits: whether the entry of no postcode is among them (a
+//         byte, 0 or 1), the country (u16), the codes' count (a varint),
+//         their parameter (a byte), and their bits, LSB first, the last byte
+//         filled with zero bits: the first code's number in
+//         NUMERIC_CODE_BITS bits, then per code after it its step, the
+//         numbers from the code before it's less 1, as the Rice code of their
+//         parameter, the least k of the fewest bits for their steps
+//         (best_rice64_k), 0 for one code. Such codes' byte order is their
+//         numbers', so the entries and their indices are the text's.
+//       MODE_TEXT otherwise: their count (a varint), then each one's
+//         country (u16) and code's bytes and a 0 byte.
 //   the block table, TABLE_ENTRY_BYTES a block: row 0's cell (u64) and the
 //     offset of the block (u32).
 //   footer, FOOTER_BYTES: the rows (u32), the level (u8), three 0 bytes,
-//     "PGR1". A grid of no rows is the footer alone, of level 0.
+//     "PGR2". A grid of no rows is the footer alone, of level 0.
 // A country is its two upper-case letters, the first in the high byte; a
 // code at most CODE_BYTES bytes of printable ASCII (0x20 to 0x7E).
 #pragma once
@@ -50,7 +65,7 @@ namespace postcode_grid {
 
 inline constexpr size_t LOGICAL_STRIDE = 24, CODE_BYTES = 14, BLOCK_ROWS = 128, TABLE_ENTRY_BYTES = 12,
                         FOOTER_BYTES = 12;
-inline constexpr char MAGIC[4] = {'P', 'G', 'R', '1'};
+inline constexpr char MAGIC[4] = {'P', 'G', 'R', '2'};
 inline constexpr const char* FILE_NAME = "postcode_grid.bin";
 // The finest level a grid can be at: its cells' positions and a code's index
 // share a u64 (postcode_grid_build.h).
@@ -58,6 +73,12 @@ inline constexpr int MAX_LEVEL = 20;
 // A Rice code's zero bits before its escape, and the parameters a block may
 // give.
 inline constexpr uint32_t RICE_ESCAPE = 12, RICE_K_MAX = 63;
+// A block's modes of its entries, and a numeric code's digits, the bits of
+// its number and the largest number.
+inline constexpr uint8_t MODE_TEXT = 0, MODE_NUMERIC = 1;
+inline constexpr size_t NUMERIC_DIGITS = 5;
+inline constexpr uint32_t NUMERIC_CODE_BITS = 17, NUMERIC_MAX = 99999;
+static_assert(NUMERIC_MAX < (uint32_t(1) << NUMERIC_CODE_BITS), "a numeric code's number must fit its bits");
 
 // A run as the patch tools diff and replay it.
 struct LogicalRow {
@@ -213,6 +234,33 @@ inline void check_row(const LogicalRow& r) {
     }
 }
 
+// Whether a block's entries e(0) to e(n - 1) take MODE_NUMERIC: those other
+// than a first one of no postcode at least one, of one country, and each a
+// code of NUMERIC_DIGITS decimal digits.
+template <class Entry>
+bool numeric_applies(size_t n, Entry e) {
+    const size_t first = n && e(0).country_code == 0 && code_of(e(0)).empty();
+    if (first == n || e(first).country_code == 0) return false;
+    for (size_t i = first; i < n; i++) {
+        const std::string_view code = code_of(e(i));
+        if (e(i).country_code != e(first).country_code || code.size() != NUMERIC_DIGITS) return false;
+        for (char c : code)
+            if (c < '0' || c > '9') return false;
+    }
+    return true;
+}
+// A numeric code's number, and back.
+inline uint32_t code_number(const LogicalRow& r) {
+    uint32_t v = 0;
+    for (char c : code_of(r)) v = v * 10 + uint32_t(c - '0');
+    return v;
+}
+inline std::string numeric_code(uint32_t v) {
+    std::string code(NUMERIC_DIGITS, '0');
+    for (size_t i = NUMERIC_DIGITS; i-- > 0; v /= 10) code[i] = char('0' + v % 10);
+    return code;
+}
+
 // Block rows r[0, n) (1 to BLOCK_ROWS, of one level) as their bytes, to `out`
 // (cleared).
 inline void encode_block(const LogicalRow* r, size_t n, int level, std::vector<uint8_t>& out) {
@@ -226,14 +274,35 @@ inline void encode_block(const LogicalRow* r, size_t n, int level, std::vector<u
     entries.erase(std::unique(entries.begin(), entries.end(), [](const LogicalRow* a, const LogicalRow* b) { return same_postcode(*a, *b); }),
                   entries.end());
     uint8_t varint[coord_keys::VARINT_MAX_BYTES];
-    out.insert(out.end(), varint, varint + coord_keys::put_varint(varint, entries.size()));
-    for (const LogicalRow* e : entries) {
+    if (numeric_applies(entries.size(), [&](size_t i) -> const LogicalRow& { return *entries[i]; })) {
+        const size_t first = entries[0]->country_code == 0;
+        out.push_back(MODE_NUMERIC);
+        out.push_back(uint8_t(first));
         uint8_t cc[2];
-        put16(cc, e->country_code);
+        put16(cc, entries[first]->country_code);
         out.insert(out.end(), cc, cc + 2);
-        const std::string_view code = code_of(*e);
-        out.insert(out.end(), code.begin(), code.end());
-        out.push_back(0);
+        const size_t codes = entries.size() - first;
+        out.insert(out.end(), varint, varint + coord_keys::put_varint(varint, codes));
+        uint64_t gaps[BLOCK_ROWS];
+        for (size_t i = 1; i < codes; i++) gaps[i - 1] = code_number(*entries[first + i]) - code_number(*entries[first + i - 1]) - 1;
+        const uint32_t kc = best_rice64_k(gaps, codes - 1);
+        out.push_back(uint8_t(kc));
+        std::vector<uint8_t> bits;
+        BitWriter w{bits};
+        w.put(code_number(*entries[first]), NUMERIC_CODE_BITS);
+        for (size_t i = 1; i < codes; i++) w.rice(gaps[i - 1], kc);
+        out.insert(out.end(), bits.begin(), bits.end());
+    } else {
+        out.push_back(MODE_TEXT);
+        out.insert(out.end(), varint, varint + coord_keys::put_varint(varint, entries.size()));
+        for (const LogicalRow* e : entries) {
+            uint8_t cc[2];
+            put16(cc, e->country_code);
+            out.insert(out.end(), cc, cc + 2);
+            const std::string_view code = code_of(*e);
+            out.insert(out.end(), code.begin(), code.end());
+            out.push_back(0);
+        }
     }
     auto index = [&](const LogicalRow& row) {
         return size_t(std::lower_bound(entries.begin(), entries.end(), &row, less) - entries.begin());
@@ -360,7 +429,7 @@ struct Footer {
 };
 inline Footer read_footer(const uint8_t* footer, uint64_t size) {
     if (size < FOOTER_BYTES) malformed("postcode_grid.bin is shorter than its footer");
-    if (std::memcmp(footer + 8, MAGIC, 4) != 0) malformed("postcode_grid.bin has no PGR1 footer");
+    if (std::memcmp(footer + 8, MAGIC, 4) != 0) malformed("postcode_grid.bin has no PGR2 footer");
     if (footer[5] || footer[6] || footer[7]) malformed("postcode_grid.bin's footer has its reserved bytes set");
     Footer f;
     f.rows = get32(footer);
@@ -378,13 +447,18 @@ inline Footer read_footer(const uint8_t* footer, uint64_t size) {
 // The bytes of the logical stream of a file with this footer.
 inline uint64_t logical_size(const Footer& f) { return uint64_t(f.rows) * LOGICAL_STRIDE; }
 
-// The most bytes a block of `rows` rows (1 to BLOCK_ROWS) can have: a count,
-// an entry of a country, CODE_BYTES and a 0 a row, a parameter, and an index
-// and an escaped step a row. The decoders refuse a longer block before they
-// read it.
+// The most bytes a block of `rows` rows (1 to BLOCK_ROWS) can have: a mode, a
+// count, an entry of a country, CODE_BYTES and a 0 a row, a parameter, and an
+// index and an escaped step a row. A block of MODE_NUMERIC takes fewer: a
+// flag, a country, a count and a parameter, then NUMERIC_CODE_BITS or an
+// escaped step a code, at most one a row. The decoders refuse a longer block
+// before they read it.
 inline constexpr size_t max_block_bytes(size_t rows) {
-    return coord_keys::VARINT_MAX_BYTES + rows * (3 + CODE_BYTES) + 1 + (rows * (64 + RICE_ESCAPE + 64) + 7) / 8;
+    return 1 + coord_keys::VARINT_MAX_BYTES + rows * (3 + CODE_BYTES) + 1 + (rows * (64 + RICE_ESCAPE + 64) + 7) / 8;
 }
+static_assert(1 + 1 + 2 + coord_keys::VARINT_MAX_BYTES + 1 + (BLOCK_ROWS * (RICE_ESCAPE + 64) + 7) / 8 <=
+                  1 + coord_keys::VARINT_MAX_BYTES + BLOCK_ROWS * (3 + CODE_BYTES),
+              "a block's numeric entries must take no more bytes than its text ones can");
 
 // The strict decoder of a file: given its footer, then each block's table
 // entry and bytes in turn, it hands each row to put(const LogicalRow&) and
@@ -411,21 +485,61 @@ public:
         const size_t rows = f_.rows_of(b_);
         if (n > max_block_bytes(rows)) malformed(name + " has more bytes than its rows can take");
         size_t at = 0;
-        uint64_t count;
-        if (!coord_keys::get_varint(p, n, at, coord_keys::VARINT_MAX_BYTES, count) || count == 0 || count > rows)
-            malformed(name + " has no count of its entries that its rows can take");
-        std::vector<LogicalRow> entries(count);
-        for (LogicalRow& e : entries) {
+        if (n == 0) malformed(name + " has no mode");
+        const uint8_t mode = p[at++];
+        if (mode != MODE_TEXT && mode != MODE_NUMERIC) malformed(name + "'s mode is neither text nor numeric");
+        std::vector<LogicalRow> entries;
+        if (mode == MODE_TEXT) {
+            uint64_t count;
+            if (!coord_keys::get_varint(p, n, at, coord_keys::VARINT_MAX_BYTES, count) || count == 0 || count > rows)
+                malformed(name + " has no count of its entries that its rows can take");
+            entries.resize(count);
+            for (LogicalRow& e : entries) {
+                if (n - at < 3) malformed(name + "'s entries run past its end");
+                e.country_code = get16(p + at);
+                at += 2;
+                size_t len = 0;
+                while (at + len < n && p[at + len]) len++;
+                if (at + len == n) malformed(name + "'s entries run past its end");
+                if (len > CODE_BYTES) malformed(name + " has a code longer than " + std::to_string(CODE_BYTES) + " bytes");
+                std::memcpy(e.code, p + at, len);
+                at += len + 1;
+            }
+        } else {
             if (n - at < 3) malformed(name + "'s entries run past its end");
-            e.country_code = get16(p + at);
-            at += 2;
-            size_t len = 0;
-            while (at + len < n && p[at + len]) len++;
-            if (at + len == n) malformed(name + "'s entries run past its end");
-            if (len > CODE_BYTES) malformed(name + " has a code longer than " + std::to_string(CODE_BYTES) + " bytes");
-            std::memcpy(e.code, p + at, len);
-            at += len + 1;
+            const uint8_t empty = p[at];
+            if (empty > 1) malformed(name + "'s flag of the entry of no postcode is past 1");
+            const uint16_t country = get16(p + at + 1);
+            at += 3;
+            uint64_t codes;
+            if (!coord_keys::get_varint(p, n, at, coord_keys::VARINT_MAX_BYTES, codes) || codes == 0 || codes > rows - empty)
+                malformed(name + " has no count of its codes that its rows can take");
+            if (at == n) malformed(name + " has no parameter of its codes");
+            const uint32_t kc = p[at++];
+            if (kc > RICE_K_MAX) malformed(name + "'s parameter of its codes is past " + std::to_string(RICE_K_MAX));
+            BitReader cb{p + at, n - at};
+            entries.resize(empty + codes);
+            uint64_t number, gaps[BLOCK_ROWS];
+            if (!cb.get(NUMERIC_CODE_BITS, number)) malformed(name + "'s codes run past its end");
+            for (size_t i = 0; i < codes; i++) {
+                if (i) {
+                    if (!cb.rice(kc, gaps[i - 1])) malformed(name + "'s codes run past its end");
+                    // The code before it is at most NUMERIC_MAX.
+                    if (gaps[i - 1] >= NUMERIC_MAX - number)
+                        malformed(name + " has a code past " + std::to_string(NUMERIC_MAX));
+                    number += gaps[i - 1] + 1;
+                }
+                if (number > NUMERIC_MAX) malformed(name + " has a code past " + std::to_string(NUMERIC_MAX));
+                entries[empty + i] = row_of(0, country, numeric_code(uint32_t(number)));
+            }
+            if (kc != best_rice64_k(gaps, codes - 1)) malformed(name + "'s parameter of its codes is not the least of the fewest bits");
+            at += size_t((cb.bit + 7) / 8);
         }
+        const bool numeric = numeric_applies(entries.size(), [&](size_t i) -> const LogicalRow& { return entries[i]; });
+        if (mode != (numeric ? MODE_NUMERIC : MODE_TEXT))
+            malformed(name + " is in mode " + (mode == MODE_NUMERIC ? "numeric" : "text") + " where " + (numeric ? "numeric" : "text") +
+                      " applies");
+        const uint64_t count = entries.size();
         if (at == n) malformed(name + " has no parameter");
         const uint32_t k = p[at++];
         if (k > RICE_K_MAX) malformed(name + "'s parameter is past " + std::to_string(RICE_K_MAX));

@@ -28,7 +28,8 @@ pub use file_stamp::{stamps_of, FileStamp, Stamps, DATASET_FILES};
 mod fixed_index;
 mod hex;
 pub use hex::lower_hex;
-// No dataset file is an offset index (admin_ring_index.bin tried it: ring_codec).
+// place_cells.bin's keys are an offset index (place_files.rs), which reads them with find alone;
+// admin_ring_index.bin tried it (ring_codec).
 #[cfg_attr(not(test), allow(dead_code))]
 mod offset_index;
 /// admin_ring_index.bin's codec (builder admin_polygon_files.h ring_codec): a fixed index, as
@@ -2216,27 +2217,33 @@ impl Index {
         self.places.as_ref().map_or(0, PlaceFiles::count)
     }
 
-    /// Place node `id`, visible or hidden; None past the last.
+    /// Place node `id`, visible or hidden; None past the last. A label the files give no name of
+    /// its own carries its polygon's (with_label_name).
     pub fn place_node_record(&self, id: u32) -> Option<PlaceNode> {
-        self.places.as_ref()?.node(id)
+        self.places.as_ref()?.node(id).map(|pn| self.with_label_name(pn))
     }
 
-    /// Calls `f` with each place node of ids [first, end) and its id, in id order.
-    pub fn for_each_place_node(&self, first: u32, end: u32, f: impl FnMut(u32, PlaceNode)) {
+    /// Calls `f` with each place node of ids [first, end) and its id, in id order, each label
+    /// named (with_label_name).
+    pub fn for_each_place_node(&self, first: u32, end: u32, mut f: impl FnMut(u32, PlaceNode)) {
         if let Some(places) = &self.places {
-            places.for_nodes(first, end, f);
+            places.for_nodes(first, end, |id, pn| f(id, self.with_label_name(pn)));
         }
+    }
+
+    /// A place node, a label of no name of its own (NO_DATA in place_hidden.bin: the builder
+    /// leaves out a label's name where it is its polygon's) named as its polygon's record.
+    pub fn with_label_name(&self, mut pn: PlaceNode) -> PlaceNode {
+        if pn.name_id == NO_DATA && pn.parent_poly_id != NO_DATA {
+            pn.name_id = self.admin_polygon(pn.parent_poly_id).map_or(NO_DATA, |p| p.name_id);
+        }
+        pn
     }
 
     /// Calls `f` with each visible place node in the admin cells `cells`, in id order, each once.
     fn for_each_place_in(&self, cells: impl IntoIterator<Item = u64>, mut f: impl FnMut(u32, PlaceNode)) {
         let Some(places) = &self.places else { return };
-        let mut ranges: Vec<(u32, u32)> = cells.into_iter().map(|c| places.cell_rows(c)).filter(|&(a, b)| a < b).collect();
-        ranges.sort_unstable();
-        ranges.dedup();
-        for (first, end) in ranges {
-            places.for_rows(first, end, &mut f);
-        }
+        places.cells_rows(cells, |first, end| places.for_rows(first, end, &mut f));
     }
 
     #[inline]
@@ -4224,7 +4231,7 @@ impl Index {
     fn grid_postcode<'a>(&'a self, lat: f64, lng: f64, country_code: Option<[u8; 2]>) -> Option<Cow<'a, str>> {
         let (grid, cc) = (self.postcode_grid.as_ref()?, country_code?);
         let (country, code) = grid.postcode_at(cell_id_at_level(lat, lng, grid.level()))?;
-        (country == cc && postcode_looks_valid(&cc, code)).then_some(Cow::Borrowed(code))
+        (country == cc && postcode_looks_valid(&cc, &code)).then(|| Cow::Owned(code.as_str().to_owned()))
     }
 
     /// The postcode of the postcode centroid nearest the point (lat, lng) whose box holds it,
@@ -5149,8 +5156,9 @@ impl Index {
     fn read_linked_names(&self) -> Vec<(u64, u32)> {
         let mut linked = Vec::new();
         if let Some(places) = &self.places {
+            // A label of no name of its own (NO_DATA) carries its polygon's.
             places.for_each_label(|polygon, node| {
-                if let Some(poly) = self.admin_polygon(polygon).filter(|p| p.name_id != node.name_id) {
+                if let Some(poly) = self.admin_polygon(polygon).filter(|p| node.name_id != NO_DATA && p.name_id != node.name_id) {
                     linked.push((boundary_key(&poly), node.name_id));
                 }
             });
@@ -6046,6 +6054,27 @@ mod query_tests {
 
         assert_eq!(got["address"], serde_json::json!({"hamlet": "Scott Base"}));
         assert_eq!(got, answer(&index(&[], &[SCOTT_BASE]), -77.8494, 166.768));
+    }
+
+    #[test]
+    fn a_label_of_no_name_of_its_own_reads_its_polygons() {
+        // The builder leaves out a label's name where it is its polygon's: the Index names it from
+        // the polygon's record, by id and in the walk, and leaves a node of its own name be.
+        let mut idx = index(&[SHOALS], &[SHOALS_VILLAGE]);
+        let village = idx.place_node_record(0).unwrap();
+        let polygon = idx.admin_polygon(0).unwrap().name_id;
+        let label = PlaceNode { _pad1: PLACE_FLAG_HIDDEN | PLACE_FLAG_LABEL_OF, rank_address: 0, parent_poly_id: 0, name_id: NO_DATA, ..village };
+        let own = PlaceNode { name_id: village.name_id, ..label };
+        idx.places = Some(place_fixture(&[village, label, own]));
+
+        let named: Vec<u32> = (0..3).map(|id| idx.place_node_record(id).unwrap().name_id).collect();
+        let mut walked = Vec::new();
+        idx.for_each_place_node(0, 3, |_, pn| walked.push(pn.name_id));
+
+        assert_eq!(idx.get_string(polygon), SHOALS.0);
+        assert_eq!(named, [village.name_id, polygon, village.name_id]);
+        assert_eq!(walked, named);
+        assert_eq!(idx.places.as_ref().unwrap().node(1).unwrap().name_id, NO_DATA);
     }
 
     #[test]

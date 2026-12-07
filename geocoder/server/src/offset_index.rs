@@ -125,6 +125,45 @@ fn select(high: &[u8], k: usize, next: bool) -> Option<(usize, usize)> {
     None
 }
 
+/// The bit position of the k-th (from 0) zero bit of `high`; None when it holds too few.
+#[inline(always)]
+fn select0(high: &[u8], k: usize) -> Option<usize> {
+    select0_from(high, 0, k)
+}
+
+/// The bit position of the k-th (from 0) zero bit of `high` at or past bit `from`; None when it
+/// holds too few.
+#[inline(always)]
+fn select0_from(high: &[u8], from: usize, k: usize) -> Option<usize> {
+    let mut k = k as u32;
+    let mut at = from >> 3;
+    // Bits before `from`, as ones, hold no zero.
+    let mut before = !(u64::MAX << (from & 7));
+    while at < high.len() {
+        // Bits past the end are none of the block's: as ones, they hold no zero.
+        let past = (high.len() - at).min(8);
+        let fill = if past == 8 { 0 } else { u64::MAX << (8 * past) };
+        let z = !(word_at(high, at) | fill | before);
+        before = 0;
+        let c = z.count_ones();
+        if k < c {
+            return Some(at * 8 + select64(z, k) as usize);
+        }
+        k -= c;
+        at += 8;
+    }
+    None
+}
+
+/// Where OffsetIndex::find_ascending left off, for the next value: the first block whose base is
+/// not below the value asked before, and the block, bucket and bucket's first high bit of that
+/// value where it searched one. Default before the first value.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Ascending {
+    lo: usize,
+    bucket: Option<(usize, usize, usize)>,
+}
+
 /// An offset index over a file's bytes (mapped).
 #[derive(Clone, Copy)]
 pub(crate) struct OffsetIndex<'a> {
@@ -186,6 +225,66 @@ impl<'a> OffsetIndex<'a> {
         let lo = bits_at(low, k * l as usize, l);
         let (p, _) = select(high, k, false)?;
         u32::try_from(u64::from(base) + (((p - k) as u64) << l | lo)).ok()
+    }
+
+    /// The index of value `v` where the sequence holds it (the first of a run of equal ones):
+    /// the last block whose base is below v, then the values whose high bits are v's, after as
+    /// many zeros of the block's high bits; or the next block, where its base is v. None where it
+    /// doesn't, and for a malformed file. For values asked in ascending order with one `at`
+    /// (Default at first): the block search gallops up from the block the value before was found
+    /// by, and in that block the bucket search goes on from the value before's bucket, so a value
+    /// near the one before takes a probe or two and a short scan.
+    #[inline]
+    pub fn find_ascending(&self, v: u32, at: &mut Ascending) -> Option<usize> {
+        let blocks = self.count.div_ceil(BLOCK);
+        let base_of = |b: usize| u32_at(self.bytes, u32_at(self.bytes, self.dir_at + 4 * b)? as usize);
+        // Every block before `a` has a base below v; the first whose base is not is in [a, z]:
+        // z is one, or the end.
+        let (mut a, mut step) = (at.lo.min(blocks), 1);
+        let mut z = a;
+        while z < blocks && base_of(z)? < v {
+            a = z + 1;
+            z = (a + step).min(blocks);
+            step *= 2;
+        }
+        while a < z {
+            let mid = a + (z - a) / 2;
+            if base_of(mid)? < v { a = mid + 1 } else { z = mid }
+        }
+        at.lo = a;
+        let next = || (a < blocks && base_of(a)? == v).then_some(a * BLOCK);
+        let Some(b) = a.checked_sub(1) else { return next() };
+        self.find_in(b, v, &mut at.bucket).or_else(next)
+    }
+
+    /// The index of v in block b, whose base is below v: its bucket's first high bit found from
+    /// `bucket` (the block, bucket and bucket's first bit of a value searched before) where that
+    /// is a bucket of b at or before v's, else from the block's first bit; left at v's.
+    #[inline(always)]
+    fn find_in(&self, b: usize, v: u32, bucket: &mut Option<(usize, usize, usize)>) -> Option<usize> {
+        let (base, l, low, high) = self.block(b)?;
+        let m = (self.count - b * BLOCK).min(BLOCK);
+        let d = v.checked_sub(base)?;
+        let (h, want) = ((d >> l) as usize, u64::from(d) & ((1u64 << l) - 1));
+        // Bucket h starts past the first h zeros of the high bits, so past h - g more zeros than
+        // a bucket g before it.
+        let mut pos = match *bucket {
+            Some((bb, g, at)) if bb == b && g == h => at,
+            Some((bb, g, at)) if bb == b && g < h => select0_from(high, at, h - g - 1)? + 1,
+            _ if h == 0 => 0,
+            _ => select0(high, h - 1)? + 1,
+        };
+        *bucket = Some((b, h, pos));
+        let mut i = pos - h;
+        while i < m && high.get(pos >> 3)? >> (pos & 7) & 1 != 0 {
+            let got = bits_at(low, i * l as usize, l);
+            if got >= want {
+                return (got == want).then_some(b * BLOCK + i);
+            }
+            pos += 1;
+            i += 1;
+        }
+        None
     }
 
     /// Values i and i + 1, in one walk of their block when they share one.
@@ -380,6 +479,11 @@ impl Encoder {
     /// footer last (`footer`).
     pub fn finish_blocks(&mut self, w: &mut impl Write) -> io::Result<()> {
         self.flush(w)
+    }
+
+    /// The bytes of the blocks written so far.
+    pub fn bytes(&self) -> u64 {
+        self.offset
     }
 
     pub fn footer(&self) -> [u8; FOOTER_BYTES] {

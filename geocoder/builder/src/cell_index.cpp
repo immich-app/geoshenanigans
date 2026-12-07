@@ -1427,6 +1427,16 @@ std::vector<uint32_t> polygons_holding(const ParsedData& data, ArcSet set) {
     return ids;
 }
 
+}  // namespace
+
+uint32_t shared_record_name(const ParsedData& data, uint32_t id) {
+    if (id >= data.admin_polygons.size()) return NO_DATA;
+    const AdminPolygon& p = data.admin_polygons[id];
+    return p.ring_offset != NO_DATA && data.admin_arcs.holds(id, ArcSet::Full) ? p.name_id : NO_DATA;
+}
+
+namespace {
+
 void require_arcs_in_step(const ParsedData& data) {
     if (data.admin_arcs.polygons.size() != data.admin_polygons.size())
         throw std::logic_error("admin arc polygons out of step with the polygons");
@@ -1548,25 +1558,28 @@ std::vector<uint32_t> place_file_order(const std::vector<PlaceNode>& nodes, std:
     return order;
 }
 
-void write_place_files(const std::string& dir, const std::vector<PlaceNode>& nodes, IndexMode mode) {
+void write_place_files(const std::string& dir, const std::vector<PlaceNode>& nodes,
+                       const std::function<uint32_t(uint32_t)>& polygon_name, IndexMode mode) {
     std::vector<uint32_t> keys;
     const auto order = place_file_order(nodes, keys, mode);
-    std::vector<uint8_t> cells, blocks, hidden;
-    auto into = [](std::vector<uint8_t>& v) { return [&v](const uint8_t* p, size_t n) { v.insert(v.end(), p, p + n); }; };
-    place_files::Encoder enc(into(cells), into(blocks), into(hidden));
+    place_files::MemoryEncoder enc;
     for (const uint32_t i : order) {
-        // A hidden node's row holds no rank.
+        // A hidden node's row holds no rank, and a label of its polygon's name takes it from the
+        // polygon's record.
         PlaceNode node = nodes[i];
-        if (!place_files::is_visible(node)) node.rank_address = 0;
+        if (!place_files::is_visible(node)) {
+            node.rank_address = 0;
+            if (node.parent_poly_id != NO_DATA && node.name_id == polygon_name(node.parent_poly_id)) node.name_id = NO_DATA;
+        }
         enc.add({node, keys[i]});
     }
-    enc.finish();
-    for (const auto& entry : enc.table()) blocks.insert(blocks.end(), entry.begin(), entry.end());
-    const auto footer = enc.footer();
-    blocks.insert(blocks.end(), footer.begin(), footer.end());
-    write_binary_file(dir + "/" + place_files::CELLS_FILE, reinterpret_cast<const char*>(cells.data()), cells.size());
-    write_binary_file(dir + "/" + place_files::NODES_FILE, reinterpret_cast<const char*>(blocks.data()), blocks.size());
-    write_binary_file(dir + "/" + place_files::HIDDEN_FILE, reinterpret_cast<const char*>(hidden.data()), hidden.size());
+    const place_files::Files files = enc.finish();
+    auto write = [&](const char* name, const std::vector<uint8_t>& v) {
+        write_binary_file(dir + "/" + name, reinterpret_cast<const char*>(v.data()), v.size());
+    };
+    write(place_files::CELLS_FILE, files.cells);
+    write(place_files::NODES_FILE, files.nodes);
+    write(place_files::HIDDEN_FILE, files.hidden);
 }
 
 namespace {
@@ -1628,7 +1641,7 @@ std::array<uint32_t, STR_TIER_COUNT + 1> write_admin_minimal_dir(const ParsedDat
         places.push_back(pn);
         source.push_back(i);
     }
-    write_place_files(dir, places);
+    write_place_files(dir, places, [&](uint32_t slot) { return slot < records.at_slot.size() ? records.at_slot[slot].name_id : NO_DATA; });
 
     // Its admin cell index (compute_admin_index_cells), in its slots, each
     // id's INTERIOR_FLAG kept.

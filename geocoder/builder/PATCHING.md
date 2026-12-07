@@ -912,7 +912,7 @@ same files, byte for byte. The on-disk formats, the patches, the patcher and
 the readers don't change: patches are made from the files and applied to
 them, whichever way a client got them.
 
-- **Kinds**: `places` (place_cells, place_nodes with its L4 blocks unpacked,
+- **Kinds**: `places` (place_cells as its cells, place_nodes with its blocks unpacked,
   place_hidden), `pois` (R2's rows, poi_vertices with its V2 blocks
   unpacked), `arcs` (the arc blocks unpacked, arc_index computed, and
   admin_rings' chunks of refs, their boxes and lengths computed) and
@@ -941,7 +941,18 @@ them, whichever way a client got them.
   at a time) and the stream sends only each chunk's head and refs, its first
   ref as a difference from the chunk before it's, and with the head a bit
   that marks a ring block's first chunk, which the encoder takes from the
-  dir's ring offsets beside the unit's members.
+  dir's ring offsets beside the unit's members. Version 6 (build 36) decodes
+  PNL6 and PCL1: the nodes section sends each block's k (0, or 16 for a
+  block on the place grid) after its widths and each row's type field, and
+  the decoder writes the block's mask of its rows' fields and each row's
+  rank among it; the cells section sends each cell's key and first row and
+  the visible rows as its tail, and the decoder writes the keys' Elias-Fano
+  blocks as they come and their directory, the rows' gamma codes and the
+  samples to scratch files, appended with the footer after the last cell.
+  The hidden section sends place_hidden.bin's widths ahead of its rows
+  (lat, lng, parent + 1, type, name: NO_DATA for a label of its polygon's
+  name), and the decoder packs each row at them, its name to a scratch file
+  appended with the footer after the last row.
 - **The stream**: `GTT1`, the transport version, the kind and the members'
   names and sizes, then each member's section: chunks of byte-aligned
   columns (at most 1 MiB, or one polygon or arc larger than that alone), each
@@ -982,7 +993,7 @@ them, whichever way a client got them.
   latest.json on the build before (the test portal fetches those files only
   as the unit) and pruning no build.
 - **Versioned**: the stream and configurations.json's `units` carry the
-  transport version, 2 (the template's `transport.version`, held to the
+  transport version, 6 (the template's `transport.version`, held to the
   library's `TRANSPORT_VERSION`). Setup builds fresh when yesterday's units
   are of another version, since the fetch of yesterday's index decodes them
   with tonight's `geocoder-transport`; a client refuses a version it doesn't
@@ -1442,7 +1453,7 @@ own names beside the admin polygons.
 | 14 | `poi_records.bin` | merge of the logical records (R2 decoded) at stride 36, string fields `name_id`, `parent_street_id` and `parent_postcode_id`; the client list gives the R2 file's size |
 | 15 | `poi_vertices.bin` | child stream of poi_records, V2 decoded. In v31 both days use stride 2 when either logical stream reaches 4 GiB, otherwise stride 1 |
 | 16, 17 | `poi_cells.bin`, `poi_entries.bin` | POI cell changes (0xFFFFFFF5) and a cell index delta |
-| 18 | `place_nodes.bin` | merge of the place files' logical rows (`builder/src/place_files.h`, decoded) at stride 24 (v16; was 20), string field `name_id`, byte 14 the node's rank_address (v25, PNL4 and v30, PNL5); the patcher encodes `place_cells.bin`, `place_nodes.bin` and `place_hidden.bin` from them, whose sizes the client list gives |
+| 18 | `place_nodes.bin` | merge of the place files' logical rows (`builder/src/place_files.h`, decoded) at stride 24 (v16; was 20), string field `name_id`, byte 14 the node's rank_address (v25, PNL4 and v30, PNL5; build 36's PNL6 and PCL1 leave the rows as they were, and its PHD1 gives a label of its polygon's name name_id NO_DATA, so a polygon's rename no longer changes its label's row); the patcher encodes `place_cells.bin`, `place_nodes.bin` and `place_hidden.bin` from them, whose sizes the client list gives |
 | 19 | `addr_postcodes.bin` | parallel delta along addr_points, remap kind 2 |
 | 20 | `admin_parents.bin` | sparse delta, remap kind 0 (v14; was 1) |
 | 21 | `way_parents.bin` | parallel delta along street_ways, remap kind 0 (v14; was 1) |

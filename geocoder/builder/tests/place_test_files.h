@@ -21,26 +21,22 @@ inline PlaceNode test_place(float lat, float lng, uint32_t name) {
 }
 
 // The place files of nodes into d: the visible ones (no flags) in their
-// order, places_per_cell to each successive cell key, then the hidden ones in
-// their order. The hidden rows carry no rank.
+// order, places_per_cell to each successive cell (keys of level 10 cells:
+// a one and eight zero bits), then the hidden ones in their order. The hidden
+// rows carry no rank.
 inline void put_places(gctest::BuildDir& d, const std::vector<PlaceNode>& nodes, uint32_t places_per_cell = 3) {
-    std::vector<uint8_t> cells, blocks, hidden;
-    auto into = [](std::vector<uint8_t>& v) { return [&v](const uint8_t* p, size_t n) { v.insert(v.end(), p, p + n); }; };
-    place_files::Encoder enc(into(cells), into(blocks), into(hidden));
+    place_files::MemoryEncoder enc;
     uint32_t visible = 0;
     for (const PlaceNode& n : nodes)
-        if (place_files::is_visible(n)) enc.add({n, visible++ / places_per_cell});
+        if (place_files::is_visible(n)) enc.add({n, (visible++ / places_per_cell) << 9 | 0x100});
     for (PlaceNode n : nodes)
         if (!place_files::is_visible(n)) {
             n.rank_address = 0;
             enc.add({n, NO_DATA});
         }
-    enc.finish();
-    for (const auto& e : enc.table()) blocks.insert(blocks.end(), e.begin(), e.end());
-    const auto footer = enc.footer();
-    blocks.insert(blocks.end(), footer.begin(), footer.end());
+    const place_files::Files f = enc.finish();
     auto chars = [](const std::vector<uint8_t>& v) { return std::vector<char>(v.begin(), v.end()); };
-    d[place_files::CELLS_FILE] = chars(cells);
-    d[place_files::NODES_FILE] = chars(blocks);
-    d[place_files::HIDDEN_FILE] = chars(hidden);
+    d[place_files::CELLS_FILE] = chars(f.cells);
+    d[place_files::NODES_FILE] = chars(f.nodes);
+    d[place_files::HIDDEN_FILE] = chars(f.hidden);
 }
