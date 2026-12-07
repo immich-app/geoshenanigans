@@ -2211,7 +2211,7 @@ mod tests {
         assert_eq!((spelled(&geo, street), spelled(&geo, stray)), (vec!["khreshchatyk".to_string()], vec!["khreshchatik".to_string()]));
         let places = PlacesSource::new(&geo, &opts, None, &dir.0.join("places.bnd")).unwrap();
         let mut nodes = Vec::new();
-        places.for_each_entity(0, places.len(), &mut EntityBuf::default(), &mut |e: &EntityBuf| -> Result<(), String> {
+        places.for_each_entity_in(0, places.len(), 1, &mut EntityBuf::default(), &mut |e: &EntityBuf| -> Result<(), String> {
             if e.id < places.n_place_nodes {
                 nodes.push((e.cc_poly, translit(&geo, e)));
             }
