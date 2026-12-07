@@ -2,7 +2,7 @@ use super::*;
 use crate::test_rng::Rng;
 use crate::DEFAULT_ADMIN_CELL_LEVEL;
 
-const FORMATS: [Format; 2] = [ADMIN, POI];
+const FORMATS: [Format; 3] = [ADMIN, ADMIN_DICT, POI];
 
 /// The level-10 cell of number n (face * 4^10 + its position).
 fn cell(n: u64) -> u64 {
