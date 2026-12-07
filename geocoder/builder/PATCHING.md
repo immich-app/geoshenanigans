@@ -993,7 +993,7 @@ them, whichever way a client got them.
   latest.json on the build before (the test portal fetches those files only
   as the unit) and pruning no build.
 - **Versioned**: the stream and configurations.json's `units` carry the
-  transport version, 2 (the template's `transport.version`, held to the
+  transport version, 6 (the template's `transport.version`, held to the
   library's `TRANSPORT_VERSION`). Setup builds fresh when yesterday's units
   are of another version, since the fetch of yesterday's index decodes them
   with tonight's `geocoder-transport`; a client refuses a version it doesn't

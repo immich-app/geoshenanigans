@@ -238,6 +238,13 @@ class NightlyTransportTest(unittest.TestCase):
             self.assertEqual(jq(previous, cfg) == version, compatible, cfg)
         self.assertIn('[ "$PREV_TRANSPORT" = "$EXPECTED_TRANSPORT_VERSION" ]', nightly())
 
+    def test_patching_guide_matches_the_template_transport_version(self):
+        with open(TEMPLATE) as f:
+            version = json.load(f)["transport"]["version"]
+        with open(os.path.join(HERE, "..", "PATCHING.md")) as f:
+            documented = re.findall(r"transport version, (\d+) \(the template's", f.read())
+        self.assertEqual(documented, [str(version)])
+
     def test_a_failed_unit_in_either_compress_keeps_latest_json_and_the_older_builds(self):
         # The test portal fetches a unit's files only as the unit: latest.json must not name a build
         # whose unit went as .zst, nor the cleanup drop the builds it does name.
