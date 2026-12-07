@@ -4,7 +4,9 @@ use crate::{bitmap::Bitmap, model::Posting, varint};
 use memmap2::Mmap;
 
 pub(super) const SAMPLE_LISTS: usize = 8;
-pub(super) const POST_FOOTER: usize = 9;
+pub(super) const POST_FOOTER: usize = 10;
+pub(super) const NARROW_OFFSET: u8 = 4;
+pub(super) const WIDE_OFFSET: u8 = 8;
 pub(super) const IMPORTANCE_HEADER: usize = 7;
 pub(super) const PLACES_CODE_BITS: u8 = 4;
 pub(super) const POI_CODE_BITS: u8 = 6;
@@ -53,11 +55,22 @@ pub(super) fn packed_len(n: usize, width: u8) -> u64 {
     (n as u64 * u64::from(width)).div_ceil(8)
 }
 
+pub(super) fn sample_at(samples: &[u8], index: usize, width: u8) -> Option<u64> {
+    let at = index.checked_mul(usize::from(width))?;
+    let bytes = samples.get(at..)?;
+    match width {
+        NARROW_OFFSET => Some(u64::from(u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?))),
+        WIDE_OFFSET => Some(u64::from_le_bytes(bytes.get(..8)?.try_into().ok()?)),
+        _ => None,
+    }
+}
+
 pub(crate) struct PostingFile {
     map: Mmap,
     keys: usize,
     singles: usize,
     width: u8,
+    sample_width: u8,
     samples_at: usize,
     singles_at: usize,
     bitmap_at: usize,
@@ -70,15 +83,16 @@ impl PostingFile {
         let keys = u32::from_le_bytes(footer[..4].try_into().unwrap()) as usize;
         let singles = u32::from_le_bytes(footer[4..8].try_into().unwrap()) as usize;
         let width = footer[8];
-        if singles > keys || !(1..=32).contains(&width) {
+        let sample_width = footer[9];
+        if singles > keys || !(1..=32).contains(&width) || !matches!(sample_width, NARROW_OFFSET | WIDE_OFFSET) {
             return Err("invalid posting counts or width");
         }
         let bitmap_at = end.checked_sub(Bitmap::bytes(keys)).ok_or("missing key bitmap")?;
         let packed = usize::try_from(packed_len(singles, width)).map_err(|_| "singleton column too large")?;
         let singles_at = bitmap_at.checked_sub(packed).ok_or("missing singleton column")?;
-        let samples = (keys - singles).div_ceil(SAMPLE_LISTS).checked_mul(8).ok_or("list samples too large")?;
+        let samples = (keys - singles).div_ceil(SAMPLE_LISTS).checked_mul(usize::from(sample_width)).ok_or("list samples too large")?;
         let samples_at = singles_at.checked_sub(samples).ok_or("missing list samples")?;
-        Ok(Self { map, keys, singles, width, samples_at, singles_at, bitmap_at })
+        Ok(Self { map, keys, singles, width, sample_width, samples_at, singles_at, bitmap_at })
     }
 
     fn locate(&self, ord: usize) -> Option<(Option<u32>, &[u8])> {
@@ -95,9 +109,8 @@ impl PostingFile {
         if i >= self.keys - self.singles {
             return None;
         }
-        let sample = i / SAMPLE_LISTS * 8;
-        let off = self.map[self.samples_at..self.singles_at].get(sample..sample + 8)?;
-        let mut at = usize::try_from(u64::from_le_bytes(off.try_into().unwrap())).ok()?;
+        let off = sample_at(&self.map[self.samples_at..self.singles_at], i / SAMPLE_LISTS, self.sample_width)?;
+        let mut at = usize::try_from(off).ok()?;
         let lists = &self.map[..self.samples_at];
         for j in 0..=i % SAMPLE_LISTS {
             let len = usize::try_from(varint::try_get(lists, &mut at)?).ok()?;

@@ -1,4 +1,4 @@
-use crate::postings::{packed_len, SAMPLE_LISTS};
+use crate::postings::{packed_len, NARROW_OFFSET, SAMPLE_LISTS, WIDE_OFFSET};
 use crate::varint;
 use crate::{bitmap::BitmapBuilder, constants::WRITE_BUFFER, model::Posting};
 use std::fs::File;
@@ -49,6 +49,16 @@ impl ImportanceBuilder {
         out.write_all(&self.values)?;
         out.write_all(&self.packed)
     }
+}
+
+fn write_samples(samples: &[u64], out: &mut impl Write) -> io::Result<u8> {
+    // Samples are in file order, so the last one sets the width for the whole directory.
+    let last = samples.last().copied().unwrap_or(0);
+    let width = if u32::try_from(last).is_ok() { NARROW_OFFSET } else { WIDE_OFFSET };
+    for off in samples {
+        out.write_all(&off.to_le_bytes()[..usize::from(width)])?;
+    }
+    Ok(width)
 }
 
 /// Multi-list bytes stream directly to the output. After their last sample is
@@ -145,9 +155,7 @@ impl PostingWriter {
     }
 
     pub fn finish(mut self) -> io::Result<()> {
-        for off in self.samples {
-            self.lists.write_all(&off.to_le_bytes())?;
-        }
+        let sample_width = write_samples(&self.samples, &mut self.lists)?;
         if self.held > 0 {
             self.singles.write_all(&[self.acc as u8])?;
         }
@@ -157,7 +165,7 @@ impl PostingWriter {
         self.bitmap.write(&mut self.lists)?;
         self.lists.write_all(&self.keys.to_le_bytes())?;
         self.lists.write_all(&self.n_single.to_le_bytes())?;
-        self.lists.write_all(&[self.width])?;
+        self.lists.write_all(&[self.width, sample_width])?;
         self.lists.flush()
     }
 }
@@ -194,6 +202,21 @@ mod tests {
         PostingWriter::new(post, &scratch, 0).unwrap().finish().unwrap();
         assert!(!scratch.exists());
         assert_eq!(std::fs::metadata(dir.0.join("places.post")).unwrap().len(), crate::postings::POST_FOOTER as u64);
+    }
+
+    #[test]
+    fn list_samples_use_four_bytes_until_an_offset_needs_eight() {
+        for (last, expected_width) in [(u64::from(u32::MAX), 4), (u64::from(u32::MAX) + 1, 8)] {
+            let mut bytes = Vec::new();
+            let offsets = [0, 137, last];
+            let width = write_samples(&offsets, &mut bytes).unwrap();
+            assert_eq!(width, expected_width);
+            assert_eq!(bytes.len(), offsets.len() * usize::from(width));
+            for (index, offset) in offsets.into_iter().enumerate() {
+                assert_eq!(crate::postings::sample_at(&bytes, index, width), Some(offset));
+            }
+            assert_eq!(crate::postings::sample_at(&bytes, offsets.len(), width), None);
+        }
     }
 
     #[test]
