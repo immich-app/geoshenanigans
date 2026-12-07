@@ -1338,6 +1338,26 @@ std::string poi_dataset(const std::string& out, const std::string& tier, const s
 
 }  // namespace
 
+TEST(a_cities_island_outline_leaves_the_neighbours_side_of_a_fine_clip_edge) {
+    const ScratchDir root("cities-island-clip");
+    const std::string pbf = root.path() + "/fixture.osm.pbf", log = root.path() + "/build.log";
+    const std::string out = root.path() + "/build";
+    std::vector<TestObject> islands;
+    // The larger island extends into the map-edge margin, so it retains its own shore.
+    add_rectangle(islands, 4020, 990, 9990000, 1794785000, 10010000, 1794796000,
+                  {{"place", "islet"}, {"name", "West Islet"}});
+    add_rectangle(islands, 4021, 994, 9800000, 1794800600, 10200000, 1795100000,
+                  {{"place", "island"}, {"name", "East Island"}});
+    write_fixture_with(pbf, std::move(islands));
+    REQUIRE(gctest::run({GEOCODER_BUILD_INDEX_BIN, out, pbf, "--multi-output", "--multi-quality"}, log));
+    const std::string cities = out + "/planet/admin-minimal";
+    fs::create_directory_symlink(out + "/planet/islands/admin-minimal", cities + "/islands");
+    const auto answers = server_answers(cities, {{1.0, 179.48004}, {1.0, 179.48008}}, root.path() + "/q", log);
+    REQUIRE(answers.size() == 2u);
+    CHECK(answer_string(answers[0], {"island", "name"}) == std::optional<std::string>("West Islet"));
+    CHECK(answer_string(answers[1], {"island", "name"}) == std::optional<std::string>("East Island"));
+}
+
 // A named fire pond, emergency=fire_water_pond, alone or on a basin
 // (landuse=basin), is a rank-30 POI of its emergency tag in Nominatim
 // (poi_classify.h): the way pass resolves the nodes of both, though the
