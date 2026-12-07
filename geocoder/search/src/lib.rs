@@ -18,6 +18,8 @@ pub mod query;
 pub mod reader;
 pub mod request_params;
 pub mod result;
+#[cfg(feature = "routed-keys")]
+pub mod routed_keys;
 pub mod sort;
 pub mod tags;
 pub mod text;

@@ -224,7 +224,18 @@ fn cmd_query(args: &[String]) {
     let geo = load_geo(set);
     let extras = opt(args, "--extras");
     let iso = opt(args, "--iso");
-    let idx = SearchIndex::open(&geo, dir, extras.as_deref(), iso.as_deref()).expect("search index");
+    let idx = || SearchIndex::open(&geo, dir, extras.as_deref(), iso.as_deref());
+    #[cfg(feature = "routed-keys")]
+    let idx = || {
+        use place_search::routed_keys::Storage;
+        match opt(args, "--routed-keys").as_deref() {
+            Some("zstd") => SearchIndex::open_routed(&geo, dir, extras.as_deref(), iso.as_deref(), Storage::Zstd),
+            Some("raw") => SearchIndex::open_routed(&geo, dir, extras.as_deref(), iso.as_deref(), Storage::Raw),
+            Some(_) => Err("--routed-keys expects zstd or raw".into()),
+            None => idx(),
+        }
+    };
+    let idx = idx().expect("search index");
     let s = Searcher::new(&idx);
     eprintln!("load: {:.1} ms, memory {}", t.elapsed().as_secs_f64() * 1e3, mem_json());
     if let Some(rep) = opt(args, "--bench").map(|v| v.parse::<usize>().unwrap()) {
@@ -353,6 +364,17 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(|s| s.as_str()) {
         Some("build") => cmd_build(&args),
+        #[cfg(feature = "routed-keys")]
+        Some("train-keys") => {
+            place_search::routed_keys::train(Path::new(&args[2]), Path::new(&args[3])).expect("train key dictionary");
+        }
+        #[cfg(feature = "routed-keys")]
+        Some("pack-keys") => {
+            use place_search::routed_keys::{pack, Storage, MIN_ROUTE_BYTES};
+            let storage = if flag(&args, "--raw") { Storage::Raw } else { Storage::Zstd };
+            let min_route = opt(&args, "--min-route").map_or(MIN_ROUTE_BYTES, |bytes| bytes.parse().expect("route byte count"));
+            pack(Path::new(&args[2]), Path::new(&args[3]), Path::new(&args[4]), storage, min_route).expect("pack keys");
+        }
         Some("pack-extras") => {
             let (n, k) = place_search::extras::pack(&args[2], &args[3]).expect("pack");
             eprintln!("records {n}, names {k}");

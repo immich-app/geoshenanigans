@@ -25,7 +25,7 @@ use crate::text::normalize::{is_ideographic, join, normalize, tokens, Token};
 use crate::entities::{cc_of, polygon_raw, Entities};
 use crate::reader::{SearchIndex, SubIndex};
 use query_server::{cell_id_at_level, polygon_field, AdminPoint, AdminPolygon, Index, ID_MASK, INTERIOR_FLAG, NO_DATA};
-use fst::{Automaton, Streamer};
+use fst::Automaton;
 use levenshtein_automata::{Distance, LevenshteinAutomatonBuilder, DFA, SINK_STATE};
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
@@ -191,9 +191,9 @@ impl std::ops::AddAssign for QueryStats {
 }
 
 /// A Levenshtein DFA whose first characters must match exactly (Elasticsearch's prefix_length).
-struct Anchored<'a> {
-    first: &'a [u8],
-    dfa: &'a DFA,
+pub(crate) struct Anchored<'a> {
+    pub(crate) first: &'a [u8],
+    pub(crate) dfa: &'a DFA,
 }
 
 impl Automaton for Anchored<'_> {
@@ -571,22 +571,19 @@ impl<'a, 'g> Searcher<'a, 'g> {
         let anchor_chars = if edits >= 2 { ANCHOR_CHARS_TWO_EDITS } else { ANCHOR_CHARS_ONE_EDIT };
         let first: usize = phrase.chars().take(anchor_chars).map(|c| c.len_utf8()).sum();
         let aut = Anchored { first: &phrase.as_bytes()[..first], dfa };
-        let mut s = sub.map.search_with_state(aut);
         let mut n = 0;
-        while let Some((k, v, st)) = s.next() {
+        sub.visit_keys(aut, &phrase.as_bytes()[..first], |k, v, st| {
             let d = match dfa.distance(st.1) {
                 Distance::Exact(d) => d,
-                Distance::AtLeast(_) => continue,
+                Distance::AtLeast(_) => return true,
             };
             let klen = char_len(k);
             let text = if prefix && klen > typed { prefix_text(typed, klen, d) } else { typo_text(d) };
             let e = out.entry(v).or_insert(0.0);
             *e = e.max(text);
             n += 1;
-            if n >= MAX_KEYS_STREAMED {
-                break;
-            }
-        }
+            n < MAX_KEYS_STREAMED
+        });
     }
 
     /// Keys matching `phrase` as a whole name (with typos by length) and, when the user may
@@ -596,7 +593,7 @@ impl<'a, 'g> Searcher<'a, 'g> {
         let ideo = is_ideographic(phrase);
         match allowed_edits(chars, EXACT_NO_TYPO_MAX_CHARS, EXACT_ONE_TYPO_MAX_CHARS, ideo) {
             0 => {
-                if let Some(v) = sub.map.get(phrase) {
+                if let Some(v) = sub.get_key(phrase) {
                     out.insert(v, EXACT_TEXT);
                 }
             }
@@ -611,18 +608,15 @@ impl<'a, 'g> Searcher<'a, 'g> {
         match allowed_edits(chars, PREFIX_NO_TYPO_MAX_CHARS, PREFIX_ONE_TYPO_MAX_CHARS, ideo) {
             0 => {
                 let aut = fst::automaton::Str::new(phrase).starts_with();
-                let mut s = sub.map.search(aut);
                 let mut n = 0;
-                while let Some((k, v)) = s.next() {
+                sub.visit_keys(aut, phrase.as_bytes(), |k, v, _| {
                     let klen = char_len(k);
                     let text = if klen > chars { prefix_text(chars, klen, 0) } else { EXACT_TEXT };
                     let e = out.entry(v).or_insert(0.0);
                     *e = e.max(text);
                     n += 1;
-                    if n >= MAX_KEYS_STREAMED {
-                        break;
-                    }
-                }
+                    n < MAX_KEYS_STREAMED
+                });
             }
             d => {
                 let dfa = self.lev[d as usize - 1].build_prefix_dfa(phrase);

@@ -12,6 +12,7 @@ use crate::extras::Extras;
 use crate::keys::Keys;
 use crate::model::*;
 use crate::text::normalize::normalize;
+use fst::Automaton;
 use memmap2::Mmap;
 use query_server::Index;
 use std::collections::HashMap;
@@ -28,6 +29,8 @@ fn map(path: &Path) -> Result<Mmap, String> {
 pub struct SubIndex {
     /// Each key's value is the byte offset of its list in `post`.
     pub map: Keys<Mmap>,
+    #[cfg(feature = "routed-keys")]
+    blocks: Option<crate::routed_keys::Blocks>,
     pub post: Mmap,
     pub pfx_map: Keys<Mmap>,
     pub pfx: Mmap,
@@ -42,16 +45,47 @@ impl SubIndex {
     /// The sub-index `name` in `dir`, whose entities are below `entities`; an error, naming the
     /// file, for an fst no build writes (`Keys::new`).
     pub fn open(dir: &Path, name: &str, entities: u32) -> Result<Self, String> {
-        let [keys, post, pfx_keys, pfx] = sub_index_files(name).map(|f| dir.join(f));
+        let [keys, ..] = sub_index_files(name);
+        Self::open_files(dir, name, entities, &keys)
+    }
+
+    fn open_files(dir: &Path, name: &str, entities: u32, keys: &str) -> Result<Self, String> {
+        let [_, post, pfx_keys, pfx] = sub_index_files(name).map(|f| dir.join(f));
         let fst = |path: &Path| Keys::new(map(path)?).map_err(|e| format!("{}: {e}", path.display()));
         Ok(SubIndex {
-            map: fst(&keys)?,
+            map: fst(&dir.join(keys))?,
+            #[cfg(feature = "routed-keys")]
+            blocks: None,
             post: map(&post)?,
             pfx_map: fst(&pfx_keys)?,
             pfx: map(&pfx)?,
             poi: name == "poi",
             entities,
         })
+    }
+
+    pub(crate) fn get_key(&self, key: &str) -> Option<u64> {
+        #[cfg(feature = "routed-keys")]
+        if let Some(blocks) = &self.blocks {
+            return blocks.get(&self.map, key);
+        }
+        self.map.get(key)
+    }
+
+    pub(crate) fn visit_keys<A: Automaton>(
+        &self, aut: A, _anchor: &[u8], mut visit: impl FnMut(&[u8], u64, &A::State) -> bool,
+    ) {
+        #[cfg(feature = "routed-keys")]
+        if let Some(blocks) = &self.blocks {
+            blocks.visit(&self.map, aut, _anchor, visit);
+            return;
+        }
+        let mut stream = self.map.search_with_state(aut);
+        while let Some((key, value, state)) = stream.next_ref() {
+            if !visit(key, value, state) {
+                break;
+            }
+        }
     }
 
     /// `open`, and an error, naming the file, for keys (`<name>.fst`) whose bytes are not those
@@ -160,6 +194,33 @@ impl<'g> SearchIndex<'g> {
     /// for an index of another format (PLACES_INDEX_FORMAT) or of another count of place nodes, and for
     /// a meta file, an fst or a boundary file no build writes.
     pub fn open(geo: &'g Index, dir: &Path, extras: Option<&str>, iso: Option<&str>) -> Result<Self, String> {
+        Self::open_with(geo, dir, extras, iso, has_sub_index(dir, "poi"), |name, entities| SubIndex::open(dir, name, entities))
+    }
+
+    #[cfg(feature = "routed-keys")]
+    pub fn open_routed(
+        geo: &'g Index, dir: &Path, extras: Option<&str>, iso: Option<&str>, storage: crate::routed_keys::Storage,
+    ) -> Result<Self, String> {
+        use crate::routed_keys::{Blocks, Storage, DICT_FILE};
+        let dict = match storage {
+            Storage::Zstd => {
+                let bytes = std::fs::read(dir.join(DICT_FILE)).map_err(|e| format!("{DICT_FILE}: {e}"))?;
+                Some(std::sync::Arc::new(zstd::zstd_safe::DDict::create(&bytes)))
+            }
+            Storage::Raw => None,
+        };
+        Self::open_with(geo, dir, extras, iso, dir.join("poi.routes.fst").exists(), |name, entities| {
+            let mut sub = SubIndex::open_files(dir, name, entities, &format!("{name}.routes.fst"))?;
+            let blocks = format!("{name}.keys");
+            sub.blocks = Some(Blocks::open(&dir.join(&blocks), storage, dict.clone()).map_err(|e| format!("{blocks}: {e}"))?);
+            Ok(sub)
+        })
+    }
+
+    fn open_with(
+        geo: &'g Index, dir: &Path, extras: Option<&str>, iso: Option<&str>, has_poi: bool,
+        open_sub: impl Fn(&str, u32) -> Result<SubIndex, String>,
+    ) -> Result<Self, String> {
         let meta: serde_json::Value = serde_json::from_str(
             &std::fs::read_to_string(dir.join(META_FILE)).map_err(|e| format!("{META_FILE}: {e}"))?,
         )
@@ -177,14 +238,14 @@ impl<'g> SearchIndex<'g> {
             return Err(format!("{}: an index of {} place nodes, not {n_place_nodes}", dir.display(), meta["n_place_nodes"]));
         }
         let poi = match &geo.poi_records {
-            Some(records) if has_sub_index(dir, "poi") => Some(SubIndex::open(dir, "poi", records.len())?),
+            Some(records) if has_poi => Some(open_sub("poi", records.len())?),
             _ => None,
         };
         let bnd = Boundaries::open(map(&dir.join(BOUNDARY_FILE))?).map_err(|e| format!("{}: {e}", dir.join(BOUNDARY_FILE).display()))?;
         Ok(SearchIndex {
             search_files: Default::default(),
             geo,
-            places: SubIndex::open(dir, "places", n_place_nodes.saturating_add(geo.admin_polygon_count()))?,
+            places: open_sub("places", n_place_nodes.saturating_add(geo.admin_polygon_count()))?,
             poi,
             ents: Entities { geo, n_place_nodes, bnd, extras },
             iso: match iso {
