@@ -435,8 +435,8 @@ def encode_unit(ticket, transport, out, unit, threads):
                 if enc.poll() is None:
                     enc.kill()
                 enc.wait()
-    # The verify runs on one thread. A places unit's decoder keeps a scratch file in its temp dir that only its own
-    # end removes: it gets a dir of its own, removed with whatever a verify killed left in it.
+    # A killed verify can leave sort runs and member tables. Its private scratch directory
+    # lets the publisher reclaim them without disturbing other units.
     ticket.give(threads - 1)
     if why is None:
         with tempfile.TemporaryDirectory() as scratch:

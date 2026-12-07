@@ -112,6 +112,15 @@ fn members_of(kind: Kind, bytes: Vec<Vec<u8>>) -> Files {
     kind.members().iter().copied().zip(bytes).collect()
 }
 
+fn test_pool(count: u32) -> Vec<u8> {
+    let names: Vec<u8> = (0..count).flat_map(|rank| format!("{rank:04}\0").into_bytes()).collect();
+    crate::strings::encode(&names)
+}
+
+fn place_members(cells: Vec<u8>, nodes: Vec<u8>, hidden: Vec<u8>, count: u32) -> Files {
+    members_of(Kind::Places, vec![cells, nodes, hidden, test_pool(count)])
+}
+
 /// An arcs unit's members of the fixture and, beside them, its admin_ring_index.bin, whose ring
 /// offsets say where its ring blocks start.
 fn arc_files(fx: &ArcFixture) -> Files {
@@ -135,7 +144,11 @@ fn sections_of(unit: &[u8]) -> Sections {
     let head = container::read_head(&mut r).unwrap();
     let at = |r: &Input<&[u8]>| r.pos() as usize;
     let columns: Vec<usize> = match head.kind {
-        Kind::Places => vec![2, 10, 5],
+        Kind::Places => {
+            let scratch = ScratchDir::new();
+            names::decode(&mut r, scratch.path(), &mut io::sink()).unwrap();
+            vec![2, 9, 4]
+        }
         Kind::Pois => vec![10, 10],
         Kind::Arcs => vec![arcs::SLOTS.len(), arcs::RINGS.len()],
         Kind::Cols => vec![head.fields.unwrap().iter().map(|f| f.1 as usize + 1).max().unwrap()],
@@ -264,7 +277,15 @@ fn every_encoding_gives_back_its_values_at_every_width() {
 fn place_files_of_the_shared_vectors_come_back_byte_for_byte() {
     let rows = testdata_rows("place_files.tsv");
     for r in &rows {
-        round_trip(Kind::Places, None, &members_of(Kind::Places, vec![hex(&r[2]), hex(&r[3]), hex(&r[4])]));
+        let max = r[1].split(';').filter(|r| !r.is_empty()).map(|r| r.split(',').nth(2).unwrap().parse::<u32>().unwrap())
+            .filter(|&rank| rank != NO_DATA).max().unwrap_or(0);
+        let files = place_members(hex(&r[2]), hex(&r[3]), hex(&r[4]), (max + 1).min(32));
+        if max < 32 {
+            round_trip(Kind::Places, None, &files);
+        } else {
+            let dir = dir_of(&files);
+            assert!(encode(Kind::Places, dir.path(), None, io::sink()).unwrap_err().to_string().contains("rank past"));
+        }
     }
     assert!(rows.len() >= 9);
 }
@@ -274,10 +295,113 @@ fn a_place_block_without_a_type_is_refused_by_the_encoder() {
     let row = testdata_rows("place_files.tsv").into_iter().find(|r| r[0] == "one visible node").unwrap();
     let mut nodes = hex(&row[3]);
     nodes[..crate::place_files::MASK_BYTES].fill(0);
-    let dir = dir_of(&members_of(Kind::Places, vec![hex(&row[2]), nodes, hex(&row[4])]));
+    let dir = dir_of(&place_members(hex(&row[2]), nodes, hex(&row[4]), 32));
     let err = encode(Kind::Places, dir.path(), None, &mut Vec::new()).unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     assert!(err.to_string().contains("block 0 holds no type"));
+}
+
+// Length-prefixed groups of names end before the places' geometry. The most recent
+// first use is distance zero. NO_DATA consumes no first-use index.
+#[test]
+fn names_resolve_new_repeated_unused_and_inherited_rows() {
+    let mut stream = Vec::new();
+    let pool = crate::strings::encode(b"Alpha\0Beta\0Delta\0Unused\0");
+    super::names::encode(&mut stream, &pool, &[2, 0, 2, NO_DATA, 1, 0, 1]).unwrap();
+    let scratch = ScratchDir::new();
+    let mut rebuilt = Vec::new();
+    let mut rows = super::names::decode(&mut Input::new(stream.as_slice()), scratch.path(), &mut rebuilt).unwrap();
+    assert_eq!(rebuilt, pool);
+    for rank in [2, 0, 2, NO_DATA, 1, 0, 1] {
+        assert_eq!(rows.next().unwrap(), rank);
+    }
+    rows.end().unwrap();
+    drop(rows);
+    assert_eq!(std::fs::read_dir(scratch.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn a_name_reference_must_reach_an_earlier_first_use() {
+    let pool = crate::strings::encode(b"a\0b\0");
+    for (rows, bad_distance) in [(vec![0, 0], 1u32), (vec![0, 1, 0], 2)] {
+        let mut stream = Vec::new();
+        super::names::encode(&mut stream, &pool, &rows).unwrap();
+        let end = stream.len();
+        stream[end - 4..].copy_from_slice(&bad_distance.to_le_bytes());
+        let scratch = ScratchDir::new();
+        assert!(super::names::decode(&mut Input::new(stream.as_slice()), scratch.path(), &mut io::sink())
+            .err().unwrap().to_string().contains("back-reference"));
+        assert_eq!(std::fs::read_dir(scratch.path()).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn incomplete_name_streams_and_noncanonical_pools_are_refused() {
+    fn wire(used: u32, names: &[u8], rows: u32, codes: &[u8]) -> Vec<u8> {
+        [&used.to_le_bytes()[..], &(names.len() as u32).to_le_bytes(), names, &rows.to_le_bytes(), codes].concat()
+    }
+    let large = vec![b'x'; crate::strings::MAX_STRING + 1];
+    for (stream, why) in [
+        (wire(1, b"x", 0, &[]), "unterminated"),
+        (wire(0, &large, 0, &[]), "oversized"),
+        (wire(1, b"", 0, &[]), "fewer names"),
+        (wire(0, b"b\0a\0", 0, &[]), "out of order"),
+        (wire(1, b"a\0a\0", 1, &[1]), "duplicate"),
+        (wire(1, b"a\0", 1, &[3]), "unused name flag bits"),
+        (wire(0, b"", 1, &[1]), "more first-use"),
+        (wire(1, b"a\0", 0, &[]), "unconsumed"),
+    ] {
+        let scratch = ScratchDir::new();
+        let e = names::decode(&mut Input::new(&stream[..]), scratch.path(), &mut io::sink()).err().unwrap();
+        assert!(e.to_string().contains(why), "{e}");
+        assert_eq!(std::fs::read_dir(scratch.path()).unwrap().count(), 0);
+    }
+    for pool in [Vec::new(), crate::strings::encode(b"b\0a\0"), crate::strings::encode(b"x\0x\0")] {
+        assert!(names::encode(&mut io::sink(), &pool, &[]).is_err());
+    }
+    let pool = crate::strings::encode(b"\0");
+    assert!(names::encode(&mut io::sink(), &pool, &[1]).is_err());
+    let mut stream = Vec::new();
+    names::encode(&mut stream, &pool, &[0]).unwrap();
+    let scratch = ScratchDir::new();
+    let mut rows = names::decode(&mut Input::new(stream.as_slice()), scratch.path(), &mut io::sink()).unwrap();
+    assert!(rows.end().is_err());
+    assert_eq!(rows.next().unwrap(), 0);
+    assert!(rows.next().is_err());
+}
+
+#[test]
+fn names_cross_input_blocks_and_preserve_non_utf8_bytes() {
+    let mut pool = vec![b'x'; crate::strings::MAX_STRING];
+    pool.extend_from_slice(b"\0\xff\0");
+    let pool = crate::strings::encode(&pool);
+    let mut stream = Vec::new();
+    names::encode(&mut stream, &pool, &[1, 0, 1]).unwrap();
+    let mut rebuilt = Vec::new();
+    let scratch = ScratchDir::new();
+    let mut rows = names::decode(&mut Input::new(stream.as_slice()), scratch.path(), &mut rebuilt).unwrap();
+    for rank in [1, 0, 1] { assert_eq!(rows.next().unwrap(), rank); }
+    assert_eq!(rebuilt, pool);
+}
+
+#[test]
+fn a_pool_larger_than_the_sort_workspace_round_trips_under_the_heap_bound() {
+    let count = 150_000u32;
+    let plain: Vec<u8> = (0..count).flat_map(|i| format!("name-{i:06}\0").into_bytes()).collect();
+    let pool = crate::strings::encode(&plain);
+    let order: Vec<u32> = (0..count).map(|i| (i * 37) % count).collect();
+    let mut stream = Vec::new();
+    super::names::encode(&mut stream, &pool, &order).unwrap();
+    let scratch = ScratchDir::new();
+    let mut rebuilt = Vec::with_capacity(pool.len());
+    let held = heap::held();
+    heap::reset_peak();
+    let mut rows = super::names::decode(&mut Input::new(stream.as_slice()), scratch.path(), &mut rebuilt).unwrap();
+    for rank in order { assert_eq!(rows.next().unwrap(), rank); }
+    rows.end().unwrap();
+    let peak = heap::peak_since(held);
+    assert!(peak <= DECODE_OVERHEAD as i64, "{peak} bytes of name decode heap");
+    assert_eq!(rebuilt, pool);
 }
 
 /// The bits of the widest zz delta of `k`-grid vertices, first- or second-order.
@@ -420,7 +544,7 @@ fn fixture_datasets_come_back_and_the_readers_read_them_as_before() {
             PlaceNode {
                 lat,
                 lng,
-                name_id: (rng.next() % (1 << 27)) as u32 >> (i % 20),
+                name_id: (rng.next() % 4096) as u32 >> (i % 20),
                 place_type,
                 _pad1: if hidden { PLACE_FLAG_HIDDEN | if label { PLACE_FLAG_LABEL_OF } else { 0 } } else { 0 },
                 rank_address: if hidden { 0 } else if promoted { rank + crate::PLACE_NODE_PROMOTION } else { rank },
@@ -429,7 +553,7 @@ fn fixture_datasets_come_back_and_the_readers_read_them_as_before() {
         })
         .collect();
     let (files, ids) = crate::place_files::encode(&nodes, crate::DEFAULT_ADMIN_CELL_LEVEL);
-    let unit = round_trip(Kind::Places, None, &members_of(Kind::Places, vec![files.cells, files.nodes, files.hidden]));
+    let unit = round_trip(Kind::Places, None, &place_members(files.cells, files.nodes, files.hidden, 4096));
     let (_, back) = decoded(&unit).unwrap_or_else(|(e, _)| panic!("{e}"));
     let mut back = back.into_iter().map(|(_, b)| FileBytes::Owned(b));
     let places = crate::PlaceFiles::open(back.next().unwrap(), back.next().unwrap(), back.next().unwrap()).unwrap();
@@ -513,7 +637,7 @@ fn a_place_area_s_rank_comes_back() {
 #[test]
 fn empty_members_of_every_kind_come_back() {
     let (places, _) = crate::place_files::encode(&[], crate::DEFAULT_ADMIN_CELL_LEVEL);
-    round_trip(Kind::Places, None, &members_of(Kind::Places, vec![places.cells, places.nodes, places.hidden]));
+    round_trip(Kind::Places, None, &place_members(places.cells, places.nodes, places.hidden, 0));
     let (r2, v2) = crate::poi_files::encode(&[]);
     round_trip(Kind::Pois, None, &members_of(Kind::Pois, vec![r2, v2]));
     round_trip(Kind::Arcs, None, &members_of(Kind::Arcs, vec![crate::fixed_index::encode(&[0]).unwrap(), Vec::new(), Vec::new()]));
@@ -576,7 +700,7 @@ fn a_dictionary_of_65535_entries_and_a_block_past_256_kib_come_back() {
 
 /// The sets the golden units hold: a case, its kind, its cols file, its members.
 fn golden_sets() -> Vec<(&'static str, Kind, Option<&'static str>, Files)> {
-    let place = testdata_rows("place_files.tsv").into_iter().find(|r| r[0] == "two cells, a label and a hidden node").unwrap();
+    let place = testdata_rows("place_files.tsv").into_iter().find(|r| r[0] == "promoted nodes of every promotable type").unwrap();
     let pois = testdata_rows("poi_files.tsv").into_iter().find(|r| r[0] == "the widths' and varints' edges").unwrap();
     let mut fx = ArcFixture::new();
     fx.arc(0, &[PointE7 { lat: 10, lng: -20 }, PointE7 { lat: 13, lng: -18 }, PointE7 { lat: -7, lng: 2 }]);
@@ -602,7 +726,7 @@ fn golden_sets() -> Vec<(&'static str, Kind, Option<&'static str>, Files)> {
     // A street way group's row (140 bytes) and part of another.
     let ways: Vec<u8> = (0..145u32).map(|i| (i * 7 % 251) as u8).collect();
     vec![
-        ("two cells, a label and a hidden node", Kind::Places, None, members_of(Kind::Places, vec![hex(&place[2]), hex(&place[3]), hex(&place[4])])),
+        ("promoted nodes and their names", Kind::Places, None, place_members(hex(&place[2]), hex(&place[3]), hex(&place[4]), 32)),
         ("the widths' and varints' edges", Kind::Pois, None, members_of(Kind::Pois, vec![hex(&pois[3]), hex(&pois[4])])),
         ("three arcs, a dead slot, a box and two rings", Kind::Arcs, None, arc_files(&fx)),
         ("a street way group and part of a row", Kind::Cols, Some("street_ways.bin"), vec![("street_ways.bin", ways)]),
@@ -713,7 +837,7 @@ fn a_unit_with_bytes_past_its_end_or_another_version_or_kind_is_refused() {
     assert_eq!(refusal(&k9), "transport: a unit of kind 9, which this build doesn't know");
     assert_eq!(refusal(b"GTT2\x01\x00\x00\x00"), "transport: not a transport unit (no GTT1)");
     // A places unit naming its members out of order, a cols file named as a path.
-    let out_of_order = Stream::head(Kind::Places, &[("place_nodes.bin", 8), ("place_cells.bin", 0), ("place_hidden.bin", 0)], None);
+    let out_of_order = Stream::head(Kind::Places, &[("place_nodes.bin", 8), ("place_cells.bin", 0), ("place_hidden.bin", 0), ("strings_core.bin", 16)], None);
     assert!(refusal(&out_of_order.0).contains("member place_nodes.bin where place_cells.bin goes"));
     let path = Stream::head(Kind::Cols, &[("../x.bin", 0)], Some(&[(4, 0)]));
     assert!(refusal(&path.0).contains("no plain file name"));
@@ -770,11 +894,13 @@ fn a_chunk_past_chunk_bytes_is_refused_before_its_bytes_are_read() {
 /// hidden nodes.
 fn place_block(entry: [u64; 6], rows: &[[u64; 4]], nodes_size: u64) -> Vec<u8> {
     let field = |i: usize, w: usize| raw(w, &rows.iter().map(|r| r[i]).collect::<Vec<_>>());
-    let cols = [raw(4, &[entry[0]]), raw(4, &[entry[1]]), raw(1, &[entry[2]]), raw(1, &[entry[3]]), raw(1, &[entry[4]]), raw(1, &[entry[5]]), field(0, 4), field(1, 4), field(2, 1), field(3, 4)];
+    let cols = [raw(4, &[entry[0]]), raw(4, &[entry[1]]), raw(1, &[entry[2]]), raw(1, &[entry[3]]), raw(1, &[entry[4]]), raw(1, &[entry[5]]), field(0, 4), field(1, 4), field(2, 1)];
     let n = rows.len() as u32;
     let cells = crate::place_files::encode_cells(&[(0x100, 0)], n).unwrap();
-    let mut s = Stream::head(Kind::Places, &[("place_cells.bin", cells.len() as u64), ("place_nodes.bin", nodes_size), ("place_hidden.bin", 16)], None)
-        .chunk(1, &[raw(4, &[0x100]), raw(4, &[0])])
+    let pool = test_pool(8);
+    let mut s = Stream::head(Kind::Places, &[("place_cells.bin", cells.len() as u64), ("place_nodes.bin", nodes_size), ("place_hidden.bin", 16), ("strings_core.bin", pool.len() as u64)], None);
+    names::encode(&mut s.0, &pool, &rows.iter().map(|r| r[3] as u32).collect::<Vec<_>>()).unwrap();
+    s = s.chunk(1, &[raw(4, &[0x100]), raw(4, &[0])])
         .end(&n.to_le_bytes())
         .chunk(1, &cols)
         .end(&[&n.to_le_bytes()[..], b"PNL6"].concat());
@@ -788,12 +914,14 @@ fn place_block(entry: [u64; 6], rows: &[[u64; 4]], nodes_size: u64) -> Vec<u8> {
 fn hidden_unit(widths: [u8; 2], rows: &[[u64; 5]], hidden_size: u64, tail: &[u8]) -> Vec<u8> {
     let cells = crate::place_files::encode_cells(&[], 0).unwrap();
     let field = |i: usize, w: usize| raw(w, &rows.iter().map(|r| r[i]).collect::<Vec<_>>());
-    let mut s = Stream::head(Kind::Places, &[("place_cells.bin", cells.len() as u64), ("place_nodes.bin", 8), ("place_hidden.bin", hidden_size)], None)
-        .end(&0u32.to_le_bytes())
+    let pool = test_pool(8);
+    let mut s = Stream::head(Kind::Places, &[("place_cells.bin", cells.len() as u64), ("place_nodes.bin", 8), ("place_hidden.bin", hidden_size), ("strings_core.bin", pool.len() as u64)], None);
+    names::encode(&mut s.0, &pool, &rows.iter().map(|r| r[4] as u32).collect::<Vec<_>>()).unwrap();
+    s = s.end(&0u32.to_le_bytes())
         .end(&[&0u32.to_le_bytes()[..], b"PNL6"].concat());
     s.0.extend(widths);
     if !rows.is_empty() {
-        s = s.chunk(rows.len() as u32, &[field(0, 4), field(1, 4), field(2, 4), field(3, 1), field(4, 4)]);
+        s = s.chunk(rows.len() as u32, &[field(0, 4), field(1, 4), field(2, 4), field(3, 1)]);
     }
     s.end(tail).0
 }
@@ -1278,20 +1406,20 @@ fn files_the_stream_cant_give_back_are_refused_by_encode() {
     // (Its mask, then its row: a 2-bit name, on the grid.)
     let mut nodes = p.nodes.clone();
     nodes[4] |= 0x80;
-    assert_eq!(refused(Kind::Places, &members_of(Kind::Places, vec![p.cells.clone(), nodes, p.hidden.clone()])), "transport: place_nodes.bin: block 0 has bits set past its last row");
+    assert_eq!(refused(Kind::Places, &place_members(p.cells.clone(), nodes, p.hidden.clone(), 8)), "transport: place_nodes.bin: block 0 has bits set past its last row");
     let mut nodes = p.nodes.clone();
     nodes.truncate(nodes.len() - 1);
-    assert!(refused(Kind::Places, &members_of(Kind::Places, vec![p.cells.clone(), nodes, p.hidden.clone()])).contains("no PNL6 footer"));
+    assert!(refused(Kind::Places, &place_members(p.cells.clone(), nodes, p.hidden.clone(), 8)).contains("no PNL6 footer"));
     // A mask bit no row's type gives, and cells the builder doesn't write.
     let mut nodes = p.nodes.clone();
     nodes[0] |= 0x08;
-    assert!(refused(Kind::Places, &members_of(Kind::Places, vec![p.cells.clone(), nodes, p.hidden.clone()])).contains("place_nodes.bin: block 0"));
+    assert!(refused(Kind::Places, &place_members(p.cells.clone(), nodes, p.hidden.clone(), 8)).contains("place_nodes.bin: block 0"));
     let mut cells = p.cells.clone();
     cells.insert(0, 0);
-    assert!(refused(Kind::Places, &members_of(Kind::Places, vec![cells, p.nodes.clone(), p.hidden.clone()])).starts_with("transport: place_cells.bin: "));
+    assert!(refused(Kind::Places, &place_members(cells, p.nodes.clone(), p.hidden.clone(), 8)).starts_with("transport: place_cells.bin: "));
     let mut hidden = p.hidden.clone();
     hidden.insert(0, 0);
-    assert!(refused(Kind::Places, &members_of(Kind::Places, vec![p.cells.clone(), p.nodes.clone(), hidden])).starts_with("transport: place_hidden.bin: "));
+    assert!(refused(Kind::Places, &place_members(p.cells.clone(), p.nodes.clone(), hidden, 8)).starts_with("transport: place_hidden.bin: "));
     // An arc block whose box is not its vertices', and slots out of order.
     let mut fx = ArcFixture::new();
     let line: Vec<PointE7> = (0..20).map(|i| PointE7 { lat: 100 * i, lng: -50 * i }).collect();
@@ -2224,7 +2352,7 @@ fn a_place_row_promoting_a_node_no_relation_promotes_is_refused() {
     let (p, _) = crate::place_files::encode(&[PlaceNode { lat: 1.0, lng: 2.0, name_id: 7, place_type: 5, _pad1: 0, rank_address: 24, parent_poly_id: NO_DATA }], 10);
     let mut nodes = p.nodes.clone();
     nodes[..4].copy_from_slice(&(1u32 << 21).to_le_bytes());
-    let dir = dir_of(&members_of(Kind::Places, vec![p.cells.clone(), nodes, p.hidden.clone()]));
+    let dir = dir_of(&place_members(p.cells.clone(), nodes, p.hidden.clone(), 8));
     let e = encode(Kind::Places, dir.path(), None, io::sink()).err().expect("encoded a promoted neighbourhood");
     assert_eq!(e.to_string(), "transport: place_nodes.bin: block 0 promotes a node of rank 24");
 }

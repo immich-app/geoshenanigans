@@ -83,7 +83,7 @@ sys.exit(sut.main())
 # verify leaves a scratch file in its temp dir too, as a places unit's decoder does until it ends.
 FAKE_TRANSPORT = r'''#!{python}
 import json, os, subprocess, sys, tempfile
-MEMBERS = {{"places": ["place_cells.bin", "place_nodes.bin", "place_hidden.bin"],
+MEMBERS = {{"places": ["place_cells.bin", "place_nodes.bin", "place_hidden.bin", "strings_core.bin"],
            "pois": ["poi_records.bin", "poi_vertices.bin"], "arcs": ["arc_index.bin", "arc_vertices.bin", "admin_rings.bin"],
            "polygons": ["admin_polygons.bin", "admin_ring_index.bin"]}}
 with open(os.environ["FAKE_TRANSPORT_LOG"], "a") as f:
@@ -178,7 +178,7 @@ class OutputTest(unittest.TestCase):
         self.env = mock.patch.dict(os.environ, {"FAKE_TRANSPORT_LOG": self.log, "FAKE_VERIFY_FAILS": ""})
         self.env.start()
         self.addCleanup(self.env.stop)
-        places = {"place_cells.bin": content(10, 3000), "place_nodes.bin": content(11), "place_hidden.bin": content(12, 500)}
+        places = {"place_cells.bin": content(10, 3000), "place_nodes.bin": content(11), "place_hidden.bin": content(12, 500), "strings_core.bin": content(23)}
         self.files = {
             "planet/full/geo_cells.bin": content(1),
             "planet/no-addresses/geo_cells.bin": content(1),
@@ -843,7 +843,7 @@ class ComponentSizesTest(OutputTest):
 
     COMPONENTS = {
         "mode.full": {"files": ["{region}/full/geo_cells.bin", "{region}/full/street_ways.bin", "{region}/full/place_cells.bin",
-                                "{region}/full/place_nodes.bin", "{region}/full/place_hidden.bin",
+                                "{region}/full/place_nodes.bin", "{region}/full/place_hidden.bin", "{region}/full/strings_core.bin",
                                 "{region}/full/strings_layout.json"],
                       "optional_files": ["{region}/full/interp_postcodes.bin", "{region}/full/addr_postcodes.bin"]},
         "quality.simplified": {"files": ["{region}/quality/simplified/admin_polygons.bin",
@@ -873,7 +873,7 @@ class ComponentSizesTest(OutputTest):
         files, units = cfg["files"], cfg["units"]
 
         full = [f"planet/full/{n}" for n in ("geo_cells.bin", "street_ways.bin", "place_cells.bin", "place_nodes.bin",
-                                             "place_hidden.bin", "strings_layout.json", "interp_postcodes.bin")]
+                                             "place_hidden.bin", "strings_core.bin", "strings_layout.json", "interp_postcodes.bin")]
         self.assertNotIn("planet/full/addr_postcodes.bin", files)
         self.assertEqual(sizes["mode.full"], {
             "raw": sum(files[f]["size_raw"] for f in full),

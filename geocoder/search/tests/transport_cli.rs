@@ -93,6 +93,7 @@ fn fixture_dir() -> TempDir {
     // The records of those rings and their ring index (an arcs unit's encoder reads its offsets).
     let (polygons, ring_index) = fx.polygon_files();
     for (name, bytes) in [
+        ("strings_core.bin", query_server::strings::encode(&(0..1000).flat_map(|i| format!("{i:03}\0").into_bytes()).collect::<Vec<_>>())),
         ("place_cells.bin", places.cells),
         ("place_nodes.bin", places.nodes),
         ("place_hidden.bin", places.hidden),

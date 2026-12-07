@@ -801,6 +801,15 @@ impl ScratchTable {
         }
     }
 
+    /// A separate cursor: merging scratch runs and reading first-use ranks must not
+    /// move the other readers' file offsets.
+    pub fn cursor(&mut self, at: u64) -> io::Result<io::BufReader<File>> {
+        self.file.flush()?;
+        let mut f = File::open(&self.path)?;
+        f.seek(SeekFrom::Start(at))?;
+        Ok(io::BufReader::new(f))
+    }
+
     pub fn put(&mut self, entry: &[u8]) -> io::Result<()> {
         self.file.write_all(entry)
     }
@@ -856,8 +865,13 @@ impl ScratchReader {
     /// The table's bytes from `at` into `buf`, all of them.
     pub fn read_exact_at(&mut self, at: u64, buf: &mut [u8]) -> io::Result<()> {
         // Nothing waits in the writer's buffer: into_reader flushed it.
-        let f = self.table.file.get_mut();
-        f.seek(SeekFrom::Start(at))?;
-        f.read_exact(buf)
+        #[cfg(unix)]
+        { std::os::unix::fs::FileExt::read_exact_at(self.table.file.get_ref(), buf, at) }
+        #[cfg(not(unix))]
+        {
+            let f = self.table.file.get_mut();
+            f.seek(SeekFrom::Start(at))?;
+            f.read_exact(buf)
+        }
     }
 }

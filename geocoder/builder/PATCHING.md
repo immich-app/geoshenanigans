@@ -952,7 +952,11 @@ them, whichever way a client got them.
   The hidden section sends place_hidden.bin's widths ahead of its rows
   (lat, lng, parent + 1, type, name: NO_DATA for a label of its polygon's
   name), and the decoder packs each row at them, its name to a scratch file
-  appended with the footer after the last row.
+  appended with the footer after the last row. Version 7 includes strings_core.bin
+  in the places unit. Its prefix sends first-use strings, the sorted unused strings,
+  and row flags and back-reference distances in place of the two name columns.
+  The client externally sorts the pool to rebuild FCC4 and sorts the rank table
+  back into first-use order before packing the place files.
 - **The stream**: `GTT1`, the transport version, the kind and the members'
   names and sizes, then each member's section: chunks of byte-aligned
   columns (at most 1 MiB, or one polygon or arc larger than that alone), each
@@ -993,7 +997,7 @@ them, whichever way a client got them.
   latest.json on the build before (the test portal fetches those files only
   as the unit) and pruning no build.
 - **Versioned**: the stream and configurations.json's `units` carry the
-  transport version, 6 (the template's `transport.version`, held to the
+  transport version, 7 (the template's `transport.version`, held to the
   library's `TRANSPORT_VERSION`). Setup builds fresh when yesterday's units
   are of another version, since the fetch of yesterday's index decodes them
   with tonight's `geocoder-transport`; a client refuses a version it doesn't
