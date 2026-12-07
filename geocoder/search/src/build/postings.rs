@@ -70,7 +70,16 @@ pub(super) struct PostingWriter {
 
 impl PostingWriter {
     pub fn new(post: File, tmp: &Path, entities: u32) -> io::Result<Self> {
-        let file = File::options().read(true).write(true).create_new(true).open(tmp)?;
+        let mut options = File::options();
+        options.read(true).write(true).create_new(true);
+        let file = match options.open(tmp) {
+            // A process killed between open and unlink can leave the reserved name behind.
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                std::fs::remove_file(tmp)?;
+                options.open(tmp)?
+            }
+            result => result?,
+        };
         // The column lives only until it is appended to the post file.
         std::fs::remove_file(tmp)?;
         Ok(Self {
@@ -174,6 +183,17 @@ mod tests {
             used[v as usize] = true;
         }
         used
+    }
+
+    #[test]
+    fn an_interrupted_singleton_spill_can_be_built_again() {
+        let dir = crate::fixture::TempDir::new("singleton-retry");
+        let scratch = dir.0.join("singles");
+        std::fs::write(&scratch, b"abandoned column").unwrap();
+        let post = File::create(dir.0.join("places.post")).unwrap();
+        PostingWriter::new(post, &scratch, 0).unwrap().finish().unwrap();
+        assert!(!scratch.exists());
+        assert_eq!(std::fs::metadata(dir.0.join("places.post")).unwrap().len(), crate::postings::POST_FOOTER as u64);
     }
 
     #[test]
