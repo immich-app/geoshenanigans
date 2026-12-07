@@ -269,6 +269,17 @@ fn place_files_of_the_shared_vectors_come_back_byte_for_byte() {
     assert!(rows.len() >= 9);
 }
 
+#[test]
+fn a_place_block_without_a_type_is_refused_by_the_encoder() {
+    let row = testdata_rows("place_files.tsv").into_iter().find(|r| r[0] == "one visible node").unwrap();
+    let mut nodes = hex(&row[3]);
+    nodes[..crate::place_files::MASK_BYTES].fill(0);
+    let dir = dir_of(&members_of(Kind::Places, vec![hex(&row[2]), nodes, hex(&row[4])]));
+    let err = encode(Kind::Places, dir.path(), None, &mut Vec::new()).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    assert!(err.to_string().contains("block 0 holds no type"));
+}
+
 /// The bits of the widest zz delta of `k`-grid vertices, first- or second-order.
 fn widest_delta(k: u8, v: &[(i64, i64)], second: bool) -> u32 {
     let step = crate::arc_fixture::grid_step(k);

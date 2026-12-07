@@ -106,11 +106,14 @@ fn encode_nodes(w: &mut impl Write, nodes: &Source) -> io::Result<()> {
             return Err(nodes.refuse(format!("block {b} runs into the block table")));
         }
         let mask = u32_at(n, at);
+        if mask == 0 {
+            return Err(nodes.refuse(format!("block {b} holds no type")));
+        }
         let wt = rank_width(mask);
         let rows_b = BLOCK_ROWS.min(rows - b * BLOCK_ROWS);
         let bytes = MASK_BYTES + (rows_b * (wl + wg + wt + wn) as usize).div_ceil(8);
-        if mask == 0 || bytes > table_at - at {
-            return Err(nodes.refuse(format!("block {b} holds no type or runs into the block table")));
+        if bytes > table_at - at {
+            return Err(nodes.refuse(format!("block {b} runs into the block table")));
         }
         let block = &n[at..at + bytes];
         fields.clear();
