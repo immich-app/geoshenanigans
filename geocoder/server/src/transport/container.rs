@@ -561,7 +561,9 @@ pub(crate) struct Out<W> {
 
 impl<W: Write> Out<W> {
     pub fn new(w: W, m: &Member) -> Self {
-        Out { w, buf: Vec::with_capacity(OUT_BUFFER), written: 0, size: m.size, name: m.name.clone(), acc: 0, bits: 0 }
+        // Places sorts its name pool before writing geometry, so allocate each
+        // member's buffer only when that member receives bytes.
+        Out { w, buf: Vec::new(), written: 0, size: m.size, name: m.name.clone(), acc: 0, bits: 0 }
     }
 
     fn flush_buf(&mut self) -> io::Result<()> {
@@ -585,6 +587,9 @@ impl<W: Write> Out<W> {
     }
 
     pub fn bytes(&mut self, mut b: &[u8]) -> io::Result<()> {
+        if !b.is_empty() && self.buf.capacity() < OUT_BUFFER {
+            self.buf.reserve_exact(OUT_BUFFER - self.buf.len());
+        }
         while !b.is_empty() {
             let k = b.len().min(OUT_BUFFER - self.buf.len());
             self.buf.extend_from_slice(&b[..k]);

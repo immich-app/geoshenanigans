@@ -404,6 +404,28 @@ fn a_pool_larger_than_the_sort_workspace_round_trips_under_the_heap_bound() {
     assert_eq!(rebuilt, pool);
 }
 
+#[test]
+fn merging_long_unused_names_stays_within_the_decode_overhead() {
+    let mut names: Vec<u8> = (0..32).flat_map(|i| format!("{i:04}\0").into_bytes()).collect();
+    // Encountering a large name before a maximum-sized one makes the buffers grow twice.
+    for i in 0..8 {
+        let len = if i == 0 { 60_000 } else { crate::strings::MAX_STRING };
+        let start = names.len();
+        names.extend_from_slice(format!("z{i:05}").as_bytes());
+        names.resize(start + len, b'x');
+        names.push(0);
+    }
+    let (places, _) = crate::place_files::encode(&[], crate::DEFAULT_ADMIN_CELL_LEVEL);
+    let files = members_of(Kind::Places, vec![places.cells, places.nodes, places.hidden, crate::strings::encode(&names)]);
+    let dir = dir_of(&files);
+    let stream = unit_of(Kind::Places, dir.path(), None);
+    let held = heap::held();
+    heap::reset_peak();
+    decode(&stream[..], dir.path(), |_| Ok(io::sink())).unwrap();
+    let peak = heap::peak_since(held);
+    assert!(peak <= DECODE_OVERHEAD as i64, "{peak} bytes of place decode heap");
+}
+
 /// The bits of the widest zz delta of `k`-grid vertices, first- or second-order.
 fn widest_delta(k: u8, v: &[(i64, i64)], second: bool) -> u32 {
     let step = crate::arc_fixture::grid_step(k);
