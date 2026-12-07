@@ -1,4 +1,4 @@
-// admin-minimal on the 11 m grid (kMinimalCoarseGridE7, admin_arcs.h's
+// admin-minimal on the Cities grid, and the 11 m fixtures for admin_arcs.h's
 // arc_grid): its arcs stored at kCoarseK (11 m), every junction on that grid in every
 // arc that ends there; a ring valid on the 1.1 m grid that the 11 m grid
 // would collapse keeping its arcs and its junctions fine, every arc that ends
@@ -8,6 +8,7 @@
 // has them; and the two checks the arc stage aborts on. S2-free, in the
 // sanitized suite.
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <random>
 #include <string>
@@ -23,9 +24,23 @@ using gctest::refusal_of;
 
 namespace {
 
-// The grid indices (arc_blocks kGridSteps) of the 1.1 m and the 11 m grids.
+// The repair fixtures use the 11 m grid to put vertices on specific sides of its rounding boundaries.
+constexpr int32_t kFine = 100, kCoarse = 1000, kCitiesGrid = 2000;
 const int kFineK = arc_blocks::grid_exponent(kSimplifiedGridE7);
-const int kCoarseK = arc_blocks::grid_exponent(kMinimalCoarseGridE7);
+const int kCoarseK = arc_blocks::grid_exponent(kCoarse);
+constexpr auto kRepairTiers = [] {
+    std::array<ArcTier, kArcTierCount> tiers{};
+    for (size_t t = 0; t < tiers.size(); ++t) {
+        tiers[t] = kArcTiers[t];
+        if (tiers[t].set == ArcSet::Minimal) tiers[t].grid_e7 = kCoarse;
+    }
+    return tiers;
+}();
+constexpr ArcStage kRepairStage = [] {
+    ArcStage stage = kAdminArcStage;
+    stage.tiers = kRepairTiers.data();
+    return stage;
+}();
 
 using Ring = std::vector<PackedLocation>;
 
@@ -57,8 +72,6 @@ int32_t on_grid(int32_t c, int32_t step) {
 
 PackedLocation on_grid(PackedLocation p, int32_t step) { return {on_grid(p.lat_e7, step), on_grid(p.lon_e7, step)}; }
 
-constexpr int32_t kFine = 100, kCoarse = 1000;
-
 size_t minimal_tier() {
     for (size_t t = 0; t < kArcTierCount; t++)
         if (kArcTiers[t].set == ArcSet::Minimal) return t;
@@ -79,11 +92,12 @@ struct Built {
 
 // The arc stage over every polygon of `polygons`, all of them minimal unless
 // `in_minimal` says otherwise.
-Built built(const std::vector<Polygon>& polygons, std::vector<bool> in_minimal = {}, unsigned threads = 1) {
+Built built(const std::vector<Polygon>& polygons, std::vector<bool> in_minimal = {}, unsigned threads = 1,
+            const ArcStage& stage = kRepairStage) {
     if (in_minimal.empty()) in_minimal.assign(polygons.size(), true);
     Built b;
     b.store = store_of(polygons);
-    b.arcs = build_admin_arcs(b.store, in_minimal, "", threads);
+    b.arcs = build_arc_stage(stage, b.store, in_minimal, "", threads);
     b.blocks = encode_admin_arcs(b.arcs, b.store, threads);
     return b;
 }
@@ -223,7 +237,7 @@ struct Triangle {
 
 }  // namespace
 
-TEST(minimal_arcs_are_stored_at_the_11_m_grids_k) {
+TEST(minimal_arcs_are_stored_on_the_22_m_grid) {
     // A 3 x 3 lattice of cells 0.02 degrees wide, off both grids, each edge
     // zigzagging 2 km either side of the line, so every vertex stays.
     const int n = 3, side = 200000, bow = 20000;
@@ -246,15 +260,14 @@ TEST(minimal_arcs_are_stored_at_the_11_m_grids_k) {
             Ring ring = {south[0], south[1], east[0], east[1], north[2], north[1], west[2], west[1]};
             cells.push_back({closed(ring), {}});
         }
-    const Built b = built(cells);
+    const Built b = built(cells, {}, 1, kAdminArcStage);
     const size_t m = minimal_tier(), f = full_simplified_tier();
     const ArcTierState& state = b.arcs.tiers[m];
     REQUIRE(b.arcs.minimal.arcs.size() > 0);
     for (uint32_t a = 0; a < b.arcs.minimal.arcs.size(); a++) {
         const arc_blocks::DecodedArc d = block_of(b.blocks, m, a);
-        CHECK_EQ(int(d.k), kCoarseK);
-        // Every raw vertex of the arc stays, in order, on the 11 m grid.
-        CHECK(d.vertices == snapped_ring(minimal_raw(b, a), kCoarse));
+        CHECK_EQ(int(d.k), int(arc_blocks::grid_exponent(kCitiesGrid)));
+        CHECK(d.vertices == snapped_ring(minimal_raw(b, a), kCitiesGrid));
     }
     for (uint32_t a = 0; a < b.arcs.arcs.size(); a++) CHECK_EQ(int(block_of(b.blocks, f, a).k), kFineK);
     CHECK_EQ(state.counts.fine_rings, size_t(0));
@@ -264,20 +277,20 @@ TEST(minimal_arcs_are_stored_at_the_11_m_grids_k) {
 }
 
 TEST(a_tiny_islet_keeps_the_1_1_m_grids_k_and_still_holds_its_interior_point) {
-    // The islet's three corners snap to one point on the 11 m grid, not on
+    // The islet's three corners snap to one point on the 22 m grid, not on
     // the 1.1 m one; a speck beside it is degenerate on both, so it stays as
-    // the 1.1 m tier has it: on the 11 m grid, degenerate.
+    // the 1.1 m tier has it: on the 22 m grid, degenerate.
     const Ring big = closed({pt(37, 41), pt(37, 200041), pt(200037, 200041), pt(200037, 41)});
-    const Ring islet = closed({pt(500100, 500100), pt(500100, 500400), pt(500400, 500100)});
+    const Ring islet = closed({pt(500100, 500100), pt(500100, 500800), pt(500800, 500100)});
     const Ring speck = closed({pt(700010, 700010), pt(700020, 700030), pt(700030, 700010)});
-    const Built b = built({{big, {}}, {islet, {}}, {speck, {}}});
+    const Built b = built({{big, {}}, {islet, {}}, {speck, {}}}, {}, 1, kAdminArcStage);
     const size_t m = minimal_tier();
     const ArcTierState& state = b.arcs.tiers[m];
     const uint32_t big_arc = minimal_arc_through(b, big[1]), islet_arc = minimal_arc_through(b, islet[1]),
                    speck_arc = minimal_arc_through(b, speck[1]);
     REQUIRE(big_arc != UINT32_MAX && islet_arc != UINT32_MAX && speck_arc != UINT32_MAX);
-    CHECK_EQ(int(block_of(b.blocks, m, big_arc).k), kCoarseK);
-    CHECK_EQ(int(block_of(b.blocks, m, speck_arc).k), kCoarseK);
+    CHECK_EQ(int(block_of(b.blocks, m, big_arc).k), int(arc_blocks::grid_exponent(kCitiesGrid)));
+    CHECK_EQ(int(block_of(b.blocks, m, speck_arc).k), int(arc_blocks::grid_exponent(kCitiesGrid)));
     const arc_blocks::DecodedArc d = block_of(b.blocks, m, islet_arc);
     CHECK_EQ(int(d.k), kFineK);
     CHECK(same_ring(d.vertices, islet));

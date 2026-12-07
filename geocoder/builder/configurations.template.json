@@ -207,7 +207,7 @@
         },
         "admin-minimal": {
           "label": "Admin minimal",
-          "description": "Admin boundaries (within 37.5 m, on an 11 m grid) + place nodes + the landmarks tier, no postcodes. Smallest possible deployable. The boundaries of countries, states, counties and cities, none below a city, + city, town, village and hamlet place names, + the 250,000 landmarks with the most sitelinks as points with a radius.",
+          "description": "Admin boundaries (within 37.5 m, on a 22 m grid) + place nodes + the landmarks tier, no postcodes. Smallest possible deployable. The boundaries of countries, states, counties and cities, none below a city, + city, town, village and hamlet place names, + the 250,000 landmarks with the most sitelinks as points with a radius.",
           "order": 4
         }
       }

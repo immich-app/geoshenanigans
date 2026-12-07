@@ -394,7 +394,7 @@ static constexpr double kArcCapFactor = 0.1;
 static constexpr int32_t kSimplifiedGridE7 = 100;
 // admin-minimal's grid, in e7 units: 1e-4 degrees, 11 m. A ring it would
 // collapse keeps the simplified grid (build_arc_tier).
-static constexpr int32_t kMinimalCoarseGridE7 = 1000;
+static constexpr int32_t kMinimalCoarseGridE7 = 2000;
 // Rounds that give a degenerate simplified ring vertices back.
 static constexpr int kArcValidityRounds = 64;
 // Rounds that give vertices back where simplified segments cross or a

@@ -1428,6 +1428,10 @@ Cell Index Delta: marker 0xFFFFFFF7 (u32) + file_id (u32, the entries file)
 End marker: 0xFFFFFFFF (u32)
 ```
 
+The `admin-minimal/` boundary arcs use a 2 × 10⁻⁴ degree grid with a
+10⁻⁵ degree fallback for rings that would collapse. Both steps use the
+same arc block format and patch sections.
+
 ### Island and Antarctic land directories (v26)
 
 Each region publishes `islands/{simplified,exact,admin-minimal,admin}/`

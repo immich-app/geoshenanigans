@@ -573,7 +573,9 @@ outline. `places` lists the POIs near the point as before, so it can leave out
 a landmark point of a category it lists only round the point, such as a
 stadium node. A point that no address anchors gets no landmark.
 
-Cities (admin minimal) holds landmarks of its own, its POI tier `landmarks`
+Cities (admin minimal) simplifies its admin boundaries with a 37.5 m tolerance
+on a 22 m grid (2 × 10⁻⁴ degrees). Rings that would collapse keep the 1.1 m grid.
+Cities holds landmarks of its own, its POI tier `landmarks`
 in `admin-minimal/poi/`: the planet's 250,000 major-tier POIs of a landmark
 category with the most Wikidata sitelinks (then the most important), each
 continent's Cities those of them inside it. The cut floats: a landmark enters
