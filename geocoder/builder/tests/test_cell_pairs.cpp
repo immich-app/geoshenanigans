@@ -612,6 +612,20 @@ TEST(cell_pairs_an_admin_index_is_read_in_the_format_its_header_says) {
     CHECK(refusal_of<std::logic_error>([&] { encode(one, Format{Kind::BLOCKS, false, Gaps::VARINT, true}); }) != "");
 }
 
+TEST(cell_pairs_refuses_parent_dictionaries_with_group_varint_gaps) {
+    constexpr Format grouped{Kind::BLOCKS, true, Gaps::GROUP_VARINT};
+    constexpr Format unsupported{Kind::BLOCKS, true, Gaps::GROUP_VARINT, true};
+    const Lists lists = {{cell(5), {10, 50}}, {cell(6), {30}}};
+    CHECK(decode(encode(lists, grouped), grouped) == lists);
+    CHECK(!refusal_of<std::logic_error>([&] { encode(lists, unsupported); }).empty());
+
+    const auto cells = cells_by_hand(unsupported, {{0, {5, 6}, {0}}});
+    const auto entries = bytes({3, 10, 102, 3, 0, 76, 161, 0, 0, 4, 0, 0, 0, 1, 2, 0, 2});
+    CHECK(!refusal_of<std::runtime_error>([&] { format_in(cells.data(), cells.size(), grouped); }).empty());
+    for (Format format : {ADMIN, grouped, unsupported})
+        CHECK_EQ(refusal_reading(cells, entries, format), "Malformed cell index: a cells file of another kind of index");
+}
+
 // A parent's dictionary is read checked: one dictionary of each parent's ids,
 // the Writer's one encoding of it, and each entry listed. GOLDEN_ADMIN's
 // first parent: its dictionary {3, 7, 9, 12} (bytes 0 to 6) and its block of

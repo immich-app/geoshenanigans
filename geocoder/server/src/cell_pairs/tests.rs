@@ -151,6 +151,19 @@ fn an_index_of_no_cells_is_empty_files_or_a_dictionary_header() {
     assert!(open((none, Vec::new()), POI).err().unwrap().contains("another kind of index"));
 }
 
+#[test]
+fn open_refuses_parent_dictionaries_with_group_varint_gaps() {
+    let grouped = Format { gaps: Gaps::GroupVarint, ..ADMIN };
+    let unsupported = Format { dict: true, ..grouped };
+    let lists = [(cell(5), vec![10, 50]), (cell(6), vec![30])];
+    let (mut cells, _) = write(&lists, ADMIN_DICT);
+    cells[5] = unsupported.flags();
+    let entries = vec![3, 10, 102, 3, 0, 76, 161, 0, 0, 4, 0, 0, 0, 1, 2, 0, 2];
+    for format in [grouped, unsupported, ADMIN] {
+        assert!(open((cells.clone(), entries.clone()), format).is_err(), "{format:?}");
+    }
+}
+
 /// The index of two parents, as `write` gives it, and where its tail starts.
 fn two_parents(format: Format) -> ((Vec<u8>, Vec<u8>), usize) {
     let lists = vec![(cell(3), vec![1, 2]), (cell(4), vec![1, 2]), (cell(70 << 10), vec![5 | FLAG])];

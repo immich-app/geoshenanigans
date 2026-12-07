@@ -219,9 +219,7 @@ impl CellPairs {
         if c.len() < HEADER_BYTES || &c[0..4] != MAGIC {
             return bad("no GCP1 header");
         }
-        // A blocks index with interior groups is read with or without parent dictionaries, as its
-        // header says.
-        let dict = format.kind == Kind::Blocks && format.groups && c[5] & DICT_FLAG != 0;
+        let dict = format.kind == Kind::Blocks && format.groups && format.gaps == Gaps::Varint && c[5] & DICT_FLAG != 0;
         let format = Format { dict, ..format };
         if c[4] != format.kind as u8 || c[5] != format.flags() || c[7] != 0 {
             return bad("another kind of index");

@@ -113,20 +113,20 @@ inline constexpr int MIN_LEVEL = LEAF_LEVELS, MAX_LEVEL = 13;
 
 enum class Kind : uint8_t { BLOCKS = 1, DIRECT = 2, RANGES = 3 };
 enum class Gaps : uint8_t { VARINT = 0, GROUP_VARINT = 1 };
+inline constexpr uint8_t GROUP_VARINT_FLAG = 2, DICT_FLAG = 4;
 struct Format {
     Kind kind;
     bool groups;        // INTERIOR_FLAG ids coded as a group of their own
     Gaps gaps;          // how a PLAIN list's gaps are coded
     bool dict = false;  // blocks: lists hold indexes into a dictionary per parent
     constexpr uint8_t flags() const {
-        return uint8_t((groups ? 1 : 0) | (gaps == Gaps::GROUP_VARINT ? 2 : 0) | (dict ? 4 : 0));
+        return uint8_t((groups ? 1 : 0) | (gaps == Gaps::GROUP_VARINT ? GROUP_VARINT_FLAG : 0) |
+                       (dict ? DICT_FLAG : 0));
     }
     bool operator==(const Format& o) const {
         return kind == o.kind && groups == o.groups && gaps == o.gaps && dict == o.dict;
     }
 };
-// The flag of parent dictionaries, and the entries of a dictionary chunk.
-inline constexpr uint8_t DICT_FLAG = 4;
 inline constexpr size_t DICT_CHUNK = 8;
 // Admin cells list a few polygons each, much like their neighbours': blocks
 // of 8 rows, each list against the one before. POI cells are read nine at a
@@ -142,9 +142,9 @@ inline constexpr Format ADMIN_DICT{Kind::BLOCKS, true, Gaps::VARINT, true};
 // The postcode centroids are in cell order, so a cell's are a range of rows.
 inline constexpr Format POSTCODE_CELLS{Kind::RANGES, false, Gaps::VARINT};
 
-// Whether an index of `format` may have parent dictionaries: blocks with
-// interior groups, whose bare ids fit a dictionary's 31-bit widths.
-inline constexpr bool takes_dict(Format format) { return format.kind == Kind::BLOCKS && format.groups; }
+inline constexpr bool takes_dict(Format format) {
+    return format.kind == Kind::BLOCKS && format.groups && format.gaps == Gaps::VARINT;
+}
 
 // The format of the index whose files are <prefix>_cells.bin and
 // <prefix>_entries.bin, none for a prefix no index has: the admin index's
@@ -159,18 +159,21 @@ inline Format format_of(const std::string& prefix) {
     throw std::logic_error("No cell pair index is named " + prefix);
 }
 
+[[noreturn, gnu::cold, gnu::noinline]] inline void malformed(const std::string& what) {
+    throw std::runtime_error("Malformed cell index: " + what);
+}
+
 // The format of an index of `base`'s kind whose cells file is `cells`
 // (`size` bytes): base, with parent dictionaries where base may have them
 // and the header says so. An empty file is an index of none in base.
 inline Format format_in(const void* cells, size_t size, Format base) {
-    Format f = base;
-    if (size >= 6 && takes_dict(base) && std::memcmp(cells, MAGIC, 4) == 0)
-        f.dict = (static_cast<const uint8_t*>(cells)[5] & DICT_FLAG) != 0;
-    return f;
-}
-
-[[noreturn, gnu::cold, gnu::noinline]] inline void malformed(const std::string& what) {
-    throw std::runtime_error("Malformed cell index: " + what);
+    if (size >= 6 && std::memcmp(cells, MAGIC, 4) == 0) {
+        const uint8_t flags = static_cast<const uint8_t*>(cells)[5];
+        constexpr uint8_t incompatible = DICT_FLAG | GROUP_VARINT_FLAG;
+        if ((flags & incompatible) == incompatible) malformed("parent dictionaries with group-varint gaps");
+        if (takes_dict(base)) base.dict = (flags & DICT_FLAG) != 0;
+    }
+    return base;
 }
 
 // The level of an S2 cell id, -1 when it isn't one.
@@ -374,7 +377,7 @@ public:
     Writer(Format format, CellsOut cells, EntriesOut entries)
         : format_(format), cells_out_(std::move(cells)), entries_out_(std::move(entries)) {
         if (format.dict && !takes_dict(format))
-            throw std::logic_error("cell_pairs::Writer: parent dictionaries in an index without interior groups in blocks");
+            throw std::logic_error("cell_pairs::Writer: parent dictionaries need blocks with interior groups and varint gaps");
     }
 
     // The next row: a cell past the last one, at the level of the first, and
@@ -732,7 +735,7 @@ public:
         std::memcpy(h, cells_.at(0, HEADER_BYTES), HEADER_BYTES);
         if (std::memcmp(h, MAGIC, 4) != 0) malformed("not a GCP1 cells file");
         if (takes_dict(format) && !format.dict && h[5] == (format.flags() | DICT_FLAG)) format_.dict = true;
-        if (h[4] != uint8_t(format_.kind) || h[5] != format_.flags())
+        if (h[4] != uint8_t(format_.kind) || h[5] != format_.flags() || (format_.dict && !takes_dict(format_)))
             malformed("a cells file of another kind of index");
         if (cells_size_ == HEADER_BYTES && format_.dict) {
             // A dictionary index of no cells: its header alone, at level 0.
