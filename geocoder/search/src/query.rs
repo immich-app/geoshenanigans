@@ -235,8 +235,20 @@ fn context_mask_key(name_id: u32, country_code: u16, admin_level: u8) -> (u32, u
     (name_id, country_code, admin_level == 2)
 }
 
-/// Best text score per matched fst value.
-type KeyMatches = HashMap<u64, f32>;
+type KeyMatches = Vec<(u64, f32)>;
+
+/// Each FST traversal appends a sorted run. Merge overlapping exact, prefix and raw-name
+/// matches before looking up their score bounds, so nearby ordinals use nearby list samples.
+fn merge_key_matches(keys: &mut KeyMatches) {
+    keys.sort_by_key(|&(ord, _)| ord);
+    keys.dedup_by(|next, kept| {
+        if kept.0 != next.0 {
+            return false;
+        }
+        kept.1 = kept.1.max(next.1);
+        true
+    });
+}
 
 fn allowed_edits(chars: usize, no_typo_max: usize, one_typo_max: usize, ideographic: bool) -> u8 {
     if ideographic || chars <= no_typo_max {
@@ -580,8 +592,7 @@ impl<'a, 'g> Searcher<'a, 'g> {
             };
             let klen = char_len(k);
             let text = if prefix && klen > typed { prefix_text(typed, klen, d) } else { typo_text(d) };
-            let e = out.entry(v).or_insert(0.0);
-            *e = e.max(text);
+            out.push((v, text));
             n += 1;
             if n >= MAX_KEYS_STREAMED {
                 break;
@@ -597,7 +608,7 @@ impl<'a, 'g> Searcher<'a, 'g> {
         match allowed_edits(chars, EXACT_NO_TYPO_MAX_CHARS, EXACT_ONE_TYPO_MAX_CHARS, ideo) {
             0 => {
                 if let Some(v) = sub.map.get(phrase) {
-                    out.insert(v, EXACT_TEXT);
+                    out.push((v, EXACT_TEXT));
                 }
             }
             d => {
@@ -616,8 +627,7 @@ impl<'a, 'g> Searcher<'a, 'g> {
                 while let Some((k, v)) = s.next() {
                     let klen = char_len(k);
                     let text = if klen > chars { prefix_text(chars, klen, 0) } else { EXACT_TEXT };
-                    let e = out.entry(v).or_insert(0.0);
-                    *e = e.max(text);
+                    out.push((v, text));
                     n += 1;
                     if n >= MAX_KEYS_STREAMED {
                         break;
@@ -711,6 +721,7 @@ impl<'a, 'g> Searcher<'a, 'g> {
                     }
                 }
             }
+            merge_key_matches(&mut keys);
             st.stats.keys_matched += keys.len();
             let mut order: Vec<(u64, f32, f32)> = keys
                 .into_iter()
@@ -1073,6 +1084,13 @@ impl<'a, 'g> Searcher<'a, 'g> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlapping_key_streams_keep_the_best_text_score_in_ordinal_order() {
+        let mut keys = vec![(2, 0.6), (7, 1.0), (9, 0.7), (2, 0.8), (4, 0.4), (7, 0.5)];
+        merge_key_matches(&mut keys);
+        assert_eq!(keys, [(2, 0.8), (4, 0.4), (7, 1.0), (9, 0.7)]);
+    }
 
     #[test]
     fn damerau_one_edit() {
