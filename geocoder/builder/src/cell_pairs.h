@@ -63,12 +63,16 @@
 // indexes into its dictionary, the sorted distinct bare ids its rows list,
 // in place of the ids (flags kept), and code them as above. Its record's
 // first offset is the dictionary's; its first block follows the dictionary.
-//   The dictionary: varint n << 3 | wide << 2 | (S - 4), n entries (0 when
-//   every list is empty), skip interval K = 2^S (S 4 to 7); varint the bytes
-//   of its values; max(n - 1, 0) >> S skips, u16 (u32 when wide: values past
-//   65,535 bytes), skip s - 1 the offset into the values of entry s * K; the
-//   values: entry i a varint, as it is where i % K is 0, else its gap from
-//   entry i - 1 less 1. Entry i is read from the skip before it, K - 1 gaps at most.
+//   The dictionary: varint n, its entries; when n > 0, varint its first
+//   entry (min), varint w | c << 5 and varint the bytes of its bits. The
+//   entries are in chunks of DICT_CHUNK (8), the last one short; each chunk
+//   has a width, that of its last entry less its first. The bits, LSB first
+//   from the first byte: per chunk, its first entry less min in w bits; per
+//   chunk and one more, the sum of the widths of the chunks before it in c
+//   bits; per chunk, each entry after its first less its first in the
+//   chunk's width, chunk k's from bit 7 * (its sum) of these. An entry is
+//   read in at most four fields (its chunk's first, two sums, its own): no
+//   walk.
 // The Writer's choices are fixed, so a set of lists has one encoding: a
 // block row is SAME when its list is the previous row's, else EDIT when both
 // lists lack repeats and the edit is shorter than the PLAIN list, else PLAIN;
@@ -117,8 +121,8 @@ struct Format {
         return kind == o.kind && groups == o.groups && gaps == o.gaps && dict == o.dict;
     }
 };
-// The dictionary's skip interval, as its log2 (DICT_SKIP_MIN to DICT_SKIP_MAX).
-inline constexpr int DICT_SKIP_MIN = 4, DICT_SKIP_MAX = 7, DICT_SKIP_DEFAULT = 5;
+// The entries of a dictionary chunk.
+inline constexpr size_t DICT_CHUNK = 8;
 // Admin cells list a few polygons each, much like their neighbours': blocks
 // of 8 rows, each list against the one before. POI cells are read nine at a
 // time and list many ids: one list per row. A POI list's gaps vary in length
@@ -336,14 +340,6 @@ public:
             throw std::logic_error("cell_pairs::Writer: parent dictionaries in an index of another kind");
     }
 
-    // The skip interval of a dictionary index's dictionaries, as its log2
-    // (DICT_SKIP_MIN to DICT_SKIP_MAX), before the first add().
-    void set_dict_skip(int log2) {
-        if (log2 < DICT_SKIP_MIN || log2 > DICT_SKIP_MAX || rows_ != 0)
-            throw std::logic_error("cell_pairs::Writer: a dictionary skip interval past those it takes");
-        dict_skip_ = log2;
-    }
-
     // The next row: a cell past the last one, at the level of the first, and
     // its ids, ascending (repeats allowed), at most LIST_MAX of them.
     void add(uint64_t cell, const uint32_t* ids, size_t n) {
@@ -506,33 +502,50 @@ private:
         for (size_t i = 0; i < parent_ids_.size(); i++) dict_[i] = parent_ids_[i] & bare;
         std::sort(dict_.begin(), dict_.end());
         dict_.erase(std::unique(dict_.begin(), dict_.end()), dict_.end());
-        const size_t n = dict_.size(), skip_mask = (size_t(1) << dict_skip_) - 1;
-        dict_values_.clear();
-        dict_skips_.clear();
-        for (size_t i = 0; i < n;) {
-            const size_t end = std::min(n, i + STRETCH_IDS);
-            uint8_t* p = dict_values_.room(ID_MOST * (end - i));
-            for (; i < end; i++) {
-                if ((i & skip_mask) == 0) {
-                    if (i) dict_skips_.push_back(static_cast<uint32_t>(p - dict_values_.data()));
-                    p = write_varint(p, dict_[i]);
-                } else {
-                    p = write_varint(p, uint64_t(dict_[i]) - dict_[i - 1] - 1);
-                }
-            }
-            dict_values_.end_at(p);
-        }
-        const bool wide = dict_values_.size() > 0xFFFF;
+        const size_t n = dict_.size();
         dict_head_.clear();
-        uint8_t* p = dict_head_.room(2 * 10);
-        p = write_varint(p, uint64_t(n) << 3 | uint64_t(wide) << 2 | uint64_t(dict_skip_ - DICT_SKIP_MIN));
-        p = write_varint(p, dict_values_.size());
-        dict_head_.end_at(p);
-        for (const uint32_t at : dict_skips_) {
-            const uint8_t b[4] = {uint8_t(at), uint8_t(at >> 8), uint8_t(at >> 16), uint8_t(at >> 24)};
-            dict_head_.append(b, wide ? 4 : 2);
+        uint8_t* p = dict_head_.room(4 * 10);
+        p = write_varint(p, n);
+        if (n > 0) {
+            const size_t chunks = (n + DICT_CHUNK - 1) / DICT_CHUNK;
+            const auto width = [](uint64_t v) { return v ? unsigned(64 - __builtin_clzll(v)) : 0u; };
+            const unsigned w = width(dict_.back() - dict_[0]);
+            dict_sums_.assign(chunks + 1, 0);
+            for (size_t k = 0; k < chunks; k++) {
+                const size_t first = k * DICT_CHUNK, last = std::min(n, first + DICT_CHUNK) - 1;
+                dict_sums_[k + 1] = dict_sums_[k] + width(dict_[last] - dict_[first]);
+            }
+            const unsigned c = width(dict_sums_[chunks]);
+            dict_bits_.clear();
+            uint64_t acc = 0;
+            unsigned held = 0;
+            const auto put = [&](uint64_t v, unsigned bits) {
+                acc |= v << held;
+                held += bits;
+                for (; held >= 8; held -= 8, acc >>= 8) {
+                    const uint8_t b = uint8_t(acc);
+                    dict_bits_.append(&b, 1);
+                }
+            };
+            for (size_t k = 0; k < chunks; k++) put(dict_[k * DICT_CHUNK] - dict_[0], w);
+            for (size_t k = 0; k <= chunks; k++) put(dict_sums_[k], c);
+            for (size_t k = 0; k < chunks; k++) {
+                const size_t first = k * DICT_CHUNK, end = std::min(n, first + DICT_CHUNK);
+                const unsigned wk = static_cast<unsigned>(dict_sums_[k + 1] - dict_sums_[k]);
+                for (size_t i = first + 1; i < end; i++) put(dict_[i] - dict_[first], wk);
+            }
+            if (held) {
+                const uint8_t b = uint8_t(acc);
+                dict_bits_.append(&b, 1);
+            }
+            p = write_varint(p, dict_[0]);
+            p = write_varint(p, w | c << 5);
+            p = write_varint(p, dict_bits_.size());
+            dict_head_.end_at(p);
+            dict_head_.append(dict_bits_.data(), dict_bits_.size());
+        } else {
+            dict_head_.end_at(p);
         }
-        dict_head_.append(dict_values_.data(), dict_values_.size());
         dict_offset_ = entries_offset();
         dict_pending_ = true;
         put_entries(dict_head_);
@@ -599,10 +612,10 @@ private:
     uint64_t rows_ = 0, cells_bytes_ = 0, entries_bytes_ = 0;
     // A dictionary index's parent: its rows' ids and where each row's end,
     // held until the parent ends (at most 1,024 rows of LIST_MAX ids).
-    int dict_skip_ = DICT_SKIP_DEFAULT;
-    std::vector<uint32_t> parent_ids_, dict_, local_, dict_skips_;
+    std::vector<uint32_t> parent_ids_, dict_, local_;
+    std::vector<uint64_t> dict_sums_;
     std::vector<size_t> parent_ends_;
-    ByteBuffer dict_values_, dict_head_;
+    ByteBuffer dict_bits_, dict_head_;
     uint32_t dict_offset_ = 0;
     bool dict_pending_ = false;
 };

@@ -1,13 +1,12 @@
 // PROTOTYPE (plan C14, boundaries-7): checks an admin index rewritten with parent dictionaries
 // (builder/tools/cell_pairs_dict.cpp) against the one it was rewritten from.
 //
-//   cargo run --release --example c14_check -- <orig prefix> <dict prefix> [skip log2]
+//   cargo run --release --example c14_check -- <orig prefix> <dict prefix>
 //
 // Every cell of <orig prefix>_cells.bin (read as ADMIN) lists the same ids in the dictionary
 // index (<dict prefix>_cells.bin + _entries.bin, read as ADMIN too: the header says it has
-// dictionaries), and no cell outside the original's lists any. When the dictionaries' skip
-// interval is the fixtures' (skip log2 5, the default), cell_pairs::write of the lists with
-// ADMIN_DICT gives the dictionary index's bytes, so the C++ writer and this crate's fixture
+// dictionaries), and no cell outside the original's lists any; cell_pairs::write of the lists
+// with ADMIN_DICT gives the dictionary index's bytes, so the C++ writer and this crate's fixture
 // writer agree. One line: CHECK_OK or CHECK_FAILED with counts.
 use query_server::cell_pairs::{self, CellPairs};
 use query_server::{mmap_file, DEFAULT_ADMIN_CELL_LEVEL};
@@ -51,8 +50,7 @@ fn cells_of(c: &[u8]) -> Vec<u64> {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    assert!(args.len() == 2 || args.len() == 3, "usage: c14_check <orig prefix> <dict prefix> [skip log2]");
-    let skip: u32 = args.get(2).map_or(5, |s| s.parse().unwrap());
+    assert!(args.len() == 2, "usage: c14_check <orig prefix> <dict prefix>");
     let open = |prefix: &str| {
         let cells = mmap_file(&format!("{prefix}_cells.bin")).unwrap();
         let entries = mmap_file(&format!("{prefix}_entries.bin")).unwrap();
@@ -86,13 +84,9 @@ fn main() {
             absent_listing += 1;
         }
     }
-    let bytes = if skip == 5 {
-        let (c, e) = cell_pairs::write(&lists, cell_pairs::ADMIN_DICT);
-        let entries = std::fs::read(format!("{}_entries.bin", args[1])).unwrap();
-        if c == dict_cells && e == entries { "identical" } else { "DIFFER" }
-    } else {
-        "not compared (skip log2 is not the fixtures')"
-    };
+    let (c, e) = cell_pairs::write(&lists, cell_pairs::ADMIN_DICT);
+    let entries = std::fs::read(format!("{}_entries.bin", args[1])).unwrap();
+    let bytes = if c == dict_cells && e == entries { "identical" } else { "DIFFER" };
     let ok = differ == 0 && absent_listing == 0 && bytes != "DIFFER";
     println!(
         "{} cells={} ids={} differ={differ} absent_listing={absent_listing} fixture_writer_bytes={bytes}",
