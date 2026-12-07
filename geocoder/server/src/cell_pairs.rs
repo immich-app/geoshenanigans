@@ -21,6 +21,11 @@ const BARE: u32 = 0x7FFF_FFFF;
 const END_OF_RECORDS: u32 = 0xFFFF_FFFF;
 const MIN_LEVEL: u64 = 5;
 const MAX_LEVEL: u64 = 13;
+/// The header flag of parent dictionaries (blocks kind).
+const DICT_FLAG: u8 = 4;
+/// The fixtures' dictionary skip interval, as its log2 (the builder's DICT_SKIP_DEFAULT).
+#[cfg(any(test, feature = "fixtures"))]
+const DICT_SKIP_DEFAULT: u32 = 5;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -45,17 +50,22 @@ pub struct Format {
     /// The ids flagged INTERIOR_FLAG coded as a group of their own.
     pub groups: bool,
     pub gaps: Gaps,
+    /// PROTOTYPE (plan C14): a blocks index's lists hold indexes into a dictionary of ids per
+    /// parent. An index opened as ADMIN reads either form; the header says which.
+    pub dict: bool,
 }
 
 impl Format {
     fn flags(self) -> u8 {
-        self.groups as u8 | if self.gaps == Gaps::GroupVarint { 2 } else { 0 }
+        self.groups as u8 | if self.gaps == Gaps::GroupVarint { 2 } else { 0 } | if self.dict { DICT_FLAG } else { 0 }
     }
 }
 
-pub const ADMIN: Format = Format { kind: Kind::Blocks, groups: true, gaps: Gaps::Varint };
-pub const POI: Format = Format { kind: Kind::Direct, groups: true, gaps: Gaps::GroupVarint };
-pub const POSTCODE_CELLS: Format = Format { kind: Kind::Ranges, groups: false, gaps: Gaps::Varint };
+pub const ADMIN: Format = Format { kind: Kind::Blocks, groups: true, gaps: Gaps::Varint, dict: false };
+/// The main dir's admin index with parent dictionaries (PROTOTYPE, plan C14).
+pub const ADMIN_DICT: Format = Format { dict: true, ..ADMIN };
+pub const POI: Format = Format { kind: Kind::Direct, groups: true, gaps: Gaps::GroupVarint, dict: false };
+pub const POSTCODE_CELLS: Format = Format { kind: Kind::Ranges, groups: false, gaps: Gaps::Varint, dict: false };
 
 /// A cell pair index's two files, checked at open.
 pub struct CellPairs {
@@ -210,6 +220,9 @@ impl CellPairs {
         if c.len() < HEADER_BYTES + 4 + FOOTER_BYTES || &c[0..4] != MAGIC {
             return bad("no GCP1 header");
         }
+        // A blocks index is read with or without parent dictionaries, as its header says.
+        let dict = format.kind == Kind::Blocks && c[5] & DICT_FLAG != 0;
+        let format = Format { dict, ..format };
         if c[4] != format.kind as u8 || c[5] != format.flags() || c[7] != 0 {
             return bad("another kind of index");
         }
@@ -351,6 +364,11 @@ impl CellPairs {
                         let off = rd32(c, at + 4 + LEAF_BYTES + 4 * rank) as usize;
                         let _ = self.direct_list(l.format, off, &mut |id| cur.push(id));
                     }
+                    Kind::Blocks if l.format.dict => {
+                        if self.dict_row(l.format, c, at, rank, &mut cur, &mut prev).is_none() {
+                            cur.clear();
+                        }
+                    }
                     Kind::Blocks => {
                         let off = rd32(c, at + 4 + LEAF_BYTES + 4 * (rank / BLOCK_ROWS)) as usize;
                         if self.block_row(l.format, off, rank % BLOCK_ROWS, &mut cur, &mut prev).is_none() {
@@ -442,6 +460,19 @@ impl CellPairs {
         Some(())
     }
 
+    /// A dictionary parent's row `rank` (its record at `at`) into `cur`: the row's local indexes,
+    /// decoded as a block row, each then replaced by its dictionary entry (flags kept). The
+    /// record's first offset is the dictionary's, and its first block follows the dictionary.
+    #[inline(always)]
+    fn dict_row(&self, format: Format, c: &[u8], at: usize, rank: usize, cur: &mut Vec<u32>, prev: &mut Vec<u32>) -> Option<()> {
+        let k = self.entries.as_slice();
+        let d = Dict::at(k, rd32(c, at + 4 + LEAF_BYTES) as usize)?;
+        let m = rank / BLOCK_ROWS;
+        let off = if m == 0 { d.end } else { rd32(c, at + 4 + LEAF_BYTES + 4 * m) as usize };
+        self.block_row(format, off, rank % BLOCK_ROWS, cur, prev)?;
+        d.map(k, cur)
+    }
+
     /// Row `target` of the block at `off` into `cur` (`prev` is scratch).
     fn block_row(&self, format: Format, off: usize, target: usize, cur: &mut Vec<u32>, prev: &mut Vec<u32>) -> Option<()> {
         let k = self.entries.as_slice();
@@ -525,6 +556,67 @@ impl CellPairs {
         }
         if adds > 0 || moved {
             out.sort_unstable();
+        }
+        Some(())
+    }
+}
+
+/// A parent's dictionary (builder/src/cell_pairs.h): its entries, skip interval (log2), skips
+/// (u16, or u32 when wide) and values, and where its first block starts.
+struct Dict {
+    n: usize,
+    shift: u32,
+    wide: bool,
+    skips: usize,
+    values: usize,
+    end: usize,
+}
+
+impl Dict {
+    /// The dictionary at `at`; None for one past the file.
+    #[inline(always)]
+    fn at(k: &[u8], at: usize) -> Option<Dict> {
+        let mut p = at;
+        let h = varint(k, &mut p)?;
+        let n = usize::try_from(h >> 3).ok()?;
+        let (wide, shift) = (h & 4 != 0, 4 + (h & 3) as u32);
+        let bytes = usize::try_from(varint(k, &mut p)?).ok()?;
+        let skips = p;
+        let values = skips.checked_add((n.saturating_sub(1) >> shift).checked_mul(if wide { 4 } else { 2 })?)?;
+        let end = values.checked_add(bytes)?;
+        if end > k.len() {
+            return None;
+        }
+        Some(Dict { n, shift, wide, skips, values, end })
+    }
+
+    /// Each local index of `ids` (flags kept) replaced by its entry, walking the values forward
+    /// from the skip before it, or from the entry before it when that is nearer (a list's indexes
+    /// ascend within each group). None for an index past the entries or values past the file.
+    #[inline(always)]
+    fn map(&self, k: &[u8], ids: &mut [u32]) -> Option<()> {
+        let (mut idx, mut val, mut p) = (usize::MAX, 0u32, 0usize);
+        for id in ids.iter_mut() {
+            let t = (*id & BARE) as usize;
+            if t >= self.n {
+                return None;
+            }
+            if idx > t || t >> self.shift != idx >> self.shift {
+                let s = t >> self.shift;
+                p = self.values
+                    + match (s, self.wide) {
+                        (0, _) => 0,
+                        (_, true) => rd32(k, self.skips + 4 * (s - 1)) as usize,
+                        (_, false) => u16::from_le_bytes([k[self.skips + 2 * (s - 1)], k[self.skips + 2 * (s - 1) + 1]]) as usize,
+                    };
+                val = varint(k, &mut p)? as u32;
+                idx = s << self.shift;
+            }
+            while idx < t {
+                val = val.wrapping_add(varint(k, &mut p)? as u32).wrapping_add(1);
+                idx += 1;
+            }
+            *id = val | (*id & FLAG);
         }
         Some(())
     }
@@ -676,8 +768,43 @@ pub fn write(lists: &[(u64, Vec<u32>)], format: Format) -> (Vec<u8>, Vec<u8>) {
         leaf.iter().for_each(|w| cells.extend(w.to_le_bytes()));
         match format.kind {
             Kind::Blocks => {
-                for block in lists[i..end].chunks(BLOCK_ROWS) {
-                    cells.extend((entries.len() as u32).to_le_bytes());
+                // Parent dictionaries: the dictionary first, where the first offset points, then
+                // the rows as local indexes.
+                let mut first_offset = None;
+                let local: Vec<(u64, Vec<u32>)>;
+                let rows = if format.dict {
+                    let bare = if format.groups { BARE } else { u32::MAX };
+                    let mut dict: Vec<u32> = lists[i..end].iter().flat_map(|(_, l)| l.iter().map(move |&id| id & bare)).collect();
+                    dict.sort_unstable();
+                    dict.dedup();
+                    let mut values = Vec::new();
+                    let mut skips = Vec::new();
+                    for (j, &v) in dict.iter().enumerate() {
+                        if j % (1 << DICT_SKIP_DEFAULT) == 0 {
+                            if j > 0 {
+                                skips.push(values.len() as u32);
+                            }
+                            put_varint(&mut values, v as u64);
+                        } else {
+                            put_varint(&mut values, (v - dict[j - 1] - 1) as u64);
+                        }
+                    }
+                    let wide = values.len() > 0xFFFF;
+                    first_offset = Some(entries.len() as u32);
+                    put_varint(&mut entries, (dict.len() as u64) << 3 | (wide as u64) << 2 | (DICT_SKIP_DEFAULT - 4) as u64);
+                    put_varint(&mut entries, values.len() as u64);
+                    skips.iter().for_each(|s| entries.extend_from_slice(&s.to_le_bytes()[..if wide { 4 } else { 2 }]));
+                    entries.extend(values);
+                    local = lists[i..end]
+                        .iter()
+                        .map(|(c, l)| (*c, l.iter().map(|&id| dict.binary_search(&(id & bare)).unwrap() as u32 | (id & !bare)).collect()))
+                        .collect();
+                    &local[..]
+                } else {
+                    &lists[i..end]
+                };
+                for block in rows.chunks(BLOCK_ROWS) {
+                    cells.extend(first_offset.take().unwrap_or(entries.len() as u32).to_le_bytes());
                     let mut out = vec![0u8; 2];
                     let mut codes = 0u16;
                     let mut lf = [0u32; 2];

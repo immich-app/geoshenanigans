@@ -8,7 +8,8 @@
 //
 // <prefix>_cells.bin, the cells file:
 //   header, 8 bytes: "GCP1", the kind (1 blocks, 2 direct, 3 ranges), flags
-//     (bit 0: interior groups; bit 1: group varint gaps), the cell level L, 0.
+//     (bit 0: interior groups; bit 1: group varint gaps; bit 2: parent
+//     dictionaries, blocks kind only), the cell level L, 0.
 //   the parent records, ascending by parent. A parent is a cell at level
 //     L - 5, numbered face * 4^(L - 5) + its position along the face; its
 //     record, at a 4-byte boundary:
@@ -58,6 +59,16 @@
 //     adds by t(id) (groups: bare id << 1 | flag; else the id) ascending, the
 //     first as it is, each next as its gap less 1. L is the ids kept, toggled
 //     and added, sorted.
+// Parent dictionaries (PROTOTYPE, plan C14): a parent's lists hold local
+// indexes into its dictionary, the sorted distinct bare ids its rows list,
+// in place of the ids (flags kept), and code them as above. Its record's
+// first offset is the dictionary's; its first block follows the dictionary.
+//   The dictionary: varint n << 3 | wide << 2 | (S - 4), n entries (0 when
+//   every list is empty), skip interval K = 2^S (S 4 to 7); varint the bytes
+//   of its values; max(n - 1, 0) >> S skips, u16 (u32 when wide: values past
+//   65,535 bytes), skip s - 1 the offset into the values of entry s * K; the
+//   values: entry i a varint, as it is where i % K is 0, else its gap from
+//   entry i - 1 less 1. Entry i is read from the skip before it, K - 1 gaps at most.
 // The Writer's choices are fixed, so a set of lists has one encoding: a
 // block row is SAME when its list is the previous row's, else EDIT when both
 // lists lack repeats and the edit is shorter than the PLAIN list, else PLAIN;
@@ -96,17 +107,26 @@ enum class Kind : uint8_t { BLOCKS = 1, DIRECT = 2, RANGES = 3 };
 enum class Gaps : uint8_t { VARINT = 0, GROUP_VARINT = 1 };
 struct Format {
     Kind kind;
-    bool groups;  // INTERIOR_FLAG ids coded as a group of their own
-    Gaps gaps;    // how a PLAIN list's gaps are coded
-    uint8_t flags() const { return uint8_t((groups ? 1 : 0) | (gaps == Gaps::GROUP_VARINT ? 2 : 0)); }
-    bool operator==(const Format& o) const { return kind == o.kind && groups == o.groups && gaps == o.gaps; }
+    bool groups;        // INTERIOR_FLAG ids coded as a group of their own
+    Gaps gaps;          // how a PLAIN list's gaps are coded
+    bool dict = false;  // blocks: lists hold indexes into a dictionary per parent
+    uint8_t flags() const {
+        return uint8_t((groups ? 1 : 0) | (gaps == Gaps::GROUP_VARINT ? 2 : 0) | (dict ? 4 : 0));
+    }
+    bool operator==(const Format& o) const {
+        return kind == o.kind && groups == o.groups && gaps == o.gaps && dict == o.dict;
+    }
 };
+// The dictionary's skip interval, as its log2 (DICT_SKIP_MIN to DICT_SKIP_MAX).
+inline constexpr int DICT_SKIP_MIN = 4, DICT_SKIP_MAX = 7, DICT_SKIP_DEFAULT = 5;
 // Admin cells list a few polygons each, much like their neighbours': blocks
 // of 8 rows, each list against the one before. POI cells are read nine at a
 // time and list many ids: one list per row. A POI list's gaps vary in length
 // (planet poi/all: 22 ids a cell), which varints decode slower than
 // today's u32s.
 inline constexpr Format ADMIN{Kind::BLOCKS, true, Gaps::VARINT}, POI{Kind::DIRECT, true, Gaps::GROUP_VARINT};
+// The main dir's admin index with parent dictionaries (PROTOTYPE, plan C14).
+inline constexpr Format ADMIN_DICT{Kind::BLOCKS, true, Gaps::VARINT, true};
 // The postcode centroids are in cell order, so a cell's are a range of rows.
 inline constexpr Format POSTCODE_CELLS{Kind::RANGES, false, Gaps::VARINT};
 
@@ -311,7 +331,18 @@ template <typename CellsOut, typename EntriesOut>
 class Writer {
 public:
     Writer(Format format, CellsOut cells, EntriesOut entries)
-        : format_(format), cells_out_(std::move(cells)), entries_out_(std::move(entries)) {}
+        : format_(format), cells_out_(std::move(cells)), entries_out_(std::move(entries)) {
+        if (format.dict && format.kind != Kind::BLOCKS)
+            throw std::logic_error("cell_pairs::Writer: parent dictionaries in an index of another kind");
+    }
+
+    // The skip interval of a dictionary index's dictionaries, as its log2
+    // (DICT_SKIP_MIN to DICT_SKIP_MAX), before the first add().
+    void set_dict_skip(int log2) {
+        if (log2 < DICT_SKIP_MIN || log2 > DICT_SKIP_MAX || rows_ != 0)
+            throw std::logic_error("cell_pairs::Writer: a dictionary skip interval past those it takes");
+        dict_skip_ = log2;
+    }
 
     // The next row: a cell past the last one, at the level of the first, and
     // its ids, ascending (repeats allowed), at most LIST_MAX of them.
@@ -324,8 +355,15 @@ public:
         for (size_t i = 1; i < n; i++)
             if (ids[i] < ids[i - 1]) throw std::runtime_error("cell_pairs::Writer: a list out of order");
         add_row(cell);
-        if (format_.kind == Kind::BLOCKS) add_block_row(ids, n);
-        else add_direct_row(ids, n);
+        if (format_.dict) {
+            // The parent's rows wait for its dictionary (end_parent).
+            parent_ids_.insert(parent_ids_.end(), ids, ids + n);
+            parent_ends_.push_back(parent_ids_.size());
+        } else if (format_.kind == Kind::BLOCKS) {
+            add_block_row(ids, n);
+        } else {
+            add_direct_row(ids, n);
+        }
     }
 
     // The next row of a ranges index: a cell past the last one, at the level
@@ -454,9 +492,64 @@ private:
 
     void end_block() {
         if (block_rows_ == 0) return;
-        offsets_.push_back(entries_offset());
+        // A dictionary parent's first block follows its dictionary, which its first offset points at.
+        offsets_.push_back(dict_pending_ ? dict_offset_ : entries_offset());
+        dict_pending_ = false;
         put_entries(block_);
         block_rows_ = 0;
+    }
+
+    // A dictionary parent's dictionary, then its rows as local indexes, in blocks.
+    void put_dict_parent() {
+        const uint32_t bare = format_.groups ? BARE : 0xFFFFFFFFu;
+        dict_.resize(parent_ids_.size());
+        for (size_t i = 0; i < parent_ids_.size(); i++) dict_[i] = parent_ids_[i] & bare;
+        std::sort(dict_.begin(), dict_.end());
+        dict_.erase(std::unique(dict_.begin(), dict_.end()), dict_.end());
+        const size_t n = dict_.size(), skip_mask = (size_t(1) << dict_skip_) - 1;
+        dict_values_.clear();
+        dict_skips_.clear();
+        for (size_t i = 0; i < n;) {
+            const size_t end = std::min(n, i + STRETCH_IDS);
+            uint8_t* p = dict_values_.room(ID_MOST * (end - i));
+            for (; i < end; i++) {
+                if ((i & skip_mask) == 0) {
+                    if (i) dict_skips_.push_back(static_cast<uint32_t>(p - dict_values_.data()));
+                    p = write_varint(p, dict_[i]);
+                } else {
+                    p = write_varint(p, uint64_t(dict_[i]) - dict_[i - 1] - 1);
+                }
+            }
+            dict_values_.end_at(p);
+        }
+        const bool wide = dict_values_.size() > 0xFFFF;
+        dict_head_.clear();
+        uint8_t* p = dict_head_.room(2 * 10);
+        p = write_varint(p, uint64_t(n) << 3 | uint64_t(wide) << 2 | uint64_t(dict_skip_ - DICT_SKIP_MIN));
+        p = write_varint(p, dict_values_.size());
+        dict_head_.end_at(p);
+        for (const uint32_t at : dict_skips_) {
+            const uint8_t b[4] = {uint8_t(at), uint8_t(at >> 8), uint8_t(at >> 16), uint8_t(at >> 24)};
+            dict_head_.append(b, wide ? 4 : 2);
+        }
+        dict_head_.append(dict_values_.data(), dict_values_.size());
+        dict_offset_ = entries_offset();
+        dict_pending_ = true;
+        put_entries(dict_head_);
+        size_t from = 0;
+        for (const size_t end : parent_ends_) {
+            local_.resize(end - from);
+            for (size_t k = 0; k < local_.size(); k++) {
+                const uint32_t id = parent_ids_[from + k];
+                const size_t idx = static_cast<size_t>(std::lower_bound(dict_.begin(), dict_.end(), id & bare) - dict_.begin());
+                local_[k] = static_cast<uint32_t>(idx) | (id & ~bare);
+            }
+            add_block_row(local_.data(), local_.size());
+            from = end;
+        }
+        end_block();
+        parent_ids_.clear();
+        parent_ends_.clear();
     }
 
     void add_direct_row(const uint32_t* ids, size_t n) {
@@ -474,7 +567,8 @@ private:
 
     void end_parent() {
         // A block never spans two parents: the next parent's rows start one.
-        if (format_.kind == Kind::BLOCKS) end_block();
+        if (format_.dict) put_dict_parent();
+        else if (format_.kind == Kind::BLOCKS) end_block();
         // A ranges record ends with its end row.
         if (format_.kind == Kind::RANGES) offsets_.push_back(range_end_);
         if (cells_bytes_ > 0xFFFFFFFFull) throw std::runtime_error("Cell index cells past 4 GiB");
@@ -503,6 +597,14 @@ private:
     std::vector<char> used_;
     uint32_t prev_offset_ = 0, range_end_ = 0;
     uint64_t rows_ = 0, cells_bytes_ = 0, entries_bytes_ = 0;
+    // A dictionary index's parent: its rows' ids and where each row's end,
+    // held until the parent ends (at most 1,024 rows of LIST_MAX ids).
+    int dict_skip_ = DICT_SKIP_DEFAULT;
+    std::vector<uint32_t> parent_ids_, dict_, local_, dict_skips_;
+    std::vector<size_t> parent_ends_;
+    ByteBuffer dict_values_, dict_head_;
+    uint32_t dict_offset_ = 0;
+    bool dict_pending_ = false;
 };
 
 template <typename CellsOut, typename EntriesOut>
