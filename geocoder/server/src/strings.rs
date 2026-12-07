@@ -1,4 +1,4 @@
-//! The string tiers as they sit on disk: FCC2, front-coded buckets cut by content
+//! The string tiers as they sit on disk: FCC3, front-coded buckets cut by content
 //! (builder/src/string_files.h writes them and documents the format). A string id stays a byte
 //! offset into its tier's pool, the strings back to back, each ended by a NUL. [`Tier::get`] finds
 //! the bucket that holds an offset through the pool and body offsets of every 16th bucket, summed
@@ -11,7 +11,7 @@ use std::borrow::Cow;
 
 use crate::FileBytes;
 
-const MAGIC: &[u8; 4] = b"FCC2";
+const MAGIC: &[u8; 4] = b"FCC3";
 const FOOTER: usize = 12;
 const ENTRY: usize = 4;
 /// Buckets per superblock: the reader keeps the offsets of every SB-th bucket.
@@ -58,6 +58,21 @@ fn varint(d: &[u8], at: &mut usize) -> Option<usize> {
     None
 }
 
+/// A string's header (string_files.h): (lcp, slen), each its nibble or 15 plus the varint after.
+#[inline]
+fn header(d: &[u8], at: &mut usize) -> Option<(usize, usize)> {
+    let h = *d.get(*at)?;
+    *at += 1;
+    let (mut lcp, mut slen) = ((h >> 4) as usize, (h & 15) as usize);
+    if lcp == 15 {
+        lcp += varint(d, at)?;
+    }
+    if slen == 15 {
+        slen += varint(d, at)?;
+    }
+    Some((lcp, slen))
+}
+
 fn borrowed(b: &[u8]) -> Option<Cow<'_, str>> {
     std::str::from_utf8(b).ok().map(Cow::Borrowed)
 }
@@ -72,7 +87,7 @@ impl Tier {
         }
         let ft = &f[f.len() - FOOTER..];
         if &ft[8..12] != MAGIC {
-            return Err("no FCC2 footer".into());
+            return Err("no FCC3 footer".into());
         }
         let buckets = u32_at(ft, 0) as u64;
         let raw_size = u32_at(ft, 4);
@@ -179,7 +194,10 @@ impl Tier {
 fn walk(f: &[u8], b: usize, size: usize, target: usize) -> Option<Cow<'_, str>> {
     let d = f.get(b..b + size)?;
     let mut at = 0;
-    let len = varint(d, &mut at)?;
+    let (shared, len) = header(d, &mut at)?;
+    if shared != 0 {
+        return None;
+    }
     let head = d.get(at..at + len)?;
     if target <= len {
         return borrowed(&head[target..]);
@@ -192,8 +210,7 @@ fn walk(f: &[u8], b: usize, size: usize, target: usize) -> Option<Cow<'_, str>> 
     at += len;
     let (mut cur, mut pos) = (len, len + 1);
     loop {
-        let lcp = varint(d, &mut at)?;
-        let sl = varint(d, &mut at)?;
+        let (lcp, sl) = header(d, &mut at)?;
         let l = lcp + sl;
         if lcp > cur || sl > d.len() - at || pos + l >= MAX_SPAN {
             return None;
@@ -223,7 +240,7 @@ fn copy(buf: &mut [u8; MAX_SPAN + CHUNK], to: usize, f: &[u8], from: usize, n: u
     }
 }
 
-/// A pool's FCC2 file, as the builder writes it (string_files.h's Encoder), for fixtures. Panics on
+/// A pool's FCC3 file, as the builder writes it (string_files.h's Encoder), for fixtures. Panics on
 /// a pool the format can't hold.
 #[cfg(any(test, feature = "fixtures"))]
 pub fn encode(pool: &[u8]) -> Vec<u8> {
@@ -236,6 +253,15 @@ pub fn encode(pool: &[u8]) -> Vec<u8> {
             v >>= 7;
         }
         o.push(v as u8);
+    }
+    fn put_header(o: &mut Vec<u8>, lcp: usize, slen: usize) {
+        o.push((lcp.min(15) << 4 | slen.min(15)) as u8);
+        if lcp >= 15 {
+            put_varint(o, lcp - 15);
+        }
+        if slen >= 15 {
+            put_varint(o, slen - 15);
+        }
     }
     assert!(pool.is_empty() || pool.last() == Some(&0), "a pool whose last string has no NUL");
     let (mut body, mut table) = (Vec::new(), Vec::new());
@@ -252,7 +278,7 @@ pub fn encode(pool: &[u8]) -> Vec<u8> {
         buckets += 1;
     };
     for s in pool.split(|&b| b == 0).take(pool.iter().filter(|&&b| b == 0).count()) {
-        assert!(s.len() <= 65532, "a string of {} bytes", s.len());
+        assert!(s.len() <= 65531, "a string of {} bytes", s.len());
         let cut = span + s.len() + 1 > MAX_SPAN || (span >= 128 && (fnv1a(s) >> 32) % 8 == 0);
         if span > 0 && cut {
             flush(&mut bucket, &mut span, &mut body, &mut table);
@@ -262,9 +288,8 @@ pub fn encode(pool: &[u8]) -> Vec<u8> {
             while lcp < s.len().min(prev.len()) && s[lcp] == prev[lcp] {
                 lcp += 1;
             }
-            put_varint(&mut bucket, lcp);
         }
-        put_varint(&mut bucket, s.len() - lcp);
+        put_header(&mut bucket, lcp, s.len() - lcp);
         bucket.extend_from_slice(&s[lcp..]);
         prev = s;
         span += s.len() + 1;
@@ -304,13 +329,13 @@ mod tests {
         strings.extend([b"Berlin".to_vec(), b"Paris".to_vec(), vec![b'x'; 520], b"b".to_vec()]);
         let pool = pool_of(&strings.iter().map(|s| s.as_slice()).collect::<Vec<_>>());
         let mut file = hex(concat!(
-            "0000076e616d6520303006013106013206013306013406013506013606013706013806013905023130060131060132060133060134060135",
-            "076e616d65203136060137060138060139050232300601310601320601330601340601350601360601370601380601390502333006013100",
-            "064265726c696e00055061726973",
-            "8804"
+            "00076e616d6520303061316132613361346135613661376138613952313061316132613361346135",
+            "076e616d652031366137613861395232306131613261336134613561366137613861395233306131",
+            "064265726c696e055061726973",
+            "0ff903"
         ));
         file.extend([b'x'; 520]);
-        file.extend(hex("0162810038008d00460009020a0202000200040000001903000046434332"));
+        file.extend(hex("0162810028008d00350009020b0202000200040000001903000046434333"));
         (pool, file)
     }
 
@@ -361,7 +386,7 @@ mod tests {
                 let s = if r < 5 {
                     Vec::new()
                 } else if r < 7 {
-                    vec![b'a' + (rng() % 26) as u8; if r == 5 { 65532 - rng() as usize % 3 } else { 400 + rng() as usize % 700 }]
+                    vec![b'a' + (rng() % 26) as u8; if r == 5 { 65531 - rng() as usize % 3 } else { 400 + rng() as usize % 700 }]
                 } else {
                     if rng() % 8 == 0 {
                         stem = format!("{}{}", (b'A' + (rng() % 26) as u8) as char, rng() % 1000).into_bytes();
@@ -409,8 +434,8 @@ mod tests {
         assert_eq!(open(good.clone()), "");
         assert_eq!(open(good[..11].to_vec()), "a file of 11 bytes, shorter than its footer");
         let mut magic = good.clone();
-        *magic.last_mut().unwrap() = b'3';
-        assert_eq!(open(magic), "no FCC2 footer");
+        *magic.last_mut().unwrap() = b'2';
+        assert_eq!(open(magic), "no FCC3 footer");
         let at = good.len() - FOOTER;
         let with = |k: usize, v: u32| {
             let mut f = good.clone();
@@ -418,12 +443,12 @@ mod tests {
             f
         };
         assert_eq!(open(with(at, 9)), "a table of 9 buckets past the file's start");
-        assert_eq!(open(with(at + 4, 8)), "buckets of 7 bytes in 6 where the footer gives 8 in a body of 6");
+        assert_eq!(open(with(at + 4, 8)), "buckets of 7 bytes in 5 where the footer gives 8 in a body of 5");
         let mut empty = good.clone();
-        empty[6..8].copy_from_slice(&[0, 0]);
+        empty[5..7].copy_from_slice(&[0, 0]);
         assert_eq!(open(empty), "bucket 0 is empty");
         let mut no_size = good.clone();
-        no_size[8..10].copy_from_slice(&[0, 0]);
+        no_size[7..9].copy_from_slice(&[0, 0]);
         assert_eq!(open(no_size), "bucket 0 is empty");
         // An empty bucket past the first superblock: 18 strings longer than MAX_SPAN, each alone
         // in its bucket, the last one's size 0.
@@ -435,20 +460,20 @@ mod tests {
         assert_eq!(open(late), "bucket 17 is empty");
         let mut longer = good.clone();
         longer.insert(0, 1);
-        assert_eq!(open(longer), "buckets of 7 bytes in 6 where the footer gives 7 in a body of 7");
+        assert_eq!(open(longer), "buckets of 7 bytes in 5 where the footer gives 7 in a body of 6");
         // An empty pool is its footer alone.
         let none = encode(b"");
-        assert_eq!(none, hex("000000000000000046434332"));
+        assert_eq!(none, hex("000000000000000046434333"));
         let t = Tier::open(FileBytes::Owned(none)).unwrap();
         assert_eq!((t.len(), t.get(0)), (0, Cow::Borrowed("")));
     }
 
     #[test]
     fn a_bucket_that_does_not_decode_reads_as_empty() {
-        // The table adds up, but the bucket's bytes don't: a varint past its end, a suffix past it,
-        // and an lcp past the string before. The bucket's first string reads; every offset past
+        // The table adds up, but the bucket's bytes don't: an escape past its end, a suffix past
+        // it, and an lcp past the string before. The bucket's first string reads; every offset past
         // its NUL, which the walk reaches only through the bad bytes, reads as "".
-        for (bucket, first) in [(&[0x02, b'a', b'b', 0x80][..], "ab"), (&[0x01, b'a', 0x00, 0x05], "a"), (&[0x01, b'a', 0x03, 0x00], "a")] {
+        for (bucket, first) in [(&[0x02, b'a', b'b', 0xF0][..], "ab"), (&[0x01, b'a', 0x00, 0x05], "a"), (&[0x01, b'a', 0x30, 0x00], "a")] {
             let mut f = bucket.to_vec();
             f.extend_from_slice(&[6, 0, bucket.len() as u8, 0]);
             f.extend_from_slice(&1u32.to_le_bytes());
@@ -502,8 +527,8 @@ mod tests {
         // Only the first string reads: every offset past its NUL reads as "".
         let long = [b'b'; 600];
         for (bucket, first) in [
-            ([&[0x01, b'a', 0x00, 0xD8, 0x04][..], &long].concat(), "a"),
-            ([&[0xD8, 0x04][..], &long, &[0x00, 0x01, b'c']].concat(), std::str::from_utf8(&long).unwrap()),
+            ([&[0x01, b'a', 0x0F, 0xC9, 0x04][..], &long].concat(), "a"),
+            ([&[0x0F, 0xC9, 0x04][..], &long, &[0x01, b'c']].concat(), std::str::from_utf8(&long).unwrap()),
         ] {
             let mut f = bucket.clone();
             f.extend_from_slice(&603u16.to_le_bytes());

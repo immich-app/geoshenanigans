@@ -985,7 +985,7 @@ public:
         }
         malformed();
     }
-    // One encodable FCC2 string. Keep its extent in the patch.
+    // One encodable FCC3 string. Keep its extent in the patch.
     size_t cstring() {
         const size_t limit = std::min(left(), string_files::MAX_STRING + 1);
         const size_t n = (data_ + pos_).string_length(limit);
@@ -2555,7 +2555,7 @@ private:
     LaneHasher h_;
 };
 
-// The hash of a tier's FCC2 file (StringTierHasher), read through its table.
+// The hash of a tier's FCC3 file (StringTierHasher), read through its table.
 inline uint64_t string_tier_file_hash(const uint8_t* file, size_t size, const std::string& name = "string tier") {
     string_files::Decoder d(file, size, name);
     StringTierHasher h(d.raw_size());

@@ -1191,7 +1191,7 @@ TEST(patch_holds_an_unchanged_poi_family_to_its_hashes) {
 // prefix, every other tier sorted), and new days that delete, edit and add
 // strings, one tier empty on the old day and one on the new. In every mode the
 // patcher writes the builder's tier files of the new day (string_files.h:
-// FCC2, encoded front to back with the bucket table set aside), byte for
+// FCC3, encoded front to back with the bucket table set aside), byte for
 // byte.
 TEST(patch_rebuilds_the_builders_string_tiers_on_random_days) {
     ScratchDir dir("lowmem-string-days");
@@ -4467,7 +4467,7 @@ TEST(patch_refuses_offset_fixups_left_over_or_in_a_child_stream) {
 // string fewer and the edit's last deleted index lies past it, it's refused in
 // every mode as an old file the patch wasn't made from, not as a malformed
 // patch; so is a pool of another size, and the file missing. An old file that
-// isn't FCC2 (string_files.h) is refused as malformed, named. The patch
+// isn't FCC3 (string_files.h) is refused as malformed, named. The patch
 // applies to the tier it was made from.
 TEST(patch_refuses_a_stale_old_string_tier) {
     ScratchDir dir("patch-stale-strings");
@@ -4508,10 +4508,10 @@ TEST(patch_refuses_a_stale_old_string_tier) {
               .empty());
     {
         std::vector<uint8_t> f = string_files::encode(old_pool.data(), old_pool.size());
-        f.back() = '3';  // FCC3
+        f.back() = '2';  // FCC2, the format before
         const char* p = reinterpret_cast<const char*>(f.data());
         REQUIRE(write_file(c.dir("old") + "/strings_core.bin", p, f.size()));
-        CHECK(not_refused(c, ALL_MODES, c.patch(), "not-fcc2", "Malformed old strings_core.bin: no FCC2 footer").empty());
+        CHECK(not_refused(c, ALL_MODES, c.patch(), "fcc2", "Malformed old strings_core.bin: no FCC3 footer").empty());
     }
     REQUIRE(unlink((c.dir("old") + "/strings_core.bin").c_str()) == 0);
     CHECK(not_refused(c, ALL_MODES, c.patch(), "missing", stale + " (missing)").empty());

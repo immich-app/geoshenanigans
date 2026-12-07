@@ -67,9 +67,10 @@ function adminIndex(cell, id) {
   return [cells, entries];
 }
 
-// A string tier as the builder writes it (builder/src/string_files.h): FCC2, the strings
-// front-coded in buckets cut by content, the bucket table and the footer after them.
-function fcc2(strings) {
+// A string tier as the builder writes it (builder/src/string_files.h): FCC3, the strings
+// front-coded in buckets cut by content (each a header of lcp and suffix length, a nibble each or
+// 15 and a varint of the rest), the bucket table and the footer after them.
+function fcc3(strings) {
   const fnv = (b) => {
     let h = 1469598103934665603n;
     for (const c of b) h = ((h ^ BigInt(c)) * 0x100000001b3n) & 0xffffffffffffffffn;
@@ -81,6 +82,9 @@ function fcc2(strings) {
     o.push(v);
     return Buffer.from(o);
   };
+  const header = (lcp, slen) =>
+    Buffer.concat([Buffer.from([(Math.min(lcp, 15) << 4) | Math.min(slen, 15)]),
+      lcp >= 15 ? vint(lcp - 15) : Buffer.alloc(0), slen >= 15 ? vint(slen - 15) : Buffer.alloc(0)]);
   const body = [];
   const table = [];
   let bucket = [];
@@ -98,19 +102,15 @@ function fcc2(strings) {
   };
   for (const s of strings) {
     if (span && (span + s.length + 1 > 512 || (span >= 128 && (fnv(s) >> 32n) % 8n === 0n))) flush();
-    if (!span) {
-      bucket.push(vint(s.length), s);
-    } else {
-      let l = 0;
-      while (l < Math.min(s.length, prev.length) && s[l] === prev[l]) l++;
-      bucket.push(vint(l), vint(s.length - l), s.subarray(l));
-    }
+    let l = 0;
+    if (span) while (l < Math.min(s.length, prev.length) && s[l] === prev[l]) l++;
+    bucket.push(header(l, s.length - l), s.subarray(l));
     prev = s;
     span += s.length + 1;
     raw += s.length + 1;
   }
   if (span) flush();
-  return Buffer.concat([...body, ...table, u32(buckets), u32(raw), Buffer.from('FCC2')]);
+  return Buffer.concat([...body, ...table, u32(buckets), u32(raw), Buffer.from('FCC3')]);
 }
 
 const width = (v) => (v ? v.toString(2).length : 0);
@@ -241,7 +241,7 @@ function writeDataset(dir, names, ring = COUNTRY) {
     'place_cells.bin': placeCells,
     'place_nodes.bin': nodes,
     'place_hidden.bin': Buffer.alloc(0),
-    'strings_core.bin': fcc2(strings),
+    'strings_core.bin': fcc3(strings),
     'strings_layout.json': coreLayout(size),
   };
   writeFiles(dir, files);
@@ -274,7 +274,7 @@ function writeWater(dir) {
     'arc_vertices.bin': arc,
     'admin_cells.bin': cells,
     'admin_entries.bin': entries,
-    'strings_core.bin': fcc2(strings),
+    'strings_core.bin': fcc3(strings),
     'strings_layout.json': coreLayout(size),
     'water_cut_arcs.bin': u32(0),
     'water_meta.json': JSON.stringify({ types: [{ code: 2, class: 'water', type: 'lake', rank: 20 }] }),
@@ -379,7 +379,7 @@ test('a missing index is built on the device', async () => {
 
 test('the selected name tier supplies aliases to an index built on the device', async () => {
   const dir = dataset(['Testville', 'Otherton']);
-  const tags = (bundle) => fcc2([Buffer.from(bundle)]);
+  const tags = (bundle) => fcc3([Buffer.from(bundle)]);
   const tier = join(dir, 'strings_tags_core.bin');
   writeFileSync(tier, tags('name:en\x1fEnglishville\x1eref\x1fTV42'));
   // Row 1 holds offset 0. Row 0 has no tag values.

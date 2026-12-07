@@ -1375,7 +1375,7 @@ pub const STREET_CELLS_MARGIN_M: f64 = 50.0;
 // contiguously in [bases[t], bases[t+1]).  Clients download the subset
 // of tier files they need; any offset referencing an unloaded tier
 // resolves to "" (graceful degradation).  strings_core.bin is required.
-// Each file is FCC2, front-coded buckets (strings.rs); an offset into a
+// Each file is FCC3, front-coded buckets (strings.rs); an offset into a
 // tier is still an offset into its decoded pool.
 
 pub const STR_TIER_COUNT: usize = 5;

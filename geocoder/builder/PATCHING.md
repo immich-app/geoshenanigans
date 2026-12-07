@@ -217,7 +217,8 @@ geocoder-patch old/ patch.gcpatch → new/  (must be byte-identical to fresh bui
   are three footers, which merge as a dir without the files does; a dir that gets its first
   address point or loses its last is patched like any other day: its points go as one INSERT
   or one DELETE, and their footprints as the child stream of that merge.
-  The string tiers are FCC2 files, front-coded buckets cut by content (`src/string_files.h`);
+  The string tiers are FCC3 files, front-coded buckets cut by content, each string a one-byte
+  header of its shared prefix and suffix lengths (`src/string_files.h`);
   the diff decodes each tier it reads into its pool and diffs the pools.
   The five per-record side files (`way_parents.bin`, `way_postcodes.bin`, `interp_postcodes.bin`,
   `addr_postcodes.bin`, `addr_cities.bin`) are side blocks on disk (`src/side_blocks.h`); the diff decodes each into
@@ -290,10 +291,10 @@ finish the last frame and close the raw file before opening dataset outputs.
   bounded windows. Long unchanged spans use `copy_file_range` where
   supported, then start writeback of the range they copied. Without it,
   the chain dictionary's copies at 32 MiB left enough dirty pages that
-  later writes waited in dirty page throttling. FCC2 has independent
+  later writes waited in dirty page throttling. FCC3 has independent
   table, body and lookahead positions so peeking at the following bucket
   preserves the current bucket. Only bounded strings and buckets are
-  decoded. The new FCC2 table is written to scratch and appended after the
+  decoded. The new FCC3 table is written to scratch and appended after the
   body. On Linux, the writer starts asynchronous writeback of completed
   512 KiB regions as it emits later buckets. This limits stalls on dirty
   output pages at 32 MiB.
@@ -503,7 +504,7 @@ the tier sizes before it, which the patch carries.
 - **Shipped tier**: a `strings_<tier>.bin` the old and new dir both hold
   (empty pools count). The patch sends its pool's string diff and size and
   its files' hash stamps; the patcher rebuilds it and derives its remap runs
-  from the same walk. The walk passes the old FCC2 file a bucket at a time
+  from the same walk. The walk passes the old FCC3 file a bucket at a time
   (`string_files::Decoder`), giving back the pages of its body and of its
   bucket table behind it, and encodes the new pool as it writes it, one
   bucket in memory, its bucket table set aside in the scratch dir until the
@@ -1052,7 +1053,7 @@ Strings: marker 0xFFFFFFF6 (u32)
   client file, and a listed tier without its bit comes in a per-file section)
   + sent (u32, bit per unshipped tier the dir's old files reference)
   + per tier in order:
-    shipped: old_hash:u64, new_hash:u64 (the FCC2 files' lane_hash: each
+    shipped: old_hash:u64, new_hash:u64 (the FCC3 files' lane_hash: each
       bucket's bytes then its table entry, then the footer, seeded with the
       pool's size), n_added:u32, n_deleted:u32,
       order:u32 (v9; 0 sorted: both tiers sort and an added string
@@ -1448,7 +1449,7 @@ own names beside the admin polygons.
 | 26 | `arc_index.bin` | merge by slot at stride 4, the record its block's offset (v14; v13: `postal_polygons.bin`), of the file's logical form: the file is a fixed index of the offsets and the end (build 33, `builder/src/fixed_index.h`), which the patcher decodes and encodes ("arc_index" family) and whose size and hash the client list gives |
 | 27 | `arc_vertices.bin` | child stream of arc_index, at stride 1 (v14; v13: `postal_vertices.bin`) |
 | 28 | `addr_vertices.bin` | child stream of addr_points, of the footprints' logical stream, at stride 2 (v18; was 1); whole in a dir whose address family has no record on either day |
-| 29-33 | `strings_core.bin` … `strings_poi.bin` | the strings section, of the decoded pools; a tier the old dir lacks, whole (its FCC2 file) |
+| 29-33 | `strings_core.bin` … `strings_poi.bin` | the strings section, of the decoded pools; a tier the old dir lacks, whole (its FCC3 file) |
 | 34 | `interp_postcodes.bin` | parallel delta along interp_ways, remap kind 2 |
 | 35 | `geo_entries.bin` | the geo index's blocks, rebuilt with `geo_cells.bin` (8) |
 | 36 | `postcode_grid.bin` | merge of the postcode grid's logical rows (`builder/src/postcode_grid.h`, decoded) at stride 24 (v20), no string field; the patcher encodes `postcode_grid.bin` from them |
@@ -1456,8 +1457,8 @@ own names beside the admin polygons.
 | 38 | `addr_cities.bin` | parallel delta along addr_points, remap kind 2 (v22), after `interp_postcodes.bin`'s |
 | 39 | `water_cut_arcs.bin` | a water dir's cut arcs: sparse delta of its u32 words, remap kind 0 (v24) |
 | 40 | `admin_own_names.bin` | merge at stride 8 (v25), string field `name_id` at byte 4 (the slot at 0 a polygon keeps), after the admin geometry |
-| 41, 42 | `strings_tags_core.bin`, `strings_tags_poi.bin` | FCC2 bundle tiers, edited in record order |
-| 43 | `strings_poi_everything.bin` | the planet everything tier’s FCC2 name pool, edited in slot order (v31) |
+| 41, 42 | `strings_tags_core.bin`, `strings_tags_poi.bin` | FCC3 bundle tiers, edited in record order |
+| 43 | `strings_poi_everything.bin` | the planet everything tier’s FCC3 name pool, edited in slot order (v31) |
 | 44, 46 | `place_tags.bin`, `poi_tags.bin` | STG1 offsets remapped into the names dir's own tier. Place rows and compact POI tiers carry the parent's merge runs inline (stride 0xFE, v28). The all and everything POI tiers use sparse deltas by slot. |
 | 45 | `admin_tags.bin` | STG1 offsets into the names dir's own tier, sparse delta by polygon slot, string remap |
 | 47–49 | `place_imp.bin`, `admin_imp.bin`, `poi_imp.bin` | SDB1 importance values and fallback overrides, no remap |

@@ -6,7 +6,7 @@
 
 namespace string_files {
 
-// Writes a pool given in pieces as FCC2 to out, holding one bucket: the
+// Writes a pool given in pieces as FCC3 to out, holding one bucket: the
 // table goes to a scratch file at spill_path until finish appends it (the
 // patcher's constant memory). on_bucket, if given, sees each bucket as it
 // goes out.

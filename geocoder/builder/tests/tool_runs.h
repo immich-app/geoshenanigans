@@ -138,7 +138,7 @@ inline const std::vector<WrittenFamily>& written_families() {
     return f;
 }
 
-// The dir as the builder writes it: its string tiers as FCC2
+// The dir as the builder writes it: its string tiers as FCC3
 // (string_files.h), and each family of written_families it holds encoded.
 inline BuildDir as_written(const BuildDir& files) {
     BuildDir out = files;

@@ -46,7 +46,7 @@ std::vector<char> file_bytes(const std::string& path) {
     return {std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
 }
 
-// A string tier's pool, decoded from its FCC2 file (string_files.h).
+// A string tier's pool, decoded from its FCC3 file (string_files.h).
 std::vector<char> pool_bytes(const std::string& path) {
     const std::vector<char> f = file_bytes(path);
     std::vector<char> pool;

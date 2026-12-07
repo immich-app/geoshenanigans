@@ -1177,7 +1177,7 @@ static int logical_size(const std::string& dir) {
     return 0;
 }
 
-// A string tier's pool, as the diff reads it: the file at path (FCC2,
+// A string tier's pool, as the diff reads it: the file at path (FCC3,
 // string_files.h) decoded into the scratch file `to` and mapped, as mmap_file
 // maps a file: {nullptr, 0} for a missing file or an empty pool. The scratch
 // file goes at once; its pages stay until the pool is unmapped.
@@ -1577,7 +1577,7 @@ static int run(int argc, char* argv[]) {
     // and may be borrowed; a newly shipped one is sent whole at the end.
     const ShippedStringTiers tier_files = shipped_string_tiers(old_dir, new_dir);
     const uint32_t shipped = tier_files.shipped;
-    // Each day's string tiers: each tier's pool, decoded from its FCC2 file
+    // Each day's string tiers: each tier's pool, decoded from its FCC3 file
     // into scratch and mapped (map_string_pool), and the hash of a shipped
     // tier's file. String tiers may be absent from the input dir when
     // geocoder-diff is invoked on a per-variant subdir (e.g.

@@ -121,7 +121,7 @@ std::map<std::string, std::vector<char>> tree(const std::string& dir) {
     return files;
 }
 
-// The names a strings_core.bin (FCC2) holds, in its order.
+// The names a strings_core.bin (FCC3) holds, in its order.
 std::vector<std::string> names_in(const std::vector<char>& file) {
     string_files::Decoder d(reinterpret_cast<const uint8_t*>(file.data()), file.size());
     std::vector<char> pool;

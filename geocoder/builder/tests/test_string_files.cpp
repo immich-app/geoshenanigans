@@ -1,6 +1,6 @@
 // The string tiers' codec (src/string_files.h): random pools (empty strings,
 // strings of the longest length, prefixes shared across bucket cuts) round
-// trip through FCC2 and cut where the rule says; the encoder given its pool in
+// trip through FCC3 and cut where the rule says; the encoder given its pool in
 // any pieces or a whole string at a time, the patcher's SpillWriter and the
 // builder's write_file write the same file, and so do buckets put whole at
 // cuts; a small pool's file is the bytes the format gives
@@ -124,8 +124,10 @@ TEST(string_files_shared_prefixes_across_a_cut_start_the_bucket_whole) {
         const uint32_t span = string_files::rd16(&f[ft.body + 4 * size_t(b)]);
         const uint32_t size = string_files::rd16(&f[ft.body + 4 * size_t(b) + 2]);
         const std::string& head = strings[k];
-        CHECK_EQ(uint32_t(f[coded]), uint32_t(head.size()));
-        CHECK(std::string(reinterpret_cast<const char*>(&f[coded + 1]), head.size()) == head);
+        // Its header: no lcp, and the 22 bytes as 15 + 7.
+        CHECK_EQ(uint32_t(f[coded]), 0x0Fu);
+        CHECK_EQ(uint32_t(f[coded + 1]), uint32_t(head.size() - 15));
+        CHECK(std::string(reinterpret_cast<const char*>(&f[coded + 2]), head.size()) == head);
         for (size_t held = 0; held < span; k++) held += strings[k].size() + 1;
         coded += size;
     }
@@ -194,8 +196,8 @@ TEST(string_files_encoder_writers_and_pieces_write_one_file) {
     CHECK(!std::filesystem::exists(dir.path() + "/patched.table"));  // the spill is gone
     CHECK(!std::filesystem::exists(dir.path() + "/put.table"));
     // The empty pool is the footer alone.
-    CHECK(encode("") == hex("0000000000000000" "46434332"));
-    CHECK(decode(hex("0000000000000000" "46434332")).empty());
+    CHECK(encode("") == hex("0000000000000000" "46434333"));
+    CHECK(decode(hex("0000000000000000" "46434333")).empty());
 }
 
 TEST(string_files_buckets_put_whole_at_cuts_write_one_file) {
@@ -252,7 +254,7 @@ TEST(string_files_buckets_put_whole_at_cuts_write_one_file) {
     later.b = 1;
     CHECK_EQ(refusal_of([&] { d.skip(later); }), std::string("Malformed string tier: a bucket skipped out of turn"));
     std::vector<uint8_t> past = f;
-    past[0] = 0x7F;  // the first string's length past the bucket
+    past[0] = 0x0E;  // the first string's length past the bucket
     string_files::Decoder pd(past.data(), past.size());
     REQUIRE(pd.peek(e));
     const char* s;
@@ -272,21 +274,80 @@ TEST(string_files_small_pool_is_the_bytes_the_format_gives) {
     strings.push_back(std::string(520, 'x'));
     strings.push_back("b");
     std::vector<uint8_t> want = hex(
-        "0000076e616d6520303006013106013206013306013406013506013606013706013806013905023130060131060132060133060134060135"
-        "076e616d65203136060137060138060139050232300601310601320601330601340601350601360601370601380601390502333006013100"
-        "064265726c696e00055061726973"
-        "8804");
+        "00076e616d6520303061316132613361346135613661376138613952313061316132613361346135"
+        "076e616d652031366137613861395232306131613261336134613561366137613861395233306131"
+        "064265726c696e055061726973"
+        "0ff903");
     want.insert(want.end(), 520, 'x');
-    const std::vector<uint8_t> tail = hex("0162" "810038008d00460009020a020200020004000000190300004643433" "2");
+    const std::vector<uint8_t> tail = hex("0162" "810028008d00350009020b020200020004000000190300004643433" "3");
     want.insert(want.end(), tail.begin(), tail.end());
     CHECK(encode(pool_of(strings)) == want);
     CHECK(decode(want) == pool_of(strings));
 }
 
+TEST(string_files_headers_take_a_nibble_or_an_escape) {
+    // A value below 15 is its nibble; 15 and past are the nibble 15 and an
+    // escape varint of the rest, lcp's before slen's.
+    auto header = [](size_t lcp, size_t slen) {
+        uint8_t b[8];
+        return std::vector<uint8_t>(b, b + string_files::put_header(b, lcp, slen));
+    };
+    CHECK(header(0, 0) == std::vector<uint8_t>{0x00});
+    CHECK(header(14, 14) == std::vector<uint8_t>{0xEE});
+    CHECK(header(14, 15) == (std::vector<uint8_t>{0xEF, 0x00}));
+    CHECK(header(15, 14) == (std::vector<uint8_t>{0xFE, 0x00}));
+    CHECK(header(16, 16) == (std::vector<uint8_t>{0xFF, 0x01, 0x01}));
+    CHECK(header(300, 0) == (std::vector<uint8_t>{0xF0, 0x9D, 0x02}));
+    CHECK(header(0, 300) == (std::vector<uint8_t>{0x0F, 0x9D, 0x02}));
+    const size_t values[] = {0, 1, 14, 15, 16, 142, 143, 300, 16397, 16398, string_files::MAX_STRING};
+    size_t wrong = 0;
+    for (size_t lcp : values) {
+        for (size_t slen : values) {
+            const std::vector<uint8_t> h = header(lcp, slen);
+            size_t at = 0;
+            uint32_t l = 0, s = 0;
+            wrong += !string_files::get_header(h.data(), h.size(), at, l, s) || at != h.size() || l != lcp || s != slen;
+            // Cut short anywhere, it doesn't read.
+            for (size_t n = 0; n < h.size(); n++) {
+                at = 0;
+                wrong += string_files::get_header(h.data(), n, at, l, s);
+            }
+        }
+    }
+    CHECK_EQ(wrong, size_t(0));
+    // An escape in more bytes than it needs doesn't read: 15 + 0 as 0x80 0x00,
+    // 15 + 1 as 0x81 0x00.
+    for (const std::vector<uint8_t>& h : {std::vector<uint8_t>{0xF0, 0x80, 0x00}, std::vector<uint8_t>{0x0F, 0x81, 0x00},
+                                          std::vector<uint8_t>{0xFF, 0x00, 0x80, 0x00}}) {
+        size_t at = 0;
+        uint32_t l = 0, s = 0;
+        CHECK(!string_files::get_header(h.data(), h.size(), at, l, s));
+    }
+    // A bucket whose strings share 14, 15 and 16 bytes and add as many, and a
+    // first string of 32: the headers the format gives, under 128 bytes so no
+    // cut falls among them.
+    const std::string p14(14, 'p');
+    const std::vector<std::string> strings = {std::string(16, 'p') + std::string(16, 'a'), p14 + std::string(14, 'b'),
+                                              p14 + "b" + std::string(15, 'c'), p14 + "bc" + std::string(16, 'd')};
+    std::vector<uint8_t> want = {0x0F, 0x11};
+    want.insert(want.end(), strings[0].begin(), strings[0].end());
+    want.push_back(0xEE);
+    want.insert(want.end(), 14, 'b');
+    want.insert(want.end(), {0xFF, 0x00, 0x00});
+    want.insert(want.end(), 15, 'c');
+    want.insert(want.end(), {0xFF, 0x01, 0x01});
+    want.insert(want.end(), 16, 'd');
+    const std::vector<uint8_t> f = encode(pool_of(strings));
+    REQUIRE(string_files::read_footer(f.data(), f.size()).buckets == 1u);
+    CHECK(std::vector<uint8_t>(f.begin(), f.begin() + want.size()) == want);
+    CHECK_EQ(f.size(), want.size() + 4 + string_files::FOOTER_BYTES);
+    CHECK(decode(f) == pool_of(strings));
+}
+
 TEST(string_files_encoder_refuses_pools_it_cant_hold) {
     const std::string longest(string_files::MAX_STRING, 'q');
     CHECK(decode(encode(pool_of({"a", longest, "b"}))) == pool_of({"a", longest, "b"}));
-    const std::string too_long = "A string tier can't hold a string of 65533 bytes or more (at most 65532)";
+    const std::string too_long = "A string tier can't hold a string of 65532 bytes or more (at most 65531)";
     CHECK_EQ(refusal_of([&] { encode(pool_of({"a", longest + "q"})); }), too_long);
     // In pieces, the string's bytes so far already too many.
     CHECK_EQ(refusal_of([&] {
@@ -339,11 +400,11 @@ std::string refusal(const std::vector<uint8_t>& f) {
 TEST(string_files_decoder_refuses_every_file_it_never_writes) {
     const std::string M = "Malformed string tier: ";
     // The canonical bytes decode: "ab", "abc" (lcp 2).
-    CHECK_EQ(refusal(file_of({{bytes(std::string("\x02" "ab\x02\x01" "c", 6)), 7}})), std::string());
+    CHECK_EQ(refusal(file_of({{bytes(std::string("\x02" "ab\x21" "c", 5)), 7}})), std::string());
     CHECK_EQ(refusal({}), M + "a file of 0 bytes, shorter than its footer");
     std::vector<uint8_t> magic = encode(pool_of({"a"}));
-    magic.back() = '3';
-    CHECK_EQ(refusal(magic), M + "no FCC2 footer");
+    magic.back() = '2';  // FCC2, the format before
+    CHECK_EQ(refusal(magic), M + "no FCC3 footer");
     CHECK_EQ(refusal(file_of({}, 0, 5)), M + "a table of 5 buckets past the file's start");
     CHECK_EQ(refusal(file_of({}, 3, 0)), M + "0 buckets of 3 bytes in a body of 0");
     CHECK_EQ(refusal(file_of({{bytes(std::string("\x01" "a", 2)), 2}}, 0)), M + "1 buckets of 0 bytes in a body of 2");
@@ -356,20 +417,25 @@ TEST(string_files_decoder_refuses_every_file_it_never_writes) {
         CHECK_EQ(refusal(f), M + "bucket 0 runs past the body");
     }
     CHECK_EQ(refusal(file_of({{bytes(std::string("\x01" "a", 2)), 2}}, 1)), M + "bucket 0 runs past the pool's bytes");
-    // A varint in more bytes than it needs.
-    CHECK_EQ(refusal(file_of({{bytes(std::string("\x81\x00" "a", 3)), 2}})), M + "bucket 0 has a bad varint");
-    CHECK_EQ(refusal(file_of({{bytes(std::string("\x01" "a\x02\x00", 4)), 4}})), M + "bucket 0 shares more than the string before");
+    // An escape in more bytes than it needs: 15 + 0 as 0x80 0x00.
+    CHECK_EQ(refusal(file_of({{bytes(std::string("\x0F\x80\x00", 3) + std::string(15, 'a')), 16}})),
+             M + "bucket 0 has a bad varint");
+    // A header cut short by the bucket's end: its escape missing.
+    CHECK_EQ(refusal(file_of({{bytes(std::string("\x01" "a\xF0", 3)), 2}})), M + "bucket 0 has a bad varint");
+    CHECK_EQ(refusal(file_of({{bytes(std::string("\x01" "a\x20", 3)), 4}})), M + "bucket 0 shares more than the string before");
+    // A bucket's first string sharing with none before it.
+    CHECK_EQ(refusal(file_of({{bytes(std::string("\x11" "a", 2)), 2}})), M + "bucket 0 shares more than the string before");
     CHECK_EQ(refusal(file_of({{bytes(std::string("\x03" "a", 2)), 4}})), M + "bucket 0 runs past its size");
     CHECK_EQ(refusal(file_of({{bytes(std::string("\x02" "ab", 3)), 2}})), M + "bucket 0 holds more than its span");
     CHECK_EQ(refusal(file_of({{bytes(std::string("\x02" "a\0", 3)), 3}})), M + "bucket 0 holds a NUL in a string");
     // "ab" then "ac" coded as lcp 0: it shares the "a".
-    CHECK_EQ(refusal(file_of({{bytes(std::string("\x02" "ab\x00\x02" "ac", 7)), 6}})),
+    CHECK_EQ(refusal(file_of({{bytes(std::string("\x02" "ab\x02" "ac", 6)), 6}})),
              M + "bucket 0 shares less than the string before");
     // Two buckets where the rule cuts nowhere, and one where it cuts past 512.
     CHECK_EQ(refusal(file_of({{bytes(std::string("\x01" "a", 2)), 2}, {bytes(std::string("\x01" "b", 2)), 2}})),
              M + "bucket 1 starts where no cut is");
     {
-        std::vector<uint8_t> big = bytes(std::string("\x01" "a\x00\x88\x04", 5));
+        std::vector<uint8_t> big = bytes(std::string("\x01" "a\x0F\xF9\x03", 5));
         big.insert(big.end(), 520, 'x');
         CHECK_EQ(refusal(file_of({{big, 2 + 521}})), M + "bucket 0 goes past a cut");
     }

@@ -1022,7 +1022,7 @@ void write_index(const ParsedData& data, const std::string& output_dir, IndexMod
             }
         }
     }
-    // Per-tier strings files, FCC2 (string_files.h). Each mode writes the tiers its records can
+    // Per-tier strings files, FCC3 (string_files.h). Each mode writes the tiers its records can
     // reference (see string_home_tier): admin → CORE+POSTCODE, no-addresses
     // → +STREET, full → +ADDR. The postcode tier also holds house numbers
     // and street names that double as postcodes, so it ships even in a

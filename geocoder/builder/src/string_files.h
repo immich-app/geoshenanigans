@@ -1,21 +1,23 @@
 // The string tiers as they sit on disk (strings_core.bin, strings_street.bin,
-// strings_addr.bin, strings_postcode.bin, strings_poi.bin): FCC2, front-coded
+// strings_addr.bin, strings_postcode.bin, strings_poi.bin): FCC3, front-coded
 // buckets cut by content. The builder writes them and the patcher rebuilds
 // them through Encoder below; the server reads them in place
 // (server/src/strings.rs). The patch tools diff and replay the logical form, a
 // tier's pool: its strings back to back, each ended by a NUL. A string id is
 // the offset of a string's first byte in that pool (strings_layout.json places
-// the tiers in one id space), and FCC2 keeps the ids. The encoder's choices
+// the tiers in one id space), and FCC3 keeps the ids. The encoder's choices
 // are fixed, so a pool has one encoding, and the decoder refuses any other.
 //
 // A tier's file:
 //   the body: the buckets back to back. A bucket holds a run of the pool's
-//     strings: the first as varint(len) and its len bytes; each next one as
-//     varint(lcp), varint(slen) and its slen bytes past the lcp bytes it
-//     shares with the string before it, lcp the most it shares;
+//     strings, each as a header and then the bytes past the lcp bytes it
+//     shares with the string before it (lcp the most it shares; 0 for a
+//     bucket's first string, which it holds whole): slen bytes. The header is
+//     one byte, min(lcp, 15) << 4 | min(slen, 15), then varint(lcp - 15) when
+//     its lcp nibble is 15 and varint(slen - 15) when its slen nibble is 15;
 //   the table: per bucket, u16 span (its strings' bytes, NULs included) then
 //     u16 size (its bytes in the body);
-//   footer, 12 bytes: the buckets (u32), the pool's bytes (u32), "FCC2".
+//   footer, 12 bytes: the buckets (u32), the pool's bytes (u32), "FCC3".
 // The cut (cuts_before): a bucket holding `held` bytes ends before the next
 // string s once it holds at least MIN_CUT bytes and fnv1a64(s) >> 32 is
 // 0 mod PERIOD, or when s would take it past MAX_SPAN. A bucket then starts
@@ -43,13 +45,14 @@
 
 namespace string_files {
 
-inline constexpr char MAGIC[4] = {'F', 'C', 'C', '2'};
+inline constexpr char MAGIC[4] = {'F', 'C', 'C', '3'};
 inline constexpr size_t FOOTER_BYTES = 12, ENTRY_BYTES = 4;
-// FCC2-256: the bucket target B = 256 bytes, cut at B / 2 to 2B, one string in
+// FCC3-256: the bucket target B = 256 bytes, cut at B / 2 to 2B, one string in
 // B / 32 a cut point.
 inline constexpr uint32_t MIN_CUT = 128, MAX_SPAN = 512, PERIOD = 8;
-// The longest string: its bucket's span and size fit 16 bits.
-inline constexpr size_t MAX_STRING = 65532;
+// The longest string: its bucket's span and size fit 16 bits (its header
+// takes 4 bytes).
+inline constexpr size_t MAX_STRING = 65531;
 inline constexpr size_t MAX_BUCKET = 0xFFFF;
 
 // name: the file, or "string tier".
@@ -102,6 +105,34 @@ inline bool get_varint(const uint8_t* p, size_t end, size_t& at, uint32_t& v) {
     return false;
 }
 
+// A string's header (lcp, slen): its byte, and the escapes of the nibbles
+// that are 15.
+inline size_t put_header(uint8_t* o, size_t lcp, size_t slen) {
+    o[0] = uint8_t(std::min<size_t>(lcp, 15) << 4 | std::min<size_t>(slen, 15));
+    size_t n = 1;
+    if (lcp >= 15) n += put_varint(o + n, lcp - 15);
+    if (slen >= 15) n += put_varint(o + n, slen - 15);
+    return n;
+}
+// A header at p[at, end), its escapes varints in their fewest bytes: false for
+// any other. A value has one header: below 15 its nibble, else 15 and the rest.
+inline bool get_header(const uint8_t* p, size_t end, size_t& at, uint32_t& lcp, uint32_t& slen) {
+    if (at >= end) return false;
+    const uint8_t h = p[at++];
+    lcp = h >> 4;
+    slen = h & 15;
+    uint32_t v = 0;
+    if (lcp == 15) {
+        if (!get_varint(p, end, at, v)) return false;
+        lcp += v;
+    }
+    if (slen == 15) {
+        if (!get_varint(p, end, at, v)) return false;
+        slen += v;
+    }
+    return true;
+}
+
 struct Footer {
     uint32_t buckets = 0, raw_size = 0;
     uint64_t body = 0;  // the body's bytes; the table follows them
@@ -116,7 +147,7 @@ inline void put_footer(uint8_t* f, uint32_t buckets, uint32_t raw_size) {
 // The footer of a file of `size` bytes at `file`, checked against the size.
 inline Footer parse_footer(const uint8_t* f, uint64_t size, const std::string& name = "string tier") {
     if (size < FOOTER_BYTES) malformed(name, "a file of " + std::to_string(size) + " bytes, shorter than its footer");
-    if (memcmp(f + 8, MAGIC, 4) != 0) malformed(name, "no FCC2 footer");
+    if (memcmp(f + 8, MAGIC, 4) != 0) malformed(name, "no FCC3 footer");
     Footer ft;
     ft.buckets = rd32(f);
     ft.raw_size = rd32(f + 4);
@@ -211,7 +242,7 @@ private:
         unencodable("a string of " + std::to_string(n) + " bytes or more (at most " + std::to_string(MAX_STRING) + ")");
     }
     // The bucket's bytes go straight into bucket_ (a bucket of two strings or
-    // more spans at most MAX_SPAN bytes, so its varints keep it within
+    // more spans at most MAX_SPAN bytes, so its headers keep it within
     // MAX_BUCKET, as does a string alone of MAX_STRING bytes), and prev_ keeps
     // the string before: only the bytes past their common prefix change.
     void add(const char* s, size_t len) {
@@ -219,12 +250,8 @@ private:
         if (raw_ + len + 1 > UINT32_MAX) unencodable("a pool of 4 GiB or more");
         if (span_ && cuts_before(span_, s, len)) flush();
         uint8_t* o = bucket_.get() + size_;
-        size_t lcp = 0;
-        if (span_) {
-            lcp = common_prefix(s, prev_.get(), std::min(len, prev_len_));
-            o += put_varint(o, lcp);
-        }
-        o += put_varint(o, len - lcp);
+        const size_t lcp = span_ ? common_prefix(s, prev_.get(), std::min(len, prev_len_)) : 0;
+        o += put_header(o, lcp, len - lcp);
         memcpy(o, s + lcp, len - lcp);
         size_ = size_t(o - bucket_.get()) + (len - lcp);
         memcpy(prev_.get() + lcp, s + lcp, len - lcp);
@@ -304,7 +331,7 @@ inline std::vector<uint8_t> encode(const char* pool, size_t size) {
     return w.finish();
 }
 
-// Writes a pool to path as FCC2 (the builder: the table is held, 4 bytes a
+// Writes a pool to path as FCC3 (the builder: the table is held, 4 bytes a
 // bucket).
 inline void write_file(const std::string& path, const char* pool, size_t size) {
     FILE* f = fopen(path.c_str(), "wb");
@@ -378,19 +405,19 @@ public:
     // A bucket's first string, which it holds whole: len bytes at s.
     void first_of(const Entry& e, const char*& s, size_t& len) const {
         size_t at = 0;
-        uint32_t l = 0;
-        if (!get_varint(e.coded, e.size, at, l)) bad(e.b, " has a bad varint");
+        uint32_t lcp = 0, l = 0;
+        if (!get_header(e.coded, e.size, at, lcp, l)) bad(e.b, " has a bad varint");
+        if (lcp) bad(e.b, " shares more than the string before");
         if (l > e.size - at) bad(e.b, " runs past its size");
         s = reinterpret_cast<const char*>(e.coded + at);
         len = l;
     }
-    // A bucket's strings, counted by its varints, undecoded.
+    // A bucket's strings, counted by their headers, undecoded.
     uint32_t count_of(const Entry& e) const {
         size_t at = 0;
         uint32_t n = 0, lcp = 0, sl = 0;
-        for (bool first = true; at < e.size; first = false, n++) {
-            if ((!first && !get_varint(e.coded, e.size, at, lcp)) || !get_varint(e.coded, e.size, at, sl))
-                bad(e.b, " has a bad varint");
+        for (; at < e.size; n++) {
+            if (!get_header(e.coded, e.size, at, lcp, sl)) bad(e.b, " has a bad varint");
             if (sl > e.size - at) bad(e.b, " runs past its size");
             at += sl;
         }
@@ -416,8 +443,7 @@ public:
         size_t at = 0, o = 0, prev = 0, prev_len = 0;
         for (bool first = true; at < csize; first = false) {
             uint32_t lcp = 0, sl = 0;
-            if (!first && !get_varint(p, csize, at, lcp)) bad(" has a bad varint");
-            if (!get_varint(p, csize, at, sl)) bad(" has a bad varint");
+            if (!get_header(p, csize, at, lcp, sl)) bad(" has a bad varint");
             if (lcp > prev_len) bad(" shares more than the string before");
             if (sl > csize - at) bad(" runs past its size");
             const size_t len = size_t(lcp) + sl;

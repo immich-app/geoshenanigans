@@ -2653,7 +2653,7 @@ struct TierEdit {
     StringTierEdit edit() const { return edit_of(bytes); }
 };
 
-// The hash of a pool's FCC2 file (string_tier_file_hash), as the diff takes
+// The hash of a pool's FCC3 file (string_tier_file_hash), as the diff takes
 // it from the file.
 uint64_t pool_file_hash(std::string_view pool) {
     const std::vector<uint8_t> f = string_files::encode(pool.data(), pool.size());
@@ -2700,7 +2700,7 @@ std::vector<uint32_t> starts_of(const std::string& pool, uint32_t base) {
     return out;
 }
 
-// A shipped tier's walk (rebuild_string_tier) over an old pool's FCC2 file
+// A shipped tier's walk (rebuild_string_tier) over an old pool's FCC3 file
 // in memory, its runs added to remap: the new file it wrote (its hash in the
 // walk's new_hash, as the patcher fills it) and the pool it holds, and what it
 // read and wrote.
@@ -3221,7 +3221,7 @@ TEST(patch_format_rebuild_finds_a_diff_the_old_pool_cannot_place) {
 }
 
 TEST(patch_format_string_tier_walk_writes_strings_and_reads_nothing_it_passed) {
-    // 120,000 names, one of the longest length a tier holds. Mixed: every
+    // 160,000 names, one of the longest length a tier holds. Mixed: every
     // seventh deleted and every fifth followed by an added one (sorted, or
     // put before it, which an indexed tier's order allows). Deleted suffix:
     // the same up to name 10,000, then every name deleted, the long one too.
@@ -3245,7 +3245,7 @@ TEST(patch_format_string_tier_walk_writes_strings_and_reads_nothing_it_passed) {
                          Case{"all deleted", Shape::AllDeleted, true}}) {
         const int failures_before = gctest::failures();
         std::vector<std::string> o, n;
-        for (uint32_t i = 0; i < 120000; i++) {
+        for (uint32_t i = 0; i < 160000; i++) {
             char b[16];
             std::snprintf(b, sizeof b, "name %07u", i);
             const std::string w = i == 12345 ? b + std::string(string_files::MAX_STRING - 12, 'z') : b;

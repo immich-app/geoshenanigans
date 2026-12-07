@@ -716,7 +716,7 @@ static int run(int argc, char* argv[]) {
             const StringTierEdit& edit = strings.edits[t];
             total_added += edit.n_added;
             total_deleted += edit.n_deleted;
-            // The tier's file is FCC2 (string_files.h): the walk copies the old
+            // The tier's file is FCC3 (string_files.h): the walk copies the old
             // buckets the edit leaves whole and decodes the others, and the
             // new pool is encoded as it is written, its bucket table put aside
             // in the scratch dir. Both files hash as the walk passes them.
