@@ -941,9 +941,9 @@ them, whichever way a client got them.
   at a time) and the stream sends only each chunk's head and refs, its first
   ref as a difference from the chunk before it's, and with the head a bit
   that marks a ring block's first chunk, which the encoder takes from the
-  dir's ring offsets beside the unit's members. Version 6 (build 36) decodes
-  PNL6 and PCL1: the nodes section sends each block's k (0, or 16 for a
-  block on the place grid) after its widths and each row's type field, and
+  dir's ring offsets beside the unit's members. PNL6 and PCL1: the nodes
+  section sends each block's k (0 for float order keys, 14 for the Cities
+  grid or 16 for the fine grid) after its widths and each row's type field, and
   the decoder writes the block's mask of its rows' fields and each row's
   rank among it; the cells section sends each cell's key and first row and
   the visible rows as its tail, and the decoder writes the keys' Elias-Fano
@@ -1008,7 +1008,7 @@ them, whichever way a client got them.
   latest.json on the build before (the test portal fetches those files only
   as the unit) and pruning no build.
 - **Versioned**: the stream and configurations.json's `units` carry the
-  transport version, 7 (the template's `transport.version`, held to the
+  transport version, 8 (the template's `transport.version`, held to the
   library's `TRANSPORT_VERSION`). Setup builds fresh when yesterday's units
   are of another version, since the fetch of yesterday's index decodes them
   with tonight's `geocoder-transport`; a client refuses a version it doesn't
@@ -1036,7 +1036,7 @@ build 23's unit of the old rows with their cells and entries files, and take
 257,858,727 B (245.91 MiB), and addresses and max, whose full
 dir holds the same two files, 0.14 MiB more than above too.
 
-## Patch Format (.gcpatch, version 34)
+## Patch Format (.gcpatch, version 35)
 
 Tag row files (`place_tags.bin`, `admin_tags.bin` and `poi_tags.bin`, ids 44–46)
 use STG1 in the dataset and the existing u32 logical rows in the patch.
@@ -1051,8 +1051,9 @@ files, old file sizes and strings sections are read by position, everything
 after them by marker):
 
 ```
-Header: "GCPATCH\0" (8) + version=34 (u32) + flags=0 (u32)
-  (a v34 patcher accepts only v34 patches; the v8 to v34 changes are marked
+Header: "GCPATCH\0" (8) + version=35 (u32) + flags (u32)
+  (bit 0 selects the 2^-14 degree grid when replay writes the place files;
+  a v35 patcher accepts only v35 patches; the v8 to v35 changes are marked
   below)
 
 Client Files: marker 0xFFFFFFF2 (u32) + n (u32)

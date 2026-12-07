@@ -15,6 +15,8 @@
 #include <utility>
 #include <vector>
 
+#include <s2/s2cell_id.h>
+#include <s2/s2latlng.h>
 #include <unistd.h>
 
 #include "admin_polygon_files.h"
@@ -29,6 +31,7 @@
 #include "side_blocks.h"
 #include "string_files.h"
 #include "pool_strings.h"
+#include "s2_helpers.h"
 #include "test_framework.h"
 #include "types.h"
 
@@ -325,6 +328,60 @@ TEST(admin_minimal_ships_only_the_core_strings_its_records_name) {
     CHECK_EQ(places[3]._pad1, uint8_t(PLACE_FLAG_HIDDEN | PLACE_FLAG_LABEL_OF));
     CHECK_EQ(places[3].name_id, NO_DATA);
     CHECK(name_in(r.own_dir, polygons[1].name_id) == r.shared_name(r.data.place_nodes[Region::HARBOUR_CITY].name_id));
+}
+
+TEST(cities_visible_places_use_the_snapped_coordinates_and_cell_keys) {
+    Region r;
+    constexpr float scale = 1 << 14;
+    const auto cell_key = [](float lat, float lng) {
+        return place_files::cell_key(S2CellId(S2LatLng::FromDegrees(lat, lng)).parent(kAdminCellLevel).id());
+    };
+    auto& orphan = r.data.place_nodes[Region::MILL_VILLAGE];
+    orphan.lat = 0;
+    orphan.lng = -0.375f / scale;
+    REQUIRE(cell_key(orphan.lat, orphan.lng) != cell_key(0, 0));
+    auto& ford = r.data.place_nodes[Region::FORD_HAMLET];
+    ford.lat = -10.1f;
+    ford.lng = 20.1f;
+    write_admin_minimal(r.data, r.tmp.path.string(), "");
+
+    const auto full = (r.tmp.path / "test-full").string();
+    std::filesystem::create_directories(full);
+    write_place_files(full, r.data.place_nodes, [](uint32_t) { return NO_DATA; });
+    for (const auto& dir : {full, r.own_dir}) {
+        const bool cities = dir == r.own_dir;
+        const auto cells = file_bytes(dir + "/place_cells.bin"), nodes = file_bytes(dir + "/place_nodes.bin"),
+                   hidden = file_bytes(dir + "/place_hidden.bin");
+        const auto u8 = [](const auto& v) { return reinterpret_cast<const uint8_t*>(v.data()); };
+        const auto footer = place_files::read_footer(u8(nodes) + nodes.size() - place_files::FOOTER_BYTES, nodes.size());
+        REQUIRE(footer.rows == 3);
+        CHECK_EQ(int(place_files::read_entry(u8(nodes) + footer.table_at).k), cities ? 14 : 0);
+        size_t visible = 0, labels = 0;
+        place_files::decode(u8(cells), cells.size(), u8(nodes), nodes.size(), u8(hidden), hidden.size(),
+                            [&](const place_files::LogicalPlace& row) {
+            const auto& p = row.node;
+            if (!place_files::is_visible(p)) {
+                const auto& raw = r.data.place_nodes[p.place_type == pt(PlaceType::CITY) ? Region::HARBOUR_CITY : Region::MILL_VILLAGE];
+                CHECK_EQ(place_files::bits_of(p.lat), place_files::bits_of(raw.lat));
+                CHECK_EQ(place_files::bits_of(p.lng), place_files::bits_of(raw.lng));
+                ++labels;
+                return;
+            }
+            ++visible;
+            CHECK_EQ(row.cell_key, cell_key(p.lat, p.lng));
+            if (cities && p.place_type == pt(PlaceType::VILLAGE)) {
+                CHECK_EQ(p.lat, 0.0f);
+                CHECK_EQ(place_files::bits_of(p.lng), 0u);
+                CHECK_EQ(row.cell_key, cell_key(0, 0));
+            } else {
+                const bool hamlet = p.place_type == pt(PlaceType::HAMLET);
+                CHECK_EQ(p.lat, cities ? (hamlet ? -165478.0f : 165478.0f) / scale : (hamlet ? -10.1f : 10.1f));
+                CHECK_EQ(p.lng, cities ? 329318.0f / scale : 20.1f);
+            }
+        });
+        CHECK_EQ(visible, 3u);
+        CHECK_EQ(labels, cities ? 1u : 2u);
+    }
 }
 
 TEST(the_minimal_set_is_written_once_in_its_own_dir_with_its_own_arcs) {

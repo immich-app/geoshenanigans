@@ -11,8 +11,8 @@
 //! type in its low bits and, in PROMOTED_BIT, whether the node is promoted: its rank_address is
 //! its type's, PLACE_NODE_PROMOTION more where it is, which only a type of a rank a relation
 //! promotes (PROMOTABLE_RANKS) is: a row promoting another is none the builder writes, which the
-//! reader leaves out and the transport codec refuses. A block of grid exponent GRID_K holds its
-//! coordinates as grid units, 2^-GRID_K degree from -90 and -180; one of 0 as f32 order keys.
+//! reader leaves out and the transport codec refuses. A block of grid exponent k holds its
+//! coordinates as 2^-k degree units from -90 and -180. An exponent of 0 holds f32 order keys.
 
 use crate::offset_index::{self, OffsetIndex};
 use crate::{FileBytes, PlaceNode, NO_DATA, PLACE_FLAG_HIDDEN, PLACE_FLAG_LABEL_OF, PLACE_NODE_PROMOTION, PLACE_NODE_RANK, PROMOTABLE_RANKS};
@@ -37,6 +37,11 @@ pub(crate) const CELLS_FOOTER_BYTES: usize = 20;
 pub(crate) const MAX_CELL_SHIFT: u32 = 29;
 /// The grid exponent of a block whose coordinates are all on the place grid.
 pub(crate) const GRID_K: u32 = 16;
+pub(crate) const CITIES_GRID_K: u32 = 14;
+
+pub(crate) fn valid_grid_exponent(k: u64) -> bool {
+    k == 0 || k == u64::from(GRID_K) || k == u64::from(CITIES_GRID_K)
+}
 /// A place type's bits.
 pub(crate) const HIDDEN_TYPE_BITS: u32 = 4;
 /// The type field's bit of a promoted node.
@@ -119,8 +124,8 @@ pub(crate) const fn grid_max(offset: u32) -> u32 {
 
 /// The coordinate `units` grid units from -offset: exact in f64 and as an f32.
 #[inline(always)]
-pub(crate) fn grid_coord(units: u32, offset: u32) -> f32 {
-    (f64::from(units) / f64::from(1u32 << GRID_K) - f64::from(offset)) as f32
+pub(crate) fn grid_coord(units: u32, offset: u32, k: u32) -> f32 {
+    (f64::from(units) / f64::from(1u32 << k) - f64::from(offset)) as f32
 }
 
 /// A coordinate's grid units from -offset where it is on the grid (not -0.0, within
@@ -135,7 +140,7 @@ pub(crate) fn grid_units(c: f32, offset: u32) -> Option<u32> {
         return None;
     }
     let units = u as u32;
-    (grid_coord(units, offset).to_bits() == c.to_bits()).then_some(units)
+    (grid_coord(units, offset, GRID_K).to_bits() == c.to_bits()).then_some(units)
 }
 
 /// A block's table entry: its bases, where it starts, its widths and its grid exponent.
@@ -154,7 +159,7 @@ impl Block {
     #[inline(always)]
     fn coord(&self, base: u32, d: u32, offset: u32) -> f32 {
         let units = base.wrapping_add(d);
-        if self.k == 0 { f32::from_bits(from_order_key(units)) } else { grid_coord(units, offset) }
+        if self.k == 0 { f32::from_bits(from_order_key(units)) } else { grid_coord(units, offset, self.k) }
     }
 }
 
@@ -436,7 +441,7 @@ impl PlaceFiles {
             wn: e[14] as u32,
             k: e[15] as u32,
         };
-        let ok = block.wl <= 32 && block.wg <= 32 && block.wn <= 32 && (block.k == 0 || block.k == GRID_K);
+        let ok = block.wl <= 32 && block.wg <= 32 && block.wn <= 32 && valid_grid_exponent(u64::from(block.k));
         (ok && block.offset + MASK_BYTES <= self.table_at).then_some(block)
     }
 

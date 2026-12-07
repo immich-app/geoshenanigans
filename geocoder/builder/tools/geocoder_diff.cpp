@@ -850,6 +850,18 @@ static uint64_t place_logical_size(const LogicalFamily&, const std::string& dir)
     }
     return place_files::LOGICAL_STRIDE * (uint64_t{f.rows} + hidden);
 }
+
+static bool uses_cities_place_grid(const std::string& dir) {
+    if (dir.empty()) return false;
+    MappedFile nodes = mmap_file(dir + "/" + place_files::NODES_FILE);
+    if (!nodes.data) return false;
+    const auto* bytes = reinterpret_cast<const uint8_t*>(nodes.data);
+    const auto footer = place_files::read_footer(bytes + nodes.size - std::min<size_t>(nodes.size, place_files::FOOTER_BYTES),
+                                                  nodes.size);
+    const bool cities = footer.blocks && place_files::read_entry(bytes + footer.table_at).k == place_files::CITIES_GRID_K;
+    unmap_file(nodes);
+    return cities;
+}
 // Decodes dir's postcode centroid files into to's postcode_centroids.bin,
 // their logical stream; false: dir has neither. Refuses a dir with one.
 static bool decode_postcode_files(const LogicalFamily&, const std::string& dir, const std::string& to) {
@@ -1327,7 +1339,7 @@ static void append_old_file_hash(std::vector<char>& patch, const std::string& ol
 // give, before writing a byte of the section.
 static void serialize_merge(std::vector<char>& patch, const FileMergeResult& r, const std::string& old_dir,
                             const std::string& new_dir, const PatcherStringRemap& strings,
-                            OffsetFixupLimits offset_limits) {
+                            OffsetFixupLimits offset_limits, bool allow_copy = true) {
     auto wv = [&](const void* data, size_t size) {
         patch.insert(patch.end(), (const char*)data, (const char*)data + size);
     };
@@ -1339,7 +1351,7 @@ static void serialize_merge(std::vector<char>& patch, const FileMergeResult& r, 
     // identical (addr_vertices / street_nodes were byte-equal yet encoded
     // ~0.1 MiB each on a same-PBF planet diff). Skipped automatically when
     // either file isn't present at <dir>/<name> (mmap returns null).
-    if (!old_dir.empty() &&
+    if (allow_copy && !old_dir.empty() &&
         try_emit_copy_old(patch, static_cast<uint32_t>(r.id),
                           merge_path(old_dir, r.name), merge_path(new_dir, r.name),
                           r.old_size, r.new_size, r.name.c_str()))
@@ -1754,7 +1766,8 @@ static int run(int argc, char* argv[]) {
     if (!id_old_meta.empty()) std::cerr << "Identity sidecars: " << id_old_meta << " -> " << id_new_meta << std::endl;
     if (identity_slots) std::cerr << "Identity keys: each record's slot" << std::endl;
     patch.insert(patch.end(), GCPATCH_MAGIC, GCPATCH_MAGIC + 8);
-    uint32_t ver = GCPATCH_VERSION, flags = 0; // custom merge-sequence format
+    const bool cities_place_grid = uses_cities_place_grid(new_dir);
+    const uint32_t ver = GCPATCH_VERSION, flags = cities_place_grid ? GCPATCH_CITIES_PLACE_GRID : 0;
     wval(patch, &ver, 4); wval(patch, &flags, 4);
     {
         std::list<std::vector<char>> inline_contents;
@@ -2585,7 +2598,8 @@ static int run(int argc, char* argv[]) {
     serialize_merge(patch, res_poi_r, old_dir, new_dir, patcher_strings, offset_fixup_limits);
     serialize_merge(patch, res_poi_v, old_dir, new_dir, patcher_strings, offset_fixup_limits);
     { std::vector<char>().swap(res_poi_v.seq.data); }
-    serialize_merge(patch, res_place_n, old_dir, new_dir, patcher_strings, offset_fixup_limits);
+    serialize_merge(patch, res_place_n, old_dir, new_dir, patcher_strings, offset_fixup_limits,
+                    cities_place_grid == uses_cities_place_grid(old_dir));
     serialize_merge(patch, res_postcodes, old_dir, new_dir, patcher_strings, offset_fixup_limits);
     // The hash of the old postcode_grid.bin, before its section: a day that
     // changes no run sends the grid unchanged, and the patcher copies the old

@@ -57,8 +57,8 @@
 //! - places: cells, a row a unit: key S, first row D; the tail is the visible rows (u32), and
 //!   decode writes the keys' Elias-Fano blocks as it goes, their directory, the rows' gamma codes
 //!   and the samples to scratch files, and those and the footer after the last cell. nodes, a PNL6
-//!   block a unit: lat base D, lng base D, wl D, wg D, wn R, k R (0, or GRID_K for a block on the
-//!   place grid), then the blocks' rows (BLOCK_ROWS a block, the file's last block fewer): lat
+//!   block a unit: lat base D, lng base D, wl D, wg D, wn R, k R (0 for float order keys, 14 for
+//!   the Cities grid or 16 for the fine grid), then the blocks' rows (BLOCK_ROWS a block, the file's last block fewer): lat
 //!   less the base D, lng less the base D, type R (the type field: the place type in its low four
 //!   bits, bit 4 set for a node promoted inside a relation of its rank); decode computes
 //!   each block's mask from its rows' type fields and writes each row's rank among it, writes each

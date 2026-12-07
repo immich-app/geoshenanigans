@@ -1562,11 +1562,11 @@ std::vector<uint32_t> place_file_order(const std::vector<PlaceNode>& nodes, std:
     return order;
 }
 
-void write_place_files(const std::string& dir, const std::vector<PlaceNode>& nodes,
-                       const std::function<uint32_t(uint32_t)>& polygon_name, IndexMode mode) {
+static void write_place_files(const std::string& dir, const std::vector<PlaceNode>& nodes,
+                              const std::function<uint32_t(uint32_t)>& polygon_name, IndexMode mode, uint8_t grid_k) {
     std::vector<uint32_t> keys;
     const auto order = place_file_order(nodes, keys, mode);
-    place_files::MemoryEncoder enc;
+    place_files::MemoryEncoder enc(grid_k);
     for (const uint32_t i : order) {
         // A hidden node's row holds no rank, and a label of its polygon's name takes it from the
         // polygon's record.
@@ -1584,6 +1584,11 @@ void write_place_files(const std::string& dir, const std::vector<PlaceNode>& nod
     write(place_files::CELLS_FILE, files.cells);
     write(place_files::NODES_FILE, files.nodes);
     write(place_files::HIDDEN_FILE, files.hidden);
+}
+
+void write_place_files(const std::string& dir, const std::vector<PlaceNode>& nodes,
+                       const std::function<uint32_t(uint32_t)>& polygon_name, IndexMode mode) {
+    write_place_files(dir, nodes, polygon_name, mode, place_files::GRID_K);
 }
 
 namespace {
@@ -1641,11 +1646,17 @@ std::array<uint32_t, STR_TIER_COUNT + 1> write_admin_minimal_dir(const ParsedDat
         if (!admin_minimal_keeps_place(node.place_type)) continue;
         PlaceNode pn = node;
         remap_place_parent_unhiding_orphans(pn, slots.slot_of);
+        if (place_files::is_visible(pn)) {
+            pn.lat = place_files::snap_cities_coordinate(pn.lat);
+            pn.lng = place_files::snap_cities_coordinate(pn.lng);
+        }
         pn.name_id = strings.name(pn.name_id);
         places.push_back(pn);
         source.push_back(i);
     }
-    write_place_files(dir, places, [&](uint32_t slot) { return slot < records.at_slot.size() ? records.at_slot[slot].name_id : NO_DATA; });
+    write_place_files(dir, places,
+                      [&](uint32_t slot) { return slot < records.at_slot.size() ? records.at_slot[slot].name_id : NO_DATA; },
+                      IndexMode::Full, place_files::CITIES_GRID_K);
 
     // Its admin cell index (compute_admin_index_cells), in its slots, each
     // id's INTERIOR_FLAG kept.

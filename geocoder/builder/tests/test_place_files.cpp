@@ -131,6 +131,12 @@ TEST(place_files_decode_to_the_stream_the_encoder_took) {
     }
 }
 
+TEST(cities_blocks_refuse_an_unsnapped_visible_node) {
+    place_files::MemoryEncoder enc(place_files::CITIES_GRID_K);
+    enc.add(visible(0.1f, 0.2f, 0, 1, key10(0)));
+    CHECK(gctest::refusal_of([&] { enc.finish(); }).find("a visible Cities place off its grid") != std::string::npos);
+}
+
 // place_cells.bin's sections, as its footer places them.
 struct CellSections {
     place_files::CellsFooter f;
@@ -310,7 +316,7 @@ TEST(a_block_of_grid_coordinates_holds_their_units) {
     // A grid exponent the format doesn't give is refused, and so is a block of order keys whose
     // rows are all on the grid: one row at (-90, -180), its keys the bases.
     Files bad = f;
-    bad.nodes[ft.table_at + 15] = 14;
+    bad.nodes[ft.table_at + 15] = 15;
     CHECK(decode_refusal(bad).find("a block table entry out of range") != std::string::npos);
     Files corner = encode({visible(-90.0f, -180.0f, 1, 1, key10(1))});
     const uint64_t at = corner.nodes.size() - 8 - place_files::TABLE_ENTRY_BYTES;

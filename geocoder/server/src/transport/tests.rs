@@ -1114,6 +1114,9 @@ fn a_width_past_its_familys_most_or_a_value_past_its_width_is_refused() {
     let (_, m) = decoded(&grid).unwrap_or_else(|(e, _)| panic!("{e}"));
     assert_eq!(m[1].1, [&[0x44, 0, 0, 0, 0xFC, 0][..], &5u32.to_le_bytes(), &6u32.to_le_bytes(), &[0, 0, 0, 0, 1, 0, 3, 16], &[2, 0, 0, 0], b"PNL6"].concat());
     assert_eq!(refusal(&place_block([5, 6, 33, 0, 3, 0], &[[0, 0, 2, 7]], 29)), "transport: a place block's width past 32 bits");
+    let cities = place_block([5, 6, 0, 0, 3, 14], &[[0, 0, 2, 7]], 29);
+    let (_, m) = decoded(&cities).unwrap_or_else(|(e, _)| panic!("{e}"));
+    assert_eq!(m[1].1, [&[4, 0, 0, 0, 7][..], &5u32.to_le_bytes(), &6u32.to_le_bytes(), &[0, 0, 0, 0, 0, 0, 3, 14], &[1, 0, 0, 0], b"PNL6"].concat());
     assert_eq!(refusal(&place_block([5, 6, 0, 0, 3, 15], &[[0, 0, 2, 7]], 29)), "transport: a place block's grid exponent of 15");
     assert_eq!(refusal(&place_block([5, 6, 0, 0, 2, 0], &[[0, 0, 2, 7]], 29)), "transport: a value of 7 in a field of 2 bits");
     assert_eq!(refusal(&place_block([5, 6, 0, 0, 3, 0], &[[0, 0, 32, 7]], 29)), "transport: a place row's type field past 31");

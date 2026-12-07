@@ -641,13 +641,13 @@ function goldenUnits() {
   });
 }
 
-// A polygons unit (server/src/transport.rs, transport version 7) of admin_polygons.bin and
+// A polygons unit (server/src/transport.rs, transport version 8) of admin_polygons.bin and
 // admin_ring_index.bin of these records, each [ring block length, name, area, triple] (the triple
 // as 4 bytes): the header, one chunk of a row a record, each field raw (R) in a column of its own,
 // and no tail. Decode gives the codes and writes the table and the ring index.
 function polygonsUnit(records, sizes) {
   const members = ['admin_polygons.bin', 'admin_ring_index.bin'];
-  const head = Buffer.concat([Buffer.from('GTT1'), u32(7), Buffer.from([5, 2]),
+  const head = Buffer.concat([Buffer.from('GTT1'), u32(8), Buffer.from([5, 2]),
     ...members.map((m, i) => Buffer.concat([Buffer.from([m.length]), Buffer.from(m), u64(sizes[i])]))]);
   const cols = [
     Buffer.concat(records.map((r) => u32(r[0]))), Buffer.concat(records.map((r) => u32(r[1]))), Buffer.concat(records.map((r) => f32(r[2]))),
@@ -1081,7 +1081,7 @@ test('a resolved fresh install verifies, smoke tests and publishes before servin
         file.size_raw = file.size_zst = bytes;
         const unit = region + '/admin/large.tt.zst';
         file.unit = unit;
-        large.units = { [unit]: { transport_version: 7, size: bytes, files: [paths[0]] } };
+        large.units = { [unit]: { transport_version: 8, size: bytes, files: [paths[0]] } };
         const picked = api.resolveFiles(large, selection, false);
         assert.equal(Object.values(picked.files).find((f) => f.source === paths[0]).size, bytes);
         assert.equal(picked.objects.find((o) => o.files.includes(paths[0])).bytes, bytes);
