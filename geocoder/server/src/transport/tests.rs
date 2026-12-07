@@ -1102,6 +1102,41 @@ fn hidden_rows_pack_at_the_widths_the_stream_gives_which_must_be_their_largest()
 }
 
 #[test]
+fn cities_place_coordinates_round_trip_through_transport_and_the_reader() {
+    use crate::place_files::{encode_cells, encode_hidden, CITIES_GRID_K};
+
+    let scale = 1u32 << CITIES_GRID_K;
+    let lat_base = 90 * scale + 5;
+    let lng_base = 180 * scale - 9;
+    // One type (2), no names, and two coordinate deltas at widths 2 and 1.
+    // The rows have deltas (0, 0) and (3, 1) from the bases.
+    let nodes = [
+        &[4, 0, 0, 0, 0b0011_1000][..],
+        &lat_base.to_le_bytes(),
+        &lng_base.to_le_bytes(),
+        &[0, 0, 0, 0, 2, 1, 0, CITIES_GRID_K as u8],
+        &2u32.to_le_bytes(),
+        b"PNL6",
+    ].concat();
+    let files = members_of(Kind::Places, vec![encode_cells(&[(0x100, 0)], 2).unwrap(), nodes, encode_hidden(&[]).unwrap()]);
+    let dir = dir_of(&files);
+    let unit = unit_of(Kind::Places, dir.path(), None);
+    let (kind, members) = decoded(&unit).unwrap_or_else(|(e, _)| panic!("{e}"));
+    assert_eq!(kind, Kind::Places);
+    let mut bytes = members.into_iter().zip(files).map(|((name, bytes), (want_name, want))| {
+        assert_eq!(name, want_name);
+        assert_eq!(bytes, want);
+        FileBytes::Owned(bytes)
+    });
+    let places = crate::PlaceFiles::open(bytes.next().unwrap(), bytes.next().unwrap(), bytes.next().unwrap()).unwrap();
+    assert_eq!(places.visible(), 2);
+    for (row, (lat, lng)) in [(5, -9), (8, -8)].into_iter().enumerate() {
+        let node = places.node(row as u32).unwrap();
+        assert_eq!((node.lat, node.lng), (lat as f32 / scale as f32, lng as f32 / scale as f32));
+    }
+}
+
+#[test]
 fn a_width_past_its_familys_most_or_a_value_past_its_width_is_refused() {
     // One row of a 7-bit name: the block's mask (its one type, so no rank bits), a byte of bits,
     // the 16-byte table entry, the footer.
@@ -1114,9 +1149,6 @@ fn a_width_past_its_familys_most_or_a_value_past_its_width_is_refused() {
     let (_, m) = decoded(&grid).unwrap_or_else(|(e, _)| panic!("{e}"));
     assert_eq!(m[1].1, [&[0x44, 0, 0, 0, 0xFC, 0][..], &5u32.to_le_bytes(), &6u32.to_le_bytes(), &[0, 0, 0, 0, 1, 0, 3, 16], &[2, 0, 0, 0], b"PNL6"].concat());
     assert_eq!(refusal(&place_block([5, 6, 33, 0, 3, 0], &[[0, 0, 2, 7]], 29)), "transport: a place block's width past 32 bits");
-    let cities = place_block([5, 6, 0, 0, 3, 14], &[[0, 0, 2, 7]], 29);
-    let (_, m) = decoded(&cities).unwrap_or_else(|(e, _)| panic!("{e}"));
-    assert_eq!(m[1].1, [&[4, 0, 0, 0, 7][..], &5u32.to_le_bytes(), &6u32.to_le_bytes(), &[0, 0, 0, 0, 0, 0, 3, 14], &[1, 0, 0, 0], b"PNL6"].concat());
     assert_eq!(refusal(&place_block([5, 6, 0, 0, 3, 15], &[[0, 0, 2, 7]], 29)), "transport: a place block's grid exponent of 15");
     assert_eq!(refusal(&place_block([5, 6, 0, 0, 2, 0], &[[0, 0, 2, 7]], 29)), "transport: a value of 7 in a field of 2 bits");
     assert_eq!(refusal(&place_block([5, 6, 0, 0, 3, 0], &[[0, 0, 32, 7]], 29)), "transport: a place row's type field past 31");
