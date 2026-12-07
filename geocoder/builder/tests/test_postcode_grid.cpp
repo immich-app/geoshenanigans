@@ -433,6 +433,15 @@ TEST(the_decoder_refuses_a_block_of_another_mode_or_parameter_than_the_encoders)
     CHECK(refusal(one_block(bad, 1000, 3)).find("no count of its codes") != std::string::npos);
 }
 
+TEST(a_numeric_code_count_that_would_wrap_with_the_empty_entry_is_refused) {
+    const std::vector<uint8_t> block = {
+        postcode_grid::MODE_NUMERIC, 1, 'S', 'U',
+        0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01,  // UINT64_MAX
+        0, 0x52, 0x4A, 0x00,  // parameter 0 and initial code 19026
+    };
+    CHECK(refusal(one_block(block, 1000, 2)).find("no count of its codes") != std::string::npos);
+}
+
 TEST(the_encoders_file_decodes_to_its_rows_and_a_stream_has_one_encoding) {
     std::mt19937_64 rng(11);
     for (int t = 0; t < 40; t++) {

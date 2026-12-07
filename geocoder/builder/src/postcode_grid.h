@@ -512,7 +512,7 @@ public:
             const uint16_t country = get16(p + at + 1);
             at += 3;
             uint64_t codes;
-            if (!coord_keys::get_varint(p, n, at, coord_keys::VARINT_MAX_BYTES, codes) || codes == 0 || codes + empty > rows)
+            if (!coord_keys::get_varint(p, n, at, coord_keys::VARINT_MAX_BYTES, codes) || codes == 0 || codes > rows - empty)
                 malformed(name + " has no count of its codes that its rows can take");
             if (at == n) malformed(name + " has no parameter of its codes");
             const uint32_t kc = p[at++];
