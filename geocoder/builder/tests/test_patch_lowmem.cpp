@@ -408,10 +408,10 @@ void put_reversed_poi_names(BuildDir& old_d, BuildDir& new_d, uint32_t n, std::o
         old_pool += name(i);
         new_pool += name(n - 1 - i);
         old_pois.push_back({i, {}});
-        old_names.push_back(i * NAME);
+        old_names.push_back(i);
         if (dropped == i) continue;
         new_pois.push_back({i, {}});
-        new_names.push_back((n - 1 - i) * NAME);
+        new_names.push_back(n - 1 - i);
     }
     put_pois(old_d, old_pois, old_names);
     put_pois(new_d, new_pois, new_names);
@@ -846,7 +846,7 @@ TEST(patch_rebuilds_the_builders_poi_files_on_random_days) {
     };
     for (uint32_t seed = 1; seed <= 4; seed++) {
         std::mt19937 rng(20261110 + seed);
-        auto string_id = [&] { return rng() % 4 == 0 ? NO : static_cast<uint32_t>(rng() % NAMES) * NAME; };
+        auto string_id = [&] { return rng() % 4 == 0 ? NO : static_cast<uint32_t>(rng() % NAMES); };
         auto polygon = [&](uint32_t vc) {
             const uint8_t e = static_cast<uint8_t>(rng() % 4);
             const uint32_t max_w = e == 3 ? 32 : 16, wl = static_cast<uint32_t>(rng() % (max_w + 1)), wg = static_cast<uint32_t>(rng() % (max_w + 1));
@@ -873,7 +873,7 @@ TEST(patch_rebuilds_the_builders_poi_files_on_random_days) {
             Poi36 p{std::vector<char>(36, 0), {}};
             put_at(p.rec, 0, static_cast<float>(-90.0 + 180.0 * (rng() / 4294967296.0)));
             put_at(p.rec, 4, static_cast<float>(-180.0 + 360.0 * (rng() / 4294967296.0)));
-            put_at(p.rec, 16, static_cast<uint32_t>(rng() % NAMES) * NAME);
+            put_at(p.rec, 16, static_cast<uint32_t>(rng() % NAMES));
             for (int k = 0; k < 4; k++) p.rec[20 + k] = static_cast<char>(k == 1 ? 1 + rng() % 3 : rng() % (k == 0 ? 55 : 256));
             put_at(p.rec, 24, string_id());
             put_at(p.rec, 28, string_id());
@@ -893,7 +893,7 @@ TEST(patch_rebuilds_the_builders_poi_files_on_random_days) {
         for (Poi36& p : new_day) {
             const uint32_t r = rng() % 20;
             if (r == 0) p.rec[23] = static_cast<char>(rng());                                     // importance
-            if (r == 1) put_at(p.rec, 16, static_cast<uint32_t>(rng() % NAMES) * NAME);          // name
+            if (r == 1) put_at(p.rec, 16, static_cast<uint32_t>(rng() % NAMES));          // name
             if (r == 2) put_at(p.rec, 28, string_id());                                           // postcode
             if (r == 3) p.block = polygon(1 + static_cast<uint32_t>(rng() % 40));                 // polygon replaced
             if (r == 4 && !p.block.empty()) p.block.clear();                                      // polygon gone
@@ -969,10 +969,10 @@ TEST(patch_copies_the_poi_blocks_a_day_leaves_whole) {
         Poi36 p{std::vector<char>(36, 0), {}};
         put_at(p.rec, 0, static_cast<float>(-90.0 + 180.0 * (rng() / 4294967296.0)));
         put_at(p.rec, 4, static_cast<float>(-180.0 + 360.0 * (rng() / 4294967296.0)));
-        put_at(p.rec, 16, static_cast<uint32_t>(rng() % NAMES) * NAME);
+        put_at(p.rec, 16, static_cast<uint32_t>(rng() % NAMES));
         for (int k = 0; k < 4; k++) p.rec[20 + k] = static_cast<char>(k == 1 ? 1 + rng() % 3 : rng() % (k == 0 ? 55 : 256));
         put_at(p.rec, 24, NO);
-        put_at(p.rec, 28, rng() % 4 ? NO : static_cast<uint32_t>(rng() % NAMES) * NAME);
+        put_at(p.rec, 28, rng() % 4 ? NO : static_cast<uint32_t>(rng() % NAMES));
         put_at(p.rec, 32, static_cast<uint32_t>(rng() % 1000));
         if (vc) p.block = polygon(vc);
         return p;
@@ -985,7 +985,7 @@ TEST(patch_copies_the_poi_blocks_a_day_leaves_whole) {
         Poi36& p = new_day[i];
         const bool poly = !p.block.empty();
         const uint32_t r = i == 300 ? 1 : i == 200 ? 99 : rng() % 16;
-        if (r == 0) put_at(p.rec, 16, static_cast<uint32_t>(rng() % NAMES) * NAME);      // renamed, kept
+        if (r == 0) put_at(p.rec, 16, static_cast<uint32_t>(rng() % NAMES));      // renamed, kept
         if (r == 1) put_at(p.rec, 0, static_cast<float>(p.rec[0] == 0 ? 1.5 : -1.5));       // moved
         if (r == 2 && poly) p.block[p.block.size() - 1] ^= 1;                               // last vertex moved
         if (r == 3 && poly) p.block = polygon(1 + rng() % 40);                              // replaced
@@ -1191,7 +1191,7 @@ TEST(patch_holds_an_unchanged_poi_family_to_its_hashes) {
 // prefix, every other tier sorted), and new days that delete, edit and add
 // strings, one tier empty on the old day and one on the new. In every mode the
 // patcher writes the builder's tier files of the new day (string_files.h:
-// FCC3, encoded front to back with the bucket table set aside), byte for
+// FCC4, encoded front to back with the bucket table set aside), byte for
 // byte.
 TEST(patch_rebuilds_the_builders_string_tiers_on_random_days) {
     ScratchDir dir("lowmem-string-days");
@@ -2342,7 +2342,7 @@ TEST(patch_heap_stays_flat_as_polygons_lose_a_cell_each) {
 
 // n POI names in the POI string tier, the new day's in reverse order, over
 // POIs that keep theirs: the tier's edit keeps one name and deletes and adds
-// the other n - 1, whose offsets go as n - 1 moved-string pairs, all of which
+// the other n - 1, whose ids go as n - 1 moved-string pairs, all of which
 // the patcher reads where they sit in the patch.
 TEST(patch_heap_stays_flat_as_strings_move) {
     CHECK(heap_flat([](const LowMemCase& c, uint32_t n) {
@@ -2361,8 +2361,8 @@ TEST(patch_heap_stays_flat_as_strings_move) {
         const auto pois = pois_of(rng, 1000, 0, true);
         std::vector<uint32_t> old_names, new_names;
         for (uint32_t k = 0; k < pois.size(); k++) {
-            old_names.push_back(k * NAME);
-            new_names.push_back((n - 1 - k) * NAME);
+            old_names.push_back(k);
+            new_names.push_back(n - 1 - k);
         }
         BuildDir old_d, new_d;
         put_pois(old_d, pois, old_names);
@@ -2793,7 +2793,7 @@ TEST(patch_lowmem_follows_detached_place_and_poi_name_rows) {
     for (bool poi : {false, true}) {
         BuildDir old_parent, new_parent, same_pool_parent, old_tags, new_tags;
         const std::string stored("town\0", 5), added("city\0", 5);
-        const uint32_t moved_name = added.size();
+        const uint32_t moved_name = 1;  // town, after city
         old_parent["strings_core.bin"].assign(stored.begin(), stored.end());
         new_parent["strings_core.bin"].assign(added.begin(), added.end());
         auto& new_pool = new_parent["strings_core.bin"];
@@ -2845,7 +2845,7 @@ TEST(patch_lowmem_follows_detached_place_and_poi_name_rows) {
         for (uint32_t i = 0; i < ROWS; i++) {
             append(old_tags[tags], i % 2 ? NO_DATA : 0u);
             if (i == INSERT_AT) append(new_tags[tags], 0u);
-            if (i != DELETE_AT) append(new_tags[tags], i % 2 ? NO_DATA : 4u);
+            if (i != DELETE_AT) append(new_tags[tags], i % 2 ? NO_DATA : 1u);
         }
         const LowMemCase c{dir.path(), poi ? "major" : "admin", poi ? "/names-all" : "/names-en"};
         REQUIRE(write_dir(c.parent("old"), old_parent));
@@ -4466,8 +4466,8 @@ TEST(patch_refuses_offset_fixups_left_over_or_in_a_child_stream) {
 // with a letter changed, or with a NUL lost so that the old pool holds one
 // string fewer and the edit's last deleted index lies past it, it's refused in
 // every mode as an old file the patch wasn't made from, not as a malformed
-// patch; so is a pool of another size, and the file missing. An old file that
-// isn't FCC3 (string_files.h) is refused as malformed, named. The patch
+// patch; so is a pool of another count of strings, and the file missing. An
+// old file that isn't FCC4 (string_files.h) is refused as malformed, named. The patch
 // applies to the tier it was made from.
 TEST(patch_refuses_a_stale_old_string_tier) {
     ScratchDir dir("patch-stale-strings");
@@ -4503,15 +4503,13 @@ TEST(patch_refuses_a_stale_old_string_tier) {
         CHECK(not_refused(c, ALL_MODES, c.patch(), name, stale).empty());
     }
     REQUIRE(put_old_pool(old_pool + std::string("one more", 9)));
-    CHECK(not_refused(c, ALL_MODES, c.patch(), "longer", stale + " (a pool of " + std::to_string(old_pool.size() + 9) +
-                                                         " bytes, the patch expects " + std::to_string(old_pool.size()) + ")")
-              .empty());
+    CHECK(not_refused(c, ALL_MODES, c.patch(), "longer", stale + " (a pool of 10001 strings, the patch expects 10000)").empty());
     {
         std::vector<uint8_t> f = string_files::encode(old_pool.data(), old_pool.size());
-        f.back() = '2';  // FCC2, the format before
+        f.back() = '3';  // FCC3, the format before
         const char* p = reinterpret_cast<const char*>(f.data());
         REQUIRE(write_file(c.dir("old") + "/strings_core.bin", p, f.size()));
-        CHECK(not_refused(c, ALL_MODES, c.patch(), "fcc2", "Malformed old strings_core.bin: no FCC3 footer").empty());
+        CHECK(not_refused(c, ALL_MODES, c.patch(), "fcc3", "Malformed old strings_core.bin: no FCC4 footer").empty());
     }
     REQUIRE(unlink((c.dir("old") + "/strings_core.bin").c_str()) == 0);
     CHECK(not_refused(c, ALL_MODES, c.patch(), "missing", stale + " (missing)").empty());
@@ -6697,7 +6695,7 @@ TEST(the_way_replay_records_the_sequences_and_runs_the_side_files_and_geo_lists_
         std::vector<Way> streets(STREETS), interps;
         std::vector<char> slots, parents, way_postcodes, interp_postcodes;
         // An entity's name in the day's pool; the renamed ones take the next.
-        auto name_of = [&](uint32_t name) { return (is_new ? NAMES - 1 - name : name) * NAME; };
+        auto name_of = [&](uint32_t name) { return is_new ? NAMES - 1 - name : name; };
         std::vector<uint32_t> record_of(STREETS);
         for (uint32_t w = 0; w < STREETS; w++) {
             const uint32_t e = entities[w];
@@ -7005,9 +7003,9 @@ TEST(patch_rebuilds_the_builders_address_files_on_random_days) {
             const uint32_t k = reversed ? NAMES - 1 - i : i;
             if (reversed || k % 5 != 4) new_names += names.substr(size_t{k} * NAME, NAME);
         }
-        const std::function<uint32_t(uint32_t)> old_name = [&](uint32_t i) { return i * NAME; };
+        const std::function<uint32_t(uint32_t)> old_name = [&](uint32_t i) { return i; };
         const std::function<uint32_t(uint32_t)> new_name = [&](uint32_t i) {
-            return reversed ? (NAMES - 1 - i) * NAME : (i - (i + 1) / 5) * NAME;
+            return reversed ? NAMES - 1 - i : i - (i + 1) / 5;
         };
         auto name = [&] {
             uint32_t i = rng() % NAMES;

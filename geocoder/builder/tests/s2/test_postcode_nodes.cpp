@@ -1,4 +1,5 @@
 #include "pbf_fixture.h"
+#include "pool_strings.h"
 #include <map>
 #include <cmath>
 
@@ -48,9 +49,10 @@ TEST(postcode_centroids_merge_osm_observations_before_external_fallback) {
     const auto records = read_file(dir + postcode_files::CENTROIDS_FILE);
     const auto cells = read_file(dir + postcode_files::CELLS_FILE);
     std::map<std::string, std::pair<double, double>> centres;
+    const std::vector<std::string> strings = gctest::pool_strings(pool);
     postcode_files::decode(reinterpret_cast<const uint8_t*>(records.data()), records.size(),
                            reinterpret_cast<const uint8_t*>(cells.data()), cells.size(),
-                           [&](const auto& r) { centres.emplace(pool.c_str() + r.postcode_id, std::pair{r.lat, r.lng}); });
+                           [&](const auto& r) { centres.emplace(gctest::string_at(strings, r.postcode_id), std::pair{r.lat, r.lng}); });
     for (const auto& [code, lat, lng] : std::vector<std::tuple<std::string, double, double>>{
              {"560 02", 49.51, 14.52}, {"560 03", 50.43, 15.34}, {"560 04", 49.70, 15.0},
              {"560 05", 50.0, 16.0}, {"560 06", 50.2, 16.0}, {"560 07", 50.8, 16.8}, {"560 08", 49.81, 14.0}, {"560 09", 50.22, 16.2}}) {

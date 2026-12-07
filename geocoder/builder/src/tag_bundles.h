@@ -355,12 +355,14 @@ private:
 // A string tier laid out in record order (the tag tiers): each distinct
 // bundle once, where the first record of its home group to use it sits, the
 // groups in order, so the bundles of groups <= g are the tier's head
-// (group_ends[g]) and a reader walking the records reads the tier front to
-// back. offsets: each record's bundle's, local to the tier, NO_DATA for none.
+// (group_strings[g] bundles, group_bytes[g] bytes) and a reader walking the
+// records reads the tier front to back. ranks: each record's bundle's, local
+// to the tier, NO_DATA for none.
 struct LaidOutTier {
     std::vector<char> bytes;
-    std::vector<uint32_t> offsets;
-    std::vector<uint32_t> group_ends;
+    std::vector<uint32_t> ranks;
+    std::vector<uint32_t> group_strings, group_bytes;
+    uint32_t count() const { return group_strings.empty() ? 0 : group_strings.back(); }
 };
 
 // The tier of n records, record r's bundle bundle(r) ("" for none) of group
@@ -396,19 +398,26 @@ LaidOutTier lay_out(size_t n, size_t groups, BundleOf&& bundle, HomeOf&& home, u
         return std::make_pair(distinct[a].home, distinct[a].first) < std::make_pair(distinct[b].home, distinct[b].first);
     });
     LaidOutTier out;
-    out.group_ends.assign(groups, 0);
-    std::vector<uint32_t> at(distinct.size());
+    out.group_strings.assign(groups, 0);
+    out.group_bytes.assign(groups, 0);
+    std::vector<uint32_t> rank(distinct.size());
     size_t g = 0;
-    for (uint32_t d : order) {
-        for (; g < distinct[d].home; g++) out.group_ends[g] = static_cast<uint32_t>(out.bytes.size());
+    auto end_group = [&](uint32_t strings) {
+        out.group_strings[g] = strings;
+        out.group_bytes[g] = static_cast<uint32_t>(out.bytes.size());
+        g++;
+    };
+    for (uint32_t k = 0; k < order.size(); k++) {
+        const uint32_t d = order[k];
+        while (g < distinct[d].home) end_group(k);
         if (out.bytes.size() + strings[d].size() + 1 > UINT32_MAX) throw std::length_error("a tag tier past 4 GiB");
-        at[d] = static_cast<uint32_t>(out.bytes.size());
+        rank[d] = k;
         out.bytes.insert(out.bytes.end(), strings[d].begin(), strings[d].end());
         out.bytes.push_back('\0');
     }
-    for (; g < groups; g++) out.group_ends[g] = static_cast<uint32_t>(out.bytes.size());
-    out.offsets.resize(n);
-    for (size_t r = 0; r < n; r++) out.offsets[r] = which[r] == NO_DATA ? NO_DATA : at[which[r]];
+    while (g < groups) end_group(static_cast<uint32_t>(order.size()));
+    out.ranks.resize(n);
+    for (size_t r = 0; r < n; r++) out.ranks[r] = which[r] == NO_DATA ? NO_DATA : rank[which[r]];
     return out;
 }
 

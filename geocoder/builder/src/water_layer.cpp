@@ -1500,7 +1500,7 @@ std::string write_set(const Layer& layer, const std::vector<uint32_t>& ids, cons
     for (size_t k = 0; k < ids.size(); k++) {
         const uint32_t id = ids[k], slot = slots.slot_of[id];
         at_slot[slot] = layer.records[id];
-        at_slot[slot].name_id = names.offset_of(layer.records[id].name_id);
+        at_slot[slot].name_id = names.rank_of(layer.records[id].name_id);
         polygon_of[slot] = static_cast<uint32_t>(k);
         local_of[id] = slot;
         codes.insert(layer.records[id].country_code);
@@ -1535,7 +1535,7 @@ std::string write_set(const Layer& layer, const std::vector<uint32_t>& ids, cons
     for (uint32_t id : ids) marine |= layer.marine[id] != 0;
     const std::string meta = water ? meta_json(*layer.types, codes) : "", credit = attribution_json(water && marine);
     std::array<uint32_t, STR_TIER_COUNT + 1> bases;
-    bases.fill(static_cast<uint32_t>(names.bytes().size()));
+    bases.fill(names.count());
     bases[0] = 0;
     // The cell index encoded once, its files copied to the other dirs.
     write_cell_index_sorted(dirs[0] + "/admin_cells.bin", dirs[0] + "/admin_entries.bin", cell_pairs::ADMIN, cells);

@@ -67,10 +67,11 @@ function adminIndex(cell, id) {
   return [cells, entries];
 }
 
-// A string tier as the builder writes it (builder/src/string_files.h): FCC3, the strings
+// A string tier as the builder writes it (builder/src/string_files.h): FCC4, the strings
 // front-coded in buckets cut by content (each a header of lcp and suffix length, a nibble each or
-// 15 and a varint of the rest), the bucket table and the footer after them.
-function fcc3(strings) {
+// 15 and a varint of the rest), the bucket table (each bucket's strings and bytes) and the footer
+// after them.
+function fcc4(strings) {
   const fnv = (b) => {
     let h = 1469598103934665603n;
     for (const c of b) h = ((h ^ BigInt(c)) * 0x100000001b3n) & 0xffffffffffffffffn;
@@ -89,15 +90,17 @@ function fcc3(strings) {
   const table = [];
   let bucket = [];
   let span = 0;
+  let count = 0;
   let prev = null;
   let buckets = 0;
   let raw = 0;
   const flush = () => {
     const b = Buffer.concat(bucket);
     body.push(b);
-    table.push(u16(span), u16(b.length));
+    table.push(u16(count), u16(b.length));
     bucket = [];
     span = 0;
+    count = 0;
     buckets++;
   };
   for (const s of strings) {
@@ -107,10 +110,11 @@ function fcc3(strings) {
     bucket.push(header(l, s.length - l), s.subarray(l));
     prev = s;
     span += s.length + 1;
+    count++;
     raw += s.length + 1;
   }
   if (span) flush();
-  return Buffer.concat([...body, ...table, u32(buckets), u32(raw), Buffer.from('FCC3')]);
+  return Buffer.concat([...body, ...table, u32(buckets), u32(strings.length), u32(raw), Buffer.from('FCC4')]);
 }
 
 const width = (v) => (v ? v.toString(2).length : 0);
@@ -174,18 +178,12 @@ function fixedIndex(values) {
 // the count, 1.
 const oneRecord = (name, area, triple) => Buffer.concat([u32(name), f32(area), u16(0), triple, u16(1)]);
 
-// A string pool's strings, each placed at its offset: [strings, offset of each, the pool's size].
+// A string pool's strings, each its rank as its id: [strings, id of each, the pool's strings].
 function pool(names) {
-  let size = 0;
-  const offsets = names.map((s) => {
-    const at = size;
-    size += Buffer.from(s).length + 1;
-    return at;
-  });
-  return [names.map((s) => Buffer.from(s)), offsets, size];
+  return [names.map((s) => Buffer.from(s)), names.map((_, rank) => rank), names.length];
 }
 
-// The layout of a dataset whose strings are a core tier of `size` bytes.
+// The layout of a dataset whose strings are a core tier of `size` strings.
 const coreLayout = (size) => JSON.stringify({ tiers: Array.from({ length: 5 }, (_, t) => ({ start: t === 0 ? 0 : size, end: size })) });
 
 // The country's ring: (10, 20) to (11, 21).
@@ -241,7 +239,7 @@ function writeDataset(dir, names, ring = COUNTRY) {
     'place_cells.bin': placeCells,
     'place_nodes.bin': nodes,
     'place_hidden.bin': Buffer.alloc(0),
-    'strings_core.bin': fcc3(strings),
+    'strings_core.bin': fcc4(strings),
     'strings_layout.json': coreLayout(size),
   };
   writeFiles(dir, files);
@@ -274,7 +272,7 @@ function writeWater(dir) {
     'arc_vertices.bin': arc,
     'admin_cells.bin': cells,
     'admin_entries.bin': entries,
-    'strings_core.bin': fcc3(strings),
+    'strings_core.bin': fcc4(strings),
     'strings_layout.json': coreLayout(size),
     'water_cut_arcs.bin': u32(0),
     'water_meta.json': JSON.stringify({ types: [{ code: 2, class: 'water', type: 'lake', rank: 20 }] }),
@@ -379,10 +377,10 @@ test('a missing index is built on the device', async () => {
 
 test('the selected name tier supplies aliases to an index built on the device', async () => {
   const dir = dataset(['Testville', 'Otherton']);
-  const tags = (bundle) => fcc3([Buffer.from(bundle)]);
+  const tags = (bundle) => fcc4([Buffer.from(bundle)]);
   const tier = join(dir, 'strings_tags_core.bin');
   writeFileSync(tier, tags('name:en\x1fEnglishville\x1eref\x1fTV42'));
-  // Row 1 holds offset 0. Row 0 has no tag values.
+  // Row 1 holds id 0. Row 0 has no tag values.
   const mask = Buffer.alloc(8);
   mask.writeBigUInt64LE(2n);
   writeFileSync(join(dir, 'place_tags.bin'), Buffer.concat([
@@ -1245,7 +1243,7 @@ test('a patch child applies the directory command and propagates a failed patch'
   writeFileSync(
     delta,
     Buffer.from(
-      'KLUv/QRoLQUAgoocIZDPZpxz8f//////c2tj/DZ6jLKRURoIau3ggbdAkCUyBXd3DQsJd6f62ceetbK6vl5OuX3S8cftjdgVJ0+EPFC74PasdsDDse+ulXER8VBS+6DwsXiwGal0GlVIJREqFRKZUCjQxbG7W43cZDoYTkYTHagQECvcOXsHwBVqNiBCIyjj//+8G5qzv5R/P4k+Ofe9ffbcd255OKQ0OJN4ukMCej3vGw==',
+      'KLUv/QRoLQUAgoocIZDPZpxz8f//////c2tj/DZ6jLKRUbqwRv3DBrskFiEyBXd3DQsJd6f62ceetbK6vl5OuX3S8cftjdgVJ0+EPFC74PasdsDDse+ulXER8VBS+6DwsXiwGal0GlVIJREqFRKZUCjQxbG7W43cZDoYTkYTHagQECvcOXsHwBVqNiBCIyjj//+8G5qzv5R/P4k+Ofe9ffbcd255OKQ0OJN4ukMC4oxO5Q==',
       'base64',
     ),
   );

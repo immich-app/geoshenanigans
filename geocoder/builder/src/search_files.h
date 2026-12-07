@@ -11,9 +11,10 @@ using Layout = std::array<uint32_t, STR_TIER_COUNT + 1>;
 using tag_bundles::LaidOutTier;
 using tag_bundles::Use;
 
-inline uint32_t tier_end(uint32_t base, size_t bytes) {
-    if (bytes > UINT32_MAX - base) throw std::length_error("search strings exceed the global offset space");
-    return base + static_cast<uint32_t>(bytes);
+// The end of a tier of `strings` strings at base in a dir's string ids.
+inline uint32_t tier_end(uint32_t base, size_t strings) {
+    if (strings > UINT32_MAX - base) throw std::length_error("search strings exceed the string id space");
+    return base + static_cast<uint32_t>(strings);
 }
 
 inline uint64_t object(const std::vector<uint64_t>& ids, size_t i) { return i < ids.size() ? ids[i] : 0; }
@@ -63,7 +64,7 @@ template <class Index>
 void write_rows(const std::string& dir, const std::string& kind, const LaidOutTier& tier, size_t count, Index index) {
     std::vector<uint32_t> rows(count);
     for (size_t i = 0; i < count; ++i) {
-        rows[i] = tier.offsets[index(i)];
+        rows[i] = tier.ranks[index(i)];
     }
     write_side_file(dir, kind + "_tags.bin", rows, kind, count);
 }
@@ -167,12 +168,12 @@ inline void write_poi_importance(const ParsedData& d, const std::string& dir, co
 inline void write_core(const std::string& dir, const LaidOutTier& tier, size_t places) {
     string_files::write_file(dir + "/" + STR_TIER_FILENAMES[STR_TIER_TAGS_CORE], tier.bytes.data(), tier.bytes.size());
     write_rows(dir, "place", tier, places, [](size_t i) { return i; });
-    write_rows(dir, "admin", tier, tier.offsets.size() - places, [&](size_t i) { return places + i; });
+    write_rows(dir, "admin", tier, tier.ranks.size() - places, [&](size_t i) { return places + i; });
 }
 
 inline void write_poi(const std::string& dir, const LaidOutTier& tier, size_t tier_limit,
                       const std::vector<uint32_t>& selected) {
-    string_files::write_file(dir + "/" + STR_TIER_FILENAMES[STR_TIER_TAGS_POI], tier.bytes.data(), tier.group_ends[tier_limit]);
+    string_files::write_file(dir + "/" + STR_TIER_FILENAMES[STR_TIER_TAGS_POI], tier.bytes.data(), tier.group_bytes[tier_limit]);
     write_rows(dir, "poi", tier, selected.size(), [&](size_t i) { return selected[i]; });
 }
 

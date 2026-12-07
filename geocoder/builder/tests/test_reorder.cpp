@@ -480,6 +480,7 @@ void fill_strings(ParsedData& d, uint64_t seed, size_t n_strings, size_t n_refs)
 
 void check_same_strings(const ParsedData& a, const ParsedData& b) {
     CHECK(a.strings_tiers == b.strings_tiers);
+    CHECK(a.strings_tier_starts == b.strings_tier_starts);
     CHECK(a.strings_tier_bases == b.strings_tier_bases);
     CHECK(a.string_pool.data() == b.string_pool.data());
     CHECK(same_bytes(a.addr_points, b.addr_points));

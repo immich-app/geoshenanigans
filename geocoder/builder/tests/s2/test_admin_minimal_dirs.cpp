@@ -28,6 +28,7 @@
 #include "poi_outlines.h"
 #include "side_blocks.h"
 #include "string_files.h"
+#include "pool_strings.h"
 #include "test_framework.h"
 #include "types.h"
 
@@ -46,7 +47,7 @@ std::vector<char> file_bytes(const std::string& path) {
     return {std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
 }
 
-// A string tier's pool, decoded from its FCC3 file (string_files.h).
+// A string tier's pool, decoded from its FCC4 file (string_files.h).
 std::vector<char> pool_bytes(const std::string& path) {
     const std::vector<char> f = file_bytes(path);
     std::vector<char> pool;
@@ -120,16 +121,16 @@ std::vector<std::pair<uint32_t, uint32_t>> layout_of(const std::string& dir) {
     return tiers;
 }
 
-// What the server reads at a name offset of a dir that holds only its core
-// strings (StringPool::get): "" for NO_DATA or an offset no tier of the dir
+// What the server reads at a name id of a dir that holds only its core
+// strings (StringPool::get): "" for NO_DATA or an id no tier of the dir
 // holds.
-std::string name_in(const std::string& dir, uint32_t offset) {
-    const std::vector<char> core = pool_bytes(dir + "/strings_core.bin");
+std::string name_in(const std::string& dir, uint32_t id) {
+    const std::vector<std::string> core = gctest::pool_strings(pool_bytes(dir + "/strings_core.bin"));
     const auto tiers = layout_of(dir);
     REQUIRE(!tiers.empty());
-    if (offset == NO_DATA || offset < tiers[0].first || offset >= tiers[0].second) return "";
-    REQUIRE(offset - tiers[0].first < core.size());
-    return std::string(core.data() + (offset - tiers[0].first));
+    if (id == NO_DATA || id < tiers[0].first || id >= tiers[0].second) return "";
+    REQUIRE(id - tiers[0].first < core.size());
+    return core[id - tiers[0].first];
 }
 
 // The strings of a pool, back to back.
@@ -297,7 +298,7 @@ TEST(admin_minimal_ships_only_the_core_strings_its_records_name) {
     // or suburb's, nor the POI's that a street shares.
     CHECK(strings_of(pool_bytes(r.own_dir + "/strings_core.bin")) ==
           (std::vector<std::string>{"Atlantis", "Ford", "Hafen", "Harbour", "Mill", "Northern State"}));
-    const uint32_t size = static_cast<uint32_t>(pool_bytes(r.own_dir + "/strings_core.bin").size());
+    const uint32_t size = static_cast<uint32_t>(strings_of(pool_bytes(r.own_dir + "/strings_core.bin")).size());
     CHECK(layout_of(r.own_dir) == (std::vector<std::pair<uint32_t, uint32_t>>{
                                   {0, size}, {size, size}, {size, size}, {size, size}, {size, size}, {size, size}, {size, size}}));
 
@@ -397,17 +398,17 @@ TEST(each_dir_of_polygons_holds_the_own_names_of_those_named_by_their_nodes) {
 
 namespace {
 
-// What the server reads at a name offset of a dataset holding admin-minimal's
+// What the server reads at a name id of a dataset holding admin-minimal's
 // and its landmarks' strings (StringPool::get): the core's or the POI tier's.
-std::string name_through(const std::string& own_dir, uint32_t offset) {
+std::string name_through(const std::string& own_dir, uint32_t id) {
     const auto tiers = layout_of(own_dir);
     REQUIRE(tiers.size() > STR_TIER_POI);
-    if (offset == NO_DATA) return "";
-    if (offset >= tiers[0].first && offset < tiers[0].second) return name_in(own_dir, offset);
-    if (offset < tiers[STR_TIER_POI].first || offset >= tiers[STR_TIER_POI].second) return "";
-    const std::vector<char> poi = pool_bytes(own_dir + "/poi/strings_poi.bin");
-    REQUIRE(offset - tiers[STR_TIER_POI].first < poi.size());
-    return std::string(poi.data() + (offset - tiers[STR_TIER_POI].first));
+    if (id == NO_DATA) return "";
+    if (id >= tiers[0].first && id < tiers[0].second) return name_in(own_dir, id);
+    if (id < tiers[STR_TIER_POI].first || id >= tiers[STR_TIER_POI].second) return "";
+    const std::vector<std::string> poi = gctest::pool_strings(pool_bytes(own_dir + "/poi/strings_poi.bin"));
+    REQUIRE(id - tiers[STR_TIER_POI].first < poi.size());
+    return poi[id - tiers[STR_TIER_POI].first];
 }
 
 std::vector<PoiRecord> landmarks_of(const std::string& dir) {
@@ -441,11 +442,11 @@ TEST(cities_landmarks_are_written_beside_admin_minimal_in_one_layout) {
           (std::vector<std::string>{"Atlantis", "Ford", "Hafen", "Harbour", "Market", "Mill", "Northern State"}));
     CHECK(strings_of(pool_bytes(poi_dir + "/strings_poi.bin")) == (std::vector<std::string>{"Lighthouse"}));
     const auto tiers = layout_of(r.own_dir);
-    const uint32_t core = static_cast<uint32_t>(pool_bytes(r.own_dir + "/strings_core.bin").size());
+    const uint32_t core = static_cast<uint32_t>(strings_of(pool_bytes(r.own_dir + "/strings_core.bin")).size());
     REQUIRE(tiers.size() == 7u);
     CHECK(tiers[0] == (std::pair<uint32_t, uint32_t>{0, core}));
-    CHECK(tiers[STR_TIER_POI] == (std::pair<uint32_t, uint32_t>{core, core + 11}));
-    CHECK_EQ(tiers[STR_TIER_TAGS_CORE].first, core + 11);
+    CHECK(tiers[STR_TIER_POI] == (std::pair<uint32_t, uint32_t>{core, core + 1}));
+    CHECK_EQ(tiers[STR_TIER_TAGS_CORE].first, core + 1);
 
     // Every landmark reads its shared name through that layout, as a point.
     const std::vector<PoiRecord> landmarks = landmarks_of(poi_dir);

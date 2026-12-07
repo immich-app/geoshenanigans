@@ -941,13 +941,13 @@ pub struct PoiRecord {
     pub tier: u8,
     pub flags: u8,
     pub importance: u8,
-    /// Name offset of the nearest named street to this POI, pre-
+    /// String id of the nearest named street to this POI, pre-
     /// computed at build time. Used to populate the `road` field
     /// when this POI wins query_geo primary-feature selection.
     /// Mirrors Nominatim's parent_place_id chain from a rank-30
     /// POI back to its rank-26 road. `NO_DATA` if unset.
     pub parent_street_id: u32,
-    /// String offset of the POI's calculated postcode, inherited
+    /// String id of the POI's calculated postcode, inherited
     /// from the smallest containing boundary=postal_code polygon
     /// at build time. Mirrors Nominatim's placex.postcode chain
     /// for rank-30 POI rows whose postcode comes via their
@@ -1371,12 +1371,12 @@ pub const STREET_CELLS_MARGIN_M: f64 = 50.0;
 // --- String pool (tiered) ---
 //
 // Strings are split into 5 files: core/street/addr/postcode/poi.  Record
-// name_ids are offsets into a global virtual pool spanning all tiers,
-// contiguously in [bases[t], bases[t+1]).  Clients download the subset
-// of tier files they need; any offset referencing an unloaded tier
-// resolves to "" (graceful degradation).  strings_core.bin is required.
-// Each file is FCC3, front-coded buckets (strings.rs); an offset into a
-// tier is still an offset into its decoded pool.
+// name_ids are string ids, one id space over all tiers: tier t holds
+// [bases[t], bases[t+1]), id bases[t] + k its string of rank k.  Clients
+// download the subset of tier files they need; any id referencing an
+// unloaded tier, or past the strings of a tier's file, resolves to ""
+// (graceful degradation).  strings_core.bin is required.  Each file is
+// FCC4, front-coded buckets (strings.rs).
 
 pub const STR_TIER_COUNT: usize = 5;
 pub const STR_TIER_FILENAMES: [&str; STR_TIER_COUNT] = [
@@ -1458,8 +1458,8 @@ impl StringPool {
         Ok(pool)
     }
 
-    /// The string at a global offset: borrowed from its tier's file when the
-    /// file holds it whole, else built (strings.rs).
+    /// The string of an id: borrowed from its tier's file when the file
+    /// holds it whole, else built (strings.rs).
     pub fn get(&self, offset: u32) -> Cow<'_, str> {
         #[cfg(test)]
         STRING_READS.with(|n| n.set(n.get() + 1));
@@ -1897,7 +1897,7 @@ fn mmap_opened(file: &File, path: &str) -> Result<FileBytes, String> {
     let mmap = unsafe { Mmap::map(file).map_err(|e| format!("Failed to mmap {}: {}", path, e))? };
     // MADV_RANDOM disables kernel readahead.  All our access patterns are
     // random index lookups (cell binary search, polygon vertex slices,
-    // string offsets) — readahead pulls in 32 pages of neighbours per
+    // string ids) — readahead pulls in 32 pages of neighbours per
     // touched page, inflating RSS several × without helping the next
     // access.  Random-mode keeps RSS proportional to actually-touched
     // bytes.
@@ -5958,7 +5958,7 @@ mod query_tests {
         let cell = |lat: f32, lng: f32| cell_id_at_level(lat as f64, lng as f64, DEFAULT_ADMIN_CELL_LEVEL);
         let mut strings = Vec::new();
         let mut name = |s: &str| {
-            let id = strings.len() as u32;
+            let id = strings::count_of(&strings);
             strings.extend_from_slice(s.as_bytes());
             strings.push(0);
             id
@@ -5977,7 +5977,7 @@ mod query_tests {
             })
             .collect();
         let admin_index = cell_pairs::from_pairs(admin_pairs, cell_pairs::ADMIN);
-        let end = strings.len() as u32;
+        let end = strings::count_of(&strings);
         Index {
             geo_index: GeoIndex::none(),
             streets: None,
@@ -6357,11 +6357,11 @@ mod query_tests {
         let mut strings = Vec::new();
         let mut rows = Vec::new();
         for &(lat, lng, postcode, country) in centroids {
-            rows.push((lat, lng, strings.len() as u32, country));
+            rows.push((lat, lng, strings::count_of(&strings), country));
             strings.extend_from_slice(postcode.as_bytes());
             strings.push(0);
         }
-        let end = strings.len() as u32;
+        let end = strings::count_of(&strings);
         Index {
             postcode_centroids: Some(centroid_files(&rows)),
             strings: StringPool::from_parts([Some(strings::Tier::of_pool(&strings)), None, None, None, None], [0, end, end, end, end, end]),
@@ -6395,7 +6395,7 @@ mod query_tests {
         };
         let mut strings = Vec::new();
         let mut string = |s: &str| {
-            let id = strings.len() as u32;
+            let id = strings::count_of(&strings);
             strings.extend_from_slice(s.as_bytes());
             strings.push(0);
             id
@@ -6420,7 +6420,7 @@ mod query_tests {
                 (lat as f32, lng as f32, string(postcode), country)
             })
             .collect();
-        let end = strings.len() as u32;
+        let end = strings::count_of(&strings);
         Index {
             poi_index: Some(cell_pairs::from_pairs(poi_pairs, cell_pairs::POI)),
             poi_records: Some(PoiRecords::open(FileBytes::Owned(records)).unwrap()),
@@ -6448,7 +6448,7 @@ mod query_tests {
         let mut strings = Vec::new();
         let (mut records, mut pairs) = (Vec::new(), Vec::new());
         for (id, &(corners, name, category, importance)) in pois.iter().enumerate() {
-            let name_id = strings.len() as u32;
+            let name_id = strings::count_of(&strings);
             strings.extend_from_slice(name.as_bytes());
             strings.push(0);
             let corners: Vec<(f64, f64)> = corners.iter().map(|&(north, east)| at(north, east)).collect();
@@ -6467,7 +6467,7 @@ mod query_tests {
             pairs.push((own, id as u32));
         }
         let (records, vertices) = poi_files::encode(&records);
-        let end = strings.len() as u32;
+        let end = strings::count_of(&strings);
         Index {
             poi_index: Some(cell_pairs::from_pairs(pairs, cell_pairs::POI)),
             poi_records: Some(PoiRecords::open(FileBytes::Owned(records)).unwrap()),
@@ -6673,7 +6673,8 @@ mod query_tests {
         assert_eq!(read, 4);
     }
 
-    /// A name of the jumble's pool with its NUL: "Lieu00" to "Lieu29".
+    /// A name of the jumble's pool with its NUL, "Lieu00" to "Lieu29": the old reader's ids were
+    /// byte offsets, so its answers name the k-th string as k times this.
     const JUMBLE_NAME_BYTES: u32 = 7;
 
     /// 150 POIs of POI_META's categories on a 300 m grid around origin(), named from 30 names:
@@ -6712,9 +6713,9 @@ mod query_tests {
                 });
                 let record = PoiRecord {
                     lat: lat as f32, lng: lng as f32, vertex_offset: 0,
-                    name_id: if pick(15) == 0 { NO_DATA } else { JUMBLE_NAME_BYTES * pick(30) as u32 },
+                    name_id: if pick(15) == 0 { NO_DATA } else { pick(30) as u32 },
                     category: [0, 1, 2, 60, 93][pick(5)], tier: 1 + pick(3) as u8, flags: 0, importance: [0, 1, 20, 100][pick(4)],
-                    parent_street_id: if pick(3) == 0 { NO_DATA } else { JUMBLE_NAME_BYTES * pick(30) as u32 },
+                    parent_street_id: if pick(3) == 0 { NO_DATA } else { pick(30) as u32 },
                     parent_postcode_id: NO_DATA, parent_poly_id: NO_DATA,
                 };
                 let _ = k;
@@ -6730,8 +6731,8 @@ mod query_tests {
         let own = cell_id_at_level(origin().0, origin().1, DEFAULT_ADMIN_CELL_LEVEL);
         let pairs = pois.iter().enumerate().filter(|(_, (r, _))| r.name_id != NO_DATA).map(|(i, _)| (own, i as u32));
         let strings: Vec<u8> = (0..30).flat_map(|k| format!("Lieu{k:02}").into_bytes().into_iter().chain([0])).collect();
-        assert_eq!(strings.len() as u32, 30 * JUMBLE_NAME_BYTES);
-        let end = strings.len() as u32;
+        let end = strings::count_of(&strings);
+        assert_eq!(end, 30);
         let (records, vertices) = poi_files::encode(&pois);
         let idx = Index {
             poi_index: Some(cell_pairs::from_pairs(pairs.collect::<Vec<_>>(), cell_pairs::POI)),
@@ -6752,7 +6753,9 @@ mod query_tests {
                 .collect();
             matches += listed.len();
             contained += listed.iter().filter(|p| p.3).count();
-            let nearest = idx.find_nearest_poi_with_parent(lat, lng).map(|(d, p)| (d.to_bits(), p.name_id, p.category, p.lat.to_bits()));
+            // A name id as the old reader's was, the byte offset of its "LieuNN\0" in the pool.
+            let old_id = |id: u32| if id == NO_DATA { NO_DATA } else { id * JUMBLE_NAME_BYTES };
+            let nearest = idx.find_nearest_poi_with_parent(lat, lng).map(|(d, p)| (d.to_bits(), old_id(p.name_id), p.category, p.lat.to_bits()));
             for b in format!("{listed:?} {nearest:?}").bytes() {
                 hash = (hash ^ b as u64).wrapping_mul(0x0100_0000_01b3);
             }
@@ -6764,7 +6767,8 @@ mod query_tests {
     fn poi_lookups_answer_as_the_old_reader_did() {
         // The answers today's 36-byte records and vertex stream gave for the jumble (the reader
         // before R2 and V2, at 447a8a3), match for match and bit for bit, with a polygon as far
-        // as its edges' points nearest in metres (point_to_segment_distance).
+        // as its edges' points nearest in metres (point_to_segment_distance), and a name id as
+        // the byte offset it was before ids became ranks (JUMBLE_NAME_BYTES).
         assert_eq!(poi_jumble_answers(), (1593, 122, 375_056_972_952_063_247));
     }
 
@@ -7032,7 +7036,7 @@ pub fn format_postcode<'a>(country_code: &[u8; 2], postcode: &'a str) -> Cow<'a,
 /// exact ties (a point inside two buildings, the junction node two streets
 /// share) to database row order. Here a tie goes to the smaller content key,
 /// so the answer depends on neither record order (which differs between a
-/// fresh build and a chained one) nor string offsets (which move when a string
+/// fresh build and a chained one) nor string ids (which move when a string
 /// changes tier). `keys` gives (candidate key, best key), None without a best.
 pub fn beats<K: PartialOrd>(dist: f64, best_dist: f64, keys: impl FnOnce() -> Option<(K, K)>) -> bool {
     if dist != best_dist {
@@ -9589,7 +9593,7 @@ mod pure_helper_tests {
     fn beats_breaks_exact_ties_by_content() {
         // Two buildings the query sits inside (both 0 m): the nearer address
         // point wins, then the house number / street text that sorts first,
-        // whatever the string offsets; record order never decides.
+        // whatever the string ids; record order never decides.
         let at = |lat: f32, lng: f32, hn: u32, st: u32| AddrRecord {
             lat, lng, housenumber_id: hn, street_id: st, parent_way_id: 0,
             blob_at: 0, blob_len: 0,
@@ -9910,21 +9914,18 @@ mod query_path_tests {
         }
 
         fn string(&mut self, s: &str) -> u32 {
-            let offset = self.strings.len() as u32;
+            let rank = strings::count_of(&self.strings);
             self.strings.extend_from_slice(s.as_bytes());
             self.strings.push(0);
-            offset
+            rank
         }
 
-        /// The offset of the first string `s` already in the pool, as the builder's pool holds
+        /// The id of the first string `s` already in the pool, as the builder's pool holds
         /// each string once; a new string where there is none.
         fn interned(&mut self, s: &str) -> u32 {
-            let mut at = 0;
-            for held in self.strings.split(|&b| b == 0) {
-                if at < self.strings.len() && held == s.as_bytes() {
-                    return at as u32;
-                }
-                at += held.len() + 1;
+            let held = strings::count_of(&self.strings) as usize;
+            if let Some(rank) = self.strings.split(|&b| b == 0).take(held).position(|h| h == s.as_bytes()) {
+                return rank as u32;
             }
             self.string(s)
         }
@@ -10284,7 +10285,7 @@ mod query_path_tests {
                 files.extend(self.side_values().into_iter().map(|(name, values)| (name, side_blocks::encode(&values))));
             }
 
-            let end = self.strings.len();
+            let end = strings::count_of(&self.strings);
             let tiers: Vec<String> = (0..STR_TIER_COUNT)
                 .map(|t| format!("{{\"start\": {}, \"end\": {}}}", if t == 0 { 0 } else { end }, end))
                 .collect();
@@ -13801,7 +13802,7 @@ mod admin_scan_tests {
         let mut arcs = arc_fixture::ArcFixture::new();
         let mut by_cell: std::collections::BTreeMap<u64, Vec<u32>> = Default::default();
         for (id, r) in rings.iter().enumerate() {
-            let name_id = strings.len() as u32;
+            let name_id = strings::count_of(&strings);
             strings.extend_from_slice(r.name.as_bytes());
             strings.push(0);
             let record = AdminPolygon {
@@ -13822,7 +13823,7 @@ mod admin_scan_tests {
         let [(_, polygons), (_, ring_index), (_, ring_blocks), (_, arc_index), (_, arc_vertices)] = arcs.files();
         // The builder sorts each cell's entries by value (cell_pairs::write does).
         let (cells, entries) = cell_pairs::write(&by_cell.into_iter().collect::<Vec<_>>(), cell_pairs::ADMIN);
-        let len = strings.len() as u32;
+        let len = strings::count_of(&strings);
         Index {
             geo_index: GeoIndex::none(), streets: None,
             addrs: None,

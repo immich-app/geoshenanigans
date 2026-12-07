@@ -5,6 +5,7 @@
 #include "reorder.h"
 #include "test_framework.h"
 
+#include <algorithm>
 #include <cstring>
 #include <iterator>
 #include <string>
@@ -124,11 +125,10 @@ std::string tier_bytes(const ParsedData& d, size_t t) {
     return std::string(d.strings_tiers[t].begin(), d.strings_tiers[t].end());
 }
 
-// Each POI record's name as its offset reads in the pool ("-" for none).
+// Each POI record's name as its id reads in the tiers ("-" for none).
 std::vector<std::string> poi_names(const ParsedData& d) {
     std::vector<std::string> out;
-    for (const auto& pr : d.poi_records)
-        out.push_back(pr.name_id == NO_DATA ? "-" : std::string(d.string_pool.data().data() + pr.name_id));
+    for (const auto& pr : d.poi_records) out.push_back(pr.name_id == NO_DATA ? "-" : std::string(d.get_string(pr.name_id)));
     return out;
 }
 
@@ -153,13 +153,14 @@ TEST(order_poi_strings_lays_names_out_by_their_first_record) {
 
     // cafe's home is tier 1 (its last record); Main is a core name.
     CHECK(tier_bytes(d, STR_TIER_POI) == std::string("zoo\0cafe\0bank\0", 14));
-    CHECK(d.poi_tier_string_ends == (std::array<uint32_t, POI_MAX_SHIPPED_TIER + 1>{0, 9, 9, 14}));
+    CHECK(d.strings_tier_starts[STR_TIER_POI] == std::vector<uint32_t>({0, 4, 9}));
+    CHECK(d.poi_tier_string_ends == (std::array<uint32_t, POI_MAX_SHIPPED_TIER + 1>{0, 2, 2, 3}));
+    CHECK(d.poi_tier_string_bytes == (std::array<uint32_t, POI_MAX_SHIPPED_TIER + 1>{0, 9, 9, 14}));
     CHECK(poi_names(d) == names);
     CHECK_EQ(d.poi_records[0].name_id, bases[STR_TIER_POI]);
     CHECK(tier_bytes(d, 0) == core);
     CHECK(d.strings_tier_bases == bases);
-    const std::vector<char>& pool = d.string_pool.data();
-    CHECK(std::string(pool.begin(), pool.end()) == tiers_back_to_back(d));
+    CHECK(d.string_pool.data().empty());
 }
 
 TEST(order_poi_strings_puts_each_poi_tiers_names_first) {
@@ -169,7 +170,8 @@ TEST(order_poi_strings_puts_each_poi_tiers_names_first) {
     const std::vector<std::string> names = poi_names(d);
     order_poi_strings_by_record(d);
     CHECK(tier_bytes(d, STR_TIER_POI) == std::string("zoo\0pub\0inn\0bar\0", 16));
-    CHECK(d.poi_tier_string_ends == (std::array<uint32_t, POI_MAX_SHIPPED_TIER + 1>{0, 8, 12, 16}));
+    CHECK(d.poi_tier_string_ends == (std::array<uint32_t, POI_MAX_SHIPPED_TIER + 1>{0, 2, 3, 4}));
+    CHECK(d.poi_tier_string_bytes == (std::array<uint32_t, POI_MAX_SHIPPED_TIER + 1>{0, 8, 12, 16}));
     CHECK(poi_names(d) == names);
 }
 
@@ -182,7 +184,8 @@ TEST(order_poi_strings_homes_a_name_in_the_tier_of_its_records_water_kind) {
     const std::vector<std::string> names = poi_names(d);
     order_poi_strings_by_record(d);
     CHECK(tier_bytes(d, STR_TIER_POI) == std::string("zoo\0Harbour Bay\0bar\0", 20));
-    CHECK(d.poi_tier_string_ends == (std::array<uint32_t, POI_MAX_SHIPPED_TIER + 1>{0, 4, 16, 20}));
+    CHECK(d.poi_tier_string_ends == (std::array<uint32_t, POI_MAX_SHIPPED_TIER + 1>{0, 1, 2, 3}));
+    CHECK(d.poi_tier_string_bytes == (std::array<uint32_t, POI_MAX_SHIPPED_TIER + 1>{0, 4, 16, 20}));
     CHECK(poi_names(d) == names);
 }
 
@@ -197,13 +200,14 @@ TEST(order_poi_strings_matches_a_serial_walk_for_any_thread_count) {
     // By home tier (the lowest tier of a record naming it), each name at the
     // first record of its home tier, then the ones no record names.
     const uint32_t base = before.strings_tier_bases[STR_TIER_POI];
-    const std::vector<char>& old_tier = before.strings_tiers[STR_TIER_POI];
+    const uint32_t n = before.strings_tier_bases[STR_TIER_POI + 1] - base;
     std::string want;
-    std::unordered_map<uint32_t, uint32_t> moved;  // old offset → new
-    auto place = [&](uint32_t off) {
-        if (moved.count(off)) return;
-        moved[off] = base + static_cast<uint32_t>(want.size());
-        want += old_tier.data() + (off - base);
+    uint32_t placed = 0;
+    std::unordered_map<uint32_t, uint32_t> moved;  // old id → new
+    auto place = [&](uint32_t id) {
+        if (moved.count(id)) return;
+        moved[id] = base + placed++;
+        want += before.get_string(id);
         want.push_back('\0');
     };
     std::unordered_map<uint32_t, uint8_t> home;
@@ -212,29 +216,31 @@ TEST(order_poi_strings_matches_a_serial_walk_for_any_thread_count) {
             auto [it, fresh] = home.emplace(pr.name_id, pr.tier);
             if (!fresh) it->second = std::min(it->second, pr.tier);
         }
-    std::array<uint32_t, POI_MAX_SHIPPED_TIER + 1> ends{};
+    std::array<uint32_t, POI_MAX_SHIPPED_TIER + 1> ends{}, bytes{};
     for (uint8_t t = 0; t <= POI_MAX_SHIPPED_TIER; t++) {
         for (const auto& pr : before.poi_records)
             if (pr.tier == t && pr.name_id != NO_DATA && pr.name_id >= base && home.at(pr.name_id) == t) place(pr.name_id);
-        ends[t] = static_cast<uint32_t>(want.size());
+        ends[t] = placed;
+        bytes[t] = static_cast<uint32_t>(want.size());
     }
-    for (size_t off = 0; off < old_tier.size(); off += strlen(old_tier.data() + off) + 1) place(base + static_cast<uint32_t>(off));
-    REQUIRE(ends[POI_MAX_SHIPPED_TIER] == want.size());  // no unused name
+    for (uint32_t k = 0; k < n; k++) place(base + k);
+    REQUIRE(ends[POI_MAX_SHIPPED_TIER] == n);  // no unused name
 
     for (unsigned threads : {1u, 3u, 8u, 64u}) {
         ParsedData d = poi_build(names, {"poi 7", "poi 8"});
         order_poi_strings_by_record(d, threads);
         CHECK(tier_bytes(d, STR_TIER_POI) == want);
         CHECK(d.poi_tier_string_ends == ends);
+        CHECK(d.poi_tier_string_bytes == bytes);
+        CHECK_EQ(d.strings_tier_starts[STR_TIER_POI].size(), size_t(n));
         bool all = true;
         for (size_t i = 0; i < d.poi_records.size(); i++) {
             const uint32_t old = before.poi_records[i].name_id;
             const uint32_t expect = old != NO_DATA && old >= base ? moved.at(old) : old;
             all = all && d.poi_records[i].name_id == expect;
+            all = all && (old == NO_DATA || strcmp(d.get_string(expect), before.get_string(old)) == 0);
         }
         CHECK(all);
-        const std::vector<char>& pool = d.string_pool.data();
-        CHECK(std::string(pool.begin(), pool.end()) == tiers_back_to_back(d));
     }
 }
 
@@ -257,11 +263,13 @@ TEST(poi_dir_strings_hold_the_names_of_the_dirs_pois) {
     }
     for (uint8_t t = 0; t <= POI_MAX_SHIPPED_TIER; t++) {
         const std::string_view head = poi_dir_strings(d, t);
+        const uint32_t strings = d.poi_tier_string_ends[t];
         CHECK(std::string_view(d.strings_tiers[STR_TIER_POI].data(), head.size()) == head);
+        CHECK_EQ(size_t(std::count(head.begin(), head.end(), '\0')), size_t(strings));
+        CHECK(head.empty() || head.back() == '\0');
         bool in = true, out = true;
         for (const auto& [name_id, h] : home) {
-            const uint32_t local = name_id - base;
-            const bool inside = local < head.size() && local + strlen(head.data() + local) < head.size();
+            const bool inside = name_id - base < strings;
             if (h <= t) in = in && inside;
             else out = out && !inside;
         }
@@ -276,15 +284,17 @@ TEST(order_poi_strings_puts_names_no_record_uses_last) {
     ParsedData d;
     const std::string bytes("a\0b\0c\0", 6);
     d.strings_tiers[STR_TIER_POI].assign(bytes.begin(), bytes.end());
-    d.strings_tier_bases = {0, 0, 0, 0, 0, 6, 6, 6, 6};
-    d.string_pool.mutable_data().assign(bytes.begin(), bytes.end());
+    d.strings_tier_starts[STR_TIER_POI] = {0, 2, 4};
+    d.strings_tier_bases = {0, 0, 0, 0, 0, 3, 3, 3, 3};
     PoiRecord pr{};
-    pr.name_id = 4;  // "c"
+    pr.name_id = 2;  // "c"
     pr.tier = 1;
     d.poi_records.push_back(pr);
     order_poi_strings_by_record(d);
     CHECK(tier_bytes(d, STR_TIER_POI) == std::string("c\0a\0b\0", 6));
+    CHECK(d.strings_tier_starts[STR_TIER_POI] == std::vector<uint32_t>({0, 2, 4}));
     CHECK_EQ(d.poi_records[0].name_id, 0u);
+    CHECK_EQ(d.poi_tier_string_ends[1], 1u);
 }
 
 TEST(order_poi_strings_leaves_a_build_without_poi_names_alone) {
@@ -295,11 +305,11 @@ TEST(order_poi_strings_leaves_a_build_without_poi_names_alone) {
     CHECK(std::string(d.string_pool.data().begin(), d.string_pool.data().end()) == pool);
 }
 
-TEST(order_poi_strings_refuses_a_pool_that_is_not_the_tiers) {
+TEST(order_poi_strings_refuses_a_tier_whose_strings_are_not_its_ids) {
     ParsedData d = poi_build({{"zoo", 1}});
-    d.string_pool.mutable_data().push_back('x');
+    d.strings_tier_starts[STR_TIER_POI].push_back(4);
     CHECK_EQ(refusal_of<std::logic_error>([&] { order_poi_strings_by_record(d); }),
-             std::string("order_poi_strings_by_record: the pool is not the tiers back to back"));
+             std::string("order_poi_strings_by_record: the POI tier's strings are not its ids"));
 }
 
 TEST(order_poi_strings_refuses_a_poi_of_a_tier_no_dir_ships) {
@@ -329,7 +339,7 @@ TEST(partition_writes_no_string_no_record_uses) {
     d.admin_polygons.push_back(ap);
     partition_strings_into_tiers(d);
     CHECK(tiers_back_to_back(d) == std::string("Chiari\0", 7));
-    CHECK_EQ(d.strings_tier_bases[STR_TIER_COUNT], 7u);
+    CHECK_EQ(d.strings_tier_bases[STR_TIER_COUNT], 1u);
     CHECK_EQ(d.admin_polygons[0].name_id, 0u);
 }
 
@@ -352,7 +362,7 @@ TEST(partition_writes_no_original_name_of_a_way) {
 TEST(partition_keeps_a_string_a_way_s_original_name_shares_where_a_street_name_would) {
     // Zulu names a POI and is a translated way's original name, 7 a house
     // number and another's. Equidistant POIs go to the first in record order,
-    // and the records sort on their strings' offsets: Zulu stays in core, so
+    // and the records sort on their strings' ids: Zulu stays in core, so
     // its POI still comes before Alpha's.
     ParsedData d;
     WayHeader way{};
@@ -409,7 +419,7 @@ TEST(partition_keeps_the_own_name_of_a_polygon_named_by_its_node_as_a_core_strin
     const std::string core = std::string("Sosnovka") + '\0' + "Кирсанов" + '\0' + "Сосновка" + '\0';
     CHECK(tier_bytes(d, 0) == core);
     CHECK_EQ(d.admin_polygons[0].name_id, 0u);
-    CHECK_EQ(d.admin_polygons[0].own_name_id, uint32_t(core.find("Сосновка")));
+    CHECK_EQ(d.admin_polygons[0].own_name_id, 2u);  // its rank in core
     CHECK_EQ(d.admin_polygons[1].own_name_id, NO_DATA);
     REQUIRE(d.addr_city_ids.size() == size_t(2));
     CHECK_EQ(d.addr_city_ids[0], d.admin_polygons[0].own_name_id);

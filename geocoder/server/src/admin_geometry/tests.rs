@@ -946,7 +946,7 @@ fn polygon_within_reads_each_arc_once_then_answers_from_its_memo() {
 /// written as files into `dir`, with `names` its strings.
 fn write_index(dir: &std::path::Path, fx: &ArcFixture, cells: &[(u64, u32)], names: &[u8]) {
     let (index, entries) = crate::cell_pairs::write_pairs(cells.iter().copied(), crate::cell_pairs::ADMIN);
-    let end = names.len();
+    let end = crate::strings::count_of(names);
     let tiers: Vec<String> = (0..STR_TIER_COUNT).map(|t| format!("{{\"start\": {}, \"end\": {end}}}", if t == 0 { 0 } else { end })).collect();
     let mut files: Vec<(&str, Vec<u8>)> = fx.files().into();
     files.extend([

@@ -716,7 +716,7 @@ static int run(int argc, char* argv[]) {
             const StringTierEdit& edit = strings.edits[t];
             total_added += edit.n_added;
             total_deleted += edit.n_deleted;
-            // The tier's file is FCC3 (string_files.h): the walk copies the old
+            // The tier's file is FCC4 (string_files.h): the walk copies the old
             // buckets the edit leaves whole and decodes the others, and the
             // new pool is encoded as it is written, its bucket table put aside
             // in the scratch dir. Both files hash as the walk passes them.
@@ -742,18 +742,18 @@ static int run(int argc, char* argv[]) {
                 }
                 return reinterpret_cast<const uint8_t*>(input->at(off, n));
             }, body.size(), std::string("old ") + name);
-            if (old_pool.raw_size() != strings.old_size(t))
+            if (old_pool.strings() != strings.old_strings(t))
                 throw std::runtime_error(std::string("Old ") + name + " is not the one the patch was made from (a pool of " +
-                                         std::to_string(old_pool.raw_size()) + " bytes, the patch expects " +
-                                         std::to_string(strings.old_size(t)) + ")");
+                                         std::to_string(old_pool.strings()) + " strings, the patch expects " +
+                                         std::to_string(strings.old_strings(t)) + ")");
             FILE* fp = open_out(name);
-            StringTierHasher new_hash(strings.new_size(t));
+            StringTierHasher new_hash(strings.new_strings(t));
             string_files::SpillWriter out(fp, tmpdir + "/" + name + ".table",
-                                          [&](const uint8_t* c, size_t n, uint32_t span) { new_hash.bucket(c, n, span); });
+                                          [&](const uint8_t* c, size_t n, uint32_t count) { new_hash.bucket(c, n, count); });
             StringTierRebuild rebuilt = rebuild_string_tier(old_pool, edit, strings.place(t), str_remap, out.encoder(),
                                                             [](size_t, size_t) {});
             out.finish();
-            rebuilt.new_hash = new_hash.finish(out.buckets(), out.raw_size());
+            rebuilt.new_hash = new_hash.finish(out.buckets(), out.strings(), out.raw_size());
             close_patch_outputs({{fp, name}});
             buckets_copied += rebuilt.copied;
             buckets_decoded += rebuilt.decoded;
@@ -1293,7 +1293,7 @@ static int run(int argc, char* argv[]) {
         if (file_id == (uint32_t)PatchFileId::POSTAL_CITIES && old_size > 0)
             require_old_file_hash(cur_dir, PatchFileId::POSTAL_CITIES, old_hash_of(PatchFileId::POSTAL_CITIES, "the postal cities' rows"));
 
-        // Records with string offset fields are rewritten one at a time.
+        // Records with string id fields are rewritten one at a time.
         const std::vector<size_t> string_fields = string_field_offsets(static_cast<PatchFileId>(file_id));
         for (size_t off : string_fields)
             if (off + 4 > actual_stride) throw std::runtime_error(std::string("Malformed record stride: ") + fname);

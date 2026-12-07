@@ -277,7 +277,7 @@ inline std::vector<uint32_t> invert(const std::vector<uint32_t>& order, unsigned
 }
 
 // Sorts addr_points by (street_id, housenumber_id, lat_bits, lng_bits, ...)
-// and dedups them, then lays the survivors out in cell order. String offsets
+// and dedups them, then lays the survivors out in cell order. String ids
 // are already remapped to the sorted pool, so they order deterministically;
 // raw float bits break the remaining ties. `headroom`: the bytes it may hold
 // at once beyond its input arrays (see beside_sort).

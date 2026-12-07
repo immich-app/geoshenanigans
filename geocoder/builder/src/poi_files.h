@@ -20,7 +20,7 @@
 //       importance, polygon) in the combo dictionary;
 //   the combo dictionary: 5 bytes an entry, category, tier, flags,
 //     importance and polygon (1: the record has a block, else 0);
-//   the postcode dictionary: a u32 string offset an entry;
+//   the postcode dictionary: a u32 string id an entry;
 //   footer, 24 bytes: the rows, the combo entries, the postcode entries
 //     (u32 each), the length of the logical vertex stream (u64), "POR2".
 //   A dictionary holds each value once, at most DICT_MAX of them, in the

@@ -33,12 +33,13 @@ impl Drop for TempDir {
 /// Writes into `dir` a dataset of the country Testland (lat 10-11, lng 20-21) and its towns
 /// Testville and Testerby.
 fn write_dataset(dir: &Path) {
-    let mut pool = Vec::new();
+    // A string's id is its rank in the pool.
+    let (mut pool, mut count) = (Vec::new(), 0u32);
     let mut string = |s: &str| {
-        let at = pool.len() as u32;
         pool.extend_from_slice(s.as_bytes());
         pool.push(0);
-        at
+        count += 1;
+        count - 1
     };
     let (country, towns) = (string("Testland"), [(string("Testville"), 10.5, 20.5), (string("Testerby"), 10.25, 20.75)]);
     let ring: Vec<PointE7> =
@@ -54,7 +55,7 @@ fn write_dataset(dir: &Path) {
         .collect();
     let (places, _) = place_files::encode(&nodes, DEFAULT_ADMIN_CELL_LEVEL);
     let tiers: Vec<String> =
-        (0..STR_TIER_COUNT).map(|t| format!("{{\"start\": {}, \"end\": {}}}", if t == 0 { 0 } else { pool.len() }, pool.len())).collect();
+        (0..STR_TIER_COUNT).map(|t| format!("{{\"start\": {}, \"end\": {}}}", if t == 0 { 0 } else { count }, count)).collect();
     let mut files: Vec<(&str, Vec<u8>)> = arcs.files().into();
     files.extend([
         ("admin_cells.bin", admin_cells),
@@ -198,9 +199,10 @@ fn search_opens_the_tag_tier_and_rejects_a_column_of_another_size() {
     let tmp = TempDir::new("tags");
     let dir = &tmp.0;
     write_dataset(dir);
-    let base = b"Testland\0Testville\0Testerby\0".len() as u32;
+    // The tag tier's ids follow the core's three strings; it holds one bundle.
+    let base = 3u32;
     let pool = b"name\x1fTestland\x1ename:de\x1fTestlandia\0";
-    let end = base + pool.len() as u32;
+    let end = base + 1;
     let layout = dir.join("strings_layout.json");
     let mut json: serde_json::Value = serde_json::from_reader(std::fs::File::open(&layout).unwrap()).unwrap();
     let tiers = json["tiers"].as_array_mut().unwrap();

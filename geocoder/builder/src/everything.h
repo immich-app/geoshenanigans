@@ -8,7 +8,7 @@
 // node index. Only the records return for the parent links and final layout.
 struct EverythingLayer {
     ScratchDir scratch{"poi-everything"};
-    size_t slots = 0, name_bytes = 0, tag_bytes = 0;
+    size_t slots = 0, name_strings = 0, tag_strings = 0;
     uint64_t logical_bytes = 0;
     std::vector<PoiRecord> records;
     StringDict street_addresses;

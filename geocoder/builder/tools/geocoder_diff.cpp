@@ -95,9 +95,17 @@ static size_t get_rss_mb() {
 
 // --- String remap ---
 
-// The string tier pools as one side of string_offset_pairs.
+// The string tier pools as one side of string_offset_pairs, and their
+// strings.
 using TierMaps = std::array<MappedFile, STRING_TIER_COUNT>;
 using TierBases = std::array<uint32_t, STRING_TIER_COUNT + 1>;
+using TierCounts = std::array<uint32_t, STRING_TIER_COUNT>;
+
+static TierCounts tier_counts(const TierMaps& maps) {
+    TierCounts counts{};
+    for (int t = 0; t < STRING_TIER_COUNT; t++) counts[t] = pool_strings(maps[t].data, maps[t].size);
+    return counts;
+}
 
 // The shifting rows of a detached tag column are in its parent directory.
 struct NameParent {
@@ -149,8 +157,9 @@ static std::vector<std::string> tier_paths(const std::string& dir, const std::op
 }
 
 // Mode dirs can omit tiers and POI dirs can ship just a prefix. Once a
-// later tier has references, its base comes from the writer's layout.
-static TierBases tier_bases(const std::string& dir, const TierMaps& maps) {
+// later tier has references, its base comes from the writer's layout. A
+// tier's ids are its strings (counts).
+static TierBases tier_bases(const std::string& dir, const TierMaps& maps, const TierCounts& counts) {
     TierBases bases{};
     if (maps[STR_TIER_TAGS_CORE].size || maps[STR_TIER_TAGS_POI].size || maps[STR_TIER_POI_EVERYTHING].size) {
         std::ifstream layout(dir + "/strings_layout.json");
@@ -167,7 +176,7 @@ static TierBases tier_bases(const std::string& dir, const TierMaps& maps) {
                     throw std::runtime_error("missing tier end in " + dir);
                 size_t consumed;
                 auto end = std::stoull(json.substr(++at), &consumed);
-                if (end > UINT32_MAX || end < uint64_t(bases[t]) + maps[t].size)
+                if (end > UINT32_MAX || end < uint64_t(bases[t]) + counts[t])
                     throw std::runtime_error("invalid tier extent in " + dir);
                 bases[t + 1] = static_cast<uint32_t>(end);
                 at += consumed;
@@ -175,7 +184,7 @@ static TierBases tier_bases(const std::string& dir, const TierMaps& maps) {
             return bases;
         }
     }
-    for (int t = 0; t < STRING_TIER_COUNT; ++t) bases[t + 1] = bases[t] + maps[t].size;
+    for (int t = 0; t < STRING_TIER_COUNT; ++t) bases[t + 1] = bases[t] + counts[t];
     return bases;
 }
 
@@ -1177,7 +1186,7 @@ static int logical_size(const std::string& dir) {
     return 0;
 }
 
-// A string tier's pool, as the diff reads it: the file at path (FCC3,
+// A string tier's pool, as the diff reads it: the file at path (FCC4,
 // string_files.h) decoded into the scratch file `to` and mapped, as mmap_file
 // maps a file: {nullptr, 0} for a missing file or an empty pool. The scratch
 // file goes at once; its pages stay until the pool is unmapped.
@@ -1577,7 +1586,7 @@ static int run(int argc, char* argv[]) {
     // and may be borrowed; a newly shipped one is sent whole at the end.
     const ShippedStringTiers tier_files = shipped_string_tiers(old_dir, new_dir);
     const uint32_t shipped = tier_files.shipped;
-    // Each day's string tiers: each tier's pool, decoded from its FCC3 file
+    // Each day's string tiers: each tier's pool, decoded from its FCC4 file
     // into scratch and mapped (map_string_pool), and the hash of a shipped
     // tier's file. String tiers may be absent from the input dir when
     // geocoder-diff is invoked on a per-variant subdir (e.g.
@@ -1713,15 +1722,16 @@ static int run(int argc, char* argv[]) {
         TierMaps old_records{}, new_records{};
         std::swap_ranges(old_tier_maps.begin(), old_tier_maps.begin() + STR_TIER_TAGS_CORE, old_records.begin());
         std::swap_ranges(new_tier_maps.begin(), new_tier_maps.begin() + STR_TIER_TAGS_CORE, new_records.begin());
-        parent_strings = tier_remap(old_records, tier_bases(old_parent->dir, old_records),
-                                    new_records, tier_bases(detached->dir, new_records));
+        parent_strings = tier_remap(old_records, tier_bases(old_parent->dir, old_records, tier_counts(old_records)),
+                                    new_records, tier_bases(detached->dir, new_records, tier_counts(new_records)));
         for (size_t t = 0; t < STR_TIER_TAGS_CORE; ++t) {
             unmap_file(old_records[t]);
             unmap_file(new_records[t]);
         }
     }
-    const auto old_tier_bases = tier_bases(old_dir, old_tier_maps);
-    const auto new_tier_bases = tier_bases(new_dir, new_tier_maps);
+    const TierCounts old_tier_counts = tier_counts(old_tier_maps), new_tier_counts = tier_counts(new_tier_maps);
+    const auto old_tier_bases = tier_bases(old_dir, old_tier_maps, old_tier_counts);
+    const auto new_tier_bases = tier_bases(new_dir, new_tier_maps, new_tier_counts);
     auto str_remap = tier_remap(old_tier_maps, old_tier_bases, new_tier_maps, new_tier_bases);
 
     const size_t way_stride = WAY_HEADER_STRIDE;
@@ -1760,9 +1770,9 @@ static int run(int argc, char* argv[]) {
         uint32_t tier_ends[STRING_TIER_COUNT];
         for (int t = 0; t < STRING_TIER_COUNT; t++) {
             tiers[t] = {old_tier_maps[t].data, old_tier_maps[t].size, new_tier_maps[t].data, new_tier_maps[t].size,
-                        old_tier_hash[t], new_tier_hash[t]};
-            tiers[t].old_gap = old_tier_bases[t + 1] - old_tier_bases[t] - old_tier_maps[t].size;
-            tiers[t].new_gap = new_tier_bases[t + 1] - new_tier_bases[t] - new_tier_maps[t].size;
+                        old_tier_hash[t], new_tier_hash[t], old_tier_counts[t], new_tier_counts[t]};
+            tiers[t].old_gap = old_tier_bases[t + 1] - old_tier_bases[t] - old_tier_counts[t];
+            tiers[t].new_gap = new_tier_bases[t + 1] - new_tier_bases[t] - new_tier_counts[t];
             tier_ends[t] = old_tier_bases[t + 1];
         }
         const uint32_t referenced =
@@ -1788,7 +1798,7 @@ static int run(int argc, char* argv[]) {
     const PatcherStringRemap patcher_strings(str_remap, std::move(unsent_string_pairs), string_fixup_limits);
     std::array<StringTierPlace, STRING_TIER_COUNT> side_tiers{};
     for (int t = STR_TIER_TAGS_CORE; t < STRING_TIER_COUNT; ++t)
-        side_tiers[t] = {old_tier_bases[t], new_tier_bases[t], static_cast<uint32_t>(new_tier_maps[t].size)};
+        side_tiers[t] = {old_tier_bases[t], new_tier_bases[t], new_tier_counts[t]};
     auto remap_side = [&](PatchFileId id, uint32_t value, uint32_t kind) {
         return remap_side_value(id, value, kind, side_tiers, [&](uint32_t v) { return patcher_strings.map(v); });
     };
@@ -2186,9 +2196,9 @@ static int run(int argc, char* argv[]) {
         align_offsets(new_data, new_v.size);
         // String remap on the three string-offset fields:
         //   byte 16 = name_id
-        //   byte 24 = parent_street_id  (string offset of nearest street name)
-        //   byte 28 = parent_postcode_id(string offset of POI postcode)
-        // All three are string-pool offsets and shift day-over-day exactly
+        //   byte 24 = parent_street_id  (string id of nearest street name)
+        //   byte 28 = parent_postcode_id(string id of POI postcode)
+        // All three are string ids and shift day-over-day exactly
         // like name_id, so they get the same str_remap. Byte 32
         // (parent_poly_id) is an admin slot, which a polygon keeps.
         const bool unchanged = sent_unchanged(old_data.data, old_data.size, new_data.data, new_data.size);
@@ -2799,7 +2809,7 @@ static int run(int argc, char* argv[]) {
 
     // Sparse position-keyed delta for files where strategy-2 keeps the
     // record index stable and the stored *value* is a slot or needs the
-    // string remap to align old & new (postcode string offsets shift via
+    // string remap to align old & new (postcode string ids shift via
     // str_remap). For unchanged
     // entries (vast majority day-over-day), the diff after remap matches
     // byte-for-byte and contributes 0 to the patch. For changed entries,
@@ -2811,8 +2821,8 @@ static int run(int argc, char* argv[]) {
     //
     // remap_kind:
     //   0 = none                  (raw byte compare; admin slots)
-    //   2 = string pool offset    (patcher_strings)
-    // String offsets are remapped as the patcher will remap them, so a moved
+    //   2 = string id    (patcher_strings)
+    // String ids are remapped as the patcher will remap them, so a moved
     // string the strings section sends no pair for arrives as a change.
     //
     // A side file (side_blocks.h) is diffed and sent as its values: the

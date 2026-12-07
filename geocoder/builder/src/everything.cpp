@@ -428,17 +428,17 @@ void EverythingLayer::extract(const std::vector<std::string> &inputs, const std:
             slots, 1, [&](size_t i) { return value(i, field); }, [](size_t) { return 0; }, threads);
     };
     auto names = layout_names(&Row::name);
-    name_bytes = names.bytes.size();
-    string_files::write_file(dir + "/" + STR_TIER_FILENAMES[STR_TIER_POI_EVERYTHING], names.bytes.data(), name_bytes);
+    name_strings = names.count();
+    string_files::write_file(dir + "/" + STR_TIER_FILENAMES[STR_TIER_POI_EVERYTHING], names.bytes.data(), names.bytes.size());
     free_storage(names.bytes);
     // The full place search, the tier's one use, is built of all names alone.
     {
         const auto nd = search_files::names_dir(dir, ALL_NAMES_DIR);
         const auto tier = layout_names(&Row::all);
-        tag_bytes = tier.bytes.size();
+        tag_strings = tier.count();
         string_files::write_file(nd + "/" + STR_TIER_FILENAMES[STR_TIER_TAGS_POI], tier.bytes.data(),
                                  tier.bytes.size());
-        write_side_file(nd, "poi_tags.bin", tier.offsets, "poi_records.bin", slots);
+        write_side_file(nd, "poi_tags.bin", tier.ranks, "poi_records.bin", slots);
     }
     if (host) {
         search_files::write_blob(dir + "/poi_addr.host", slots, [&](size_t i) { return value(i, &Row::address); });
@@ -531,10 +531,10 @@ void EverythingLayer::extract(const std::vector<std::string> &inputs, const std:
     std::set<uint8_t> categories;
     for (size_t i = 0; i < slots; ++i) {
         PoiRecord r{};
-        r.name_id = names.offsets[i];
+        r.name_id = names.ranks[i];
         if (order[i].worker != NO_DATA) {
             r = row(order[i]).record;
-            r.name_id = names.offsets[i];
+            r.name_id = names.ranks[i];
             categories.insert(r.category);
             if (needs_poi_street(r)) {
                 const auto address = value(i, &Row::street);
@@ -597,8 +597,8 @@ void EverythingLayer::load_records(const std::vector<uint32_t>& streets) {
 
 void EverythingLayer::write_records(const std::string &dir, std::array<uint32_t, STR_TIER_COUNT + 1> layout,
                                     const std::vector<uint64_t> &final_admins) {
-    layout[STR_TIER_POI_EVERYTHING] = search_files::tier_end(layout[STR_TIER_TAGS_POI], tag_bytes);
-    layout.back() = search_files::tier_end(layout[STR_TIER_POI_EVERYTHING], name_bytes);
+    layout[STR_TIER_POI_EVERYTHING] = search_files::tier_end(layout[STR_TIER_TAGS_POI], tag_strings);
+    layout.back() = search_files::tier_end(layout[STR_TIER_POI_EVERYTHING], name_strings);
     write_strings_layout(dir, layout, STR_TIER_COUNT);
     std::unordered_map<uint64_t, uint32_t> slots_by_id;
     for (size_t i = 0; i < final_admins.size(); ++i)

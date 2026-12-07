@@ -1,5 +1,5 @@
-// geocoder-diff's string offset remap: each old string start whose string the
-// new pools still hold → that string's new start. Held as sorted pairs, 8
+// geocoder-diff's string id remap: each old string id whose string the new
+// pools still hold → that string's new id. Held as sorted pairs, 8
 // bytes a string, where the unordered_map it was (and the string-keyed map
 // that built it) cost ~125 bytes a string in every variant's diff.
 #pragma once
@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -65,55 +66,75 @@ private:
     unsigned shift_ = 0;
 };
 
-// A string pool's bytes at global offsets [base, base + size).
+// A string pool's bytes, its strings each ended by a NUL (the last may run
+// to the pool's end), with the ids [base, base + its strings).
 struct StringPoolSegment {
     const char* data;
     size_t size;
     uint32_t base;
 };
 
-// Pools laid end to end from offset 0 (the string tiers' global offsets), as
-// segments. A pool without a final NUL ran its last string on into the next
-// pool when the remap walked one concatenated pool, so such a side is still
-// walked concatenated, in `concat`, which must outlive the segments.
-inline std::vector<StringPoolSegment> string_pool_segments(const std::vector<std::pair<const char*, size_t>>& pools,
-                                                           std::vector<char>& concat) {
-    std::vector<StringPoolSegment> segs;
-    uint32_t base = 0;
-    bool terminated = true;
-    for (const auto& [data, size] : pools) {
-        if (size > 0) {
-            segs.push_back({data, size, base});
-            terminated = terminated && data[size - 1] == '\0';
-        }
-        base += static_cast<uint32_t>(size);
-    }
-    if (terminated) return segs;
-    for (const auto& seg : segs) concat.insert(concat.end(), seg.data, seg.data + seg.size);
-    return {{concat.data(), concat.size(), 0}};
+// A pool's strings: its NULs, and a last string without one.
+inline uint32_t pool_strings(const char* data, size_t size) {
+    const size_t n = static_cast<size_t>(std::count(data, data + size, '\0')) + (size && data[size - 1] != '\0');
+    if (n > UINT32_MAX) throw std::length_error("a string pool of 2^32 strings or more");
+    return static_cast<uint32_t>(n);
 }
 
-// The (old start, new start) pairs of every old string the new pools hold,
-// in old order, each to the string's last new start: what a map from string
-// to start filled in pool order and looked up by each old string gives.
-// Segments lie in ascending global order; a string runs to its NUL or its
-// segment's end.
+// Pools laid end to end from id 0 (the string tiers' ids, each tier its
+// strings wide), as segments.
+inline std::vector<StringPoolSegment> string_pool_segments(const std::vector<std::pair<const char*, size_t>>& pools) {
+    std::vector<StringPoolSegment> segs;
+    uint32_t base = 0;
+    for (const auto& [data, size] : pools) {
+        if (size == 0) continue;
+        segs.push_back({data, size, base});
+        base += pool_strings(data, size);
+    }
+    return segs;
+}
+
+// The (old id, new id) pairs of every old string the new pools hold, in old
+// order, each to the string's last new id: what a map from string to id
+// filled in pool order and looked up by each old string gives. Segments lie
+// in ascending id order; a string runs to its NUL or its segment's end.
 inline std::vector<SortedU32Map::Pair> string_offset_pairs(const std::vector<StringPoolSegment>& olds,
                                                            const std::vector<StringPoolSegment>& news,
                                                            unsigned threads = 0) {
     struct Str { const char* p; size_t len; };
-    auto starts_of = [](const std::vector<StringPoolSegment>& segs) {
+    // A side's strings in order, each by where it starts in the side's
+    // segments laid end to end, and per segment its first string's index and
+    // the bytes before it.
+    struct Side {
         std::vector<uint32_t> starts;
-        for (const auto& s : segs)
-            for (size_t pos = 0; pos < s.size; pos += strnlen(s.data + pos, s.size - pos) + 1)
-                starts.push_back(s.base + static_cast<uint32_t>(pos));
-        return starts;
+        std::vector<size_t> first;
+        std::vector<uint64_t> at;
     };
-    auto str_at = [](const std::vector<StringPoolSegment>& segs, uint32_t start) {
+    auto side_of = [](const std::vector<StringPoolSegment>& segs) {
+        Side s;
+        uint64_t at = 0;
+        for (const auto& seg : segs) {
+            s.first.push_back(s.starts.size());
+            s.at.push_back(at);
+            if (at + seg.size > UINT32_MAX) throw std::length_error("string pools of 4 GiB or more");
+            for (size_t pos = 0; pos < seg.size; pos += strnlen(seg.data + pos, seg.size - pos) + 1)
+                s.starts.push_back(static_cast<uint32_t>(at + pos));
+            at += seg.size;
+        }
+        return s;
+    };
+    // The string a side's segments hold at `start` (segments are few).
+    auto str_at = [](const std::vector<StringPoolSegment>& segs, const Side& s, uint32_t start) {
         size_t k = segs.size() - 1;
-        while (start < segs[k].base) k--;  // segments are few
-        size_t pos = start - segs[k].base;
+        while (start < s.at[k]) k--;
+        const size_t pos = start - s.at[k];
         return Str{segs[k].data + pos, strnlen(segs[k].data + pos, segs[k].size - pos)};
+    };
+    // The id of a side's i-th string.
+    auto id_of = [](const std::vector<StringPoolSegment>& segs, const Side& s, size_t i) {
+        size_t k = segs.size() - 1;
+        while (i < s.first[k]) k--;
+        return segs[k].base + static_cast<uint32_t>(i - s.first[k]);
     };
     auto hash = [](Str s) {
         uint64_t h = 14695981039346656037ULL;
@@ -121,33 +142,31 @@ inline std::vector<SortedU32Map::Pair> string_offset_pairs(const std::vector<Str
         return h;
     };
 
-    std::vector<uint32_t> new_starts = starts_of(news);
-    auto by_hash = keyed_records(new_starts.size(), [&](size_t i) { return hash(str_at(news, new_starts[i])); }, threads);
-    for (auto& r : by_hash) r.idx = new_starts[r.idx];
+    const Side ns = side_of(news);
+    auto by_hash = keyed_records(ns.starts.size(), [&](size_t i) { return hash(str_at(news, ns, ns.starts[i])); }, threads);
     sort_keyed_records(by_hash, threads);
-    std::vector<uint32_t>().swap(new_starts);
 
-    constexpr uint32_t ABSENT = UINT32_MAX;  // no start: offsets stay below the 4 GiB pool limit
-    std::vector<uint32_t> old_starts = starts_of(olds);
-    std::vector<uint32_t> mapped(old_starts.size(), ABSENT);
-    parallel_for(old_starts.size(), [&](size_t b, size_t e, unsigned) {
+    constexpr uint32_t ABSENT = UINT32_MAX;  // no string: indices stay below 2^32
+    const Side os = side_of(olds);
+    std::vector<uint32_t> mapped(os.starts.size(), ABSENT);
+    parallel_for(os.starts.size(), [&](size_t b, size_t e, unsigned) {
         for (size_t i = b; i < e; i++) {
-            Str s = str_at(olds, old_starts[i]);
+            Str s = str_at(olds, os, os.starts[i]);
             uint64_t h = hash(s);
             auto lo = std::lower_bound(by_hash.begin(), by_hash.end(), h,
                                        [](const KeyedRecord& r, uint64_t k) { return r.key < k; });
             auto hi = lo;
             while (hi != by_hash.end() && hi->key == h) ++hi;
-            for (auto it = hi; it != lo;) {  // the last start first
+            for (auto it = hi; it != lo;) {  // the last string first
                 --it;
-                Str n = str_at(news, it->idx);
+                Str n = str_at(news, ns, ns.starts[it->idx]);
                 if (n.len == s.len && memcmp(n.p, s.p, s.len) == 0) { mapped[i] = it->idx; break; }
             }
         }
     }, threads);
 
     std::vector<SortedU32Map::Pair> pairs;
-    for (size_t i = 0; i < old_starts.size(); i++)
-        if (mapped[i] != ABSENT) pairs.push_back({old_starts[i], mapped[i]});
+    for (size_t i = 0; i < os.starts.size(); i++)
+        if (mapped[i] != ABSENT) pairs.push_back({id_of(olds, os, i), id_of(news, ns, mapped[i])});
     return pairs;
 }
