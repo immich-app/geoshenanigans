@@ -884,6 +884,32 @@ mod tests {
     }
 
     #[test]
+    fn the_english_tier_finds_a_subdivision_by_its_code_and_nothing_by_a_ref_it_leaves_out() {
+        // Bundles as the builder writes them (tag_bundles.h select): the all-names tier keeps every
+        // ref; the English tier (Cities' names=en) keeps one only as its ISO3166-2 code's
+        // subdivision part, and a place's stored name is in its record, not its bundle.
+        for english in [false, true] {
+            let mut g = Geo::default();
+            g.boundary("Testland", 2, [10.0, 20.0, 11.0, 21.0]);
+            let state = g.boundary("Arizona", 4, [10.0, 20.0, 10.5, 20.5]);
+            let paris = g.place("Paris", 1, 10.2, 20.2);
+            g.area_tags(state, &[("ISO3166-2", "US-AZ"), ("ref", "AZ")]);
+            if !english {
+                g.place_tags(paris, &[("name", "Paris"), ("ref", "75056")]);
+            }
+            let ds = TempDir::new("english-tier");
+            g.write(&ds.0);
+            let (geo, stamps) = load_dataset(&ds.0);
+
+            let (idx, _) = open(&geo, &stamps, &ds.0, &ds.0.join("search"), &BuildOnDevice::default()).unwrap();
+
+            assert_eq!(names(&idx, "Paris"), vec!["Paris"], "english {english}");
+            assert!(names(&idx, "AZ").contains(&"Arizona".to_string()), "english {english}");
+            assert_eq!(names(&idx, "75056").is_empty(), english, "english {english}");
+        }
+    }
+
+    #[test]
     fn a_device_build_is_the_shipped_index() {
         let (ci, ds) = (TempDir::new("ci-same"), TempDir::new("device"));
         dataset(["Testville", "Otherton"]).write(&ci.0);

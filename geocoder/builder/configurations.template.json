@@ -304,8 +304,8 @@
       "order": 6,
       "values": {
         "en": {
-          "label": "English and references",
-          "description": "Stored names, distinct English names, subdivision codes and references.",
+          "label": "English and subdivision codes",
+          "description": "Stored names, distinct English names and subdivision codes.",
           "order": 1
         },
         "all": {

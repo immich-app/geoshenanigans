@@ -141,7 +141,8 @@ patch needs every file of its dir.
 ### Search names (pick one)
 
 The `names` axis offers `en` (the stored name, a distinct English name,
-`ISO3166-2` and `ref`) and `all` (all available search name keys). Cities
+`ISO3166-2`, and `ref` only where it is the subdivision part of that code,
+AZ beside US-AZ) and `all` (all available search name keys). Cities
 selects `en`. Standard, streets, addresses and max select `all`: a place
 search over `en` finds no place by its native name (München, 東京).
 
