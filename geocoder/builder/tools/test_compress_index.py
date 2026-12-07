@@ -329,6 +329,21 @@ class CompressIndexTest(OutputTest):
                          os.stat(self.path("planet/full/place_nodes.bin.zst")).st_ino)
         self.assertTrue(os.path.exists(self.path("planet/quality/exact/arcs.tt.zst")))
 
+    def test_core_pools_are_standalone_without_places_and_part_of_the_unit_key_with_places(self):
+        standalone = "planet/water/major/simplified/strings_core.bin"
+        write(self.path(standalone), self.files["planet/admin/strings_core.bin"])
+        different = content(42)
+        write(self.path("planet/full/strings_core.bin"), different)
+        cfg = self.run_main()
+        self.assertEqual(unzstd(self.path(standalone + ".zst")), self.files["planet/admin/strings_core.bin"])
+        self.assertNotIn("unit", cfg["files"][standalone])
+        for mode in ("admin", "full"):
+            member = f"planet/{mode}/strings_core.bin"
+            self.assertEqual(cfg["files"][member]["unit"], f"planet/{mode}/places.tt.zst")
+            self.assertFalse(os.path.exists(self.path(member + ".zst")))
+        self.assertNotEqual(os.stat(self.path("planet/admin/places.tt.zst")).st_ino,
+                            os.stat(self.path("planet/full/places.tt.zst")).st_ino)
+
     def test_without_its_transport_cli_every_unit_falls_back_to_zst_and_fails_the_run(self):
         cfg = self.run_main(transport=os.path.join(self.tmp.name, "missing", "geocoder-transport"))
 

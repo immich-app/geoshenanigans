@@ -3215,12 +3215,19 @@ mod tests {
     #[test]
     fn template_selections_take_all_of_a_units_files_or_none() {
         let (v, c) = template();
-        for s in template_selections(&v) {
-            let paths: BTreeSet<String> = resolve_files(&c, &s).unwrap().paths.into_iter().collect();
+        let selections: Vec<_> = template_selections(&v).into_iter().map(|s| {
+            let paths: BTreeSet<_> = resolve_files(&c, &s).unwrap().paths.into_iter().collect();
+            (s, paths)
+        }).collect();
+        // Water and island directories publish a standalone core pool. A unit is possible
+        // only where the directory holds every member, across all of its selections.
+        let published: BTreeSet<_> = selections.iter().flat_map(|(_, paths)| paths.iter()).collect();
+        for (s, paths) in &selections {
             let dirs: BTreeSet<&str> = paths.iter().map(|p| p.rsplit_once('/').unwrap().0).collect();
             for dir in dirs {
                 for u in v["transport"]["units"].as_array().unwrap() {
                     let files: Vec<String> = u["files"].as_array().unwrap().iter().map(|f| format!("{dir}/{}", f.as_str().unwrap())).collect();
+                    if !files.iter().all(|f| published.contains(f)) { continue; }
                     let taken = files.iter().filter(|f| paths.contains(*f)).count();
                     assert!(taken == 0 || taken == files.len(), "{s:?}: {taken} of {files:?}");
                 }
