@@ -503,8 +503,10 @@ static constexpr uint32_t CELL_CHANGES_POI_MARKER = 0xFFFFFFF5;
 // corrected by runs of cells that lose or gain an id (v15): a polygon costs
 // the runs its cells form in the index, not an id per cell. Sent for every
 // index the old or the new dir holds; the patcher writes the new index
-// through a cell_pairs::Writer, so the diff refuses a new index that writer
-// doesn't reproduce byte for byte.
+// through a cell_pairs::Writer, in the old index's format (Cities' admin
+// index has parent dictionaries: its header says), so the diff refuses a new
+// index that writer doesn't reproduce byte for byte, or whose format isn't
+// the old one's.
 // Format: marker(4), file_id(4) = the entries file, payload_size(u64),
 //   append_cell_list_delta(rebuilt → new) bytes.
 // At most one per file of CELL_INDEX_ENTRIES_FILES.
@@ -1614,7 +1616,8 @@ struct ByteSpan {
 // (cell_pairs.h) as the patch sees it, whatever the layout of its files.
 using CellLists = std::map<uint64_t, std::vector<uint32_t>>;
 
-// The lists of a cell pair index of `format` from its files' bytes.
+// The lists of a cell pair index of `format` from its files' bytes (with
+// parent dictionaries or without, as its header says: cell_pairs::Reader).
 inline CellLists parse_cell_lists(const std::vector<char>& cells, const std::vector<char>& entries,
                                   cell_pairs::Format format) {
     ByteSpan c{cells.data(), cells.size()}, e{entries.data(), entries.size()};
@@ -1624,6 +1627,15 @@ inline CellLists parse_cell_lists(const std::vector<char>& cells, const std::vec
     std::vector<uint32_t> ids;
     while (reader.next(cell, ids)) out.emplace_hint(out.end(), cell, ids);
     return out;
+}
+
+// The format a cell pair index of `base`'s kind is in, as its cells file's
+// header says, and the one the patcher writes the next day's index in
+// (stream_cell_index): with parent dictionaries or without. An empty file is
+// an index of none in base (with parent dictionaries an index of none is a
+// header: cell_pairs.h).
+inline cell_pairs::Format cell_index_format(const std::vector<char>& cells, cell_pairs::Format base) {
+    return cell_pairs::format_in(cells.data(), cells.size(), base);
 }
 
 // The files cell_pairs::Writer writes for these lists: (cells, entries).
@@ -1963,7 +1975,9 @@ struct CellIndexWritten {
 };
 
 // Rebuilds a cell index of `format` and applies a cell list delta (append_cell_list_delta) to it in one pass,
-// writing the result through a cell_pairs::Writer to out_cells(bytes, n) / out_entries(bytes, n). The source is the
+// writing the result through a cell_pairs::Writer to out_cells(bytes, n) / out_entries(bytes, n), in the old index's
+// format: with parent dictionaries where its header says so (cell_pairs::Reader::format), which the diff checks the
+// new index has (cell_index_format). The source is the
 // old index (read by a cell_pairs::Reader) plus `added` cell ids with empty lists, minus `removed`; every old id
 // moves by remap(id without INTERIOR_FLAG), flag kept, and each list is sorted: the same lists rebuild_cell_lists
 // gives. Holds one block of the old index, one cell's list and the runs over it: the patcher runs on client
@@ -2033,7 +2047,7 @@ CellIndexWritten stream_cell_index(Cells&& cells, Entries&& entries, cell_pairs:
         }
     };
 
-    cell_pairs::Writer out(format, out_cells, out_entries);
+    cell_pairs::Writer out(old.format(), out_cells, out_entries);
     uint64_t rank = 0;
     std::vector<uint32_t> merged;
     // The new index's cell at `rank`: its source list less the lost runs over it, merged with the gained ones.

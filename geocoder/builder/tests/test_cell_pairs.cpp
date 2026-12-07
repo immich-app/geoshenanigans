@@ -1,8 +1,11 @@
 // The cell pair index files (cell_pairs.h): every list shape reads back from
 // each kind of index, the Writer's bytes are fixed (the server's reader and
 // fixture writer check the same bytes, server/src/cell_pairs/tests.rs), the
-// Reader refuses each malformed part, and a small region's index stays small.
+// Reader refuses each malformed part, a small region's index stays small, and
+// a Writer with parent dictionaries holds a parent within its bound.
 #include "cell_pairs.h"
+
+#include <malloc.h>
 
 #include <cstdio>
 #include <fstream>
@@ -23,7 +26,7 @@ namespace {
 using Lists = std::vector<std::pair<uint64_t, std::vector<uint32_t>>>;
 using Files = std::pair<std::vector<char>, std::vector<char>>;
 
-constexpr Format FORMATS[] = {ADMIN, POI};
+constexpr Format FORMATS[] = {ADMIN, ADMIN_DICT, POI};
 
 // The level-10 cell of number n (face * 4^10 + its position).
 uint64_t cell(uint64_t n) { return cell_of(n, 10); }
@@ -155,14 +158,20 @@ TEST(cell_pairs_every_level_reads_back) {
 }
 
 // The Writer's bytes for small indexes of each kind, which the server's tests
-// read and its fixture writer writes. ADMIN: a block of a PLAIN row, a SAME
-// row, an EDIT (9 toggled, 12 added) and a row repeating an id, then an empty
-// list in another parent. POI: gaps of 1 to 4 bytes and a flagged id, a shared
-// list, another parent.
+// read and its fixture writer writes; ADMIN's and POI's as they were before
+// parent dictionaries. ADMIN: a block of a PLAIN row, a SAME row, an EDIT (9
+// toggled, 12 added) and a row repeating an id, then an empty list in another
+// parent. ADMIN_DICT: the same lists as local indexes after each parent's
+// dictionary, the second parent's empty. POI: gaps of 1 to 4 bytes and a
+// flagged id, a shared list, another parent.
 static const Lists GOLDEN_ADMIN = {{cell(5), {3, 9}}, {cell(6), {3, 9}}, {cell(7), {3, 12, 9 | FLAG}},
                                    {cell(8), {7, 7}}, {cell(1030), {}}};
 static const Lists GOLDEN_POI = {{cell(5), {1, 300, 70000, 20000000, 5 | FLAG}}, {cell(6), {1, 300, 70000, 20000000, 5 | FLAG}},
                                  {cell(2048), {42}}};
+
+// The cells file of GOLDEN_ADMIN with parent dictionaries, by hash (ADMIN's
+// but for its flags and the second parent's offset).
+static constexpr uint64_t GOLDEN_DICT_CELLS_HASH = 0x868aabf8b77caa0eull;
 
 // FNV-1a 64 of bytes: the long cells files of the golden indexes, compared by hash.
 static uint64_t fnv1a(const std::vector<char>& bytes) {
@@ -181,6 +190,8 @@ TEST(cell_pairs_writer_bytes_are_fixed) {
     };
     const Case cases[] = {
         {&GOLDEN_ADMIN, ADMIN, 312, 0x736bd71a2827593bull, {36, 0, 4, 0, 6, 5, 8, 1, 24, 5, 0, 8, 0, 0, 0, 0, 0}},
+        {&GOLDEN_ADMIN, ADMIN_DICT, 312, GOLDEN_DICT_CELLS_HASH,
+         {4, 3, 100, 3, 0, 146, 37, 36, 0, 4, 0, 0, 1, 8, 1, 6, 5, 0, 2, 0, 0, 0, 0, 0, 0}},
         {&GOLDEN_POI, POI, 316, 0xa98150bcae9640a2ull, {8, 1, 1, 57, 42, 1, 67, 16, 1, 143, 27, 48, 1, 5, 2, 0, 42}},
     };
     for (const Case& c : cases) {
@@ -196,6 +207,18 @@ TEST(cell_pairs_writer_bytes_are_fixed) {
     const Files admin = encode(GOLDEN_ADMIN, ADMIN);
     const std::vector<uint8_t> head = {'G', 'C', 'P', '1', 1, 1, 10, 0, 0, 0, 0, 0, 0xE0, 1};
     CHECK(std::vector<uint8_t>(admin.first.begin(), admin.first.begin() + head.size()) == head);
+    // The first parent's dictionary {3, 7, 9, 12}: n 4, min 3, w 4 (12 - 3 = 9) | c 3 (the last sum, 4) << 5, 3
+    // bytes of bits: the chunk's first less min (0) in 4 bits, the sums 0 and 4 in 3 bits each, then 4, 6 and 9 in
+    // 4 bits each, 22 bits. Its rows as local indexes: {0, 2}, SAME, an EDIT (2 toggled, 3 added) and {1, 1}; the
+    // second parent's dictionary is empty, its row too. The cells file: flags 5, and each parent's first offset
+    // its dictionary's (0, then 20).
+    const Files dict = encode(GOLDEN_ADMIN, ADMIN_DICT);
+    CHECK_EQ(int(dict.first[5]), 5);
+    uint32_t second;
+    std::memcpy(&second, dict.first.data() + dict.first.size() - FOOTER_BYTES - 4, 4);
+    uint32_t offset;
+    std::memcpy(&offset, dict.first.data() + second + 4 + LEAF_BYTES, 4);
+    CHECK_EQ(offset, 20u);
 }
 
 // No cells, as Antarctica's admin dirs have: two empty files. A region of one
@@ -204,8 +227,12 @@ TEST(cell_pairs_writer_bytes_are_fixed) {
 TEST(cell_pairs_small_regions_stay_small) {
     for (Format format : FORMATS) {
         const Files none = encode({}, format);
-        CHECK(none.first.empty() && none.second.empty());
+        // With parent dictionaries, the header alone at level 0: the patcher keeps the format it reads.
+        const std::vector<char> header = {'G', 'C', 'P', '1', char(format.kind), char(format.flags()), 0, 0};
+        CHECK(none.first == (format.dict ? header : std::vector<char>{}));
+        CHECK(none.second.empty());
         CHECK(decode(none, format).empty());
+        CHECK(decode(none, ADMIN_DICT == format ? ADMIN : format).empty());
     }
     for (auto [n, words] : {std::pair<uint64_t, size_t>{5, 1}, {64 << 10, 2}, {(uint64_t(6) << 20) - 1, 96}}) {
         const Files one = encode({{cell(n), {7}}}, ADMIN);
@@ -555,4 +582,164 @@ TEST(cell_pairs_reader_refuses_each_malformed_part) {
         if (got != m + c.why) std::printf("    want %s, got %s\n", c.why, got.c_str());
         CHECK_EQ(got, m + c.why);
     }
+}
+
+// An index read as ADMIN reads with parent dictionaries where its header says
+// so, and says which it read (the patcher writes the next day's in it); read
+// as ADMIN_DICT, an index without them is another kind, as one of another
+// kind is either way. format_in tells from the bytes, an empty file ADMIN.
+TEST(cell_pairs_an_admin_index_is_read_in_the_format_its_header_says) {
+    const std::string m = "Malformed cell index: ";
+    std::mt19937_64 rng(7);
+    const Lists lists = shapes(rng);
+    for (const Format format : {ADMIN, ADMIN_DICT}) {
+        const Files files = encode(lists, format);
+        ByteSpan c{files.first.data(), files.first.size()}, e{files.second.data(), files.second.size()};
+        Reader reader(c, e, ADMIN);
+        CHECK(reader.format() == format);
+        CHECK(decode(files, ADMIN) == lists);
+        CHECK(format_in(files.first.data(), files.first.size(), ADMIN) == format);
+        CHECK(format_in(files.first.data(), files.first.size(), POI) == POI);
+    }
+    CHECK(format_in(nullptr, 0, ADMIN) == ADMIN);
+    CHECK_EQ(refusal_reading(encode(lists, ADMIN).first, encode(lists, ADMIN).second, ADMIN_DICT),
+             m + "a cells file of another kind of index");
+    CHECK_EQ(refusal_reading(encode(lists, ADMIN_DICT).first, encode(lists, ADMIN_DICT).second, POI),
+             m + "a cells file of another kind of index");
+    // The Writer takes parent dictionaries only in blocks with interior groups.
+    const Lists one = {{cell(1), {7}}};
+    CHECK(refusal_of<std::logic_error>([&] { encode(one, Format{Kind::DIRECT, true, Gaps::GROUP_VARINT, true}); }) != "");
+    CHECK(refusal_of<std::logic_error>([&] { encode(one, Format{Kind::BLOCKS, false, Gaps::VARINT, true}); }) != "");
+}
+
+// A parent's dictionary is read checked: one dictionary of each parent's ids,
+// the Writer's one encoding of it, and each entry listed. GOLDEN_ADMIN's
+// first parent: its dictionary {3, 7, 9, 12} (bytes 0 to 6) and its block of
+// {0, 2}, SAME, an EDIT and {1, 1} (bytes 7 to 19); the second parent's
+// empty dictionary (20) and its empty row's block (21 to 24).
+TEST(cell_pairs_reader_refuses_each_malformed_dictionary) {
+    const std::string m = "Malformed cell index: ";
+    const Files good = encode(GOLDEN_ADMIN, ADMIN_DICT);
+    CHECK(decode(good, ADMIN_DICT) == GOLDEN_ADMIN);
+    const std::vector<char>& cells = good.first;
+    const std::vector<char>& entries = good.second;
+    auto with = [&](size_t at, int v) { auto e = entries; e[at] = static_cast<char>(v); return e; };
+    auto spliced = [&](size_t at, size_t gone, std::initializer_list<int> put) {
+        auto e = entries;
+        e.erase(e.begin() + static_cast<long>(at), e.begin() + static_cast<long>(at + gone));
+        e.insert(e.begin() + static_cast<long>(at), put.begin(), put.end());
+        return e;
+    };
+    // A dictionary at a parent's first offset: the second parent's moved one byte on.
+    std::vector<char> moved = cells;
+    uint32_t second;
+    std::memcpy(&second, moved.data() + moved.size() - FOOTER_BYTES - 4, 4);
+    const uint32_t off = 21;
+    std::memcpy(moved.data() + second + 4 + LEAF_BYTES, &off, 4);
+    struct Case { const char* why; std::vector<char> cells, entries; };
+    const std::vector<Case> cases = {
+        {"a dictionary where none starts", moved, entries},
+        // n past the parent's 4 rows of LIST_MAX ids.
+        {"a dictionary longer than its parent's lists", cells, spliced(0, 1, {0x81, 0x80, 0x10})},
+        {"a dictionary past the ids it holds", cells, spliced(1, 1, {0x80, 0x80, 0x80, 0x80, 0x08})},  // min 2^31
+        {"a dictionary past the ids it holds", cells, spliced(2, 1, {0x80, 0x08})},                    // w | c << 5 past 10 bits
+        {"a dictionary longer than its entries", cells, with(3, 40)},
+        {"a dictionary past the end of the entries file", cells, std::vector<char>(entries.begin(), entries.begin() + 5)},
+        {"a dictionary longer than its bytes", cells, spliced(2, 2, {4 | 3 << 5, 1})},                 // 22 bits in 1 byte
+        {"a dictionary longer than its bytes", cells, with(0, 5)},                                     // 5 entries in 22 bits
+        {"a dictionary whose first sum isn't 0", cells, with(4, 0x10)},
+        // Sums in 6 bits (w | c << 5 = 196, two bytes of varint), the second 32.
+        {"a dictionary chunk wider than 31 bits", cells, spliced(2, 4, {0xC4, 0x01, 3, 0x00, 0x80})},
+        {"dictionary entries out of order", cells, with(4, 1)},                                        // its first less min 1
+        {"dictionary entries out of order", cells, with(6, 25)},                                       // 4, 6, 6
+        {"a dictionary chunk of another width", cells, with(6, 29)},                                   // 4, 6, 7: width 3
+        // The same entries with w 5 for the width of 9 (4): their first in 5 bits, the sums from bit 5.
+        {"a dictionary of other widths", cells, spliced(2, 5, {5 | 3 << 5, 3, 0, 36, 75})},
+        {"a dictionary of other bytes than its entries'", cells, with(6, 37 | 64)},                    // a bit past the last field
+        {"a dictionary of other bytes than its entries'", cells, spliced(3, 4, {4, 0, 146, 37, 0})},   // a byte past them
+        // The first row {0, 4}: 4 past the dictionary; {0, 1, ...}: 2 (9) listed by no row.
+        {"an index past its parent's dictionary", cells, with(12, 3)},
+        // Every row {0, 1, 3}: PLAIN, then SAME three times.
+        {"a dictionary entry no row lists", cells, spliced(7, 13, {84, 0, 6, 0, 0, 0, 1})},
+    };
+    for (const Case& c : cases) {
+        const std::string got = refusal_reading(c.cells, c.entries, ADMIN);
+        if (got != m + c.why) std::printf("    want %s, got %s\n", c.why, got.c_str());
+        CHECK_EQ(got, m + c.why);
+    }
+    // A dictionary index of no cells: its header alone, at level 0, with no entries.
+    const std::vector<char> none = encode({}, ADMIN_DICT).first;
+    CHECK_EQ(refusal_reading(none, {}, ADMIN), std::string());
+    auto header_with = [&](size_t at, int v) { auto c = none; c[at] = static_cast<char>(v); return c; };
+    CHECK_EQ(refusal_reading(header_with(6, 10), {}, ADMIN), m + "a header past the levels it takes");
+    CHECK_EQ(refusal_reading(header_with(7, 1), {}, ADMIN), m + "a header past the levels it takes");
+    CHECK_EQ(refusal_reading(none, bytes({0}), ADMIN), m + "entries without cells");
+    CHECK_EQ(refusal_reading(header_with(5, 1), {}, ADMIN), m + "a cells file too short for its header");
+}
+
+namespace {
+
+// The heap's bytes in use, where the build can tell: ASan's count under
+// ASan, else glibc's arenas and mapped blocks.
+std::optional<size_t> heap_in_use() {
+#if defined(__SANITIZE_ADDRESS__)
+    return __sanitizer_get_current_allocated_bytes();
+#elif defined(__GLIBC__)
+    const struct mallinfo2 mi = mallinfo2();
+    return mi.uordblks + mi.hblkhd;
+#else
+    return std::nullopt;
+#endif
+}
+
+}  // namespace
+
+// A Writer with parent dictionaries holds a parent's rows until it ends, and
+// no more than dict_writer_bound: here a parent 21 times planet Cities'
+// largest (24,735 ids), its 1,024 rows each 1,024 ids long, half of them its
+// own and half shared by every row, some flagged; a parent of one short
+// list before it and 64 after it, which hold no more. The bytes it holds
+// are the heap it takes (but for its block and its bitmap and directory,
+// which a Writer without dictionaries holds too).
+TEST(cell_pairs_a_dictionary_writer_holds_a_parent_within_its_bound) {
+    constexpr uint32_t ROWS = LEAF_CELLS, LONG = 1024;
+    const std::optional<size_t> before = heap_in_use();
+    std::vector<uint32_t> ids;
+    ids.reserve(LONG);
+    uint64_t written = 0, most_held = 0, held_after_largest = 0;
+    size_t heap_peak = before.value_or(0);
+    {
+        Writer writer(
+            ADMIN_DICT, [&](const char*, size_t n) { written += n; }, [&](const char*, size_t n) { written += n; });
+        const auto add = [&](uint64_t number) {
+            writer.add(cell(number), ids.data(), ids.size());
+            most_held = std::max(most_held, writer.held_bytes());
+            if (before) heap_peak = std::max(heap_peak, *heap_in_use());
+        };
+        ids = {5};
+        add(0);  // parent 0
+        for (uint32_t r = 0; r < ROWS; r++) {
+            ids.clear();
+            for (uint32_t k = 0; k < LONG / 2; k++) ids.push_back(k * 3 | (k % 5 == 0 ? FLAG : 0));
+            for (uint32_t k = 0; k < LONG / 2; k++) ids.push_back(1000000 + r * LONG + k * 2);
+            std::sort(ids.begin(), ids.end());
+            add(uint64_t(1) << 10 | r);  // parent 1
+        }
+        ids = {7};
+        add(uint64_t(2) << 10);  // parent 2: ends parent 1
+        held_after_largest = writer.held_bytes();
+        for (uint64_t p = 3; p < 66; p++) add(p << 10);
+        writer.finish();
+        most_held = std::max(most_held, writer.held_bytes());
+        CHECK_EQ(writer.held_bytes(), held_after_largest);
+    }
+    const uint64_t largest = uint64_t(ROWS) * LONG, bound = dict_writer_bound(largest, ROWS);
+    std::printf("    held %llu B at most (%.2f B an id of the largest parent), bound %llu B\n", (unsigned long long)most_held,
+                double(most_held) / double(largest), (unsigned long long)bound);
+    CHECK(most_held <= bound);
+    CHECK(most_held >= 8 * largest);  // its ids, and its dictionary sorted from them
+    CHECK(written > 0);
+    // The block, the previous list and the edit's scratch a Writer of either kind holds: a block of 8 lists of
+    // LONG ids, at most 5 bytes an id, twice as it grows.
+    if (before) CHECK(heap_peak - *before <= bound + 2 * (8 * 5 + 3 * 4) * LONG + (64 << 10));
 }

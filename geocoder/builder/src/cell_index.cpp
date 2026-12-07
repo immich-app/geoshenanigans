@@ -1653,9 +1653,11 @@ std::array<uint32_t, STR_TIER_COUNT + 1> write_admin_minimal_dir(const ParsedDat
             if (slot != NO_DATA) out.push_back({p.cell_id, slot | (p.item_id & INTERIOR_FLAG)});
         });
     // Own slots renumber the ids: each cell's back in canonical order (the
-    // shared slots keep it).
+    // shared slots keep it). Its lists name each parent's polygons by their
+    // place in its dictionary (cell_pairs::ADMIN_DICT); the island and
+    // Antarctic copies' don't, which it would grow.
     parallel_sort(cells.begin(), cells.end(), cell_item_less);
-    write_cell_index_sorted(dir + "/admin_cells.bin", dir + "/admin_entries.bin", cell_pairs::ADMIN, cells);
+    write_cell_index_sorted(dir + "/admin_cells.bin", dir + "/admin_entries.bin", cell_pairs::ADMIN_DICT, cells);
 
     string_files::write_file(dir + "/" + STR_TIER_FILENAMES[0], strings.core.data(), strings.core.size());
     std::vector<uint32_t> keys;

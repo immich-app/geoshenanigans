@@ -2,7 +2,7 @@ use super::*;
 use crate::test_rng::Rng;
 use crate::DEFAULT_ADMIN_CELL_LEVEL;
 
-const FORMATS: [Format; 2] = [ADMIN, POI];
+const FORMATS: [Format; 3] = [ADMIN, ADMIN_DICT, POI];
 
 /// The level-10 cell of number n (face * 4^10 + its position).
 fn cell(n: u64) -> u64 {
@@ -109,17 +109,6 @@ fn every_level_reads_back() {
     }
 }
 
-#[test]
-fn an_index_of_no_cells_is_two_empty_files() {
-    for format in FORMATS {
-        let files = write(&[], format);
-        assert_eq!(files, (Vec::new(), Vec::new()));
-        let pairs = open(files, format).unwrap();
-        assert!(pairs.ids(cell(5)).is_empty());
-        assert!(CellPairs::none().ids(cell(5)).is_empty());
-    }
-}
-
 /// A small region's index holds its bitmap up to the word of its last parent, so a region of one
 /// cell has a few hundred bytes of cells file wherever it is: one at parent 0 holds one bitmap
 /// word, one at the last parent of the last face 96 (6 * 4^5 parents over 64-bit words), never
@@ -133,6 +122,33 @@ fn a_small_regions_bitmap_is_its_parents_words() {
         assert_eq!(entries.len(), 2 + 3);
         assert_eq!(open((cells, entries), ADMIN).unwrap().ids(cell(n)), [7]);
     }
+}
+
+/// An index of no cells is two empty files; with parent dictionaries, its header alone at level 0
+/// (the patcher keeps the format it reads), which opens as an index of none and nothing else does.
+#[test]
+fn an_index_of_no_cells_is_empty_files_or_a_dictionary_header() {
+    for format in FORMATS {
+        let (c, e) = write(&[], format);
+        let header = [MAGIC.as_slice(), &[format.kind as u8, format.flags(), 0, 0]].concat();
+        assert_eq!(c, if format.dict { header } else { Vec::new() }, "{format:?}");
+        assert!(e.is_empty());
+        let pairs = open((c, e), if format.dict { ADMIN } else { format }).unwrap();
+        assert!(pairs.ids(cell(5)).is_empty());
+        assert_eq!(pairs.level(7), 7);
+    }
+    assert!(CellPairs::none().ids(cell(5)).is_empty());
+    let (none, _) = write(&[], ADMIN_DICT);
+    let with = |at: usize, v: u8| {
+        let mut c = none.clone();
+        c[at] = v;
+        c
+    };
+    assert_eq!(open((none.clone(), vec![0]), ADMIN).err().unwrap(), "entries without cells");
+    assert!(open((with(6, 10), Vec::new()), ADMIN).err().unwrap().contains("no GCP1 header"));
+    assert!(open((with(5, 1), Vec::new()), ADMIN).err().unwrap().contains("no GCP1 header"));
+    assert!(open((with(7, 1), Vec::new()), ADMIN).err().unwrap().contains("another kind of index"));
+    assert!(open((none, Vec::new()), POI).err().unwrap().contains("another kind of index"));
 }
 
 /// The index of two parents, as `write` gives it, and where its tail starts.
@@ -196,6 +212,9 @@ fn a_lookup_past_its_entries_stops_there() {
     }
 }
 
+/// The cells file of the golden admin index with parent dictionaries, by hash.
+const GOLDEN_DICT_CELLS_HASH: u64 = 0x868aabf8b77caa0e;
+
 /// FNV-1a 64 of bytes: the long cells files of the golden indexes, compared by hash.
 fn fnv1a(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
@@ -207,14 +226,16 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 fn the_builders_bytes_read_back_and_write_gives_them() {
     let admin = vec![(cell(5), vec![3, 9]), (cell(6), vec![3, 9]), (cell(7), vec![3, 12, 9 | FLAG]), (cell(8), vec![7, 7]), (cell(1030), vec![])];
     let poi = vec![(cell(5), vec![1, 300, 70000, 20000000, 5 | FLAG]), (cell(6), vec![1, 300, 70000, 20000000, 5 | FLAG]), (cell(2048), vec![42])];
-    let cases: [(&Vec<(u64, Vec<u32>)>, Format, usize, u64, &[u8]); 2] = [
+    let cases: [(&Vec<(u64, Vec<u32>)>, Format, usize, u64, &[u8]); 3] = [
         (&admin, ADMIN, 312, 0x736b_d71a_2827_593b, &[36, 0, 4, 0, 6, 5, 8, 1, 24, 5, 0, 8, 0, 0, 0, 0, 0]),
+        (&admin, ADMIN_DICT, 312, GOLDEN_DICT_CELLS_HASH, &[4, 3, 100, 3, 0, 146, 37, 36, 0, 4, 0, 0, 1, 8, 1, 6, 5, 0, 2, 0, 0, 0, 0, 0, 0]),
         (&poi, POI, 316, 0xa981_50bc_ae96_40a2, &[8, 1, 1, 57, 42, 1, 67, 16, 1, 143, 27, 48, 1, 5, 2, 0, 42]),
     ];
     for (lists, format, cells_bytes, cells_hash, entries) in cases {
         let (c, e) = write(lists, format);
         assert_eq!((c.len(), fnv1a(&c), &e[..]), (cells_bytes, cells_hash, entries), "{format:?}");
-        let pairs = open((c, e), format).unwrap();
+        // Opened as ADMIN or POI: an admin index's header says whether it has parent dictionaries.
+        let pairs = open((c, e), if format.dict { ADMIN } else { format }).unwrap();
         for (cell, l) in lists {
             assert_eq!(&pairs.ids(*cell), l, "{format:?}");
         }

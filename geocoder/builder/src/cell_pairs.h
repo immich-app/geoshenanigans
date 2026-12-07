@@ -8,7 +8,8 @@
 //
 // <prefix>_cells.bin, the cells file:
 //   header, 8 bytes: "GCP1", the kind (1 blocks, 2 direct, 3 ranges), flags
-//     (bit 0: interior groups; bit 1: group varint gaps), the cell level L, 0.
+//     (bit 0: interior groups; bit 1: group varint gaps; bit 2: parent
+//     dictionaries, blocks kind only), the cell level L, 0.
 //   the parent records, ascending by parent. A parent is a cell at level
 //     L - 5, numbered face * 4^(L - 5) + its position along the face; its
 //     record, at a 4-byte boundary:
@@ -25,7 +26,9 @@
 //   the ranks: per word of the bitmap, the number of parents before it (u32);
 //   the directory: per record, in order, where it starts in this file (u32);
 //   footer, 8 bytes: the number of records (u32), of bitmap words (u32).
-//   An index of no cells is an empty cells file and an empty entries file.
+//   An index of no cells is an empty cells file and an empty entries file;
+//   with parent dictionaries its cells file is the header alone, at level 0,
+//   so that the patcher, which keeps an index's format, reads it there.
 // <prefix>_entries.bin, the entries file: the blocks (blocks kind) or the
 //   lists (direct kind) back to back, each at its offset. A ranges index has
 //   none: a cell's rows of the ranged file run from its first to the next
@@ -58,12 +61,28 @@
 //     adds by t(id) (groups: bare id << 1 | flag; else the id) ascending, the
 //     first as it is, each next as its gap less 1. L is the ids kept, toggled
 //     and added, sorted.
+// Parent dictionaries (blocks kind with interior groups; Cities' admin
+// index, admin-minimal/): a parent's lists hold local indexes into its
+// dictionary, the sorted distinct bare ids its rows list, in place of the
+// ids (flags kept), and code them as above. Its record's first offset is the
+// dictionary's; its first block follows the dictionary.
+//   The dictionary: varint n, its entries; when n > 0, varint its first
+//   entry (min), varint w | c << 5 and varint the bytes of its bits. The
+//   entries are in chunks of DICT_CHUNK (8), the last one short; each chunk
+//   has a width, that of its last entry less its first. The bits, LSB first
+//   from the first byte: per chunk, its first entry less min in w bits; per
+//   chunk and one more, the sum of the widths of the chunks before it in c
+//   bits; per chunk, each entry after its first less its first in the
+//   chunk's width, chunk k's from bit 7 * (its sum) of these; zero bits to
+//   the last byte. w is the width of the last entry less min and c that of
+//   the last sum. An entry is read in at most four fields (its chunk's first,
+//   two sums, its own): no walk.
 // The Writer's choices are fixed, so a set of lists has one encoding: a
 // block row is SAME when its list is the previous row's, else EDIT when both
 // lists lack repeats and the edit is shorter than the PLAIN list, else PLAIN;
 // an edit toggles an id of P when L holds it with the flag toggled and P
 // doesn't; a direct row shares the previous row's offset when its list is the
-// same.
+// same; a dictionary holds every id its parent's lists hold and no other.
 #pragma once
 
 #include <algorithm>
@@ -96,22 +115,40 @@ enum class Kind : uint8_t { BLOCKS = 1, DIRECT = 2, RANGES = 3 };
 enum class Gaps : uint8_t { VARINT = 0, GROUP_VARINT = 1 };
 struct Format {
     Kind kind;
-    bool groups;  // INTERIOR_FLAG ids coded as a group of their own
-    Gaps gaps;    // how a PLAIN list's gaps are coded
-    uint8_t flags() const { return uint8_t((groups ? 1 : 0) | (gaps == Gaps::GROUP_VARINT ? 2 : 0)); }
-    bool operator==(const Format& o) const { return kind == o.kind && groups == o.groups && gaps == o.gaps; }
+    bool groups;        // INTERIOR_FLAG ids coded as a group of their own
+    Gaps gaps;          // how a PLAIN list's gaps are coded
+    bool dict = false;  // blocks: lists hold indexes into a dictionary per parent
+    constexpr uint8_t flags() const {
+        return uint8_t((groups ? 1 : 0) | (gaps == Gaps::GROUP_VARINT ? 2 : 0) | (dict ? 4 : 0));
+    }
+    bool operator==(const Format& o) const {
+        return kind == o.kind && groups == o.groups && gaps == o.gaps && dict == o.dict;
+    }
 };
+// The flag of parent dictionaries, and the entries of a dictionary chunk.
+inline constexpr uint8_t DICT_FLAG = 4;
+inline constexpr size_t DICT_CHUNK = 8;
 // Admin cells list a few polygons each, much like their neighbours': blocks
 // of 8 rows, each list against the one before. POI cells are read nine at a
 // time and list many ids: one list per row. A POI list's gaps vary in length
 // (planet poi/all: 22 ids a cell), which varints decode slower than
 // today's u32s.
 inline constexpr Format ADMIN{Kind::BLOCKS, true, Gaps::VARINT}, POI{Kind::DIRECT, true, Gaps::GROUP_VARINT};
+// Cities' admin index (admin-minimal/, each region's): a parent's polygons
+// recur in its cells, so each list names them by their place among the
+// parent's (planet: 21% smaller). Not the island or Antarctic copies, which
+// it grows, nor any POI index.
+inline constexpr Format ADMIN_DICT{Kind::BLOCKS, true, Gaps::VARINT, true};
 // The postcode centroids are in cell order, so a cell's are a range of rows.
 inline constexpr Format POSTCODE_CELLS{Kind::RANGES, false, Gaps::VARINT};
 
+// Whether an index of `format` may have parent dictionaries: blocks with
+// interior groups, whose bare ids fit a dictionary's 31-bit widths.
+inline constexpr bool takes_dict(Format format) { return format.kind == Kind::BLOCKS && format.groups; }
+
 // The format of the index whose files are <prefix>_cells.bin and
-// <prefix>_entries.bin, none for a prefix no index has.
+// <prefix>_entries.bin, none for a prefix no index has: the admin index's
+// without parent dictionaries, which its header says it has (format_in).
 inline std::optional<Format> format_named(const std::string& prefix) {
     if (prefix == "admin") return ADMIN;
     if (prefix == "poi") return POI;
@@ -120,6 +157,16 @@ inline std::optional<Format> format_named(const std::string& prefix) {
 inline Format format_of(const std::string& prefix) {
     if (const std::optional<Format> f = format_named(prefix)) return *f;
     throw std::logic_error("No cell pair index is named " + prefix);
+}
+
+// The format of an index of `base`'s kind whose cells file is `cells`
+// (`size` bytes): base, with parent dictionaries where base may have them
+// and the header says so. An empty file is an index of none in base.
+inline Format format_in(const void* cells, size_t size, Format base) {
+    Format f = base;
+    if (size >= 6 && takes_dict(base) && std::memcmp(cells, MAGIC, 4) == 0)
+        f.dict = (static_cast<const uint8_t*>(cells)[5] & DICT_FLAG) != 0;
+    return f;
 }
 
 [[noreturn, gnu::cold, gnu::noinline]] inline void malformed(const std::string& what) {
@@ -159,6 +206,7 @@ public:
     uint8_t* data() { return buf_.data(); }
     const uint8_t* data() const { return buf_.data(); }
     size_t size() const { return size_; }
+    size_t capacity() const { return buf_.capacity(); }
     bool empty() const { return size_ == 0; }
     void clear() { size_ = 0; }
 
@@ -302,16 +350,32 @@ inline void put_edit(ByteBuffer& out, const std::vector<uint32_t>& prev, const u
     }
 }
 
+// The most bytes a Writer with parent dictionaries holds for its parents
+// (held_bytes) when the largest of them held `ids` ids over `rows` rows: 4
+// bytes an id and a row for the rows, twice as they grow, 4 an id for the
+// dictionary sorted from them and a u32 sum per chunk of it, and twice its
+// bytes (at most 5 an entry, and its head). Its dictionary must come before
+// its blocks, so a Writer holds a parent whole: the format bounds one to
+// LEAF_CELLS rows of LIST_MAX ids; planet Cities' largest (2026-10) holds
+// 24,735 ids over 1,024 rows.
+inline constexpr uint64_t dict_writer_bound(uint64_t ids, uint64_t rows) {
+    return 8 * (ids + rows) + 4 * ids + 4 * (ids / DICT_CHUNK + 2) + 2 * (5 * ids + 48);
+}
+
 // Writes an index's two files front to back through cells(bytes, n) and
 // entries(bytes, n): add() each cell's list in cell order, then finish().
 // Holds the block or the parent record it is at (at most 1,024 offsets and 8
 // lists), the previous list, and the parent bitmap and directory (a word per
-// 64 parents and a u32 per record, 24 KiB at most at level 10).
+// 64 parents and a u32 per record, 24 KiB at most at level 10); with parent
+// dictionaries, the parent's rows too, until it ends (dict_writer_bound).
 template <typename CellsOut, typename EntriesOut>
 class Writer {
 public:
     Writer(Format format, CellsOut cells, EntriesOut entries)
-        : format_(format), cells_out_(std::move(cells)), entries_out_(std::move(entries)) {}
+        : format_(format), cells_out_(std::move(cells)), entries_out_(std::move(entries)) {
+        if (format.dict && !takes_dict(format))
+            throw std::logic_error("cell_pairs::Writer: parent dictionaries in an index without interior groups in blocks");
+    }
 
     // The next row: a cell past the last one, at the level of the first, and
     // its ids, ascending (repeats allowed), at most LIST_MAX of them.
@@ -324,8 +388,16 @@ public:
         for (size_t i = 1; i < n; i++)
             if (ids[i] < ids[i - 1]) throw std::runtime_error("cell_pairs::Writer: a list out of order");
         add_row(cell);
-        if (format_.kind == Kind::BLOCKS) add_block_row(ids, n);
-        else add_direct_row(ids, n);
+        if (format_.dict) {
+            // The parent's rows wait for its dictionary (end_parent); at most LEAF_CELLS * LIST_MAX ids, which
+            // fit a u32.
+            parent_ids_.insert(parent_ids_.end(), ids, ids + n);
+            parent_ends_.push_back(static_cast<uint32_t>(parent_ids_.size()));
+        } else if (format_.kind == Kind::BLOCKS) {
+            add_block_row(ids, n);
+        } else {
+            add_direct_row(ids, n);
+        }
     }
 
     // The next row of a ranges index: a cell past the last one, at the level
@@ -345,7 +417,15 @@ public:
     void finish() {
         if (finished_) return;
         finished_ = true;
-        if (level_ < 0) return;
+        if (level_ < 0) {
+            // An index of no cells; with parent dictionaries, its header says so, at level 0.
+            if (format_.dict) {
+                const uint8_t header[HEADER_BYTES] = {uint8_t(MAGIC[0]), uint8_t(MAGIC[1]), uint8_t(MAGIC[2]),
+                                                      uint8_t(MAGIC[3]), uint8_t(format_.kind), format_.flags(), 0, 0};
+                put_cells(header, sizeof header);
+            }
+            return;
+        }
         end_parent();
         put_cells_u32(END_OF_RECORDS);
         const size_t words = static_cast<size_t>(last_parent_ / 64 + 1);
@@ -365,6 +445,11 @@ public:
     uint64_t rows() const { return rows_; }
     uint64_t cells_bytes() const { return cells_bytes_; }
     uint64_t entries_bytes() const { return entries_bytes_; }
+    // The bytes the buffers of parent dictionaries hold (dict_writer_bound).
+    uint64_t held_bytes() const {
+        return 4 * (parent_ids_.capacity() + parent_ends_.capacity() + dict_.capacity() + dict_sums_.capacity()) +
+               dict_head_.capacity();
+    }
 
 private:
     static constexpr uint64_t NONE = ~uint64_t(0);
@@ -454,9 +539,76 @@ private:
 
     void end_block() {
         if (block_rows_ == 0) return;
-        offsets_.push_back(entries_offset());
+        // A dictionary parent's first block follows its dictionary, which its first offset points at.
+        offsets_.push_back(dict_pending_ ? dict_offset_ : entries_offset());
+        dict_pending_ = false;
         put_entries(block_);
         block_rows_ = 0;
+    }
+
+    // A dictionary parent's dictionary, then its rows as local indexes, in blocks. Each buffer is sized once to
+    // what the parent needs (dict_writer_bound).
+    void put_dict_parent() {
+        dict_.clear();
+        dict_.reserve(parent_ids_.size());
+        for (const uint32_t id : parent_ids_) dict_.push_back(id & BARE);
+        std::sort(dict_.begin(), dict_.end());
+        dict_.erase(std::unique(dict_.begin(), dict_.end()), dict_.end());
+        const size_t n = dict_.size();
+        constexpr size_t HEAD_MOST = 4 * 10;  // n, min, w | c << 5 and the bytes, as varints
+        dict_head_.clear();
+        if (n == 0) {
+            dict_head_.end_at(write_varint(dict_head_.room(HEAD_MOST), 0));
+        } else {
+            const size_t chunks = (n + DICT_CHUNK - 1) / DICT_CHUNK;
+            const auto width = [](uint64_t v) { return v ? unsigned(64 - __builtin_clzll(v)) : 0u; };
+            const unsigned w = width(dict_.back() - dict_[0]);
+            dict_sums_.assign(chunks + 1, 0);
+            uint64_t bits = 0;
+            for (size_t k = 0; k < chunks; k++) {
+                const size_t first = k * DICT_CHUNK, last = std::min(n, first + DICT_CHUNK) - 1;
+                const unsigned wk = width(dict_[last] - dict_[first]);
+                dict_sums_[k + 1] = dict_sums_[k] + wk;
+                bits += uint64_t(last - first) * wk;
+            }
+            const unsigned c = width(dict_sums_[chunks]);
+            bits += uint64_t(chunks) * w + uint64_t(chunks + 1) * c;
+            const size_t bytes = static_cast<size_t>((bits + 7) / 8);
+            uint8_t* p = dict_head_.room(HEAD_MOST + bytes);
+            p = write_varint(p, n);
+            p = write_varint(p, dict_[0]);
+            p = write_varint(p, w | c << 5);
+            p = write_varint(p, bytes);
+            uint64_t acc = 0;
+            unsigned held = 0;
+            const auto put = [&](uint64_t v, unsigned b) {
+                acc |= v << held;
+                for (held += b; held >= 8; held -= 8, acc >>= 8) *p++ = uint8_t(acc);
+            };
+            for (size_t k = 0; k < chunks; k++) put(dict_[k * DICT_CHUNK] - dict_[0], w);
+            for (size_t k = 0; k <= chunks; k++) put(dict_sums_[k], c);
+            for (size_t k = 0; k < chunks; k++) {
+                const size_t first = k * DICT_CHUNK, end = std::min(n, first + DICT_CHUNK);
+                const unsigned wk = dict_sums_[k + 1] - dict_sums_[k];
+                for (size_t i = first + 1; i < end; i++) put(dict_[i] - dict_[first], wk);
+            }
+            if (held) *p++ = uint8_t(acc);
+            dict_head_.end_at(p);
+        }
+        dict_offset_ = entries_offset();
+        dict_pending_ = true;
+        put_entries(dict_head_);
+        // The rows' ids become their local indexes in place, flags kept, then go into blocks.
+        for (uint32_t& id : parent_ids_)
+            id = static_cast<uint32_t>(std::lower_bound(dict_.begin(), dict_.end(), id & BARE) - dict_.begin()) | (id & FLAG);
+        uint32_t from = 0;
+        for (const uint32_t end : parent_ends_) {
+            add_block_row(parent_ids_.data() + from, end - from);
+            from = end;
+        }
+        end_block();
+        parent_ids_.clear();
+        parent_ends_.clear();
     }
 
     void add_direct_row(const uint32_t* ids, size_t n) {
@@ -474,7 +626,8 @@ private:
 
     void end_parent() {
         // A block never spans two parents: the next parent's rows start one.
-        if (format_.kind == Kind::BLOCKS) end_block();
+        if (format_.dict) put_dict_parent();
+        else if (format_.kind == Kind::BLOCKS) end_block();
         // A ranges record ends with its end row.
         if (format_.kind == Kind::RANGES) offsets_.push_back(range_end_);
         if (cells_bytes_ > 0xFFFFFFFFull) throw std::runtime_error("Cell index cells past 4 GiB");
@@ -503,6 +656,13 @@ private:
     std::vector<char> used_;
     uint32_t prev_offset_ = 0, range_end_ = 0;
     uint64_t rows_ = 0, cells_bytes_ = 0, entries_bytes_ = 0;
+    // A dictionary index's parent until it ends: its rows' ids and where each
+    // row ends; its dictionary, the widths' sums of its chunks and its bytes
+    // (dict_writer_bound).
+    std::vector<uint32_t> parent_ids_, parent_ends_, dict_, dict_sums_;
+    ByteBuffer dict_head_;
+    uint32_t dict_offset_ = 0;
+    bool dict_pending_ = false;
 };
 
 template <typename CellsOut, typename EntriesOut>
@@ -551,8 +711,11 @@ private:
 // then checks the tail and that both files end there. Holds one parent
 // record, the row's list and the previous one (but for a direct table read
 // through next(cell, ids, repeat): the caller's list alone), and the parent
-// bitmap and record starts (as the Writer). Every refusal is a "Malformed
-// cell index" runtime_error.
+// bitmap and record starts (as the Writer); with parent dictionaries, the
+// parent's dictionary and which of its entries its rows used. An index read
+// in a format that may have parent dictionaries is read with or without
+// them, as its header says (format()). Every refusal is a "Malformed cell
+// index" runtime_error.
 template <typename Cells, typename Entries>
 class Reader {
 public:
@@ -564,12 +727,21 @@ public:
             done_ = true;
             return;
         }
-        if (cells_size_ < HEADER_BYTES + 4 + FOOTER_BYTES) malformed("a cells file too short for its header");
+        if (cells_size_ < HEADER_BYTES) malformed("a cells file too short for its header");
         uint8_t h[HEADER_BYTES];
         std::memcpy(h, cells_.at(0, HEADER_BYTES), HEADER_BYTES);
         if (std::memcmp(h, MAGIC, 4) != 0) malformed("not a GCP1 cells file");
-        if (h[4] != uint8_t(format.kind) || h[5] != format.flags())
+        if (takes_dict(format) && !format.dict && h[5] == (format.flags() | DICT_FLAG)) format_.dict = true;
+        if (h[4] != uint8_t(format_.kind) || h[5] != format_.flags())
             malformed("a cells file of another kind of index");
+        if (cells_size_ == HEADER_BYTES && format_.dict) {
+            // A dictionary index of no cells: its header alone, at level 0.
+            if (h[6] != 0 || h[7] != 0) malformed("a header past the levels it takes");
+            if (in_.size() != 0) malformed("entries without cells");
+            done_ = true;
+            return;
+        }
+        if (cells_size_ < HEADER_BYTES + 4 + FOOTER_BYTES) malformed("a cells file too short for its header");
         level_ = h[6];
         if (level_ < MIN_LEVEL || level_ > MAX_LEVEL || h[7] != 0) malformed("a header past the levels it takes");
         pbits_.assign(parent_words_at(level_), 0);
@@ -580,6 +752,9 @@ public:
 
     // The index's level, -1 for an index of no cells.
     int level() const { return level_; }
+    // The format it is read in: the one it was opened in, with parent
+    // dictionaries where its header says it has them.
+    Format format() const { return format_; }
     uint64_t rows() const { return rows_; }
     // A ranges index's rows of the ranged file so far: the end of the last
     // cell read.
@@ -649,6 +824,7 @@ private:
     }
 
     bool next_record() {
+        if (format_.dict && !records_.empty()) end_dict();
         if (pos_ + 4 > cells_size_) malformed("records past the end of the cells file");
         const uint32_t number = cells_u32(pos_);
         if (number == END_OF_RECORDS) {
@@ -691,7 +867,13 @@ private:
     void block_row(std::vector<uint32_t>& ids) {
         const size_t k = row_ % BLOCK_ROWS;
         if (k == 0) {
-            if (offsets_[row_ / BLOCK_ROWS] != in_.pos()) malformed("a block where none starts");
+            if (format_.dict && row_ == 0) {
+                // A dictionary parent's first offset is its dictionary's, and its first block follows it.
+                if (offsets_[0] != in_.pos()) malformed("a dictionary where none starts");
+                get_dict();
+            } else if (offsets_[row_ / BLOCK_ROWS] != in_.pos()) {
+                malformed("a block where none starts");
+            }
             codes_ = static_cast<uint16_t>(in_.byte());
             codes_ |= static_cast<uint16_t>(in_.byte() << 8);
             const size_t rows = std::min(BLOCK_ROWS, row_count_ - row_);
@@ -699,13 +881,96 @@ private:
             if ((codes_ & 3) != 0) malformed("a block whose first row isn't PLAIN");
             lf_[0] = lf_[1] = 0;
         }
+        // A dictionary parent's rows are its local indexes, which its dictionary maps to ids.
+        std::vector<uint32_t>& row = format_.dict ? local_ : ids;
         const unsigned code = (codes_ >> (2 * k)) & 3;
-        if (code == 0) get_plain(ids, lf_);
-        else if (code == 1) ids = prev_;
-        else if (code == 2) get_edit(ids);
+        if (code == 0) get_plain(row, lf_);
+        else if (code == 1) row = prev_;
+        else if (code == 2) get_edit(row);
         else malformed("a row code of 3");
-        update_firsts(ids.data(), ids.size(), format_.groups, lf_);
-        prev_ = ids;
+        update_firsts(row.data(), row.size(), format_.groups, lf_);
+        prev_ = row;
+        if (format_.dict) map_dict(ids);
+    }
+
+    // A dictionary parent's dictionary, read whole and checked: its entries
+    // ascend, at most the parent's rows' LIST_MAX each, and it is the one
+    // encoding of them (the Writer's widths, sums and bytes, zero bits past
+    // the last field).
+    void get_dict() {
+        const uint64_t n = in_.varint();
+        if (n > row_count_ * uint64_t(LIST_MAX)) malformed("a dictionary longer than its parent's lists");
+        dict_.clear();
+        dict_used_.clear();
+        if (n == 0) return;
+        const uint64_t min = in_.varint(), wc = in_.varint(), bytes = in_.varint();
+        const unsigned w = static_cast<unsigned>(wc & 31), c = static_cast<unsigned>(wc >> 5);
+        if (min > BARE || wc >> 10) malformed("a dictionary past the ids it holds");
+        const uint64_t chunks = (n + DICT_CHUNK - 1) / DICT_CHUNK;
+        // Each entry after a chunk's first in at most 31 bits.
+        const uint64_t most = chunks * w + (chunks + 1) * c + (n - chunks) * 31;
+        if (bytes > (most + 7) / 8) malformed("a dictionary longer than its entries");
+        if (bytes > in_.size() - in_.pos()) malformed("a dictionary past the end of the entries file");
+        dict_bits_.resize(static_cast<size_t>(bytes) + 8);
+        for (uint64_t i = 0; i < bytes; i++) dict_bits_[i] = in_.byte();
+        std::fill(dict_bits_.end() - 8, dict_bits_.end(), uint8_t(0));
+        const auto field = [&](uint64_t bit, unsigned width) -> uint64_t {
+            if (width == 0) return 0;
+            uint64_t v;
+            std::memcpy(&v, dict_bits_.data() + bit / 8, 8);
+            return (v >> (bit % 8)) & ((uint64_t(1) << width) - 1);
+        };
+        const auto width_of = [](uint64_t v) { return v ? unsigned(64 - __builtin_clzll(v)) : 0u; };
+        const uint64_t sums_at = chunks * w, rest_at = sums_at + (chunks + 1) * c;
+        if (rest_at > bytes * 8) malformed("a dictionary longer than its bytes");
+        uint64_t bits = rest_at, sum = 0;
+        if (field(sums_at, c) != 0) malformed("a dictionary whose first sum isn't 0");
+        for (uint64_t k = 0; k < chunks; k++) {
+            const uint64_t next = field(sums_at + (k + 1) * c, c);
+            if (next < sum || next - sum > 31) malformed("a dictionary chunk wider than 31 bits");
+            const unsigned wk = static_cast<unsigned>(next - sum);
+            const uint64_t first = k * DICT_CHUNK, len = std::min<uint64_t>(n - first, DICT_CHUNK);
+            if (bits + (len - 1) * wk > bytes * 8) malformed("a dictionary longer than its bytes");
+            // Chunk k's entries after its first start at bit 7 * (its sum) past the sums: every chunk before it
+            // is whole.
+            const uint64_t head = min + field(k * w, w);
+            if (k == 0 ? head != min : head <= dict_.back()) malformed("dictionary entries out of order");
+            if (head > BARE) malformed("a dictionary past the ids it holds");
+            dict_.push_back(static_cast<uint32_t>(head));
+            for (uint64_t j = 1; j < len; j++) {
+                const uint64_t v = head + field(bits + (j - 1) * wk, wk);
+                if (v <= dict_.back()) malformed("dictionary entries out of order");
+                if (v > BARE) malformed("a dictionary past the ids it holds");
+                dict_.push_back(static_cast<uint32_t>(v));
+            }
+            if (width_of(dict_.back() - head) != wk) malformed("a dictionary chunk of another width");
+            bits += (len - 1) * wk;
+            sum = next;
+        }
+        if (width_of(dict_.back() - min) != w || width_of(sum) != c) malformed("a dictionary of other widths");
+        if ((bits + 7) / 8 != bytes || (bits % 8 && dict_bits_[bits / 8] >> (bits % 8)))
+            malformed("a dictionary of other bytes than its entries'");
+        dict_used_.assign((dict_.size() + 63) / 64, 0);
+    }
+
+    // The ids of the local indexes local_ holds, each used.
+    void map_dict(std::vector<uint32_t>& ids) {
+        ids.resize(local_.size());
+        for (size_t i = 0; i < local_.size(); i++) {
+            const uint32_t t = local_[i] & BARE;
+            if (t >= dict_.size()) malformed("an index past its parent's dictionary");
+            dict_used_[t / 64] |= uint64_t(1) << (t % 64);
+            ids[i] = dict_[t] | (local_[i] & FLAG);
+        }
+    }
+
+    // A dictionary parent's end: its rows used every entry of its dictionary.
+    void end_dict() {
+        const size_t n = dict_.size();
+        for (size_t w = 0; w < dict_used_.size(); w++) {
+            const uint64_t all = w + 1 < dict_used_.size() || n % 64 == 0 ? ~uint64_t(0) : (uint64_t(1) << (n % 64)) - 1;
+            if (dict_used_[w] != all) malformed("a dictionary entry no row lists");
+        }
     }
 
     // A direct table's row: its list into ids, or true for a row that shares
@@ -831,6 +1096,11 @@ private:
     uint64_t word_bits_ = 0;
     std::vector<uint32_t> offsets_, records_, prev_;
     std::vector<uint64_t> pbits_;
+    // A dictionary parent's: its entries, which its rows used, its bytes as
+    // read, and the row's local indexes.
+    std::vector<uint32_t> dict_, local_;
+    std::vector<uint64_t> dict_used_;
+    std::vector<uint8_t> dict_bits_;
     uint16_t codes_ = 0;
     uint32_t lf_[2] = {0, 0};
     uint32_t prev_offset_ = 0, ranges_end_ = 0;

@@ -283,8 +283,9 @@ void put_geo(BuildDir& d, const std::vector<GeoRow>& rows, uint32_t ways = 1000)
 // The cell index <prefix>_cells.bin + <prefix>_entries.bin of lists (cell
 // id → ids), into d, as the builder writes it (in the admin index's format
 // for a prefix of no index's, the place index an old dir held).
-void put_cells(BuildDir& d, const std::string& prefix, const CellLists& lists) {
-    auto [cells, entries] = write_cell_lists(lists, cell_pairs::format_named(prefix).value_or(cell_pairs::ADMIN));
+void put_cells(BuildDir& d, const std::string& prefix, const CellLists& lists,
+               std::optional<cell_pairs::Format> format = std::nullopt) {
+    auto [cells, entries] = write_cell_lists(lists, format.value_or(cell_pairs::format_named(prefix).value_or(cell_pairs::ADMIN)));
     d[prefix + "_cells.bin"] = cells;
     d[prefix + "_entries.bin"] = entries;
 }
@@ -2312,6 +2313,27 @@ TEST(patch_heap_stays_flat_as_a_polygon_loses_cells) {
         write_varint64(payload, 0);
         return patch_holds(c, cell_index_delta_head(PatchFileId::ADMIN_ENTRIES, payload),
                            "admin cell index delta of " + std::to_string(n) + " lost runs");
+    }, 1000, 100).empty());
+}
+
+// The same in Cities' admin index, with parent dictionaries: the patcher
+// holds a parent's rows (1,024 cells of two ids here) and its dictionary
+// while it writes them, not the index.
+TEST(patch_heap_stays_flat_as_a_polygon_loses_cells_of_an_index_with_parent_dictionaries) {
+    CHECK(heap_flat([](const LowMemCase& c, uint32_t n) {
+        BuildDir old_d, new_d;
+        put_cells(old_d, "admin", admin_cells_of(2 * n, [](uint32_t) { return std::vector<uint32_t>{2, 9}; }),
+                  cell_pairs::ADMIN_DICT);
+        put_cells(new_d, "admin", admin_cells_of(2 * n, [](uint32_t k) { return k % 2 ? std::vector<uint32_t>{2, 9} : std::vector<uint32_t>{2}; }),
+                  cell_pairs::ADMIN_DICT);
+        if (std::string e = prepare(c, old_d, new_d); !e.empty()) return e;
+        std::vector<char> payload;
+        for (const uint64_t v : {uint64_t{0}, uint64_t{0}, uint64_t{n}}) write_varint64(payload, v);
+        for (uint32_t r = 0; r < n; r++)
+            for (const uint64_t v : {uint64_t{r ? 2u : 0u}, uint64_t{0}, uint64_t{9 << 1}}) write_varint64(payload, v);
+        write_varint64(payload, 0);
+        return patch_holds(c, cell_index_delta_head(PatchFileId::ADMIN_ENTRIES, payload),
+                           "admin cell index delta of " + std::to_string(n) + " lost runs, with parent dictionaries");
     }, 1000, 100).empty());
 }
 
