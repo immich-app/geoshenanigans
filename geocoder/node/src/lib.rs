@@ -309,9 +309,11 @@ impl Geocoder {
     /// `buildMemoryMb`). A stamped dataset (an installed generation, `.generation.json`) is never
     /// written: its own `search` dir, or an `indexDir` inside it, opens only an index it holds,
     /// and a build goes to an `indexDir` outside it, hashing none of its files (the stamp's
-    /// sha256s stand for them). A dataset holding the chain files (a mode beside every POI, whose
-    /// selection builds the immich-profile core) searches with that core, any other with the
-    /// format 2 index, which
+    /// sha256s stand for them). An open that builds none ('never', or a stamped dataset's own
+    /// dir) rejects at once with "search index is being built" while a build (in this process or
+    /// another) holds the index dir, rather than wait for it. A dataset holding the chain files (a
+    /// mode beside every POI, whose selection builds the immich-profile core) searches with that
+    /// core, any other with the format 2 index, which
     /// answers no option of `searchPlaces`. The 'full' profile opens the full index the
     /// everything selection downloads, in its `full-search` dir unless `indexDir` names another,
     /// and builds none. After a patch, load the patched dataset and open place search on that

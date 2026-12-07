@@ -419,7 +419,8 @@ fn is_complete(geo: &Index, index: &Path) -> bool {
 /// Fails when the files are no longer the ones loaded. The
 /// open holds `index` (`HeldIndexDir`, which every build takes) until the index is mapped,
 /// waiting while another open or a build has it: a second open finds the first's index current,
-/// and no build moves files in while one is read, or has its stage cleared.
+/// and no build moves files in while one is read, or has its stage cleared. An open that builds
+/// none fails at once instead (INDEX_BEING_BUILT): a reader never waits for a build.
 pub fn open<'g>(geo: &'g Index, loaded: &Stamps, dir: &Path, index: &Path, on_device: &BuildOnDevice) -> Result<(SearchIndex<'g>, Origin), String> {
     let verified = on_device.verified_files(dir)?;
     let read_only = on_device.never_build || (verified.is_some() && index_inside(dir, index));
@@ -1256,6 +1257,28 @@ mod tests {
                 assert_eq!(opening.join().unwrap(), Ok(origin), "{case}");
             });
         }
+    }
+
+    #[test]
+    fn a_read_only_open_while_a_build_holds_the_index_fails_at_once() {
+        let ds = TempDir::new("being-built");
+        dataset(["Testville", "Otherton"]).write(&ds.0);
+        let (geo, stamps) = load_dataset(&ds.0);
+        let index = ds.0.join("search");
+        drop(open(&geo, &stamps, &ds.0, &index, &BuildOnDevice::default()).unwrap());
+        let never = BuildOnDevice { never_build: true, ..BuildOnDevice::default() };
+        // A build (or an open that may build) holds the directory.
+        let build = HeldIndexDir::take(&index, Contended::Fail).unwrap();
+
+        let started = std::time::Instant::now();
+        let refused = open(&geo, &stamps, &ds.0, &index, &never).err().unwrap();
+        let core_refused = open_core(&geo, &stamps, &ds.0, &index, Profile::Immich, &never).err().unwrap();
+
+        assert!(started.elapsed() < std::time::Duration::from_millis(50), "{:?}", started.elapsed());
+        assert!(refused.starts_with(crate::build::INDEX_BEING_BUILT), "{refused}");
+        assert!(core_refused.starts_with(crate::build::INDEX_BEING_BUILT), "{core_refused}");
+        drop(build);
+        assert_eq!(open(&geo, &stamps, &ds.0, &index, &never).unwrap().1, Origin::Current);
     }
 
     #[test]

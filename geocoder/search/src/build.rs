@@ -1001,10 +1001,19 @@ pub struct HeldIndexDir {
     _lock: File,
 }
 
+/// How a read-only open of an index directory fails while a build (or an open that may build)
+/// holds it: at once, never waiting for the build.
+pub const INDEX_BEING_BUILT: &str = "search index is being built";
+
 impl HeldIndexDir {
+    /// The index directory at `path` held shared, for a read-only open: readers share it, and it
+    /// fails at once (INDEX_BEING_BUILT) while a build holds it.
     pub(crate) fn open_existing(path: &Path) -> Result<Self, String> {
         let dir = File::open(path).map_err(|e| format!("missing search index at {}: {e}", path.display()))?;
-        dir.lock_shared().map_err(|e| format!("lock {}: {e}", path.display()))?;
+        dir.try_lock_shared().map_err(|e| match e {
+            std::fs::TryLockError::WouldBlock => format!("{INDEX_BEING_BUILT} at {}", path.display()),
+            std::fs::TryLockError::Error(e) => format!("lock {}: {e}", path.display()),
+        })?;
         Ok(Self { path: path.into(), _lock: dir })
     }
 
@@ -1138,6 +1147,22 @@ mod tests {
         reader.try_lock_shared().unwrap();
         assert!(std::fs::File::open(&dir).unwrap().try_lock().is_err());
         drop((reader, held));
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn a_reader_fails_at_once_while_a_build_holds_the_directory() {
+        let dir = std::env::temp_dir().join(format!("reader-build-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let build = HeldIndexDir::take(&dir, Contended::Fail).unwrap();
+
+        let started = std::time::Instant::now();
+        let refused = HeldIndexDir::open_existing(&dir).err().unwrap();
+
+        assert!(started.elapsed() < std::time::Duration::from_millis(50));
+        assert_eq!(refused, format!("{INDEX_BEING_BUILT} at {}", dir.display()));
+        drop(build);
+        drop(HeldIndexDir::open_existing(&dir).unwrap());
         std::fs::remove_dir(dir).unwrap();
     }
 

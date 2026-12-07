@@ -12,8 +12,9 @@
 // GEOCODER_NODE overrides the addon path (default: this crate's release build). The transport
 // cases compress their units with the zstd command.
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { once } from 'node:events';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -849,6 +850,40 @@ test('a stamped dataset builds its index only into an indexDir outside it', asyn
     assert.equal(await again.openPlaceSearch({ build: 'never', indexDir }), 'current');
     await again.close();
     assert.deepEqual(tree(), before);
+  }
+});
+
+// Holds `dir` exclusively as a build does (flock(1), the lock on flock's own descriptor), until release() ends it.
+async function holdLike(dir) {
+  const holder = spawn('flock', ['-o', '-x', dir, 'cat'], { stdio: ['pipe', 'ignore', 'ignore'] });
+  while (spawnSync('flock', ['-n', '-s', dir, 'true']).status === 0) await new Promise((r) => setTimeout(r, 10));
+  return { release: async () => { holder.stdin.end(); await once(holder, 'exit'); } };
+}
+
+// holdLike needs util-linux flock, so the test runs on Linux only. The open races a 5 s timer, so
+// a read-only open that waits on the held dir fails the test instead of hanging it, and the lock
+// is released whatever the outcome.
+test('a never open while a build holds the index dir rejects at once', { skip: process.platform !== 'linux' }, async () => {
+  for (const core of [false, true]) {
+    const dir = dataset(['Testville', 'Otherton']);
+    if (core) writeChains(dir);
+    const handle = await api.open(dir);
+    assert.equal(await handle.openPlaceSearch(), 'built');
+    const build = await holdLike(join(dir, 'search'));
+    let timer;
+    try {
+      const started = performance.now();
+      const waited = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('the open waited on the build')), 5000);
+      });
+      await assert.rejects(Promise.race([handle.openPlaceSearch({ build: 'never' }), waited]), /search index is being built/);
+      assert.ok(performance.now() - started < 1000, `${performance.now() - started} ms`);
+    } finally {
+      clearTimeout(timer);
+      await build.release();
+    }
+    assert.equal(await handle.openPlaceSearch({ build: 'never' }), 'current');
+    await handle.close();
   }
 });
 

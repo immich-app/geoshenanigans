@@ -1,5 +1,8 @@
 export interface PlaceSearchOptions {
-  /** API workers open the existing index with never. Defaults to ifStale. */
+  /**
+   * API workers open the existing index with never. Defaults to ifStale. A never open rejects at once with
+   * "search index is being built" while a build holds the index directory.
+   */
   build?: 'never' | 'ifStale';
   /**
    * Overrides the search directory beside each dataset. Regional indexes go in subdirectories. A stamped dataset
