@@ -65,7 +65,7 @@ relation ids whose loss is accepted.
 
 Place search per preset (owner decision, 2026-12-01): addresses and max
 download the immich-profile core (v3) that the nightly builds, ranked by
-Nominatim's importance. Cities, standard and streets build the format 2
+Nominatim's importance. Cities, standard and streets build the format 3
 index (v2) on the device from their own files.
 
 ## Monitoring
@@ -303,7 +303,7 @@ Malformed parameters return HTTP 400. `profile=immich` searches with the
 engine the dataset's selection ships, as the Node binding does: the
 immich-profile core for a mode dir beside every POI (addresses, max, and
 admin or no-addresses with POI all), which takes every option, and the
-format 2 index for the others. On the format 2 index, request `mode=photon`; it returns 400 for
+format 3 index for the others. On the format 3 index, request `mode=photon`; it returns 400 for
 `full`, `nominatim`, a language preference, location bias, any of the
 filters, or `dedupe=0`. An explicit empty `lang=` clears the browser's
 language preference for an Immich request. The Immich response matches
@@ -711,7 +711,7 @@ The project consists of four components:
 
 - **Builder** (`builder/`, C++) - `build-index` parses OSM PBF files and creates a compact binary index using S2 geometry cells for spatial lookup. `geocoder-diff` and `geocoder-patch` make and apply the daily patches ([builder/PATCHING.md](builder/PATCHING.md)), and `pbf-apply` applies OSM replication diffs to a PBF.
 - **Server** (`server/`, Rust) - Memory-maps the index files and serves queries via HTTP/HTTPS with sub-millisecond latency. It is also the `query_server` library the binding wraps.
-- **Node binding** (`node/`) - The native module Immich uses to geocode in-process: `Geocoder.load(dir)` (the dataset and its `water/` dir), then `reverseGeocode(lat, lng)` resolves to the response JSON as a string, `address.landmark` and `water` (and its `landmark` flag) among it. `openPlaceSearch()` opens the place search index of the dataset: the immich-profile core where the dataset holds the chain files (addresses and max, which ship it), else the format 2 index, built on the device (see [builder/PATCHING.md](builder/PATCHING.md#place-search-index)); `openPlaceSearch({ profile: 'full' })` opens the full index the everything preset downloads into `full-search/`, which is never built on the device. Then `searchPlaces(query)` resolves to the results as a JSON string. `createTransportDecoder(dir, files)` decodes a downloading transport unit into the dir it is given, an existing one: the dataset dir for the units of the dataset's own dirs, `<dataset>/water/` for those of a water dir, whose files have the names of the boundary units' ([PATCHING.md](PATCHING.md#transport-units)).
+- **Node binding** (`node/`) - The native module Immich uses to geocode in-process: `Geocoder.load(dir)` (the dataset and its `water/` dir), then `reverseGeocode(lat, lng)` resolves to the response JSON as a string, `address.landmark` and `water` (and its `landmark` flag) among it. `openPlaceSearch()` opens the place search index of the dataset: the immich-profile core where the dataset holds the chain files (addresses and max, which ship it), else the format 3 index, built on the device (see [builder/PATCHING.md](builder/PATCHING.md#place-search-index)); `openPlaceSearch({ profile: 'full' })` opens the full index the everything preset downloads into `full-search/`, which is never built on the device. Then `searchPlaces(query)` resolves to the results as a JSON string. `createTransportDecoder(dir, files)` decodes a downloading transport unit into the dir it is given, an existing one: the dataset dir for the units of the dataset's own dirs, `<dataset>/water/` for those of a water dir, whose files have the names of the boundary units' ([PATCHING.md](PATCHING.md#transport-units)).
 - **Test portal** (`test-portal/`) - The map page served at `/test`, and the image and compose file of `query-portal`, which serves every dataset of the published planet build without water for the page to compare side by side.
 
 ### Index Structure

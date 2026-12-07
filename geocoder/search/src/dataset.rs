@@ -667,7 +667,7 @@ impl FullPlaceSearch {
 /// The engine that answers Immich's queries over a dataset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Engine {
-    /// The format 2 index, which the device builds.
+    /// The format 3 index, which the device builds.
     V2,
     /// The immich-profile core.
     V3,
@@ -1022,8 +1022,26 @@ mod tests {
     }
 
     #[test]
+    fn each_sub_index_needs_its_own_importance_file() {
+        let ds = TempDir::new("importance-files");
+        with_poi(["Testville", "Otherton"], "Old Mill").write(&ds.0);
+        let index = ds.0.join("search");
+        build_subs(&ds.0, &index, PLACES_SUB_INDEXES).unwrap();
+        let (geo, _) = load_dataset(&ds.0);
+        for f in ["places.imp", "poi.imp"] {
+            let path = index.join(f);
+            let bytes = std::fs::read(&path).unwrap();
+            assert!(is_complete(&geo, &index));
+            assert!(Engine::V2.index_files().contains(&f.to_owned()));
+            std::fs::remove_file(&path).unwrap();
+            assert!(!is_complete(&geo, &index));
+            std::fs::write(path, bytes).unwrap();
+        }
+    }
+
+    #[test]
     fn a_shipped_index_of_another_format_is_built_again() {
-        for (case, format) in [("format 1", Some(json!(1))), ("no format", None)] {
+        for (case, format) in [("format 2", Some(json!(2))), ("format 1", Some(json!(1))), ("no format", None)] {
             let (ci, ds) = (TempDir::new("ci-format"), TempDir::new("format"));
             dataset(["Testville", "Otherton"]).write(&ci.0);
             dataset(["Testville", "Otherton"]).write(&ds.0);

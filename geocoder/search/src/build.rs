@@ -2,15 +2,15 @@
 //! names become normalized keys, keys are sorted in bounded-memory runs (spilled to disk) and
 //! merged into an fst (written streaming) with postings and the short-prefix table.
 //!
-//! Output per sub-index `<name>` (places / poi): `<name>.fst` keys -> the byte offset of the
-//! key's list in `<name>.post` (every key's, in key order, so the offsets grow with the keys),
-//! `<name>.post`, `<name>.pfx.fst` + `<name>.pfx` (prefix table), and for places `places.bnd`
-//! (boundary slots, `Boundaries`). Nothing else is stored: names, points and types stay in the
-//! geocoder files, a labelled boundary's point too (its label node's).
+//! Each sub-index maps folded names to key ordinals. The postings and per-entity importance
+//! columns resolve an ordinal to its ranked entities. A separate table serves short prefixes.
 #[cfg(any(test, feature = "chain-writer"))]
 pub(crate) mod chain_export;
 mod chains;
 mod members;
+mod postings;
+use crate::bitmap::BitmapBuilder;
+use postings::{ImportanceBuilder, PostingWriter};
 mod counts;
 mod dictionary;
 mod fst_writer;
@@ -186,6 +186,8 @@ impl<'a> PlacesSource<'a> {
         });
         let mut label_used = Bits::new(n_place_nodes as usize);
         let mut w = BufWriter::with_capacity(WRITE_BUFFER, File::create(bnd_path)?);
+        let mut labelled = BitmapBuilder::new(n_poly as usize);
+        let mut unlabelled = BitmapBuilder::new(n_poly as usize);
         let mut n_linked = 0u32;
         for p in 0..n_poly {
             let node = link[p as usize];
@@ -193,7 +195,8 @@ impl<'a> PlacesSource<'a> {
                 continue;
             }
             label_used.set(node);
-            BoundarySlot { poly: p, node, lat: 0.0, lng: 0.0 }.write(&mut w)?;
+            labelled.insert(p as usize);
+            w.write_all(&node.to_le_bytes())?;
             n_linked += 1;
         }
         let mut n_slots = n_linked;
@@ -211,9 +214,14 @@ impl<'a> PlacesSource<'a> {
             // The builder's interior_point (ST_PointOnSurface, Nominatim's centre of an area): an
             // area centroid can fall outside a concave ring or in a hole.
             let Some((lat, lng)) = geo.admin_geometry.point_on_surface_with(&ap, &mut crossings) else { continue };
-            BoundarySlot { poly: p, node: NO_DATA, lat, lng }.write(&mut w)?;
+            unlabelled.insert(p as usize);
+            w.write_all(&lat.to_le_bytes())?;
+            w.write_all(&lng.to_le_bytes())?;
             n_slots += 1;
         }
+        labelled.write(&mut w)?;
+        unlabelled.write(&mut w)?;
+        w.write_all(&n_poly.to_le_bytes())?;
         w.write_all(&n_linked.to_le_bytes())?;
         w.into_inner().map_err(|e| e.into_error())?;
         drop(link_buf);
@@ -241,11 +249,11 @@ impl<'a> PlacesSource<'a> {
     }
 
     /// The entity of boundary slot `pos`; false when it has no name.
-    fn fill_slot(&self, pos: usize, e: &mut EntityBuf) -> bool {
+    fn fill_slot(&self, poly: u32, pos: usize, e: &mut EntityBuf) -> bool {
         e.names.clear();
         let geo = self.geo;
         let (rrefs, base_id, polygon) = {
-            let Some((s, ap)) = self.bnd.at(geo, pos).and_then(|s| Some((s, polygon_raw(geo, s.poly)?))) else { return false };
+            let Some((s, ap)) = self.bnd.read(geo, poly, pos).and_then(|s| Some((s, polygon_raw(geo, s.poly)?))) else { return false };
             let node = s.linked().then(|| place_node_raw(geo, s.node)).flatten();
             let (kind, typ) = boundary_kind_and_type(&ap, node.as_ref());
             e.id = self.n_place_nodes + s.poly;
@@ -297,8 +305,8 @@ impl<'a> PlacesSource<'a> {
         &self, lo: u32, hi: u32, batch_nodes: u32, e: &mut EntityBuf, f: &mut impl FnMut(&EntityBuf) -> Result<(), E>,
     ) -> Result<(), E> {
         // As their polygons' records lie: the two tables of slots in one pass.
-        for pos in self.bnd.by_polygon().take(hi.min(self.n_slots) as usize).skip(lo as usize) {
-            if self.fill_slot(pos, e) {
+        for (poly, pos) in self.bnd.slots_by_polygon().take(hi.min(self.n_slots) as usize).skip(lo as usize) {
+            if self.fill_slot(poly, pos, e) {
                 f(e)?;
             }
         }
@@ -574,9 +582,7 @@ pub fn prefix_text(typed: usize, key_len: usize, edits: u8) -> f32 {
 
 struct Writer {
     fst: FstWriter<BufWriter<File>>,
-    post: BufWriter<File>,
-    post_len: u64,
-    scratch: Vec<u8>,
+    post: PostingWriter,
     slots: Vec<PrefixSlot>,
     keys: u64,
     postings: u64,
@@ -584,14 +590,9 @@ struct Writer {
 }
 
 impl Writer {
-    /// Writes one key with its kept postings (`Group::take`): its list at the end of the postings
-    /// file, and that offset as its value.
     fn add(&mut self, key: &[u8], group: &[Posting]) -> Result<(), String> {
-        self.scratch.clear();
-        encode_list(&mut self.scratch, group);
-        self.post.write_all(&self.scratch).map_err(|e| e.to_string())?;
-        self.fst.insert(key, self.post_len).map_err(|e| e.to_string())?;
-        self.post_len += self.scratch.len() as u64;
+        self.post.add(group).map_err(|e| e.to_string())?;
+        self.fst.insert(key, self.keys).map_err(|e| e.to_string())?;
         self.keys += 1;
         self.postings += group.len() as u64;
         self.longest = self.longest.max(group.len());
@@ -720,6 +721,8 @@ pub fn build(geo: &Index, names: &[&str], out: &Path, opts: &BuildOpts) -> Resul
 pub struct KeyRuns {
     name: String,
     runs: SortedRuns<Posting>,
+    entities: u32,
+    importance_values: [bool; 256],
     st: Stats,
     ents: u64,
     entries: u64,
@@ -755,7 +758,7 @@ pub fn sort_keys(geo: &Index, name: &str, out: &Path, opts: &BuildOpts) -> Resul
 
     // ---- keys -> sorted runs, one worker per contiguous range of entities
     let n = src.len();
-    type RunsOut = (SortedRuns<Posting>, u64, u64);
+    type RunsOut = (SortedRuns<Posting>, u64, u64, [bool; 256], u32);
     let results: Vec<Result<RunsOut, String>> = std::thread::scope(|sc| {
         let handles: Vec<_> = (0..threads)
             .map(|t| {
@@ -768,6 +771,8 @@ pub fn sort_keys(geo: &Index, name: &str, out: &Path, opts: &BuildOpts) -> Resul
                     let mut sort = ExternalSort::new(budget, tmp, tag).map_err(|x| x.to_string())?;
                     let mut e = EntityBuf::default();
                     let mut keys = Vec::new();
+                    let mut used = [false; 256];
+                    let mut end = 0;
                     let (mut ents, mut entries) = (0u64, 0u64);
                     // The runs sort by key and then entity, so the order the entities come in changes
                     // no index byte.
@@ -778,6 +783,8 @@ pub fn sort_keys(geo: &Index, name: &str, out: &Path, opts: &BuildOpts) -> Resul
                         }
                         ents += 1;
                         let imp_q = quantize(e.imp);
+                        used[imp_q as usize] = true;
+                        end = end.max(e.id + 1);
                         for (k, ord, partial, class) in &keys {
                             sort.push(k.as_bytes(), Posting { entity: e.id, imp_q, partial: *partial, class: *class, ord: *ord })
                                 .map_err(|x| format!("entity {}: {x}", e.id))?;
@@ -787,7 +794,7 @@ pub fn sort_keys(geo: &Index, name: &str, out: &Path, opts: &BuildOpts) -> Resul
                     })?;
                     // Hands the run memory back before the merge.
                     let runs = sort.finish().map_err(|x| x.to_string())?;
-                    Ok((runs, ents, entries))
+                    Ok((runs, ents, entries, used, end))
                 })
             })
             .collect();
@@ -796,32 +803,36 @@ pub fn sort_keys(geo: &Index, name: &str, out: &Path, opts: &BuildOpts) -> Resul
     // Every worker's runs are held until the merge takes them, a failed worker's siblings' too.
     let mut runs = SortedRuns::default();
     let (mut ents, mut entries) = (0u64, 0u64);
+    let mut importance_values = [false; 256];
+    let mut entities = 0;
     for r in results {
-        let (worker_runs, e, k) = r?;
+        let (worker_runs, e, k, used, end) = r?;
+        entities = entities.max(end);
+        for (seen, present) in importance_values.iter_mut().zip(used) { *seen |= present; }
         ents += e;
         entries += k;
         runs.append(worker_runs);
     }
     drop(src);
     let t_keys = t0.elapsed() - t_src;
-    Ok(KeyRuns { name: name.to_string(), runs, st, ents, entries, t_src, t_keys })
+    Ok(KeyRuns { name: name.to_string(), runs, entities, importance_values, st, ents, entries, t_src, t_keys })
 }
 
 /// Merge phase of one sub-index: its runs -> `<name>.fst`, `.post`, `.pfx.fst` and `.pfx` in `out`.
 pub fn merge(runs: KeyRuns, out: &Path, opts: &BuildOpts) -> Result<Stats, String> {
     let t0 = Instant::now();
-    let KeyRuns { name, runs, mut st, ents, entries, t_src, t_keys } = runs;
+    let KeyRuns { name, runs, entities, importance_values, mut st, ents, entries, t_src, t_keys } = runs;
     let name = name.as_str();
     let (n_runs, spilled) = (runs.len(), runs.spilled_bytes());
     let mut m = runs.merge(&opts.tmp, name).map_err(|e| e.to_string())?;
     let rewritten = m.rewritten_bytes();
-    let [keys_path, post_path, pfx_keys_path, pfx_path] = sub_index_files(name).map(|f| out.join(f));
+    let [keys_path, post_path, pfx_keys_path, pfx_path, imp_path] = sub_index_files(name).map(|f| out.join(f));
     let mk = |path: &Path| File::create(path).map_err(|e| e.to_string());
+    let width = if name == "poi" { crate::postings::POI_CODE_BITS } else { crate::postings::PLACES_CODE_BITS };
+    let mut imp = ImportanceBuilder::new(entities as usize, &importance_values, width);
     let mut w = Writer {
         fst: FstWriter::with_registry(BufWriter::with_capacity(WRITE_BUFFER, mk(&keys_path)?)).map_err(|e| e.to_string())?,
-        post: BufWriter::with_capacity(WRITE_BUFFER, mk(&post_path)?),
-        post_len: 0,
-        scratch: Vec::new(),
+        post: PostingWriter::new(mk(&post_path)?, &opts.tmp.join(format!("{name}-singles.tmp")), entities).map_err(|e| e.to_string())?,
         slots: (1..=PREFIX_TABLE_MAX_CHARS)
             .map(|chars| -> Result<PrefixSlot, String> {
                 let path = opts.tmp.join(format!("{name}-pfx{chars}.tmp"));
@@ -843,15 +854,17 @@ pub fn merge(runs: KeyRuns, out: &Path, opts: &BuildOpts) -> Result<Stats, Strin
             }
             std::mem::swap(&mut cur, &mut key);
         }
+        imp.record(p.entity, p.imp_q);
         group.push(p);
     }
     if !group.is_empty() {
         group.take(|list| w.add(&cur, list))?;
     }
     drop(m);
-    let Writer { fst, mut post, mut slots, keys, postings, longest, .. } = w;
+    let Writer { fst, post, mut slots, keys, postings, longest, .. } = w;
     fst.finish().map_err(|e| e.to_string())?;
-    post.flush().map_err(|e| e.to_string())?;
+    post.finish().map_err(|e| e.to_string())?;
+    imp.write(&mut mk(&imp_path)?).map_err(|e| e.to_string())?;
     let mut n_prefixes = 0u64;
     let mut pfx_readers = Vec::new();
     for sl in slots.iter_mut() {
@@ -895,6 +908,7 @@ pub fn merge(runs: KeyRuns, out: &Path, opts: &BuildOpts) -> Result<Stats, Strin
     st.add("run bytes rewritten", rewritten);
     st.add("bytes fst", size(&keys_path));
     st.add("bytes post", size(&post_path));
+    st.add("bytes importance", size(&imp_path));
     st.add("bytes pfx", size(&pfx_keys_path) + size(&pfx_path));
     if name != "poi" {
         st.add("bytes bnd", size(&out.join(BOUNDARY_FILE)));
@@ -914,7 +928,7 @@ pub fn held_subs(geo: &Index, selected: &[&'static str]) -> Vec<&'static str> {
 }
 
 /// The files of sub-index `name`, one per SUB_INDEX_EXTS.
-pub fn sub_index_files(name: &str) -> [String; 4] {
+pub fn sub_index_files(name: &str) -> [String; SUB_INDEX_EXTS.len()] {
     SUB_INDEX_EXTS.map(|ext| format!("{name}.{ext}"))
 }
 
@@ -1338,6 +1352,8 @@ mod tests {
         let runs = KeyRuns {
             name: "poi".into(),
             runs: sort.finish().unwrap(),
+            importance_values: std::array::from_fn(|i| i == 100),
+            entities: n,
             st: Stats::default(),
             ents: 0,
             entries: 0,
@@ -1378,12 +1394,17 @@ mod tests {
     fn merge_peak(tag: &str, keys: impl IntoIterator<Item = Vec<u8>>, entity: impl Fn(usize) -> u32) -> usize {
         let dir = tmp_dir(tag);
         let mut sort = ExternalSort::new(DEFAULT_RUN_BUDGET_MB << 20, &dir, "k".into()).unwrap();
+        let mut end = 0;
         for (i, key) in keys.into_iter().enumerate() {
-            sort.push(&key, Posting { entity: entity(i), imp_q: 100, partial: false, class: 0, ord: 0 }).unwrap();
+            let id = entity(i);
+            end = end.max(id + 1);
+            sort.push(&key, Posting { entity: id, imp_q: 100, partial: false, class: 0, ord: 0 }).unwrap();
         }
         let runs = KeyRuns {
             name: "places".into(),
             runs: sort.finish().unwrap(),
+            importance_values: std::array::from_fn(|i| i == 100),
+            entities: end,
             st: Stats::default(),
             ents: 0,
             entries: 0,
@@ -1556,9 +1577,7 @@ mod tests {
         let mk = |n: &str| BufWriter::new(File::create(dir.join(n)).unwrap());
         Writer {
             fst: FstWriter::with_registry(mk("fst")).unwrap(),
-            post: mk("post"),
-            post_len: 0,
-            scratch: Vec::new(),
+            post: PostingWriter::new(File::create(dir.join("post")).unwrap(), &dir.join("singles.tmp"), 3).unwrap(),
             slots: (1..=PREFIX_TABLE_MAX_CHARS)
                 .map(|chars| PrefixSlot { prefix: String::new(), chars, keys: 0, hits: Vec::new(), out: mk(&format!("pfx{chars}")), path: dir.join(format!("pfx{chars}")), flushed: 0 })
                 .collect(),

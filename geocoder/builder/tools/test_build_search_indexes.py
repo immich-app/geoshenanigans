@@ -397,7 +397,7 @@ def ships_core(cfg, sel):
 
 def builds_core(sel):
     """Whether the selection's device build makes the immich-profile core: a mode dir beside every POI, which takes
-    the chain files that build reads. The rest build the format 2 index."""
+    the chain files that build reads. The rest build the format 3 index."""
     return sel["mode"] in ("full", "no-addresses", "admin") and sel["poi_tier"] == "all"
 
 
@@ -481,7 +481,7 @@ class TemplateTest(unittest.TestCase):
 
     def test_the_presets_ship_each_engine_where_it_is_used(self):
         # addresses and max download the immich-profile core and the chains its rebuild after a patch reads; cities,
-        # standard and streets build the format 2 index on the device and take no chains; everything downloads the
+        # standard and streets build the format 3 index on the device and take no chains; everything downloads the
         # full index and the files it was built from. A preset whose core is not published takes the chains to build
         # it on the device.
         cfg = load_template()

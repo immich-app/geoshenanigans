@@ -22,7 +22,7 @@ consumer before extracting it. The archive has two top-level directories.
   manifest digest, credits, and hashes for the seed files.
   The binding reads `.generation.json` to identify the seed and recover
   each file’s publisher path for patching after the first date expires.
-  It never writes into the stamped seed: Immich builds the seed's format-2
+  It never writes into the stamped seed: Immich builds the seed's format-3
   index on first start into a directory outside it, with
   `openPlaceSearch({build: 'ifStale', indexDir})`.
 
@@ -38,7 +38,7 @@ a preset-switch case. Streets gives **Fixture Lane** and Addresses gives
 Cities holds its landmarks tier: with no sitelinks on this extract, every
 landmark of its region, Gamla stan (a point) and Alcatraz Island (a circle
 of 96 m). At Gamla stan Cities answers **Gamla stan, Stockholm, Sweden**, and
-the format-2 index built from the seed holds the POI sub-index, which
+the format-3 index built from the seed holds the POI sub-index, which
 finds it by name.
 The Serpentine is a named water case with an explicit `water=all` selection.
 The four presets use the template's `water=none`. The open-ocean point

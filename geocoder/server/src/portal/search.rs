@@ -7,7 +7,7 @@
 // built from its first dataset's files where its dir doesn't hold one
 // built from them (place_search::multi::RegionSearch::open, as a device
 // builds its own: the immich-profile core where the dataset holds the chain
-// files, else the format 2 index), a few groups at once, the costliest
+// files, else the format 3 index), a few groups at once, the costliest
 // first, each on a thread of its own at the lowest priority; each other
 // dataset of the group then finds the index built from its own files. The
 // files of the indexes that hold the same bytes under one name are then

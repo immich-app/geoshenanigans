@@ -20,7 +20,7 @@ from build import CORE_BUILD_METRICS, PRESETS, SORT_MEMORY_MIB, copy_selection, 
 
 PLACE_TOLERANCE_DEGREES = 0.04
 BUNDLE_LIMIT = 10_000_000
-# One of Cities' landmarks on this extract (a point; Alcatraz Island is the other, a circle), which its format 2
+# One of Cities' landmarks on this extract (a point; Alcatraz Island is the other, a circle), which its format 3
 # index finds by name.
 LANDMARK = {"query": "Gamla stan", "latitude": "59.3249512", "longitude": "18.0706425", "country_code": "SE", "rank": "1"}
 # Opens the dataset in argv[-2] through the node binding at argv[-3] and opens place search into the index dir

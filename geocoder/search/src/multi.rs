@@ -273,7 +273,7 @@ impl ImmichSearch {
         }
     }
 
-    /// Fails for a request the engine can't honour: the format 2 index answers the query and the
+    /// Fails for a request the engine can't honour: the format 3 index answers the query and the
     /// limit alone, the core every option of the immich profile.
     pub fn require_supported(&self, req: &SearchRequest) -> Result<(), RequestError> {
         match self {

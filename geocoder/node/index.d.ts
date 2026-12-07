@@ -23,7 +23,7 @@ export interface PlaceSearchOptions {
 }
 
 /**
- * Honoured where the dataset searches with the immich-profile core (a selection that ships it); the format 2
+ * Honoured where the dataset searches with the immich-profile core (a selection that ships it); the format 3
  * index of the other selections rejects every option it is given.
  */
 export interface SearchPlacesOptions {

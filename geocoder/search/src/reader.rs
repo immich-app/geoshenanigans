@@ -6,6 +6,7 @@
 //! what the open reads, and read as no key, no posting or no slot by the query that meets it
 //! otherwise.
 use crate::build::{has_extra_names, has_sub_index, is_current_format, sub_index_files};
+use crate::postings::{Importance, PostingFile};
 use crate::constants::{BOUNDARY_FILE, PLACES_INDEX_FORMAT, META_FILE, META_FORMAT_KEY};
 use crate::entities::{Boundaries, Entities};
 use crate::extras::Extras;
@@ -26,9 +27,10 @@ fn map(path: &Path) -> Result<Mmap, String> {
 }
 
 pub struct SubIndex {
-    /// Each key's value is the byte offset of its list in `post`.
+    /// Values are key ordinals in lexical order.
     pub map: Keys<Mmap>,
-    pub post: Mmap,
+    post: PostingFile,
+    importance: Importance<Mmap>,
     pub pfx_map: Keys<Mmap>,
     pub pfx: Mmap,
     /// Entity ids of this sub-index carry POI_BIT.
@@ -42,11 +44,12 @@ impl SubIndex {
     /// The sub-index `name` in `dir`, whose entities are below `entities`; an error, naming the
     /// file, for an fst no build writes (`Keys::new`).
     pub fn open(dir: &Path, name: &str, entities: u32) -> Result<Self, String> {
-        let [keys, post, pfx_keys, pfx] = sub_index_files(name).map(|f| dir.join(f));
+        let [keys, post, pfx_keys, pfx, imp] = sub_index_files(name).map(|f| dir.join(f));
         let fst = |path: &Path| Keys::new(map(path)?).map_err(|e| format!("{}: {e}", path.display()));
         Ok(SubIndex {
             map: fst(&keys)?,
-            post: map(&post)?,
+            post: PostingFile::open(map(&post)?).map_err(|e| format!("{}: {e}", post.display()))?,
+            importance: Importance::open(map(&imp)?).map_err(|e| format!("{}: {e}", imp.display()))?,
             pfx_map: fst(&pfx_keys)?,
             pfx: map(&pfx)?,
             poi: name == "poi",
@@ -72,12 +75,9 @@ impl SubIndex {
         p
     }
 
-    /// The postings of the key whose value is `v`: its list, read up to a posting of no entity
-    /// of the sub-index (`ListReader` for a damaged one), one at a time (a count no build writes
-    /// takes no memory).
+    /// Postings of one key in descending importance order, up to the first unreadable one.
     pub fn list(&self, v: u64) -> impl Iterator<Item = Posting> + '_ {
-        let off = usize::try_from(v).unwrap_or(usize::MAX);
-        ListReader::new(&self.post, off).take_while(|p| p.entity < self.entities).map(|p| self.tag(p))
+        self.post.list(v, &self.importance).take_while(|p| p.entity < self.entities).map(|p| self.tag(p))
     }
 
     /// `list`, held in `out`.
@@ -88,7 +88,7 @@ impl SubIndex {
 
     /// Best importance under a key, from the head of its list (0 for a list without a posting).
     pub fn first_imp(&self, v: u64) -> u8 {
-        usize::try_from(v).ok().and_then(|off| list_top_imp(&self.post, off)).unwrap_or(0)
+        self.list(v).next().map_or(0, |p| p.imp_q)
     }
 
     /// The prefix-table hits of `phrase` (None without an entry), read up to a hit of no entity
@@ -215,8 +215,7 @@ mod tests {
 
     #[test]
     fn opens_an_index_with_empty_data_files() {
-        // Place nodes only, no boundary slot, and a POI sub-index without a named POI: poi.post
-        // and poi.pfx are empty, places.bnd holds its footer alone.
+        // Place nodes only and no named POI leave the two data columns empty.
         let mut g = Geo::default();
         g.place("Alpha", 1, 10.0, 20.0);
         g.place("Bravo", 2, 10.1, 20.1);
@@ -225,7 +224,7 @@ mod tests {
         let geo = g.load(&dir.0.join("geo"));
         let out = dir.0.join("idx");
         build_search(&geo, &out, None);
-        for (f, len) in [("poi.post", 0), ("poi.pfx", 0), ("places.bnd", 4)] {
+        for (f, len) in [("poi.post", crate::postings::POST_FOOTER as u64), ("poi.pfx", 0), ("places.bnd", 8)] {
             assert_eq!(std::fs::metadata(out.join(f)).unwrap().len(), len, "{f}");
         }
 
@@ -262,7 +261,7 @@ mod tests {
     }
 
     #[test]
-    fn every_key_reads_its_list_where_the_list_before_it_ends() {
+    fn every_key_reads_its_postings_by_ordinal() {
         use fst::Streamer;
         let dir = TempDir::new("layout");
         let (geo, out) = built(&dir);
@@ -270,23 +269,16 @@ mod tests {
         let idx = SearchIndex::open(&geo, &out, None, None).unwrap();
 
         for (i, sub) in idx.subs() {
-            // Every key's list in the postings file in key order: each key's value is the offset
-            // of its list, which ends where the next key's starts and the last at the file's end.
-            let (mut at, mut keys, mut postings, mut list) = (0u64, 0, Vec::new(), Vec::new());
+            let (mut keys, mut postings) = (0, Vec::new());
             let mut s = sub.map.stream();
             while let Some((key, v)) = s.next() {
                 let key = String::from_utf8_lossy(key).into_owned();
-                assert_eq!(v, at, "sub-index {i}: {key:?}");
+                assert_eq!(v, keys, "sub-index {i}: {key:?}");
                 sub.postings(v, &mut postings);
                 assert!(!postings.is_empty(), "sub-index {i}: {key:?}");
                 assert_eq!(sub.first_imp(v), postings[0].imp_q, "sub-index {i}: {key:?}");
-                let untagged: Vec<Posting> = postings.iter().map(|p| Posting { entity: p.entity & !POI_BIT, ..*p }).collect();
-                list.clear();
-                encode_list(&mut list, &untagged);
-                at += list.len() as u64;
                 keys += 1;
             }
-            assert_eq!(at, sub.post.len() as u64, "sub-index {i}");
             assert!(keys > 3, "sub-index {i}: {keys} keys");
         }
         let names = |q: &str| Searcher::new(&idx).search(q, 5).0.into_iter().map(|f| f.name).collect::<Vec<_>>();
@@ -301,15 +293,11 @@ mod tests {
 
         let bnd = std::fs::read(out.join(BOUNDARY_FILE)).unwrap();
 
-        // The labelled slot (polygon 1, its node), then the unlabelled one (polygon 0, its point),
-        // then how many slots are labelled.
-        let u32_at = |at: usize| u32::from_le_bytes(bnd[at..at + 4].try_into().unwrap());
-        assert_eq!(bnd.len(), 8 + 12 + 4);
-        assert_eq!((u32_at(0), u32_at(8), u32_at(20)), (1, 0, 1));
-        let node = geo.place_node_record(u32_at(4)).unwrap();
+        let word = |at: usize| u32::from_le_bytes(bnd[at..at+4].try_into().unwrap());
+        let node = geo.place_node_record(word(0)).unwrap();
         assert_eq!((geo.get_string(node.name_id).as_ref(), node.lat, node.lng), ("Testville", 10.1, 20.1));
-        let (lat, lng) = (f32::from_bits(u32_at(12)), f32::from_bits(u32_at(16)));
-        assert!((0.0..60.0).contains(&lat) && (0.0..60.0).contains(&lng), "{lat} {lng}");
+        let (lat, lng) = (f32::from_bits(word(4)), f32::from_bits(word(8)));
+        assert!((0.0..60.0).contains(&lat) && (0.0..60.0).contains(&lng));
         let idx = SearchIndex::open(&geo, &out, None, None).unwrap();
         let found = Searcher::new(&idx).search("testville", 5).0;
         assert_eq!(found.iter().map(|f| (f.hit.entity, f.lat, f.lng)).collect::<Vec<_>>(), [(geo.place_node_count() + 1, 10.1, 20.1)]);
@@ -339,25 +327,23 @@ mod tests {
     fn damaged_boundary_slots_read_without_a_panic() {
         let dir = TempDir::new("bnd-damaged");
         let (geo, out) = built(&dir);
-        let le = |words: &[u32]| words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>();
-        let (lat, lng) = (10.1f32.to_bits(), 20.1f32.to_bits());
-        // Testville's node, the label of polygon 1 (the built file's labelled slot), and a node
-        // that labels none.
         let bnd = std::fs::read(out.join(BOUNDARY_FILE)).unwrap();
-        let label = u32::from_le_bytes(bnd[4..8].try_into().unwrap());
+        let change = |at: usize, value: u32| {
+            let mut b = bnd.clone();
+            b[at..at+4].copy_from_slice(&value.to_le_bytes());
+            b
+        };
         let visible = (0..geo.place_node_count()).find(|&i| geo.place_node_record(i).unwrap().is_visible()).unwrap();
-        let off = |lat: f32, lng: f32| le(&[1, label, 0, lat.to_bits(), lng.to_bits(), 1]);
-        // Each case's bytes and the slots that are none.
-        let cases: [(&str, Vec<u8>, &[usize]); 9] = [
-            ("a label node past the place nodes", le(&[1, u32::MAX, 0, lat, lng, 1]), &[0]),
-            ("a label node of another polygon", le(&[0, label, 1]), &[0]),
-            ("a visible label node", le(&[1, visible, 1]), &[0]),
-            ("no slot of the boundaries", le(&[0]), &[0]),
-            ("slots out of order", le(&[5, label, 1, label, 2]), &[0]),
-            ("a polygon past the boundaries", le(&[1, label, 7, lat, lng, 1]), &[1]),
-            ("an infinite point", off(f32::INFINITY, 20.1), &[1]),
-            ("a point of NaN", off(10.1, f32::NAN), &[1]),
-            ("a point off the globe", off(95.0, 200.0), &[1]),
+        let labelled_bits = 12 + 4;
+        let cases: [(&str, Vec<u8>, &[usize]); 8] = [
+            ("a label node past the place nodes", change(0, u32::MAX), &[0]),
+            ("a label node of another polygon", change(labelled_bits, 1), &[0]),
+            ("a visible label node", change(0, visible), &[0]),
+            ("a bitmap with no member", change(labelled_bits, 0), &[0]),
+            ("a polygon past the boundaries", change(labelled_bits, 1 << 7), &[0]),
+            ("an infinite point", change(4, f32::INFINITY.to_bits()), &[1]),
+            ("a point of NaN", change(8, f32::NAN.to_bits()), &[1]),
+            ("a point off the globe", change(4, 95f32.to_bits()), &[1]),
         ];
         let mut failed = Vec::new();
         for (case, bytes, none) in cases {
@@ -815,7 +801,7 @@ mod tests {
         // "Old Mill" names POIs 4, 1 and 0, best importance first.
         assert_eq!(entities(&all, v), [4, 1, 0]);
         assert_eq!(entities(&four, v), [0u32; 0]);
-        for past in [all.post.len() as u64, u64::MAX] {
+        for past in [u32::MAX as u64, u64::MAX] {
             assert_eq!(entities(&all, past), [0u32; 0], "{past}");
             assert_eq!(all.first_imp(past), 0, "{past}");
         }

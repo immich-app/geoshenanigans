@@ -84,14 +84,14 @@ pub const DATASET_FULL_SEARCH_DIR: &str = "full-search";
 pub const META_FILE: &str = "search_meta.json";
 /// The layout of the index files (the lists and their offsets, the boundary slots), recorded in
 /// META_FILE as META_FORMAT_KEY: an index of another is built again, never read.
-pub const PLACES_INDEX_FORMAT: u64 = 2;
+pub const PLACES_INDEX_FORMAT: u64 = 3;
 pub const META_FORMAT_KEY: &str = "format";
 /// The META_FILE field that holds the dataset's file hashes (dataset.rs).
 pub const META_DATASET_KEY: &str = "dataset";
 /// The sub-indexes an index can hold, in build order.
 pub const PLACES_SUB_INDEXES: &[&str] = &["places", "poi"];
 /// The files `<sub>.<ext>` of each sub-index: its keys, their postings and its prefix table.
-pub const SUB_INDEX_EXTS: [&str; 4] = ["fst", "post", "pfx.fst", "pfx"];
+pub const SUB_INDEX_EXTS: [&str; 5] = ["fst", "post", "pfx.fst", "pfx", "imp"];
 /// The boundary slots of the places sub-index.
 pub const BOUNDARY_FILE: &str = "places.bnd";
 /// Hashes of the dataset files beside an index, with the stat each was taken at (not shipped).
