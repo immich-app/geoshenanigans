@@ -209,6 +209,30 @@ fn a_malformed_parent_dictionary_has_no_rows() {
     assert_eq!(index.ids(later), [200]);
 }
 
+#[test]
+fn dictionary_lists_refuse_indexes_before_narrowing() {
+    let (cells, _) = write(&[(cell(5), vec![100]), (cell(6), vec![100])], ADMIN_DICT);
+    let cases: &[(&str, &[u8], u64)] = &[
+        ("first aliases the interior flag", &[0, 0, 2, 0, 0x80, 0x80, 0x80, 0x80, 0x10], 5),
+        ("negative first aliases zero", &[0, 0, 2, 0, 0xff, 0xff, 0xff, 0xff, 0x1f], 5),
+        ("gap wraps to zero", &[0, 0, 4, 0, 0, 0xff, 0xff, 0xff, 0xff, 0x0f], 5),
+        ("first in the interior group aliases zero", &[0, 0, 0, 1, 0x80, 0x80, 0x80, 0x80, 0x10], 5),
+        ("edit addition aliases zero", &[8, 0, 2, 0, 0, 1, 1, 0x80, 0x80, 0x80, 0x80, 0x10], 6),
+        ("edit gap wraps to zero", &[8, 0, 2, 0, 0, 1, 2, 0, 0xff, 0xff, 0xff, 0xff, 0x0f], 6),
+        ("edit drops an out-of-range first", &[8, 0, 2, 0, 2, 1, 1, 0], 6),
+    ];
+    let mut listed = Vec::new();
+    for &(case, block, target) in cases {
+        let entries = [&[1, 100, 0, 0], block].concat();
+        let index = open((cells.clone(), entries), ADMIN).unwrap();
+        let row = index.ids(cell(target));
+        if !row.is_empty() {
+            listed.push((case, row));
+        }
+    }
+    assert!(listed.is_empty(), "malformed lists decoded as {listed:?}");
+}
+
 /// The index of two parents, as `write` gives it, and where its tail starts.
 fn two_parents(format: Format) -> ((Vec<u8>, Vec<u8>), usize) {
     let lists = vec![(cell(3), vec![1, 2]), (cell(4), vec![1, 2]), (cell(70 << 10), vec![5 | FLAG])];

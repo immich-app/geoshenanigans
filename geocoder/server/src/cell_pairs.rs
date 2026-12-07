@@ -389,7 +389,7 @@ impl CellPairs {
                     }
                     Kind::Blocks => {
                         let off = rd32(c, at + 4 + LEAF_BYTES + 4 * (rank / BLOCK_ROWS)) as usize;
-                        if self.block_row(l.format, off, rank % BLOCK_ROWS, &mut cur, &mut prev).is_none() {
+                        if self.block_row::<false>(l.format, off, rank % BLOCK_ROWS, 0, &mut cur, &mut prev).is_none() {
                             cur.clear();
                         }
                     }
@@ -491,12 +491,15 @@ impl CellPairs {
         }).as_ref()?;
         let m = rank / BLOCK_ROWS;
         let off = if m == 0 { d.end } else { rd32(c, at + 4 + LEAF_BYTES + 4 * m) as usize };
-        self.block_row(ADMIN_DICT, off, rank % BLOCK_ROWS, cur, prev)?;
-        d.map(k, cur)
+        self.block_row::<true>(ADMIN_DICT, off, rank % BLOCK_ROWS, d.n as u32, cur, prev)?;
+        d.map(k, cur);
+        Some(())
     }
 
     /// Row `target` of the block at `off` into `cur` (`prev` is scratch).
-    fn block_row(&self, format: Format, off: usize, target: usize, cur: &mut Vec<u32>, prev: &mut Vec<u32>) -> Option<()> {
+    fn block_row<const DICT: bool>(
+        &self, format: Format, off: usize, target: usize, count: u32, cur: &mut Vec<u32>, prev: &mut Vec<u32>,
+    ) -> Option<()> {
         let k = self.entries.as_slice();
         let codes = u16::from_le_bytes([*k.get(off)?, *k.get(off + 1)?]);
         let mut p = off + 2;
@@ -510,8 +513,8 @@ impl CellPairs {
             std::mem::swap(cur, prev);
             cur.clear();
             match code {
-                0 => Self::plain(k, &mut p, format, &lf, cur)?,
-                2 => Self::edit(k, &mut p, format.groups, prev, cur)?,
+                0 => Self::plain::<DICT>(k, &mut p, format, &lf, count, cur)?,
+                2 => Self::edit::<DICT>(k, &mut p, format.groups, prev, count, cur)?,
                 _ => return None,
             }
             // The firsts later rows code theirs against.
@@ -527,7 +530,9 @@ impl CellPairs {
     }
 
     /// A block's PLAIN list, firsts against `lf`, into `out`.
-    fn plain(k: &[u8], p: &mut usize, format: Format, lf: &[u32; 2], out: &mut Vec<u32>) -> Option<()> {
+    fn plain<const DICT: bool>(
+        k: &[u8], p: &mut usize, format: Format, lf: &[u32; 2], count: u32, out: &mut Vec<u32>,
+    ) -> Option<()> {
         let h = varint(k, p)?;
         let inc = 1 - (h & 1) as u32;
         let n0 = h >> 1;
@@ -539,10 +544,18 @@ impl CellPairs {
             if n == 0 {
                 continue;
             }
-            let mut v = (lf[g] as i64).wrapping_add(unzigzag(varint(k, p)?)) as u32;
+            let first = u64::from(lf[g]).wrapping_add_signed(unzigzag(varint(k, p)?));
+            if DICT && first >= u64::from(count) {
+                return None;
+            }
+            let mut v = first as u32;
             out.push(v | flag);
             for _ in 1..n {
-                v = v.wrapping_add(varint(k, p)? as u32).wrapping_add(inc);
+                let gap = varint(k, p)?;
+                if DICT && gap >= u64::from(count - v - inc) {
+                    return None;
+                }
+                v = v.wrapping_add(gap as u32).wrapping_add(inc);
                 out.push(v | flag);
             }
         }
@@ -550,7 +563,9 @@ impl CellPairs {
     }
 
     /// The EDIT of `prev` into `out`.
-    fn edit(k: &[u8], p: &mut usize, groups: bool, prev: &[u32], out: &mut Vec<u32>) -> Option<()> {
+    fn edit<const DICT: bool>(
+        k: &[u8], p: &mut usize, groups: bool, prev: &[u32], count: u32, out: &mut Vec<u32>,
+    ) -> Option<()> {
         let bits = if groups { 2 } else { 1 };
         let ops = k.get(*p..*p + (prev.len() * bits).div_ceil(8))?;
         *p += ops.len();
@@ -569,10 +584,16 @@ impl CellPairs {
         if out.len() as u64 > LIST_MAX || adds > LIST_MAX - out.len() as u64 {
             return None;
         }
+        // Dictionary EDIT additions have the flag in bit zero of the encoded value.
+        let limit = u64::from(count) << 1;
         let mut t = 0u64;
         for j in 0..adds {
             let gap = varint(k, p)?;
-            t = if j == 0 { gap } else { t.wrapping_add(gap).wrapping_add(1) };
+            let inc = u64::from(j != 0);
+            if DICT && gap >= limit - t - inc {
+                return None;
+            }
+            t = t.wrapping_add(gap).wrapping_add(inc);
             let t = t as u32;
             out.push(if groups { t >> 1 | t << 31 } else { t });
         }
@@ -691,18 +712,14 @@ impl Dict {
         first + bits_at(payload, at, width)
     }
 
-    /// Each local index of `ids` replaced by its entry, flags kept; None for one past the entries.
+    /// Replace the block decoder's checked local indexes with their entries, keeping flags.
     #[inline(always)]
-    fn map(&self, k: &[u8], ids: &mut [u32]) -> Option<()> {
+    fn map(&self, k: &[u8], ids: &mut [u32]) {
         let payload = &k[self.bits..self.end];
         for id in ids.iter_mut() {
             let t = (*id & BARE) as usize;
-            if t >= self.n {
-                return None;
-            }
             *id = self.get(payload, t) | (*id & FLAG);
         }
-        Some(())
     }
 }
 
