@@ -299,6 +299,9 @@ mod tests {
         let (lat, lng) = (f32::from_bits(word(4)), f32::from_bits(word(8)));
         assert!((0.0..60.0).contains(&lat) && (0.0..60.0).contains(&lng));
         let idx = SearchIndex::open(&geo, &out, None, None).unwrap();
+        assert_eq!(idx.ents.bnd.label_node(1), Some(word(0)));
+        assert_eq!(idx.ents.bnd.label_node(0), None);
+        assert_eq!(idx.ents.bnd.label_node(u32::MAX), None);
         let found = Searcher::new(&idx).search("testville", 5).0;
         assert_eq!(found.iter().map(|f| (f.hit.entity, f.lat, f.lng)).collect::<Vec<_>>(), [(geo.place_node_count() + 1, 10.1, 20.1)]);
     }

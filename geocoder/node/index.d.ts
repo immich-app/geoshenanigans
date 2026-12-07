@@ -9,7 +9,7 @@ export interface PlaceSearchOptions {
    * (an installed generation) is never written: its index is built only into an indexDir outside it.
    */
   indexDir?: string;
-  /** Sort memory in MiB when building the index. Defaults to 16. */
+  /** Maximum sort memory in MiB. Defaults to 16. The v2 builder uses smaller runs under a tight memory cap. */
   buildMemoryMb?: number;
   /** Build threads. Defaults to 1. */
   threads?: number;

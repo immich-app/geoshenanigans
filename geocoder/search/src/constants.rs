@@ -51,6 +51,8 @@ pub const PARTIAL_MIN_CHARS: usize = 3;
 pub const PARTIAL_CAP: usize = 256;
 /// The place nodes the index build holds at once to fill them in name order: 3 MiB a worker.
 pub const NAME_BATCH_NODES: u32 = 1 << 17;
+/// Leave room for dirty sort-run pages alongside the Node runtime on a capped device.
+pub const LEAN_NAME_BATCH_NODES: u32 = 1 << 13;
 /// Prefixes up to PREFIX_TABLE_ALL_CHARS chars, and longer ones up to PREFIX_TABLE_MAX_CHARS
 /// that start at least HEAVY_PREFIX_MIN_KEYS keys, are answered from a precomputed table.
 pub const PREFIX_TABLE_ALL_CHARS: usize = 2;
@@ -103,8 +105,7 @@ pub const HOST_SEARCH_DATA_DIR: &str = "data";
 pub const HASH_READ_BUFFER: usize = 256 * 1024;
 
 // ---- build
-/// Default memory for sort runs (all threads together). At 16 the build fits a 32 MiB cgroup for
-/// every set (peak anonymous 13-24 MiB, minimal to max); 64 measured no faster on one core.
+/// Default maximum memory for sort runs, shared by all threads.
 pub const DEFAULT_RUN_BUDGET_MB: usize = 16;
 /// Percent of a sort run's memory that holds key bytes; the rest holds its entries.
 pub const RUN_ARENA_PERCENT: usize = 60;
@@ -125,6 +126,8 @@ pub const RUN_READ_BUFFER: usize = 64 * 1024;
 /// Sort runs merged at once; more are first merged in groups of this many into longer runs
 /// (bounds the merge's read buffers, and the readahead it keeps in the page cache).
 pub const MERGE_FAN_IN: usize = 16;
+/// Small device sort buffers spill more posting runs. They share the same total read buffer.
+pub const POSTING_MERGE_FAN_IN: usize = 64;
 /// Write buffer of each file the build writes.
 pub const WRITE_BUFFER: usize = 64 * 1024;
 /// Directory inside the index directory a build writes into before moving its files over.

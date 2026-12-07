@@ -139,8 +139,8 @@ pub struct PlaceSearchOptions {
     /// Override the default `search` directory beside each region's dataset files. An
     /// override for a continental layout holds subdirectories named by region.
     pub index_dir: Option<String>,
-    /// Sort memory of a build on this device in MiB (default 16: the build's own memory then fits
-    /// a 32 MiB limit; the dataset's mapped files count apart, as `load` says).
+    /// Maximum sort memory of a build on this device in MiB (default 16). The v2 builder
+    /// reduces the budget under a tight process memory limit.
     #[napi(ts_type = "number")]
     pub build_memory_mb: Option<Input>,
     /// Build threads, one by default.

@@ -354,7 +354,7 @@ pub struct BuildOnDevice<'a> {
     /// Build an immutable generation without recording timings or a cache keyed by local inodes.
     pub portable: bool,
     pub threads: usize,
-    /// Sort-run memory (MiB): the build's peak is about this plus 8 MiB.
+    /// Maximum sort-run memory in MiB. The v2 builder also accounts for a tight cgroup limit.
     pub mem_mb: usize,
 }
 

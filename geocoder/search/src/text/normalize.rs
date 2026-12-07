@@ -34,13 +34,13 @@ fn marks_are_diacritics(base: char) -> bool {
     (base as u32) < 0x0530 || (0x1E00..0x2000).contains(&(base as u32))
 }
 
-fn fold_abbreviation(t: &str) -> &str {
+fn abbreviation(t: &str) -> Option<&'static str> {
     match t {
-        "saint" | "sankt" | "st" => "st",
-        "sainte" | "ste" => "ste",
-        "mount" | "mt" => "mt",
-        "fort" | "ft" => "ft",
-        _ => t,
+        "saint" | "sankt" => Some("st"),
+        "sainte" => Some("ste"),
+        "mount" => Some("mt"),
+        "fort" => Some("ft"),
+        _ => None,
     }
 }
 
@@ -73,13 +73,27 @@ pub fn tokens(s: &str) -> Vec<Token> {
     }
     words
         .into_iter()
-        .map(|raw| Token { folded: fold_abbreviation(&raw).to_string(), raw })
+        .map(|raw| Token { folded: abbreviation(&raw).unwrap_or(&raw).to_string(), raw })
         .collect()
 }
 
 /// The index form of a whole string: folded tokens joined by single spaces.
 pub fn normalize(s: &str) -> String {
-    join(&tokens(s))
+    if !s.is_ascii() {
+        return join(&tokens(s));
+    }
+    let mut out = String::with_capacity(s.len());
+    for word in s.split(|c: char| !c.is_ascii_alphanumeric()).filter(|word| !word.is_empty()) {
+        if !out.is_empty() { out.push(' '); }
+        let start = out.len();
+        out.push_str(word);
+        out[start..].make_ascii_lowercase();
+        if let Some(folded) = abbreviation(&out[start..]) {
+            out.truncate(start);
+            out.push_str(folded);
+        }
+    }
+    out
 }
 
 pub fn join(t: &[Token]) -> String {
@@ -155,6 +169,7 @@ fn greek(c: char) -> Option<&'static str> {
 /// countries; None when the name has neither script. `cc` (the country code) is asked for only
 /// then.
 pub fn transliterate(s: &str, cc: impl FnOnce() -> String) -> Option<String> {
+    if s.is_ascii() { return None; }
     let lower: String = normalize_marks_lower(s);
     if !lower.chars().any(|c| ('\u{0370}'..='\u{04FF}').contains(&c)) {
         return None;
@@ -552,6 +567,15 @@ mod tests {
         assert_eq!(normalize("Łódź"), "lodz");
         assert_eq!(normalize("Москва"), "москва");
         assert_eq!(normalize("Αθήνα"), "αθηνα");
+    }
+
+    #[test]
+    fn ascii_index_keys_match_the_query_tokens_for_every_separator() {
+        for c in (0..=127).map(char::from) {
+            for s in [format!(" {c} SAINT{c}Sainte {c} Mt. FORT 108{c}"), format!("{c}a{c}")] {
+                assert_eq!(normalize(&s), join(&tokens(&s)), "{s:?}");
+            }
+        }
     }
 
     #[test]

@@ -199,6 +199,11 @@ impl Boundaries {
         } else { None }
     }
 
+    pub(crate) fn label_node(&self, poly: u32) -> Option<u32> {
+        let (rank, present) = self.bitmap(true).rank(poly as usize)?;
+        (present && rank < self.labelled).then(|| self.u32_at(rank * 4))
+    }
+
     pub fn find(&self, geo: &Index, poly: u32) -> Option<BoundarySlot> {
         let (rank, linked) = self.bitmap(true).rank(poly as usize)?;
         if linked {
