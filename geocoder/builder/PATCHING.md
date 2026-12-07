@@ -802,7 +802,9 @@ surface.
   `<dataset>/search/`.
 - **Built on the device**: every other selection, the first time place search
   opens: the core where the selection takes the chain files, else the format
-  2 index.
+  2 index. An installed generation is stamped and immutable: the binding
+  builds its index only into an `indexDir` outside it, from the stamp's
+  hashes, and refuses to build one inside it.
 - **Never patched**: the index sits outside the variant dirs (the patcher
   never lists a dir, and `generate_patches.sh` only diffs dirs holding `.bin`
   files), and a patched dataset no longer matches the hashes, so the next

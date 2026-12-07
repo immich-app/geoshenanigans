@@ -1,7 +1,10 @@
 export interface PlaceSearchOptions {
   /** API workers open the existing index with never. Defaults to ifStale. */
   build?: 'never' | 'ifStale';
-  /** Overrides the search directory beside each dataset. Regional indexes go in subdirectories. */
+  /**
+   * Overrides the search directory beside each dataset. Regional indexes go in subdirectories. A stamped dataset
+   * (an installed generation) is never written: its index is built only into an indexDir outside it.
+   */
   indexDir?: string;
   /** Sort memory in MiB when building the index. Defaults to 16. */
   buildMemoryMb?: number;

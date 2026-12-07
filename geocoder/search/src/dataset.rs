@@ -371,6 +371,36 @@ impl Default for BuildOnDevice<'_> {
     }
 }
 
+/// Whether the index dir `index` is the dataset dir `dir` or lies inside it, compared as absolute
+/// paths with symlinks resolved: `dir` as it is, `index` through its nearest existing ancestor (the
+/// rest of it, which does not exist yet, taken as written). A stamped dataset (an immutable
+/// generation) is never written inside, but an index built from its verified files may go anywhere
+/// else. A dir that does not resolve counts as inside.
+fn index_inside(dir: &Path, index: &Path) -> bool {
+    let Ok(dir) = std::fs::canonicalize(dir) else { return true };
+    let Ok(index) = std::path::absolute(index) else { return true };
+    let mut rest = Vec::new();
+    let mut at = index.as_path();
+    let resolved = loop {
+        if let Ok(found) = std::fs::canonicalize(at) {
+            break found;
+        }
+        match (at.parent(), at.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_owned());
+                at = parent;
+            }
+            // `..` or the root that did not resolve.
+            _ => return true,
+        }
+    };
+    let mut path = resolved;
+    for name in rest.into_iter().rev() {
+        path.push(name);
+    }
+    path.starts_with(&dir)
+}
+
 /// Whether `index` holds every file `SearchIndex::open` maps for `geo`: a `place-search build
 /// --sub` into an empty directory records the whole dataset, but holds only what it built.
 fn is_complete(geo: &Index, index: &Path) -> bool {
@@ -383,13 +413,16 @@ fn is_complete(geo: &Index, index: &Path) -> bool {
 /// it was left unfinished and it was built from these files in this build's format
 /// (PLACES_INDEX_FORMAT) without extra names (it has no extra-names file to read them with), else one
 /// built from them first by `build_held` with the default options (staged in `index`, every file
-/// moved in only once all are complete). Fails when the files are no longer the ones loaded. The
+/// moved in only once all are complete). Builds none when `never_build`, or when the dataset is
+/// stamped (verified files, an immutable generation) and `index` lies inside it (`index_inside`):
+/// a stamped dataset's index is built only into a dir outside it, from the stamp's hashes.
+/// Fails when the files are no longer the ones loaded. The
 /// open holds `index` (`HeldIndexDir`, which every build takes) until the index is mapped,
 /// waiting while another open or a build has it: a second open finds the first's index current,
 /// and no build moves files in while one is read, or has its stage cleared.
 pub fn open<'g>(geo: &'g Index, loaded: &Stamps, dir: &Path, index: &Path, on_device: &BuildOnDevice) -> Result<(SearchIndex<'g>, Origin), String> {
     let verified = on_device.verified_files(dir)?;
-    let read_only = on_device.never_build || verified.is_some();
+    let read_only = on_device.never_build || (verified.is_some() && index_inside(dir, index));
     let held = if read_only {
         HeldIndexDir::open_existing(index)?
     } else {
@@ -506,7 +539,7 @@ pub fn open_core(
 ) -> Result<(crate::index::CoreIndex, Origin), String> {
     use crate::index::CoreIndex;
     let verified = on_device.verified_files(dir)?;
-    let read_only = on_device.never_build || verified.is_some();
+    let read_only = on_device.never_build || (verified.is_some() && index_inside(dir, index));
     let held = if read_only {
         HeldIndexDir::open_existing(index)?
     } else {

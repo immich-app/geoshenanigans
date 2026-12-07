@@ -822,6 +822,36 @@ test('immutable v2 and v3 opens use the verified digest and check the file lengt
   }
 });
 
+test('a stamped dataset builds its index only into an indexDir outside it', async () => {
+  for (const core of [false, true]) {
+    const dir = dataset(['Testville', 'Otherton']);
+    if (core) writeChains(dir);
+    const files = Object.fromEntries(readdirSync(dir, {withFileTypes:true}).filter(f => f.isFile()).map(f => {
+      const bytes = readFileSync(join(dir, f.name));
+      return [f.name, {size:bytes.length,sha256:sha256(bytes)}];
+    }));
+    writeFileSync(join(dir, '.generation.json'), JSON.stringify({buildDate:'2026-12-03',buildVersion:3,patchVersion:4,preset:'cities',
+      selection:{region:'test',mode:'admin',quality:'exact',poi_tier:'none',water:'none',names:'en'},sources:{},files}));
+    const tree = () => readdirSync(dir, { recursive: true }).sort();
+    const before = tree();
+    const handle = await api.open(dir);
+    // Its own search dir, by default or named: nothing is written into the immutable generation.
+    for (const options of [{}, { indexDir: join(dir, 'search') }, { indexDir: join(dir, 'a', 'b') }]) {
+      await assert.rejects(handle.openPlaceSearch({ build: 'ifStale', ...options }), /missing search index/);
+    }
+    assert.deepEqual(tree(), before);
+    const indexDir = join(mkdtempSync(join(root, 'stamped-index-')), 'search');
+    assert.equal(await handle.openPlaceSearch({ build: 'ifStale', indexDir }), 'built');
+    assert.match(await handle.searchPlaces('Testville'), /Testville/);
+    await handle.close();
+    const again = await api.open(dir);
+    assert.equal(await again.openPlaceSearch({ build: 'ifStale', indexDir }), 'current');
+    assert.equal(await again.openPlaceSearch({ build: 'never', indexDir }), 'current');
+    await again.close();
+    assert.deepEqual(tree(), before);
+  }
+});
+
 test('cancelling an outstanding transport write drains the decoder and discards the unit', async () => {
   const { members, stream } = goldenUnits()[0];
   const dir = mkdtempSync(join(root, 'cancel-'));

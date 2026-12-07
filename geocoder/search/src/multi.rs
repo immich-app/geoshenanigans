@@ -354,6 +354,53 @@ mod tests {
         }
     }
 
+    /// Each file of the dataset in `dir` with its size and sha256, as its generation stamp verifies them.
+    fn stamp_of(dir: &Path) -> geocoder_client::verify::VerifiedFiles {
+        use sha2::{Digest, Sha256};
+        let files = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).filter(|p| p.is_file());
+        files
+            .map(|p| {
+                let bytes = std::fs::read(&p).unwrap();
+                let sha256 = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+                let file = geocoder_client::verify::VerifiedFile { sha256, size: bytes.len() as u64 };
+                (p.file_name().unwrap().to_string_lossy().into_owned(), file)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_stamped_dataset_builds_its_index_only_outside_itself() {
+        for core in [false, true] {
+            let dir = TempDir::new("stamped");
+            let (set, elsewhere) = (dir.0.join("set"), dir.0.join("elsewhere"));
+            testland(&set, &[("Testville", 10.5)]);
+            if core {
+                ship_chains(&set);
+            }
+            let files = stamp_of(&set);
+            let stamped = BuildOnDevice { verified: Some(&files), ..BuildOnDevice::default() };
+            std::fs::create_dir_all(&elsewhere).unwrap();
+            std::os::unix::fs::symlink(&set, elsewhere.join("link")).unwrap();
+            let index = load(&set);
+
+            // Its own search/ (the default), a dir in it, and one reached through a symlink: an
+            // immutable generation is never written, so only an index it holds opens.
+            for inside in [None, Some(set.join("search")), Some(set.join("a").join("b")), Some(elsewhere.join("link").join("search"))] {
+                let err = ImmichSearch::open(&index, inside.as_deref(), &stamped).err().expect("inside the stamped dataset");
+                assert!(err.contains("missing search index"), "core {core} {inside:?}: {err}");
+                assert_eq!(std::fs::read_dir(&set).unwrap().filter(|e| e.as_ref().unwrap().path().is_dir()).count(), 0, "core {core} {inside:?}");
+            }
+            let outside = elsewhere.join("index");
+            let (search, origin) = ImmichSearch::open(&index, Some(&outside), &stamped).unwrap();
+            assert_eq!((search.engine(), origin), (if core { Engine::V3 } else { Engine::V2 }, Origin::Built));
+            assert!(search.search_json(&new_request("Testville", 1)).unwrap().contains("Testville"));
+            drop(search);
+            let (_, again) = ImmichSearch::open(&load(&set), Some(&outside), &stamped).unwrap();
+            assert_eq!(again, Origin::Current, "core {core}");
+            assert_eq!(std::fs::read_dir(&set).unwrap().filter(|e| e.as_ref().unwrap().path().is_dir()).count(), 0, "core {core}");
+        }
+    }
+
     fn countries(q: &str, codes: &str) -> SearchRequest {
         SearchRequest { countries: crate::request_params::countries(codes).unwrap(), ..new_request(q, 5) }
     }
