@@ -92,6 +92,74 @@ fn every_node_reads_back_at_its_id_and_every_visible_one_in_its_cell() {
 }
 
 #[test]
+fn cells_rows_gives_each_asked_cells_rows_once_in_row_order() {
+    let mut rng = Rng::new(20261207);
+    for n in [0usize, 1, 63, 64, 65, 200, 3000] {
+        let nodes = random_nodes(&mut rng, n);
+        let (bytes, _) = encode(&nodes, DEFAULT_ADMIN_CELL_LEVEL);
+        let f = files(&bytes);
+        // The cells and their rows, as the strict decoder reads them.
+        let (cells, rows) = decode_cells(&bytes.cells).unwrap();
+        let rows_of: Vec<(u64, (u32, u32))> = cells.iter().enumerate()
+            .map(|(k, &(key, first))| ((key as u64) << 32, (first, cells.get(k + 1).map_or(rows, |c| c.1))))
+            .collect();
+        let mut asked: Vec<u64> = rows_of.iter().map(|c| c.0).collect();
+        // Cells without nodes, and ids of no level-10 cell.
+        asked.push(cell_id_at_level(10.0, 10.0, DEFAULT_ADMIN_CELL_LEVEL));
+        asked.push(cell_id_at_level(52.37, 4.89, 20));
+        asked.push(1);
+        for take in [1usize, 2, 7, 40, 200, asked.len()] {
+            // Repeats, in any order: neighbours in a sample's cells walk on from the one before.
+            let pick: Vec<u64> = (0..take).map(|_| asked[(rng.next() % asked.len() as u64) as usize]).collect();
+            let mut want: Vec<(u32, u32)> = pick.iter().filter_map(|c| rows_of.iter().find(|r| r.0 == *c).map(|r| r.1)).collect();
+            want.sort_unstable();
+            want.dedup();
+            let mut got = Vec::new();
+            f.cells_rows(pick.iter().copied(), |first, end| got.push((first, end)));
+            assert_eq!(got, want, "{n} nodes, {take} cells");
+            for c in &pick {
+                assert_eq!(f.cell_rows(*c), rows_of.iter().find(|r| r.0 == *c).map_or((0, 0), |r| r.1));
+            }
+        }
+    }
+}
+
+#[test]
+fn skip_gammas_sums_the_codes_gamma_at_reads() {
+    // Codes of every length to 63 bits, at every bit of a byte.
+    let mut rng = Rng::new(5);
+    let values: Vec<u32> = (0..3000)
+        .map(|k| match k % 5 {
+            0 => (rng.next() as u32).max(1),
+            1 => (rng.next() % 300) as u32 + 1,
+            2 => ((rng.next() as u32) >> (rng.next() % 32)).max(1),
+            _ => (rng.next() % 4) as u32 + 1,
+        })
+        .collect();
+    let mut bits: Vec<bool> = Vec::new();
+    for &v in &values {
+        let n = 31 - v.leading_zeros();
+        bits.extend(std::iter::repeat(false).take(n as usize));
+        bits.push(true);
+        bits.extend((0..n).map(|i| v >> i & 1 != 0));
+    }
+    let b: Vec<u8> = bits.chunks(8).map(|c| c.iter().enumerate().fold(0u8, |a, (i, &x)| a | (x as u8) << i)).collect();
+    let mut starts = vec![0usize];
+    for &v in &values {
+        starts.push(starts.last().unwrap() + 2 * (31 - v.leading_zeros() as usize) + 1);
+    }
+    for from in (0..values.len()).step_by(7) {
+        for r in [0usize, 1, 2, 5, 31, 63, 64, 200] {
+            let r = r.min(values.len() - from);
+            let want: u64 = values[from..from + r].iter().map(|&v| u64::from(v)).sum();
+            assert_eq!(skip_gammas(&b, starts[from], r, 9), Some((9 + want, starts[from + r])), "from {from}, {r} codes");
+        }
+    }
+    // A code past 32 bits: 40 zeros first.
+    assert_eq!(skip_gammas(&[0, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF], 0, 1, 0), None);
+}
+
+#[test]
 fn each_label_gives_its_polygon_name_and_position_in_row_order() {
     let mut rng = Rng::new(20261123);
     for n in [0usize, 1, 200, 3000] {
@@ -141,28 +209,73 @@ fn files_no_builder_writes_are_refused_at_open() {
 fn damaged_blocks_and_cells_read_without_a_panic() {
     let mut rng = Rng::new(99);
     let (bytes, _) = encode(&random_nodes(&mut rng, 500), DEFAULT_ADMIN_CELL_LEVEL);
-    for _ in 0..2000 {
-        let (mut cells, mut nodes) = (bytes.cells.clone(), bytes.nodes.clone());
-        for _ in 0..1 + rng.next() % 4 {
-            // Keep the footer, so the files open.
-            let at = (rng.next() % (nodes.len() as u64 - 8)) as usize;
-            nodes[at] = rng.next() as u8;
-            if !cells.is_empty() {
-                let c = (rng.next() % cells.len() as u64) as usize;
-                cells[c] = rng.next() as u8;
-            }
-        }
-        let f = PlaceFiles::open(FileBytes::Owned(cells), FileBytes::Owned(nodes), FileBytes::Owned(bytes.hidden.clone())).unwrap();
+    let read = |f: &PlaceFiles| {
         f.for_rows(0, f.visible(), |_, _| {});
         for id in 0..f.count() + 2 {
             let _ = f.node(id);
         }
-        for pn in [node(52.37, 4.89, 0, 0), node(0.0, 0.0, 0, 0)] {
+        for pn in [node(52.37, 4.89, 0, 0), node(0.0, 0.0, 0, 0), node(-33.87, 151.21, 0, 0)] {
             let (first, end) = f.cell_rows(cell_id_at_level(pn.lat as f64, pn.lng as f64, DEFAULT_ADMIN_CELL_LEVEL));
             assert!(first <= end && end <= f.visible());
             f.for_rows(first, end, |_, _| {});
         }
+    };
+    for _ in 0..2000 {
+        let (mut cells, mut nodes) = (bytes.cells.clone(), bytes.nodes.clone());
+        for _ in 0..1 + rng.next() % 4 {
+            // Keep the footers, so the files open with whole cells.
+            let at = (rng.next() % (nodes.len() as u64 - 8)) as usize;
+            nodes[at] = rng.next() as u8;
+            let c = (rng.next() % (cells.len() - CELLS_FOOTER_BYTES) as u64) as usize;
+            cells[c] = rng.next() as u8;
+        }
+        let open = |cells: &[u8]| PlaceFiles::open(FileBytes::Owned(cells.to_vec()), FileBytes::Owned(nodes.clone()), FileBytes::Owned(bytes.hidden.clone()));
+        read(&open(&bytes.cells).unwrap());
+        // Damaged cells may not open (the keys' footer or directory); when they do, they read.
+        if let Ok(f) = open(&cells) {
+            read(&f);
+        }
     }
+}
+
+#[test]
+fn place_cells_round_trip_through_the_strict_decoder_which_refuses_any_other_file() {
+    let mut rng = Rng::new(20261206);
+    for n in [0usize, 1, 2, 63, 64, 65, 255, 256, 257, 1000, 5000] {
+        let shift = 1 + (rng.next() % 12) as u32;
+        let (mut cells, mut key, mut first) = (Vec::new(), 0u64, 0u32);
+        for _ in 0..n {
+            key += 1 + rng.next() % 40;
+            cells.push(((key << shift | 1 << (shift - 1)) as u32, first));
+            first += 1 + ((rng.next() % 3000) as u32 >> (rng.next() % 12));
+        }
+        let file = encode_cells(&cells, first).unwrap();
+        assert_eq!(decode_cells(&file).unwrap(), (cells.clone(), first), "{n} cells");
+        let f = Cells::read(&file, first).unwrap();
+        assert_eq!((f.n, f.shift), (n, if n == 0 { 0 } else { shift }));
+        for _ in 0..200 {
+            let mut bad = file.clone();
+            let at = (rng.next() % file.len() as u64) as usize;
+            bad[at] ^= 1 << (rng.next() % 8);
+            // A flip is refused, or is another set's encoding (a key's low bit, say).
+            if let Ok((c, rows)) = decode_cells(&bad) {
+                assert_ne!((&c, rows), (&cells, first), "{n} cells, byte {at}");
+                assert_eq!(encode_cells(&c, rows).unwrap(), bad, "{n} cells, byte {at}");
+            }
+        }
+        assert!(decode_cells(&file[..file.len() - 1]).is_err());
+        let mut longer = file.clone();
+        longer.insert(0, 0);
+        assert!(decode_cells(&longer).is_err());
+    }
+    // What the encoder refuses.
+    let out = |cells: &[(u32, u32)], rows: u32| encode_cells(cells, rows).map(|_| ()).map_err(|e| e.to_string());
+    assert!(out(&[(0x300, 0), (0x100, 1)], 2).unwrap_err().contains("key order"));
+    assert!(out(&[(0x100, 0), (0x300, 0)], 2).unwrap_err().contains("without rows"));
+    assert!(out(&[(0x100, 0), (0x280, 1)], 2).unwrap_err().contains("two levels"));
+    assert!(out(&[(0x100, 0)], 0).unwrap_err().contains("without rows"));
+    assert!(out(&[(0, 0)], 1).unwrap_err().contains("no cell"));
+    assert!(out(&[], 1).unwrap_err().contains("without a cell"));
 }
 
 #[test]
@@ -236,9 +349,10 @@ fn a_visible_rows_top_type_bit_promotes_the_node_by_2() {
         let promoted = PlaceNode { rank_address: rank, ..plain };
         let (a, _) = encode(&[plain], DEFAULT_ADMIN_CELL_LEVEL);
         let (b, _) = encode(&[promoted], DEFAULT_ADMIN_CELL_LEVEL);
-        // One row: no coordinate bits, the type field first.
-        assert_eq!(a.nodes[0] & 0x1F, place_type);
-        assert_eq!(b.nodes[0], a.nodes[0] | 0x10);
+        // One row: the block's mask holds its one type field, the bit 16 fields up.
+        assert_eq!(u32_at(&a.nodes, 0), 1 << place_type);
+        assert_eq!(u32_at(&b.nodes, 0), 1 << (place_type + 16));
+        assert_eq!(a.nodes[MASK_BYTES..], b.nodes[MASK_BYTES..]);
         assert_eq!(files(&b).node(0).unwrap().rank_address, rank);
         assert_eq!(files(&a).node(0).unwrap().rank_address, rank - PLACE_NODE_PROMOTION);
     }
@@ -250,12 +364,39 @@ fn a_row_promoting_a_node_no_relation_promotes_is_left_out() {
     // builder writes either (place_files.h refuses them), and the reader reads neither.
     for place_type in [5u8, 15] {
         let (mut f, _) = encode(&[node(1.0, 1.0, 3, place_type)], DEFAULT_ADMIN_CELL_LEVEL);
-        assert_eq!(f.nodes[0] & 0x1F, place_type);
-        f.nodes[0] |= 0x10;
+        assert_eq!(u32_at(&f.nodes, 0), 1 << place_type);
+        f.nodes[..MASK_BYTES].copy_from_slice(&(1u32 << (place_type + 16)).to_le_bytes());
         let p = files(&f);
         assert!(p.node(0).is_none(), "type {place_type}");
         let mut rows = 0;
         p.for_rows(0, 1, |_, _| rows += 1);
         assert_eq!(rows, 0, "type {place_type}");
     }
+}
+
+#[test]
+fn a_block_of_grid_coordinates_holds_their_units_and_one_off_it_its_order_keys() {
+    let unit = 1.0 / 65536.0;
+    let on = [node(52.0 + 3.0 * unit, 4.5, 1, 0), node(52.0, 4.5 + 7.0 * unit, 2, 1)];
+    let (a, _) = encode(&on, DEFAULT_ADMIN_CELL_LEVEL);
+    let table = a.nodes.len() - FOOTER_BYTES - TABLE_ENTRY_BYTES;
+    assert_eq!(a.nodes[table + 15], GRID_K as u8);
+    assert_eq!(u32_at(&a.nodes, table), (52 + 90) << 16);
+    assert_eq!(a.nodes[table + 12..table + 14], [2, 3]);
+    let off = [on[0], node(52.0 + unit / 2.0, 4.5, 2, 1)];
+    let (b, _) = encode(&off, DEFAULT_ADMIN_CELL_LEVEL);
+    assert_eq!(b.nodes[b.nodes.len() - FOOTER_BYTES - 1], 0);
+    for (bytes, nodes) in [(&a, &on), (&b, &off)] {
+        let f = files(bytes);
+        for (id, pn) in nodes.iter().enumerate() {
+            assert!(same(&f.node(id as u32).unwrap(), pn));
+        }
+    }
+    // -0.0 is off the grid (its units would read back as 0.0).
+    assert_eq!(grid_units(-0.0, LAT_OFFSET), None);
+    assert_eq!(grid_units(0.0, LAT_OFFSET), Some(90 << 16));
+    assert_eq!(grid_units(-90.0, LAT_OFFSET), Some(0));
+    assert_eq!(grid_units(90.0, LAT_OFFSET), Some(180 << 16));
+    assert_eq!(grid_units(180.0, LNG_OFFSET), Some(360 << 16));
+    assert_eq!(grid_units(90.0 + unit, LAT_OFFSET), None);
 }

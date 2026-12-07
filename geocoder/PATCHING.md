@@ -79,8 +79,9 @@ in admin-minimal's core or in the dir's own `strings_poi.bin`, the POI tier
 of admin-minimal's layout. Both dirs write the same `strings_layout.json`;
 the download takes admin-minimal's.
 
-The place nodes come as three files: `place_cells.bin` (each admin cell's
-first row), `place_nodes.bin` (the visible nodes in cell order, bit-packed)
+The place nodes come as three files: `place_cells.bin` (the admin cells'
+keys and each one's rows), `place_nodes.bin` (the visible nodes in cell
+order, bit-packed)
 and `place_hidden.bin` (the ones a boundary hides), which the server reads
 as they are.
 

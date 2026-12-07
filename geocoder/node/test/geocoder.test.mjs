@@ -173,6 +173,42 @@ function fixedIndex(values) {
   return Buffer.concat([body, u32((v0 + lo) >>> 0), u32(s), u32(0), Buffer.from([w]), u32(values.length), Buffer.from('OFX2')]);
 }
 
+// place_cells.bin (builder/src/place_files.h, PCL1) of `cells`, each [key, first row], all keys of
+// one level, and `rows` visible rows: the keys >> shift (one past the key's trailing zeros) as an
+// offset index (server/src/offset_index.rs: one Elias-Fano block, its directory and its footer),
+// each cell's rows as an Elias-gamma code LSB first (n zeros, a one, the low n bits), a sample
+// of the first row and code bit of every 64th cell, then the footer (cells, rows, where the
+// codes start, the shift, "PCL1").
+function placeCells(cells, rows) {
+  const shift = 32 - Math.clz32((cells[0][0] & -cells[0][0]) >>> 0);
+  const v = cells.map(([key]) => key >>> shift);
+  const base = v[0], span = v[v.length - 1] - base;
+  const l = span >>> 8 ? 31 - Math.clz32(span >>> 8) : 0;
+  const lowBytes = Math.ceil((v.length * l) / 8);
+  const block = Buffer.alloc(5 + lowBytes + Math.ceil(((span >>> l) + v.length) / 8));
+  block.writeUInt32LE(base, 0);
+  block[4] = l;
+  const set = (from, bit) => { block[from + (bit >> 3)] |= 1 << (bit & 7); };
+  v.forEach((x, i) => {
+    for (let b = 0; b < l; b++) if (((x - base) >>> b) & 1) set(5, i * l + b);
+    set(5 + lowBytes, ((x - base) >>> l) + i);
+  });
+  const keys = Buffer.concat([block, u32(0), u32(v.length), Buffer.from('OIX1')]);
+  let bits = 0n, at = 0;
+  const samples = [];
+  cells.forEach(([, first], i) => {
+    if (i % 64 === 0) samples.push(u32(first), u32(at));
+    const count = (i + 1 < cells.length ? cells[i + 1][1] : rows) - first;
+    const n = 31 - Math.clz32(count);
+    bits |= ((BigInt(count & ((1 << n) - 1)) << 1n) | 1n) << BigInt(at + n);
+    at += 2 * n + 1;
+  });
+  const counts = Buffer.alloc(Math.ceil(at / 8));
+  for (let i = 0; i < counts.length; i++) counts[i] = Number((bits >> BigInt(8 * i)) & 0xffn);
+  const footer = Buffer.concat([u32(cells.length), u32(rows), u32(keys.length), Buffer.from([shift, 0, 0, 0]), Buffer.from('PCL1')]);
+  return Buffer.concat([keys, counts, ...samples, footer]);
+}
+
 // admin_polygons.bin of one record (server/src/lib.rs AdminRecords): its name, its area and its
 // code 0, then the code table of its triple (country code, level << 4 | place type, rank) and
 // the count, 1.
@@ -201,11 +237,12 @@ function writeDataset(dir, names, ring = COUNTRY) {
   // rank_address, a country's 4; its ring block at 0, to the end of admin_rings.bin.
   const polygons = oneRecord(country, 1, Buffer.concat([Buffer.from('tl'), Buffer.from([2 << 4, 4])]));
   // The places, towns, as the builder lays them out (builder/src/place_files.h): visible nodes
-  // by their admin cell's key, in one block (of 64 rows at most) of a row per node, LSB first:
-  // its lat and lng order keys (f32 bit patterns in the floats' order) less the block's least
-  // ones, its type (4 bits: the place type, and in the top bit whether the node is promoted,
-  // none here) and its name, at the block's widths; then the block table and the footer.
-  // place_cells.bin lists each cell's key and first row; none are hidden.
+  // by their admin cell's key, in one block (of 64 rows at most): its mask of the type fields its
+  // rows hold (the place type, and 16 up for a node promoted, none here), then a row per node,
+  // LSB first: its lat and lng order keys (f32 bit patterns in the floats' order, the block off
+  // the place grid) less the block's least ones, its type's rank among the mask (no bits for a
+  // mask of one type) and its name, at the block's widths; then the block table and the footer.
+  // place_cells.bin holds each cell's key and rows (placeCells); none are hidden.
   const f32bits = (v) => f32(v).readUInt32LE(0);
   const orderKey = (bits) => (bits & 0x80000000 ? ~bits : bits | 0x80000000) >>> 0;
   const rows = places
@@ -216,15 +253,17 @@ function writeDataset(dir, names, ring = COUNTRY) {
   const wn = width(Math.max(...rows.map((r) => r.name)));
   let rowBits = 0n, at = 0n;
   for (const r of rows) {
-    for (const [v, w] of [[r.lat - latBase, wl], [r.lng - lngBase, wg], [1, 5], [r.name, wn]]) {
+    for (const [v, w] of [[r.lat - latBase, wl], [r.lng - lngBase, wg], [r.name, wn]]) {
       rowBits |= BigInt(v) << at;
       at += BigInt(w);
     }
   }
   const block = Buffer.alloc(Number((at + 7n) / 8n));
   for (let i = 0; i < block.length; i++) block[i] = Number((rowBits >> BigInt(8 * i)) & 0xffn);
-  const nodes = Buffer.concat([block, u32(latBase), u32(lngBase), u32(0), Buffer.from([wl, wg, wn, 0]), u32(rows.length), Buffer.from('PNL5')]);
-  const placeCells = Buffer.concat(rows.map((r, i) => Buffer.concat([u32(r.key), u32(i)])));
+  const town = 1;
+  const nodes = Buffer.concat([u32(1 << town), block, u32(latBase), u32(lngBase), u32(0), Buffer.from([wl, wg, wn, 0]), u32(rows.length),
+    Buffer.from('PNL6')]);
+  const placeCellsFile = placeCells(rows.map((r, i) => [r.key, i]), rows.length);
   const [adminCells, adminEntries] = adminIndex(COUNTRY_CELL, 0);
   const files = {
     'admin_polygons.bin': polygons,
@@ -236,7 +275,7 @@ function writeDataset(dir, names, ring = COUNTRY) {
     // against the country's arc.
     'admin_cells.bin': adminCells,
     'admin_entries.bin': adminEntries,
-    'place_cells.bin': placeCells,
+    'place_cells.bin': placeCellsFile,
     'place_nodes.bin': nodes,
     'place_hidden.bin': Buffer.alloc(0),
     'strings_core.bin': fcc4(strings),
@@ -601,13 +640,13 @@ function goldenUnits() {
   });
 }
 
-// A polygons unit (server/src/transport.rs, transport version 5) of admin_polygons.bin and
+// A polygons unit (server/src/transport.rs, transport version 6) of admin_polygons.bin and
 // admin_ring_index.bin of these records, each [ring block length, name, area, triple] (the triple
 // as 4 bytes): the header, one chunk of a row a record, each field raw (R) in a column of its own,
 // and no tail. Decode gives the codes and writes the table and the ring index.
 function polygonsUnit(records, sizes) {
   const members = ['admin_polygons.bin', 'admin_ring_index.bin'];
-  const head = Buffer.concat([Buffer.from('GTT1'), u32(5), Buffer.from([5, 2]),
+  const head = Buffer.concat([Buffer.from('GTT1'), u32(6), Buffer.from([5, 2]),
     ...members.map((m, i) => Buffer.concat([Buffer.from([m.length]), Buffer.from(m), u64(sizes[i])]))]);
   const cols = [
     Buffer.concat(records.map((r) => u32(r[0]))), Buffer.concat(records.map((r) => u32(r[1]))), Buffer.concat(records.map((r) => f32(r[2]))),
@@ -1041,7 +1080,7 @@ test('a resolved fresh install verifies, smoke tests and publishes before servin
         file.size_raw = file.size_zst = bytes;
         const unit = region + '/admin/large.tt.zst';
         file.unit = unit;
-        large.units = { [unit]: { transport_version: 5, size: bytes, files: [paths[0]] } };
+        large.units = { [unit]: { transport_version: 6, size: bytes, files: [paths[0]] } };
         const picked = api.resolveFiles(large, selection, false);
         assert.equal(Object.values(picked.files).find((f) => f.source === paths[0]).size, bytes);
         assert.equal(picked.objects.find((o) => o.files.includes(paths[0])).bytes, bytes);

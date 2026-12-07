@@ -28,7 +28,8 @@ pub use file_stamp::{stamps_of, FileStamp, Stamps, DATASET_FILES};
 mod fixed_index;
 mod hex;
 pub use hex::lower_hex;
-// No dataset file is an offset index (admin_ring_index.bin tried it: ring_codec).
+// place_cells.bin's keys are an offset index (place_files.rs), which reads them with find alone;
+// admin_ring_index.bin tried it (ring_codec).
 #[cfg_attr(not(test), allow(dead_code))]
 mod offset_index;
 /// admin_ring_index.bin's codec (builder admin_polygon_files.h ring_codec): a fixed index, as
@@ -2231,12 +2232,7 @@ impl Index {
     /// Calls `f` with each visible place node in the admin cells `cells`, in id order, each once.
     fn for_each_place_in(&self, cells: impl IntoIterator<Item = u64>, mut f: impl FnMut(u32, PlaceNode)) {
         let Some(places) = &self.places else { return };
-        let mut ranges: Vec<(u32, u32)> = cells.into_iter().map(|c| places.cell_rows(c)).filter(|&(a, b)| a < b).collect();
-        ranges.sort_unstable();
-        ranges.dedup();
-        for (first, end) in ranges {
-            places.for_rows(first, end, &mut f);
-        }
+        places.cells_rows(cells, |first, end| places.for_rows(first, end, &mut f));
     }
 
     #[inline]

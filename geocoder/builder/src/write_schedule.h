@@ -201,8 +201,9 @@ inline uint64_t water_arc_slots_past(const water::ArcCounts& previous, const wat
 // What write_place_files holds beside the nodes it is given, as a multiple
 // of their bytes (20 a node): each node's cell key, the order and the sort's
 // scratch (4 bytes each), and the three files in memory until they are
-// written (a visible row is under 13 bytes, its cell row 8, a block's table
-// entry 16 for 64 rows; a hidden node 16), in vectors that hold up to three
+// written (a visible row is under 13 bytes; a block's mask 4 and table entry
+// 16 for 64 rows; a cell under 8, its key's bits, its rows' code and its
+// share of a sample; a hidden node 16), in vectors that hold up to three
 // times their bytes while they grow: at most 74 bytes a node.
 constexpr uint64_t kPlaceWriterTimes = 4;
 

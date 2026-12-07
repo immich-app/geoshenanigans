@@ -1,25 +1,37 @@
 //! The place node files as the builder writes them (builder/src/place_files.h, which lays the
-//! format out): place_cells.bin, a row per admin cell holding visible nodes (its key, the cell id
-//! >> 32, and its first row); place_nodes.bin, the visible nodes in cell order, bit-packed in
-//! blocks of BLOCK_ROWS rows, with a table of the blocks and a footer after them; and
-//! place_hidden.bin, a row per node a boundary hides. A node's id is its row: a visible node's,
-//! or a hidden one's after the visible rows. A visible row's type field holds the place type in
-//! its low bits and, in PROMOTED_BIT, whether the node is promoted: its rank_address is its
-//! type's, PLACE_NODE_PROMOTION more where it is, which only a type of a rank a relation promotes
-//! (PROMOTABLE_RANKS) is: a row promoting another is none the builder writes, which the reader
-//! leaves out and the transport codec refuses.
+//! format out): place_cells.bin, the admin cells holding visible nodes (their keys, the cell id
+//! >> 32, shifted past the bits every key ends in as an offset index; each cell's rows as an
+//! Elias-gamma code; a sample of the rows and the code's bit every SAMPLE_CELLS cells; a footer);
+//! place_nodes.bin, the visible nodes in cell order, bit-packed in blocks of BLOCK_ROWS rows, each
+//! with the mask of the type fields it holds, with a table of the blocks and a footer after them;
+//! and place_hidden.bin, a row per node a boundary hides. A node's id is its row: a visible
+//! node's, or a hidden one's after the visible rows. A visible row's type field holds the place
+//! type in its low bits and, in PROMOTED_BIT, whether the node is promoted: its rank_address is
+//! its type's, PLACE_NODE_PROMOTION more where it is, which only a type of a rank a relation
+//! promotes (PROMOTABLE_RANKS) is: a row promoting another is none the builder writes, which the
+//! reader leaves out and the transport codec refuses. A block of grid exponent GRID_K holds its
+//! coordinates as grid units, 2^-GRID_K degree from -90 and -180; one of 0 as f32 order keys.
 
+use crate::offset_index::{self, OffsetIndex};
 use crate::{FileBytes, PlaceNode, NO_DATA, PLACE_FLAG_HIDDEN, PLACE_FLAG_LABEL_OF, PLACE_NODE_PROMOTION, PLACE_NODE_RANK, PROMOTABLE_RANKS};
+use std::io::{self, Write};
 pub const CELLS_FILE: &str = "place_cells.bin";
 pub const NODES_FILE: &str = "place_nodes.bin";
 pub const HIDDEN_FILE: &str = "place_hidden.bin";
-pub(crate) const MAGIC: &[u8; 4] = b"PNL5";
+pub(crate) const MAGIC: &[u8; 4] = b"PNL6";
+pub(crate) const CELLS_MAGIC: &[u8; 4] = b"PCL1";
 pub const BLOCK_ROWS: usize = 64;
 pub(crate) const TABLE_ENTRY_BYTES: usize = 16;
 pub(crate) const FOOTER_BYTES: usize = 8;
-pub(crate) const CELL_ROW_BYTES: usize = 8;
+pub(crate) const MASK_BYTES: usize = 4;
 pub(crate) const HIDDEN_ROW_BYTES: usize = 16;
-pub(crate) const TYPE_BITS: u32 = 5;
+pub(crate) const SAMPLE_CELLS: usize = 64;
+pub(crate) const SAMPLE_BYTES: usize = 8;
+pub(crate) const CELLS_FOOTER_BYTES: usize = 20;
+/// The most shift a cell key gives: a level 0 cell's key ends in a one and 28 zero bits.
+pub(crate) const MAX_CELL_SHIFT: u32 = 29;
+/// The grid exponent of a block whose coordinates are all on the place grid.
+pub(crate) const GRID_K: u32 = 16;
 /// A hidden row's place type bits.
 const HIDDEN_TYPE_BITS: u32 = 4;
 /// The type field's bit of a promoted node.
@@ -54,6 +66,35 @@ fn u32_at(b: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(b[at..at + 4].try_into().unwrap())
 }
 
+#[inline(always)]
+fn width(v: u32) -> u32 {
+    32 - v.leading_zeros()
+}
+
+/// The width of a type rank in a block of mask `mask` (one with a bit set).
+#[inline(always)]
+pub(crate) fn rank_width(mask: u32) -> u32 {
+    width(mask.count_ones() - 1)
+}
+
+/// The type field of rank r among the mask's bits; None past them.
+#[inline(always)]
+pub(crate) fn field_of_rank(mut mask: u32, r: u32) -> Option<u32> {
+    if r >= mask.count_ones() {
+        return None;
+    }
+    for _ in 0..r {
+        mask &= mask - 1;
+    }
+    Some(mask.trailing_zeros())
+}
+
+/// A type field's rank among the mask's bits.
+#[inline(always)]
+pub(crate) fn rank_of_field(mask: u32, field: u32) -> u32 {
+    (mask & ((1u32 << field) - 1)).count_ones()
+}
+
 /// An f32 bit pattern's place in the floats' order (-0 before +0), and back.
 #[inline]
 pub fn order_key(bits: u32) -> u32 {
@@ -64,7 +105,36 @@ pub fn from_order_key(key: u32) -> u32 {
     if key & 0x8000_0000 != 0 { key & 0x7FFF_FFFF } else { !key }
 }
 
-/// A block's table entry: its bases, where its bits start, and its widths.
+/// A lat's and a lng's grid offset, and the most units each takes.
+pub(crate) const LAT_OFFSET: u32 = 90;
+pub(crate) const LNG_OFFSET: u32 = 180;
+#[cfg(any(test, feature = "fixtures"))]
+pub(crate) const fn grid_max(offset: u32) -> u32 {
+    2 * offset << GRID_K
+}
+
+/// The coordinate `units` grid units from -offset: exact in f64 and as an f32.
+#[inline(always)]
+pub(crate) fn grid_coord(units: u32, offset: u32) -> f32 {
+    (f64::from(units) / f64::from(1u32 << GRID_K) - f64::from(offset)) as f32
+}
+
+/// A coordinate's grid units from -offset where it is on the grid (not -0.0, within
+/// [-offset, offset], a multiple of 2^-GRID_K that the units give back).
+#[cfg(any(test, feature = "fixtures"))]
+pub(crate) fn grid_units(c: f32, offset: u32) -> Option<u32> {
+    if c.to_bits() == 0x8000_0000 || !(c >= -(offset as f32) && c <= offset as f32) {
+        return None;
+    }
+    let u = (f64::from(c) + f64::from(offset)) * f64::from(1u32 << GRID_K);
+    if u != u.floor() || u > f64::from(grid_max(offset)) {
+        return None;
+    }
+    let units = u as u32;
+    (grid_coord(units, offset).to_bits() == c.to_bits()).then_some(units)
+}
+
+/// A block's table entry: its bases, where it starts, its widths and its grid exponent.
 #[derive(Clone, Copy)]
 struct Block {
     lat_base: u32,
@@ -73,11 +143,110 @@ struct Block {
     wl: u32,
     wg: u32,
     wn: u32,
+    k: u32,
 }
 
 impl Block {
-    fn row_bits(&self) -> usize {
-        (self.wl + self.wg + TYPE_BITS + self.wn) as usize
+    #[inline(always)]
+    fn coord(&self, base: u32, d: u32, offset: u32) -> f32 {
+        let units = base.wrapping_add(d);
+        if self.k == 0 { f32::from_bits(from_order_key(units)) } else { grid_coord(units, offset) }
+    }
+}
+
+/// place_cells.bin's footer: its cells, the visible rows, its shift and where its sections start.
+#[derive(Clone, Copy, Default)]
+struct Cells {
+    n: usize,
+    shift: u32,
+    counts_at: usize,
+    samples_at: usize,
+}
+
+impl Cells {
+    /// The footer of a file of `bytes`, checked against its sections and the visible rows.
+    fn read(bytes: &[u8], visible: u32) -> Result<Cells, String> {
+        let size = bytes.len();
+        let at = size.checked_sub(CELLS_FOOTER_BYTES).ok_or_else(|| format!("{CELLS_FILE} has no footer"))?;
+        let f = &bytes[at..];
+        if &f[16..] != CELLS_MAGIC || f[13..16] != [0, 0, 0] {
+            return Err(format!("{CELLS_FILE} has no PCL1 footer"));
+        }
+        let (n, rows, counts_at, shift) = (u32_at(f, 0) as usize, u32_at(f, 4), u32_at(f, 8) as usize, u32::from(f[12]));
+        if rows != visible {
+            return Err(format!("{CELLS_FILE} and {NODES_FILE} disagree on the visible rows"));
+        }
+        let shift_ok = if n == 0 { shift == 0 && rows == 0 } else { (1..=MAX_CELL_SHIFT).contains(&shift) && n <= rows as usize };
+        let samples_at = at.checked_sub(n.div_ceil(SAMPLE_CELLS) * SAMPLE_BYTES);
+        let keys = OffsetIndex::parse(bytes.get(..counts_at).unwrap_or(&[]));
+        match (samples_at, keys) {
+            (Some(samples_at), Some(keys)) if shift_ok && counts_at <= samples_at && keys.len() == n => {
+                Ok(Cells { n, shift, counts_at, samples_at })
+            }
+            _ => Err(format!("{CELLS_FILE}'s footer is not one the builder writes")),
+        }
+    }
+}
+
+/// The Elias-gamma code at bit `bit` of `b`: its value and its bits; None for one past 32 bits.
+#[inline(always)]
+fn gamma_at(b: &[u8], bit: usize) -> Option<(u32, usize)> {
+    let w = word_at(b, bit >> 3) >> (bit & 7);
+    let n = w.trailing_zeros();
+    if n > 31 {
+        return None;
+    }
+    let bits = 2 * n as usize + 1;
+    let low = if bits + (bit & 7) <= 64 {
+        (w >> (n + 1)) & ((1u64 << n) - 1)
+    } else {
+        (word_at(b, (bit + n as usize + 1) >> 3) >> ((bit + n as usize + 1) & 7)) & ((1u64 << n) - 1)
+    };
+    Some(((1u64 << n | low) as u32, bits))
+}
+
+/// `first` plus the values of the `r` Elias-gamma codes from bit `bit` of `b`, and the bit past
+/// them; None for a code past 32 bits. The codes a word read at the bit holds whole are taken
+/// from it without reading again; one longer than that is read as gamma_at reads it.
+#[inline]
+fn skip_gammas(b: &[u8], mut bit: usize, mut r: usize, mut first: u64) -> Option<(u64, usize)> {
+    while r > 0 {
+        let mut w = word_at(b, bit >> 3) >> (bit & 7);
+        let mut left = 64 - (bit & 7) as u32;
+        let r0 = r;
+        while r > 0 {
+            let n = w.trailing_zeros();
+            let bits = 2 * n + 1;
+            if bits > left {
+                break;
+            }
+            first += 1u64 << n | (w >> (n + 1)) & ((1u64 << n) - 1);
+            w >>= bits;
+            left -= bits;
+            bit += bits as usize;
+            r -= 1;
+        }
+        if r == r0 {
+            let (v, bits) = gamma_at(b, bit)?;
+            first += u64::from(v);
+            bit += bits;
+            r -= 1;
+        }
+    }
+    Some((first, bit))
+}
+
+/// The 64 bits at byte `at` of `b`, bytes past its end as 0.
+#[inline(always)]
+fn word_at(b: &[u8], at: usize) -> u64 {
+    match b.get(at..).and_then(<[u8]>::first_chunk::<8>) {
+        Some(w) => u64::from_le_bytes(*w),
+        None => {
+            let mut buf = [0u8; 8];
+            let tail = b.get(at..).unwrap_or(&[]);
+            buf[..tail.len()].copy_from_slice(tail);
+            u64::from_le_bytes(buf)
+        }
     }
 }
 
@@ -90,24 +259,24 @@ pub struct PlaceFiles {
     visible: u32,
     hidden_rows: u32,
     table_at: usize,
+    cell: Cells,
 }
 
 impl PlaceFiles {
     /// The files of a dir, mapped; an error for files no builder writes (a bad footer, a table
-    /// past the file, rows not whole), which a block's bytes are not checked for.
+    /// past the file, sections that don't fit, rows not whole), which a block's bytes and the
+    /// cells' sections are not checked for.
     pub fn open(cells: FileBytes, nodes: FileBytes, hidden: FileBytes) -> Result<PlaceFiles, String> {
         let n = nodes.as_slice();
         if n.len() < FOOTER_BYTES || &n[n.len() - 4..] != MAGIC {
-            return Err(format!("{NODES_FILE} has no PNL5 footer"));
+            return Err(format!("{NODES_FILE} has no PNL6 footer"));
         }
         let visible = u32_at(n, n.len() - FOOTER_BYTES);
         let blocks = (visible as usize).div_ceil(BLOCK_ROWS);
         let table_at = (n.len() - FOOTER_BYTES)
             .checked_sub(blocks * TABLE_ENTRY_BYTES)
             .ok_or_else(|| format!("{NODES_FILE} is shorter than its block table"))?;
-        if cells.len() % CELL_ROW_BYTES as u64 != 0 {
-            return Err(format!("{CELLS_FILE} is not whole rows"));
-        }
+        let cell = Cells::read(cells.as_slice(), visible)?;
         if hidden.len() % HIDDEN_ROW_BYTES as u64 != 0 {
             return Err(format!("{HIDDEN_FILE} is not whole rows"));
         }
@@ -115,7 +284,7 @@ impl PlaceFiles {
             .ok()
             .filter(|h| h.checked_add(visible).is_some())
             .ok_or_else(|| "more than 2^32 - 1 place nodes".to_string())?;
-        Ok(PlaceFiles { cells, nodes, hidden, visible, hidden_rows, table_at })
+        Ok(PlaceFiles { cells, nodes, hidden, visible, hidden_rows, table_at, cell })
     }
 
     /// The visible nodes: ids below this.
@@ -131,28 +300,59 @@ impl PlaceFiles {
     /// The visible rows of the admin cell `cell` (an id ending in 32 zero bits): [first, end),
     /// empty when it holds none.
     pub fn cell_rows(&self, cell: u64) -> (u32, u32) {
-        if cell & 0xFFFF_FFFF != 0 {
-            return (0, 0);
+        let mut rows = (0, 0);
+        self.cells_rows([cell], |first, end| rows = (first, end));
+        rows
+    }
+
+    /// Calls `f` with the visible rows [first, end) of each of `cells` (admin cell ids) that holds
+    /// any, once a cell, in row order: the cells' keys sorted and each found among the keys (the
+    /// search going on from the key before's), then its sample's first row and the codes of the
+    /// cells from the sample's to it, walked on from the cell before where that is in the same
+    /// sample's cells.
+    pub fn cells_rows(&self, cells: impl IntoIterator<Item = u64>, mut f: impl FnMut(u32, u32)) {
+        let c = &self.cell;
+        if c.n == 0 {
+            return;
         }
-        let key = (cell >> 32) as u32;
-        let c = self.cells.as_slice();
-        let n = c.len() / CELL_ROW_BYTES;
-        let key_at = |k: usize| u32_at(c, k * CELL_ROW_BYTES);
-        let first_at = |k: usize| u32_at(c, k * CELL_ROW_BYTES + 4);
-        let (mut lo, mut hi) = (0usize, n);
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            match key_at(mid).cmp(&key) {
-                std::cmp::Ordering::Equal => {
-                    let end = if mid + 1 < n { first_at(mid + 1) } else { self.visible };
-                    let first = first_at(mid);
-                    return if first < end && end <= self.visible { (first, end) } else { (0, 0) };
+        let s = c.shift;
+        let mut keys: Vec<u32> = cells
+            .into_iter()
+            .filter_map(|cell| {
+                let key = (cell >> 32) as u32;
+                (cell & 0xFFFF_FFFF == 0 && key & ((1u32 << s) - 1) == 1 << (s - 1)).then_some(key >> s)
+            })
+            .collect();
+        keys.sort_unstable();
+        keys.dedup();
+        let bytes = self.cells.as_slice();
+        let Some(index) = OffsetIndex::parse(&bytes[..c.counts_at]) else { return };
+        let counts = &bytes[c.counts_at..c.samples_at];
+        // The walk so far: the next cell's index, first row and code's bit.
+        let mut walk: Option<(usize, u64, usize)> = None;
+        let mut ascending = offset_index::Ascending::default();
+        for key in keys {
+            let Some(i) = index.find_ascending(key, &mut ascending) else { continue };
+            let start = i / SAMPLE_CELLS * SAMPLE_CELLS;
+            let from = match walk {
+                Some(w) if (start..=i).contains(&w.0) => Some(w),
+                _ => {
+                    let at = c.samples_at + i / SAMPLE_CELLS * SAMPLE_BYTES;
+                    bytes.get(at..at + SAMPLE_BYTES).map(|b| (start, u64::from(u32_at(b, 0)), u32_at(b, 4) as usize))
                 }
-                std::cmp::Ordering::Less => lo = mid + 1,
-                std::cmp::Ordering::Greater => hi = mid,
+            };
+            let rows = from.and_then(|(j, first, bit)| {
+                let (first, bit) = skip_gammas(counts, bit, i - j, first)?;
+                let (n, bits) = gamma_at(counts, bit)?;
+                Some((first, first + u64::from(n), bit + bits))
+            });
+            walk = rows.map(|(_, end, bit)| (i + 1, end, bit));
+            if let Some((first, end, _)) = rows {
+                if first < end && end <= u64::from(self.visible) {
+                    f(first as u32, end as u32);
+                }
             }
         }
-        (0, 0)
     }
 
     fn block(&self, b: usize) -> Option<Block> {
@@ -165,13 +365,15 @@ impl PlaceFiles {
             wl: e[12] as u32,
             wg: e[13] as u32,
             wn: e[14] as u32,
+            k: e[15] as u32,
         };
-        (block.wl <= 32 && block.wg <= 32 && block.wn <= 32 && block.offset <= self.table_at).then_some(block)
+        let ok = block.wl <= 32 && block.wg <= 32 && block.wn <= 32 && (block.k == 0 || block.k == GRID_K);
+        (ok && block.offset + MASK_BYTES <= self.table_at).then_some(block)
     }
 
-    /// Calls `f` with each visible row in [first, end) and its node, each block's entry read
-    /// once; a row of a block the table can't place is left out, and so is one promoting a node
-    /// of a rank no relation promotes.
+    /// Calls `f` with each visible row in [first, end) and its node, each block's entry and mask
+    /// read once; a row of a block the table can't place is left out, and so is one whose type
+    /// rank is past its mask, or that promotes a node of a rank no relation promotes.
     pub fn for_rows(&self, first: u32, end: u32, mut f: impl FnMut(u32, PlaceNode)) {
         let n = self.nodes.as_slice();
         let end = end.min(self.visible);
@@ -183,21 +385,39 @@ impl PlaceFiles {
                 row = block_end;
                 continue;
             };
-            let rec = e.row_bits();
+            let mask = u32_at(n, e.offset);
+            if mask == 0 {
+                row = block_end;
+                continue;
+            }
+            let wt = rank_width(mask);
+            let rec = (e.wl + e.wg + wt + e.wn) as usize;
+            let bits = (e.offset + MASK_BYTES) * 8;
+            // Each rank's type and rank_address, the mask's fields in order (field_of_rank), once a
+            // block; None past them and for a refused promotion.
+            let mut types = [None; 32];
+            let mut fields = mask;
+            for t in types.iter_mut() {
+                if fields == 0 {
+                    break;
+                }
+                *t = type_and_rank(fields.trailing_zeros());
+                fields &= fields - 1;
+            }
             while row < block_end {
-                let mut bit = e.offset * 8 + (row as usize % BLOCK_ROWS) * rec;
+                let mut bit = bits + (row as usize % BLOCK_ROWS) * rec;
                 let mut take = |w: u32| -> Option<u32> {
                     let v = bits_at(n, bit, w, self.table_at)?;
                     bit += w as usize;
                     Some(v)
                 };
-                let (Some(dl), Some(dg), Some(t), Some(name)) = (take(e.wl), take(e.wg), take(TYPE_BITS), take(e.wn)) else {
+                let (Some(dl), Some(dg), Some(r), Some(name)) = (take(e.wl), take(e.wg), take(wt), take(e.wn)) else {
                     break;
                 };
-                if let Some((place_type, rank_address)) = type_and_rank(t) {
+                if let Some((place_type, rank_address)) = types.get(r as usize).copied().flatten() {
                     f(row, PlaceNode {
-                        lat: f32::from_bits(from_order_key(e.lat_base.wrapping_add(dl))),
-                        lng: f32::from_bits(from_order_key(e.lng_base.wrapping_add(dg))),
+                        lat: e.coord(e.lat_base, dl, LAT_OFFSET),
+                        lng: e.coord(e.lng_base, dg, LNG_OFFSET),
                         name_id: name,
                         place_type,
                         _pad1: 0,
@@ -313,11 +533,196 @@ pub struct PlaceFileBytes {
     pub visible: u32,
 }
 
+/// Where place_cells.bin's sections go as CellsEncoder writes them: the keys' blocks, then the
+/// keys' directory and footer, the counts, and the samples and footer, which the file holds in
+/// that order.
+pub(crate) struct CellOuts<'a> {
+    pub keys: &'a mut dyn Write,
+    pub dir: &'a mut dyn Write,
+    pub counts: &'a mut dyn Write,
+    pub samples: &'a mut dyn Write,
+}
+
+fn refuse(what: impl std::fmt::Display) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, format!("place files: {what}"))
+}
+
+/// place_cells.bin as the builder's encoder writes it (place_files.h CellsEncoder): the cells in
+/// key order, each with its first row, then `finish` with the rows. Holds a block of keys.
+#[derive(Default)]
+pub(crate) struct CellsEncoder {
+    keys: offset_index::Encoder,
+    n: u32,
+    shift: u32,
+    last_key: u32,
+    last_first: u32,
+    acc: u64,
+    have: u32,
+    bit: u64,
+    buf: Vec<u8>,
+}
+
+impl CellsEncoder {
+    /// The next cell, of key `key`, its rows from `first`; refuses one out of key order, of a
+    /// level the first's is not, or without rows.
+    pub fn add(&mut self, out: &mut CellOuts, key: u32, first: u32) -> io::Result<()> {
+        if self.n == 0 {
+            if key == 0 || key.trailing_zeros() + 1 > MAX_CELL_SHIFT {
+                return Err(refuse("a cell key of no cell of level 0 to 14"));
+            }
+            if first != 0 {
+                return Err(refuse("the first cell's rows don't start at row 0"));
+            }
+            self.shift = key.trailing_zeros() + 1;
+        } else {
+            if key <= self.last_key {
+                return Err(refuse("cells out of key order"));
+            }
+            if first <= self.last_first {
+                return Err(refuse("a cell without rows"));
+            }
+            self.put_count(out, first - self.last_first)?;
+        }
+        let s = self.shift;
+        if key & ((1u32 << s) - 1) != 1 << (s - 1) {
+            return Err(refuse("cell keys of two levels"));
+        }
+        if self.n as usize % SAMPLE_CELLS == 0 {
+            let bit = u32::try_from(self.bit).map_err(|_| refuse("place_cells.bin's counts past 2^32 bits"))?;
+            out.samples.write_all(&first.to_le_bytes())?;
+            out.samples.write_all(&bit.to_le_bytes())?;
+        }
+        self.keys.add(&mut out.keys, key >> s)?;
+        for d in self.keys.directory.drain(..) {
+            out.dir.write_all(&d.to_le_bytes())?;
+        }
+        self.last_key = key;
+        self.last_first = first;
+        self.n += 1;
+        Ok(())
+    }
+
+    /// After the last cell, whose rows run to `rows`: the keys' last block, directory and footer,
+    /// the counts' last byte and the footer.
+    pub fn finish(&mut self, out: &mut CellOuts, rows: u32) -> io::Result<()> {
+        if self.n > 0 {
+            if rows <= self.last_first {
+                return Err(refuse("a last cell without rows"));
+            }
+            self.put_count(out, rows - self.last_first)?;
+        } else if rows > 0 {
+            return Err(refuse("visible rows without a cell"));
+        }
+        if self.have > 0 {
+            self.buf.push(self.acc as u8);
+        }
+        out.counts.write_all(&self.buf)?;
+        self.buf.clear();
+        self.keys.finish_blocks(&mut out.keys)?;
+        for d in self.keys.directory.drain(..) {
+            out.dir.write_all(&d.to_le_bytes())?;
+        }
+        out.dir.write_all(&self.keys.footer())?;
+        let counts_at = self.keys.bytes() + 4 * (self.n as u64).div_ceil(offset_index::BLOCK as u64) + offset_index::FOOTER_BYTES as u64;
+        let counts_at = u32::try_from(counts_at).map_err(|_| refuse("place_cells.bin's keys past 4 GiB"))?;
+        let mut f = [0u8; CELLS_FOOTER_BYTES];
+        f[..4].copy_from_slice(&self.n.to_le_bytes());
+        f[4..8].copy_from_slice(&rows.to_le_bytes());
+        f[8..12].copy_from_slice(&counts_at.to_le_bytes());
+        f[12] = self.shift as u8;
+        f[16..].copy_from_slice(CELLS_MAGIC);
+        out.samples.write_all(&f)
+    }
+
+    fn put_bits(&mut self, v: u64, w: u32) {
+        self.acc |= v << self.have;
+        self.have += w;
+        self.bit += u64::from(w);
+        while self.have >= 8 {
+            self.buf.push(self.acc as u8);
+            self.acc >>= 8;
+            self.have -= 8;
+        }
+    }
+
+    fn put_count(&mut self, out: &mut CellOuts, c: u32) -> io::Result<()> {
+        let n = 31 - c.leading_zeros();
+        self.put_bits(0, n);
+        self.put_bits(1, 1);
+        self.put_bits(u64::from(c) & ((1u64 << n) - 1), n);
+        if self.buf.len() >= 64 {
+            out.counts.write_all(&self.buf)?;
+            self.buf.clear();
+        }
+        Ok(())
+    }
+}
+
+/// A whole place_cells.bin of cells (key, first row) and `rows` visible rows.
+pub(crate) fn encode_cells(cells: &[(u32, u32)], rows: u32) -> io::Result<Vec<u8>> {
+    let (mut keys, mut dir, mut counts, mut samples) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut enc = CellsEncoder::default();
+    {
+        let mut out = CellOuts { keys: &mut keys, dir: &mut dir, counts: &mut counts, samples: &mut samples };
+        for &(key, first) in cells {
+            enc.add(&mut out, key, first)?;
+        }
+        enc.finish(&mut out, rows)?;
+    }
+    keys.extend_from_slice(&dir);
+    keys.extend_from_slice(&counts);
+    keys.extend_from_slice(&samples);
+    Ok(keys)
+}
+
+/// The cells of a place_cells.bin (each key and first row) and its visible rows, refusing a file
+/// the builder's encoder would not write: the strict decoder, which writes the cells again and
+/// compares.
+pub(crate) fn decode_cells(bytes: &[u8]) -> Result<(Vec<(u32, u32)>, u32), String> {
+    let at = bytes.len().checked_sub(CELLS_FOOTER_BYTES).ok_or("shorter than its footer")?;
+    let f = &bytes[at..];
+    if &f[16..] != CELLS_MAGIC {
+        return Err("no PCL1 footer".into());
+    }
+    let (n, rows, counts_at, shift) = (u32_at(f, 0) as usize, u32_at(f, 4), u32_at(f, 8) as usize, u32::from(f[12]));
+    if n > rows as usize || (n > 0 && !(1..=MAX_CELL_SHIFT).contains(&shift)) {
+        return Err("a footer the builder doesn't write".into());
+    }
+    let samples_at = at.checked_sub(n.div_ceil(SAMPLE_CELLS) * SAMPLE_BYTES).ok_or("shorter than its samples")?;
+    if counts_at > samples_at {
+        return Err("counts past its samples".into());
+    }
+    let mut keys = Vec::with_capacity(n);
+    offset_index::decode(&bytes[..counts_at], |v| keys.push(v))?;
+    if keys.len() != n {
+        return Err("keys that don't count its cells".into());
+    }
+    let counts = &bytes[counts_at..samples_at];
+    let (mut cells, mut first, mut bit) = (Vec::with_capacity(n), 0u64, 0usize);
+    for &v in &keys {
+        let key = u64::from(v) << shift | 1 << (shift - 1);
+        let key = u32::try_from(key).map_err(|_| "a key past 32 bits")?;
+        cells.push((key, u32::try_from(first).map_err(|_| "rows past 2^32")?));
+        let (count, bits) = gamma_at(counts, bit).ok_or("a count past 32 bits")?;
+        if bit + bits > counts.len() * 8 {
+            return Err("counts that end before its cells".into());
+        }
+        first += u64::from(count);
+        bit += bits;
+    }
+    if first != u64::from(rows) {
+        return Err("cells whose rows are not its visible rows".into());
+    }
+    if encode_cells(&cells, rows).map_err(|e| e.to_string())? != bytes {
+        return Err("not the builder's encoding of its cells".into());
+    }
+    Ok((cells, rows))
+}
+
 /// The files of nodes in their logical order with their cell keys (NO_DATA for a hidden node), as
 /// the builder's encoder writes them. Panics on a set it refuses.
 #[cfg(any(test, feature = "fixtures"))]
 pub fn encode_logical(rows: &[(PlaceNode, u32)]) -> PlaceFileBytes {
-    let width = |v: u32| 32 - v.leading_zeros();
     let (mut cells, mut blocks, mut table, mut hidden) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let vis: Vec<&(PlaceNode, u32)> = rows.iter().filter(|(pn, _)| pn._pad1 == 0 && pn.parent_poly_id == NO_DATA).collect();
     assert!(rows[..vis.len()].iter().all(|(pn, _)| pn._pad1 == 0 && pn.parent_poly_id == NO_DATA), "visible nodes first");
@@ -325,21 +730,37 @@ pub fn encode_logical(rows: &[(PlaceNode, u32)]) -> PlaceFileBytes {
         assert_ne!(*key, NO_DATA);
         if row == 0 || vis[row - 1].1 != *key {
             assert!(row == 0 || vis[row - 1].1 < *key, "cell order");
-            cells.extend_from_slice(&key.to_le_bytes());
-            cells.extend_from_slice(&(row as u32).to_le_bytes());
+            cells.push((*key, row as u32));
         }
     }
     for chunk in vis.chunks(BLOCK_ROWS) {
-        let lk: Vec<u32> = chunk.iter().map(|(pn, _)| order_key(pn.lat.to_bits())).collect();
-        let gk: Vec<u32> = chunk.iter().map(|(pn, _)| order_key(pn.lng.to_bits())).collect();
+        let grid: Option<Vec<(u32, u32)>> = chunk.iter().map(|(pn, _)| Some((grid_units(pn.lat, LAT_OFFSET)?, grid_units(pn.lng, LNG_OFFSET)?))).collect();
+        let (lk, gk): (Vec<u32>, Vec<u32>) = match &grid {
+            Some(units) => units.iter().copied().unzip(),
+            None => chunk.iter().map(|(pn, _)| (order_key(pn.lat.to_bits()), order_key(pn.lng.to_bits()))).unzip(),
+        };
         let (lb, gb) = (*lk.iter().min().unwrap(), *gk.iter().min().unwrap());
         let wl = width(lk.iter().max().unwrap() - lb);
         let wg = width(gk.iter().max().unwrap() - gb);
         let wn = width(chunk.iter().map(|(pn, _)| pn.name_id).max().unwrap());
+        let fields: Vec<u32> = chunk
+            .iter()
+            .map(|(pn, _)| {
+                assert!(pn.place_type < 1 << HIDDEN_TYPE_BITS);
+                let base = base_rank(pn.place_type);
+                let promoted = pn.rank_address != base;
+                assert!(!promoted || (pn.rank_address == base + PLACE_NODE_PROMOTION && PROMOTABLE_RANKS.contains(&base)),
+                        "a node of rank {} and type {}", pn.rank_address, pn.place_type);
+                pn.place_type as u32 | if promoted { PROMOTED_BIT } else { 0 }
+            })
+            .collect();
+        let mask = fields.iter().fold(0u32, |m, &t| m | 1 << t);
+        let wt = rank_width(mask);
         table.extend_from_slice(&lb.to_le_bytes());
         table.extend_from_slice(&gb.to_le_bytes());
         table.extend_from_slice(&(blocks.len() as u32).to_le_bytes());
-        table.extend_from_slice(&[wl as u8, wg as u8, wn as u8, 0]);
+        table.extend_from_slice(&[wl as u8, wg as u8, wn as u8, if grid.is_some() { GRID_K as u8 } else { 0 }]);
+        blocks.extend_from_slice(&mask.to_le_bytes());
         let (mut acc, mut n) = (0u64, 0u32);
         let mut put = |v: u32, w: u32| {
             if w == 0 {
@@ -354,14 +775,9 @@ pub fn encode_logical(rows: &[(PlaceNode, u32)]) -> PlaceFileBytes {
             }
         };
         for (j, (pn, _)) in chunk.iter().enumerate() {
-            assert!(pn.place_type < 1 << HIDDEN_TYPE_BITS);
-            let base = base_rank(pn.place_type);
-            let promoted = pn.rank_address != base;
-            assert!(!promoted || (pn.rank_address == base + PLACE_NODE_PROMOTION && PROMOTABLE_RANKS.contains(&base)),
-                    "a node of rank {} and type {}", pn.rank_address, pn.place_type);
             put(lk[j] - lb, wl);
             put(gk[j] - gb, wg);
-            put(pn.place_type as u32 | if promoted { PROMOTED_BIT } else { 0 }, TYPE_BITS);
+            put(rank_of_field(mask, fields[j]), wt);
             put(pn.name_id, wn);
         }
         if n > 0 {
@@ -383,7 +799,7 @@ pub fn encode_logical(rows: &[(PlaceNode, u32)]) -> PlaceFileBytes {
     blocks.extend_from_slice(&table);
     blocks.extend_from_slice(&visible.to_le_bytes());
     blocks.extend_from_slice(MAGIC);
-    PlaceFileBytes { cells, nodes: blocks, hidden, visible }
+    PlaceFileBytes { cells: encode_cells(&cells, visible).expect("cells the encoder takes"), nodes: blocks, hidden, visible }
 }
 
 #[cfg(test)]

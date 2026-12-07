@@ -1579,14 +1579,10 @@ void write_files(const std::string& dir, const Files& files) {
 
 const uint8_t* u8(const std::vector<char>& v) { return reinterpret_cast<const uint8_t*>(v.data()); }
 
-// The three place files of `visible` nodes, three a cell, and `hidden`
-// hidden ones after them (place_files::Encoder).
+// The three place files of `visible` nodes, three a cell (of level 10), and
+// `hidden` hidden ones after them (place_files::Encoder).
 Files place_files_of(uint32_t visible, uint32_t hidden) {
-    std::vector<char> cells, blocks, hidden_rows;
-    auto into = [](std::vector<char>& v) {
-        return [&v](const uint8_t* p, size_t n) { v.insert(v.end(), p, p + n); };
-    };
-    place_files::Encoder enc(into(cells), into(blocks), into(hidden_rows));
+    place_files::MemoryEncoder enc;
     for (uint32_t i = 0; i < visible + hidden; i++) {
         PlaceNode n{};
         n.lat = 47.0f + float(i) * 1e-3f;
@@ -1598,13 +1594,12 @@ Files place_files_of(uint32_t visible, uint32_t hidden) {
             n._pad1 = PLACE_FLAG_HIDDEN;
             n.rank_address = 0;
         }
-        enc.add({n, i < visible ? i / 3 : NO_DATA});
+        enc.add({n, i < visible ? (i / 3) << 9 | 0x100 : NO_DATA});
     }
-    enc.finish();
-    for (const auto& e : enc.table()) blocks.insert(blocks.end(), e.begin(), e.end());
-    const auto footer = enc.footer();
-    blocks.insert(blocks.end(), footer.begin(), footer.end());
-    return {{place_files::CELLS_FILE, cells}, {place_files::NODES_FILE, blocks}, {place_files::HIDDEN_FILE, hidden_rows}};
+    const place_files::Files f = enc.finish();
+    auto chars = [](const std::vector<uint8_t>& v) { return std::vector<char>(v.begin(), v.end()); };
+    return {{place_files::CELLS_FILE, chars(f.cells)}, {place_files::NODES_FILE, chars(f.nodes)},
+            {place_files::HIDDEN_FILE, chars(f.hidden)}};
 }
 
 // n postcode centroids in cell order, nine to a cell, every third of a
@@ -1754,14 +1749,9 @@ std::vector<FilesEnd> files_ends(std::mt19937& rng) {
                         {{"a byte between the blocks and the table", place_files::NODES_FILE,
                           a_byte_before_the_last(place_files::TABLE_ENTRY_BYTES * ((500 + place_files::BLOCK_ROWS - 1) / place_files::BLOCK_ROWS) +
                                                  place_files::FOOTER_BYTES)},
-                         {"a cell past the last visible node", place_files::CELLS_FILE,
-                          [](std::vector<char>& f) {
-                              // The next key, from the row past the last.
-                              uint8_t row[place_files::CELL_ROW_BYTES];
-                              wr32(row, rd32(u8(f) + f.size() - place_files::CELL_ROW_BYTES) + 1);
-                              wr32(row + 4, 500);
-                              f.insert(f.end(), row, row + sizeof row);
-                          }}}});
+                         {"a byte between the counts and the samples", place_files::CELLS_FILE,
+                          // 167 cells: three samples before the footer.
+                          a_byte_before_the_last(3 * place_files::SAMPLE_BYTES + place_files::CELLS_FOOTER_BYTES)}}});
     }
     for (const uint32_t n : {320u, 333u}) {
         // Postcode centroids whose last block is whole, and one of 13 rows.

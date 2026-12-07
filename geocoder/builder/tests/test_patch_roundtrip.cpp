@@ -828,9 +828,9 @@ TEST(decode_logical_writes_the_poi_and_place_files_a_dir_holds_and_none_it_lacks
     const std::vector<PlaceNode> visible = {place(NAME_1), place(NAME_2), place(NAME_1), place(NAME_2), place(NAME_1)};
     std::vector<PlaceNode> nodes = visible;
     nodes.insert(nodes.begin() + 2, hidden);
-    // put_places' rows: visible node i in the cell of key i / 3.
+    // put_places' rows: visible node i in the level-10 cell of key (i / 3) << 9 | 0x100.
     std::vector<place_files::LogicalPlace> rows;
-    for (uint32_t i = 0; i < visible.size(); i++) rows.push_back({visible[i], i / 3});
+    for (uint32_t i = 0; i < visible.size(); i++) rows.push_back({visible[i], (i / 3) << 9 | 0x100});
     rows.push_back({hidden, NO_DATA});
     const BuildDir places = {{place_files::NODES_FILE, bytes_of(rows)}};
     const std::vector<postcode_files::LogicalCentroid> centroids = {test_centroid(52.5f, 13.4f, NAME_1, DE, 5),

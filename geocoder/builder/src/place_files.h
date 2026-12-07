@@ -6,33 +6,52 @@
 // losslessly: a 24-byte LogicalPlace per node, a PlaceNode (types.h) and its
 // cell's key, the visible nodes in cell order and then the hidden ones. The
 // encoding has no choices, so a logical set has one encoding, and the decoder
-// refuses any other.
+// refuses any other. Integers are little-endian, bits LSB first.
 //
 // A visible node is one reverse geocoding reads: no PLACE_FLAG_* bit set (a
 // label is hidden too) and no parent. Its cell is the admin cell (S2, at the
 // build's admin cell level) of its point, and the cell's key that id >> 32: an
-// id at level 14 or coarser ends in 32 zero bits. A hidden node's key is
-// NO_DATA. A node's id is its row: a visible node's in place_nodes.bin, a
-// hidden one's the visible rows plus its row in place_hidden.bin.
+// id at level 14 or coarser ends in 32 zero bits, so a key ends in a one and
+// 28 - 2 level zero bits. A hidden node's key is NO_DATA. A node's id is its
+// row: a visible node's in place_nodes.bin, a hidden one's the visible rows
+// plus its row in place_hidden.bin.
 //
-// place_cells.bin, a row per cell holding visible nodes, ascending by key:
-//   the key (u32) and the cell's first row (u32); a cell's rows run to the
-//   next one's first, the last one's to the last row.
+// place_cells.bin, the cells holding visible nodes, ascending by key:
+//   the keys: each cell's key >> shift, as an offset index (offset_index.h),
+//     whole: its blocks, its directory and its footer;
+//   the counts: each cell's rows (at least one), in cell order, as an
+//     Elias-gamma code: N zero bits, a one, then the low N bits of the count,
+//     N = floor(log2 count); from a byte, the last byte filled with zero bits.
+//     A cell's rows run from the rows of the cells before it;
+//   the samples, SAMPLE_BYTES per SAMPLE_CELLS cells: cell 64 s's first row
+//     (u32) and the bit its count starts at in the counts (u32);
+//   footer, CELLS_FOOTER_BYTES: the cells (u32), the visible rows (u32), where
+//     the counts start (u32: the keys' bytes), the shift (u8), three 0 bytes,
+//     "PCL1". The shift is the first key's trailing zero bits plus one, so
+//     every key ends in a one and shift - 1 zero bits; 0 with no cells.
 // place_nodes.bin, the visible nodes in their logical order (by key), in
 //   blocks of BLOCK_ROWS rows, the last one shorter:
-//   the blocks' bits, back to back, each block from a byte: per row, LSB
-//     first, its lat key less the block's lat base (wl bits), its lng key
-//     less its lng base (wg bits), its type (TYPE_BITS: place_type in the
-//     low four bits, the top one set where the node is promoted) and
-//     name_id (wn bits); the last byte filled with zero bits. A visible
-//     node's rank_address is its type's (place_node_rank), PLACE_NODE_PROMOTION
-//     more where it is promoted. A coordinate's key is its
-//     f32 bit pattern ordered as the floats are (order_key). A block's bases
-//     are its least keys, wl and wg the widths of its largest differences
-//     from them and wn that of its largest name_id;
+//   the blocks, back to back, each from a byte: the mask of the type fields
+//     its rows hold (u32, bit t for field t), then per row, LSB first, its lat
+//     key less the block's lat base (wl bits), its lng key less its lng base
+//     (wg bits), its type field's rank among the mask's bits (wt bits, the
+//     width of the mask's bits less one: 0 for a block of one type) and
+//     name_id (wn bits); the last byte filled with zero bits. A type field
+//     (TYPE_BITS) holds place_type in its low four bits and its top one set
+//     where the node is promoted. A visible node's rank_address is its type's
+//     (place_node_rank), PLACE_NODE_PROMOTION more where it is promoted. A
+//     coordinate's key in a block of grid exponent 0 is its f32 bit pattern
+//     ordered as the floats are (order_key); in one of GRID_K, its grid units
+//     (c + 90 for a lat, c + 180 for a lng) times 2^GRID_K, which a block has
+//     exactly when every row's lat and lng is a multiple of 2^-GRID_K degree
+//     (less 90 or 180) and neither is -0.0: each is an f32, which
+//     the units give back exactly. A block's bases are its least keys, wl and
+//     wg the widths of its largest differences from them and wn that of its
+//     largest name_id;
 //   the block table, TABLE_ENTRY_BYTES a block: the lat base and lng base
-//     (u32), the offset of the block's bits (u32), wl, wg, wn (u8) and 0;
-//   footer, FOOTER_BYTES: the rows (u32), "PNL5".
+//     (u32), the offset of the block (u32), wl, wg, wn and the grid exponent
+//     (u8);
+//   footer, FOOTER_BYTES: the rows (u32), "PNL6".
 //   A bit reader's 8-byte loads past the last block's bits land in the table.
 // place_hidden.bin, HIDDEN_ROW_BYTES a hidden node, in the logical order: lat,
 //   lng (f32), name_id | place_type << 28 (u32, name_id below
@@ -43,6 +62,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <stdexcept>
@@ -50,16 +70,24 @@
 #include <vector>
 
 #include "admin_rank_config.h"
+#include "offset_index.h"
 #include "types.h"
 
 namespace place_files {
 
-inline constexpr size_t LOGICAL_STRIDE = 24, BLOCK_ROWS = 64, TABLE_ENTRY_BYTES = 16, FOOTER_BYTES = 8,
-                        CELL_ROW_BYTES = 8, HIDDEN_ROW_BYTES = 16;
+inline constexpr size_t LOGICAL_STRIDE = 24, BLOCK_ROWS = 64, TABLE_ENTRY_BYTES = 16, FOOTER_BYTES = 8, MASK_BYTES = 4,
+                        HIDDEN_ROW_BYTES = 16, SAMPLE_CELLS = 64, SAMPLE_BYTES = 8, CELLS_FOOTER_BYTES = 20;
 inline constexpr uint32_t TYPE_BITS = 5, HIDDEN_TYPE_BITS = 4, HIDDEN_NAME_BITS = 28;
 // The type field's bit of a promoted node.
 inline constexpr uint32_t PROMOTED_BIT = 1u << HIDDEN_TYPE_BITS;
-inline constexpr char MAGIC[4] = {'P', 'N', 'L', '5'};
+// The grid exponent of a block whose coordinates are all on the place grid:
+// multiples of 2^-GRID_K degree.
+inline constexpr uint8_t GRID_K = 16;
+// The most shift a cell key can give: a level 0 cell's key ends in a one and
+// 28 zero bits.
+inline constexpr uint32_t MAX_CELL_SHIFT = 29;
+inline constexpr char MAGIC[4] = {'P', 'N', 'L', '6'};
+inline constexpr char CELLS_MAGIC[4] = {'P', 'C', 'L', '1'};
 inline constexpr const char* CELLS_FILE = "place_cells.bin";
 inline constexpr const char* NODES_FILE = "place_nodes.bin";
 inline constexpr const char* HIDDEN_FILE = "place_hidden.bin";
@@ -118,13 +146,40 @@ inline uint32_t get32(const uint8_t* p) {
     return v;
 }
 
-// A block's table entry.
+// The grid offsets of a lat and a lng, and the most units each takes.
+inline constexpr uint32_t LAT_OFFSET = 90, LNG_OFFSET = 180;
+inline constexpr uint32_t grid_max(uint32_t offset) { return 2 * offset << GRID_K; }
+// The coordinate of `units` grid units from -offset: exact in f64 and as an f32.
+inline float grid_coord(uint32_t units, uint32_t offset) {
+    return static_cast<float>(double(units) / double(1u << GRID_K) - double(offset));
+}
+// A coordinate's grid units from -offset where it is on the grid (not -0.0,
+// within [-offset, offset], a multiple of 2^-GRID_K that the units give back).
+inline bool grid_units(float c, uint32_t offset, uint32_t& units) {
+    const uint32_t b = bits_of(c);
+    if (b == 0x80000000u || !(c >= -float(offset) && c <= float(offset))) return false;
+    const double u = (double(c) + double(offset)) * double(1u << GRID_K);
+    if (u != std::floor(u) || u > double(grid_max(offset))) return false;
+    units = static_cast<uint32_t>(u);
+    return bits_of(grid_coord(units, offset)) == b;
+}
+
+// A block's table entry, and its type rank's width (wt, from its mask).
 struct BlockEntry {
     uint32_t lat_base = 0, lng_base = 0, offset = 0;
-    uint8_t wl = 0, wg = 0, wn = 0;
-    uint32_t row_bits() const { return uint32_t(wl) + wg + TYPE_BITS + wn; }
-    size_t bytes(size_t rows) const { return (rows * row_bits() + 7) / 8; }
+    uint8_t wl = 0, wg = 0, wn = 0, k = 0;
+    uint32_t row_bits(uint32_t wt) const { return uint32_t(wl) + wg + wt + wn; }
+    // The bytes of its rows' bits after the mask.
+    size_t row_bytes(size_t rows, uint32_t wt) const { return (rows * row_bits(wt) + 7) / 8; }
 };
+
+// The width of a type rank in a block of mask `mask` (one with a bit set).
+inline uint32_t rank_width(uint32_t mask) { return width_of(uint32_t(__builtin_popcount(mask)) - 1); }
+// The type field of rank r among the mask's bits.
+inline uint32_t field_of_rank(uint32_t mask, uint32_t r) {
+    for (uint32_t i = 0; i < r; i++) mask &= mask - 1;
+    return uint32_t(__builtin_ctz(mask));
+}
 
 inline void write_entry(const BlockEntry& e, uint8_t* out) {
     put32(out, e.lat_base);
@@ -133,7 +188,7 @@ inline void write_entry(const BlockEntry& e, uint8_t* out) {
     out[12] = e.wl;
     out[13] = e.wg;
     out[14] = e.wn;
-    out[15] = 0;
+    out[15] = e.k;
 }
 
 inline BlockEntry read_entry(const uint8_t* in) {
@@ -144,21 +199,141 @@ inline BlockEntry read_entry(const uint8_t* in) {
     e.wl = in[12];
     e.wg = in[13];
     e.wn = in[14];
-    if (in[15] || e.wl > 32 || e.wg > 32 || e.wn > 32) malformed("a block table entry out of range");
+    e.k = in[15];
+    if ((e.k && e.k != GRID_K) || e.wl > 32 || e.wg > 32 || e.wn > 32) malformed("a block table entry out of range");
     return e;
 }
 
-// The logical stream in, the three files out through the sinks (called with
-// bytes and a length), front to back but for place_nodes.bin: its blocks go
-// to `blocks`, and the caller writes its table (an entry a block, table(),
-// which it may take as they come) and footer after them. Refuses a stream the
-// files can't hold.
+// Where an Encoder's bytes go: each file front to back is what its sinks get,
+// one after the other in this order. place_cells.bin: keys (the offset
+// index's blocks), dir (its directory and footer), counts, samples (and the
+// footer); place_nodes.bin: blocks, table (and the footer);
+// place_hidden.bin: hidden.
+template <class Sink>
+struct Sinks {
+    Sink keys, dir, counts, samples, blocks, table, hidden;
+};
+
+// A sink into a vector.
+struct Into {
+    std::vector<uint8_t>* v;
+    void operator()(const uint8_t* p, size_t n) const { v->insert(v->end(), p, p + n); }
+};
+
+// place_cells.bin's writer: the cells in key order, each with its first row,
+// then finish() with the rows. Holds a block of keys and a few bytes.
+template <class Sink>
+class CellsEncoder {
+public:
+    CellsEncoder(Sink keys, Sink dir, Sink counts, Sink samples)
+        : dir_(std::move(dir)), counts_(std::move(counts)), samples_(std::move(samples)), keys_(std::move(keys)) {}
+
+    // The next cell, of key `key`, its rows from `first`, past the cells
+    // before it's.
+    void add(uint32_t key, uint32_t first) {
+        if (n_ == 0) {
+            if (!key || uint32_t(__builtin_ctz(key)) + 1 > MAX_CELL_SHIFT) malformed("a cell key of no cell of level 0 to 14");
+            shift_ = uint32_t(__builtin_ctz(key)) + 1;
+            if (first) throw std::logic_error("place_files::CellsEncoder: the first cell's rows don't start at 0");
+        } else {
+            if (key <= last_key_) malformed("cells out of key order");
+            if (first <= last_first_) throw std::logic_error("place_files::CellsEncoder: a cell without rows");
+            put_count(first - last_first_);
+        }
+        if ((key & ((uint32_t(1) << shift_) - 1)) != uint32_t(1) << (shift_ - 1)) malformed("cell keys of two levels");
+        if (n_ % SAMPLE_CELLS == 0) {
+            if (bit_ > UINT32_MAX) malformed("place_cells.bin's counts past 2^32 bits");
+            uint8_t s[SAMPLE_BYTES];
+            put32(s, first);
+            put32(s + 4, uint32_t(bit_));
+            samples_(s, SAMPLE_BYTES);
+        }
+        keys_.add(key >> shift_);
+        drain_dir();
+        last_key_ = key;
+        last_first_ = first;
+        n_++;
+    }
+
+    // After the last cell: its rows run to `rows`.
+    void finish(uint32_t rows) {
+        if (n_) {
+            if (rows <= last_first_) throw std::logic_error("place_files::CellsEncoder: a last cell without rows");
+            put_count(rows - last_first_);
+        }
+        if (have_) put_byte(uint8_t(acc_));
+        flush_counts();
+        keys_.finish();
+        drain_dir();
+        const auto kf = keys_.footer();
+        dir_(kf.data(), kf.size());
+        const uint64_t counts_at = keys_.block_bytes() + 4 * uint64_t(offset_index::blocks_of(n_)) + offset_index::FOOTER_BYTES;
+        if (counts_at > UINT32_MAX) malformed("place_cells.bin's keys past 4 GiB");
+        uint8_t f[CELLS_FOOTER_BYTES] = {};
+        put32(f, n_);
+        put32(f + 4, rows);
+        put32(f + 8, uint32_t(counts_at));
+        f[12] = uint8_t(shift_);
+        std::memcpy(f + 16, CELLS_MAGIC, 4);
+        samples_(f, CELLS_FOOTER_BYTES);
+    }
+
+    uint32_t cells() const { return n_; }
+
+private:
+    void drain_dir() {
+        for (const uint32_t d : keys_.directory()) {
+            uint8_t b[4];
+            put32(b, d);
+            dir_(b, 4);
+        }
+        keys_.clear_directory();
+    }
+    void put_byte(uint8_t b) {
+        buf_[len_++] = b;
+        if (len_ == sizeof buf_) flush_counts();
+    }
+    void flush_counts() {
+        if (len_) counts_(buf_, len_);
+        len_ = 0;
+    }
+    void put_bits(uint64_t v, uint32_t w) {
+        acc_ |= v << have_;
+        have_ += w;
+        bit_ += w;
+        while (have_ >= 8) {
+            put_byte(uint8_t(acc_));
+            acc_ >>= 8;
+            have_ -= 8;
+        }
+    }
+    void put_count(uint32_t c) {
+        const uint32_t n = 31 - uint32_t(__builtin_clz(c));
+        put_bits(0, n);
+        put_bits(1, 1);
+        put_bits(c & ((uint64_t(1) << n) - 1), n);
+    }
+
+    Sink dir_, counts_, samples_;
+    offset_index::Encoder<Sink> keys_;
+    uint32_t n_ = 0, shift_ = 0, last_key_ = 0, last_first_ = 0, have_ = 0;
+    uint64_t acc_ = 0, bit_ = 0;
+    uint8_t buf_[64];
+    size_t len_ = 0;
+};
+
+// The logical stream in, the three files out through the sinks (Sinks says
+// which bytes go where), front to back. Refuses a stream the files can't
+// hold. finish() writes the last block and every file's end.
 template <class Sink>
 class Encoder {
 public:
-    Encoder(Sink cells, Sink blocks, Sink hidden) : cells_(cells), blocks_(blocks), hidden_(hidden) {}
+    explicit Encoder(Sinks<Sink> s)
+        : blocks_(std::move(s.blocks)), table_(std::move(s.table)), hidden_(std::move(s.hidden)),
+          cells_(std::move(s.keys), std::move(s.dir), std::move(s.counts), std::move(s.samples)) {}
 
     void add(const LogicalPlace& p) {
+        if (finished_) throw std::logic_error("place_files::Encoder: add after finish");
         const PlaceNode& n = p.node;
         if (n.place_type >= 1u << HIDDEN_TYPE_BITS) malformed("a place type past " + std::to_string(HIDDEN_TYPE_BITS) + " bits");
         if (n._pad2) malformed("a node with its reserved bytes set");
@@ -170,10 +345,7 @@ public:
             if (rows_ && p.cell_key < last_key_) malformed("visible nodes out of cell order");
             type_field(n);
             if (!rows_ || p.cell_key != last_key_) {
-                uint8_t row[CELL_ROW_BYTES];
-                put32(row, p.cell_key);
-                put32(row + 4, rows_);
-                cells_(row, CELL_ROW_BYTES);
+                cells_.add(p.cell_key, rows_);
                 last_key_ = p.cell_key;
             }
             block_.push_back(n);
@@ -197,53 +369,63 @@ public:
         hidden_rows_++;
     }
 
-    // Writes the last block.
-    void finish() { flush_block(); }
-
-    // The footer, after the table.
-    std::array<uint8_t, FOOTER_BYTES> footer() const {
-        std::array<uint8_t, FOOTER_BYTES> f;
-        put32(f.data(), rows_);
-        std::memcpy(f.data() + 4, MAGIC, 4);
-        return f;
+    // Writes the last block and the files' ends: place_nodes.bin's footer
+    // after its table, place_cells.bin's sections.
+    void finish() {
+        if (finished_) return;
+        finished_ = true;
+        flush_block();
+        uint8_t f[FOOTER_BYTES];
+        put32(f, rows_);
+        std::memcpy(f + 4, MAGIC, 4);
+        table_(f, FOOTER_BYTES);
+        cells_.finish(rows_);
     }
 
     uint32_t rows() const { return rows_; }
     uint64_t hidden_rows() const { return hidden_rows_; }
     uint64_t block_bytes() const { return offset_; }
-    // The table entries of the blocks written since the last clear_table.
-    const std::vector<std::array<uint8_t, TABLE_ENTRY_BYTES>>& table() const { return table_; }
-    void clear_table() { table_.clear(); }
 
 private:
     void flush_block() {
         if (block_.empty()) return;
         BlockEntry e;
         e.lat_base = e.lng_base = UINT32_MAX;
-        uint32_t lat_max = 0, lng_max = 0, name_max = 0;
-        std::array<uint32_t, BLOCK_ROWS> lk, gk;
+        uint32_t lat_max = 0, lng_max = 0, name_max = 0, mask = 0;
+        std::array<uint32_t, BLOCK_ROWS> lk, gk, field;
+        bool grid = true;
+        for (size_t k = 0; k < block_.size() && grid; k++)
+            grid = grid_units(block_[k].lat, LAT_OFFSET, lk[k]) && grid_units(block_[k].lng, LNG_OFFSET, gk[k]);
         for (size_t k = 0; k < block_.size(); k++) {
             const PlaceNode& n = block_[k];
-            const uint32_t l = lk[k] = order_key(bits_of(n.lat)), g = gk[k] = order_key(bits_of(n.lng));
-            e.lat_base = std::min(e.lat_base, l);
-            e.lng_base = std::min(e.lng_base, g);
-            lat_max = std::max(lat_max, l);
-            lng_max = std::max(lng_max, g);
+            if (!grid) {
+                lk[k] = order_key(bits_of(n.lat));
+                gk[k] = order_key(bits_of(n.lng));
+            }
+            e.lat_base = std::min(e.lat_base, lk[k]);
+            e.lng_base = std::min(e.lng_base, gk[k]);
+            lat_max = std::max(lat_max, lk[k]);
+            lng_max = std::max(lng_max, gk[k]);
             name_max = std::max(name_max, n.name_id);
+            field[k] = type_field(n);
+            mask |= 1u << field[k];
         }
         e.wl = uint8_t(width_of(lat_max - e.lat_base));
         e.wg = uint8_t(width_of(lng_max - e.lng_base));
         e.wn = uint8_t(width_of(name_max));
+        e.k = grid ? GRID_K : 0;
         if (offset_ > UINT32_MAX) malformed("place_nodes.bin's blocks past 4 GiB");
         e.offset = uint32_t(offset_);
-        std::array<uint8_t, TABLE_ENTRY_BYTES> entry;
-        write_entry(e, entry.data());
-        table_.push_back(entry);
+        uint8_t entry[TABLE_ENTRY_BYTES];
+        write_entry(e, entry);
+        table_(entry, TABLE_ENTRY_BYTES);
+        const uint32_t wt = rank_width(mask);
         // Each field ORed in with one 8-byte load and store at its first byte (a field of at most 32
         // bits shifted by at most 7 fits 64), into zeroed bytes with 8 to spare.
-        const size_t bytes = e.bytes(block_.size());
+        const size_t bytes = MASK_BYTES + e.row_bytes(block_.size(), wt);
         bytes_.assign(bytes + 8, 0);
-        uint8_t* out = bytes_.data();
+        put32(bytes_.data(), mask);
+        uint8_t* out = bytes_.data() + MASK_BYTES;
         uint64_t bit = 0;
         auto add = [&](uint64_t v, uint32_t w) {
             uint64_t word;
@@ -255,22 +437,58 @@ private:
         for (size_t k = 0; k < block_.size(); k++) {
             add(lk[k] - e.lat_base, e.wl);
             add(gk[k] - e.lng_base, e.wg);
-            add(type_field(block_[k]), TYPE_BITS);
+            add(uint32_t(__builtin_popcount(mask & ((1u << field[k]) - 1))), wt);
             add(block_[k].name_id, e.wn);
         }
-        if ((bit + 7) / 8 != bytes) throw std::logic_error("a place block's bytes don't add up");
-        blocks_(out, bytes);
+        if (MASK_BYTES + (bit + 7) / 8 != bytes) throw std::logic_error("a place block's bytes don't add up");
+        blocks_(bytes_.data(), bytes);
         offset_ += bytes;
         block_.clear();
     }
 
-    Sink cells_, blocks_, hidden_;
+    Sink blocks_, table_, hidden_;
+    CellsEncoder<Sink> cells_;
     std::vector<PlaceNode> block_;
     std::vector<uint8_t> bytes_;
-    std::vector<std::array<uint8_t, TABLE_ENTRY_BYTES>> table_;
     uint64_t offset_ = 0, hidden_rows_ = 0;
     uint32_t rows_ = 0, last_key_ = 0;
+    bool finished_ = false;
 };
+
+// The three files, in memory.
+struct Files {
+    std::vector<uint8_t> cells, nodes, hidden;
+    bool operator==(const Files& o) const { return cells == o.cells && nodes == o.nodes && hidden == o.hidden; }
+};
+
+// An Encoder into memory (the builder's, and the tests'): add the stream,
+// then take the files.
+class MemoryEncoder {
+public:
+    MemoryEncoder() : enc_(Sinks<Into>{{&v_[0]}, {&v_[1]}, {&v_[2]}, {&v_[3]}, {&v_[4]}, {&v_[5]}, {&v_[6]}}) {}
+    MemoryEncoder(const MemoryEncoder&) = delete;
+    MemoryEncoder& operator=(const MemoryEncoder&) = delete;
+    void add(const LogicalPlace& p) { enc_.add(p); }
+    Files finish() {
+        enc_.finish();
+        Files f;
+        for (int i : {0, 1, 2, 3}) f.cells.insert(f.cells.end(), v_[i].begin(), v_[i].end());
+        f.nodes = std::move(v_[4]);
+        f.nodes.insert(f.nodes.end(), v_[5].begin(), v_[5].end());
+        f.hidden = std::move(v_[6]);
+        return f;
+    }
+
+private:
+    std::vector<uint8_t> v_[7];
+    Encoder<Into> enc_;
+};
+
+inline Files encode(const std::vector<LogicalPlace>& rows) {
+    MemoryEncoder enc;
+    for (const LogicalPlace& p : rows) enc.add(p);
+    return enc.finish();
+}
 
 // A block's rows' fields, LSB first, from its bytes [p, end).
 struct RowReader {
@@ -301,7 +519,7 @@ struct Footer {
 };
 inline Footer read_footer(const uint8_t* footer, uint64_t size) {
     if (size < FOOTER_BYTES) malformed("place_nodes.bin is shorter than its footer");
-    if (std::memcmp(footer + 4, MAGIC, 4) != 0) malformed("place_nodes.bin's footer has no PNL5");
+    if (std::memcmp(footer + 4, MAGIC, 4) != 0) malformed("place_nodes.bin's footer has no PNL6");
     Footer f;
     f.rows = get32(footer);
     f.blocks = (size_t(f.rows) + BLOCK_ROWS - 1) / BLOCK_ROWS;
@@ -311,12 +529,153 @@ inline Footer read_footer(const uint8_t* footer, uint64_t size) {
     return f;
 }
 
+// The footer of a place_cells.bin of size bytes (its last CELLS_FOOTER_BYTES
+// at tail): its cells, rows and shift, and where its sections start. keys is
+// the keys' offset index footer, which check_keys reads.
+struct CellsFooter {
+    uint32_t cells = 0, rows = 0, shift = 0;
+    uint64_t counts_at = 0, samples_at = 0, footer_at = 0;
+    offset_index::Footer keys;
+    // The bytes the keys' footer is at.
+    uint64_t keys_footer_at() const { return counts_at - offset_index::FOOTER_BYTES; }
+};
+inline CellsFooter read_cells_footer(const uint8_t* tail, uint64_t size) {
+    if (size < CELLS_FOOTER_BYTES) malformed("place_cells.bin is shorter than its footer");
+    if (std::memcmp(tail + 16, CELLS_MAGIC, 4) != 0) malformed("place_cells.bin's footer has no PCL1");
+    if (tail[13] || tail[14] || tail[15]) malformed("place_cells.bin's footer has its reserved bytes set");
+    CellsFooter f;
+    f.cells = get32(tail);
+    f.rows = get32(tail + 4);
+    f.counts_at = get32(tail + 8);
+    f.shift = tail[12];
+    if ((f.cells == 0) != (f.rows == 0) || f.cells > f.rows) malformed("place_cells.bin's cells can't hold its rows");
+    if (f.cells ? f.shift == 0 || f.shift > MAX_CELL_SHIFT : f.shift != 0) malformed("place_cells.bin's shift is not one a key gives");
+    f.footer_at = size - CELLS_FOOTER_BYTES;
+    const uint64_t samples = (uint64_t(f.cells) + SAMPLE_CELLS - 1) / SAMPLE_CELLS * SAMPLE_BYTES;
+    if (samples > f.footer_at) malformed("place_cells.bin is shorter than its samples");
+    f.samples_at = f.footer_at - samples;
+    if (f.counts_at < offset_index::FOOTER_BYTES || f.counts_at > f.samples_at) malformed("place_cells.bin's counts are not between its keys and its samples");
+    if (!f.cells && f.counts_at != f.samples_at) malformed("place_cells.bin has counts but no cells");
+    return f;
+}
+// The keys' footer (the FOOTER_BYTES at f.keys_footer_at()) into f: it must
+// count the cells.
+inline void check_keys(CellsFooter& f, const uint8_t* keys_tail) {
+    f.keys = offset_index::read_footer(keys_tail, f.counts_at);
+    if (f.keys.count != f.cells) malformed("place_cells.bin's keys don't count its cells");
+}
+
+// A file's bytes front to back, as a gcs Reader hands them: take(n) the next
+// n (valid until the next take), left() those after them.
+struct ByteSource {
+    const uint8_t* p;
+    uint64_t n;
+    const uint8_t* take(size_t k) {
+        if (k > n) malformed("place_cells.bin ends inside a section");
+        const uint8_t* at = p;
+        p += k;
+        n -= k;
+        return at;
+    }
+    uint64_t left() const { return n; }
+};
+
+// place_cells.bin's cells, each with its key and rows, from its sections
+// read front to back (sources like ByteSource: the keys' blocks, its
+// directory, the counts and the samples), checked as the encoder writes
+// them: the keys ascend, of one level, and every section ends where the
+// next one starts. key_of hands each visible row's cell's key, the rows
+// asked in order; finish checks the cells end at the last row.
+template <class Src>
+class CellsDecoder {
+public:
+    CellsDecoder(const CellsFooter& f, Src& blocks, Src& dir, Src& counts, Src& samples)
+        : f_(f), blocks_(blocks), dir_(dir), counts_(counts), samples_(samples) {
+        if (f_.keys.count != f_.cells) throw std::logic_error("place_files::CellsDecoder: the keys' footer is not read");
+        if (f_.keys.blocks) next_start_ = dir_word();
+    }
+
+    uint32_t key_of(uint32_t row) {
+        while (row >= end_) next_cell();
+        return key_;
+    }
+
+    void finish() {
+        if (i_ != f_.cells) malformed("place_cells.bin has cells past the last visible row");
+        if (end_ != f_.rows) malformed("place_cells.bin's cells end before the last visible row");
+        if (at_ != f_.keys.dir_at || dir_.left()) malformed("place_cells.bin's keys run on past their last block");
+        if (acc_) malformed("place_cells.bin has bits set past its last count");
+        if (counts_.left()) malformed("place_cells.bin has bytes after its last count");
+        if (samples_.left()) malformed("place_cells.bin has samples past its cells");
+    }
+
+private:
+    uint32_t dir_word() { return get32(dir_.take(4)); }
+    void next_block() {
+        const uint64_t start = next_start_;
+        const uint64_t stop = b_ + 1 < f_.keys.blocks ? uint64_t(dir_word()) : f_.keys.dir_at;
+        if (start != at_) malformed("place_cells.bin's key block " + std::to_string(b_) + " is not where the blocks before it end");
+        if (stop < start || stop > f_.keys.dir_at) malformed("place_cells.bin's key block " + std::to_string(b_) + " ends past the blocks");
+        const size_t len = size_t(stop - start), m = offset_index::values_in_block(f_.cells, b_);
+        const uint8_t* p = blocks_.take(len);
+        if (offset_index::decode_block(p, len, m, prev_, v_.data()) != len)
+            malformed("place_cells.bin's key block " + std::to_string(b_) + " does not end where the next one starts");
+        prev_ = v_[m - 1];
+        at_ = stop;
+        next_start_ = uint32_t(stop);
+        b_++;
+    }
+    uint32_t bit() {
+        if (!have_) {
+            if (!counts_.left()) malformed("place_cells.bin's counts end before its cells");
+            acc_ = *counts_.take(1);
+            have_ = 8;
+        }
+        const uint32_t b = acc_ & 1;
+        acc_ >>= 1;
+        have_--;
+        pos_++;
+        return b;
+    }
+    void next_cell() {
+        if (i_ == f_.cells) malformed("visible rows past place_cells.bin's last cell");
+        if (i_ % offset_index::BLOCK == 0) next_block();
+        const uint64_t v = v_[i_ % offset_index::BLOCK];
+        if (v >> (32 - f_.shift)) malformed("a place cell key past 32 bits");
+        const uint32_t key = uint32_t(v << f_.shift | uint64_t(1) << (f_.shift - 1));
+        if (i_ && key <= key_) malformed("place_cells.bin's keys don't ascend");
+        // The key a hidden node's row holds: no visible node has it.
+        if (key == NO_DATA) malformed("a visible node without a cell");
+        if (i_ % SAMPLE_CELLS == 0) {
+            const uint8_t* s = samples_.take(SAMPLE_BYTES);
+            if (get32(s) != end_ || get32(s + 4) != pos_) malformed("place_cells.bin's sample of cell " + std::to_string(i_) + " is not its cell's");
+        }
+        uint32_t n = 0;
+        while (!bit())
+            if (++n > 31) malformed("a place cell's count past 32 bits");
+        uint32_t low = 0;
+        for (uint32_t k = 0; k < n; k++) low |= bit() << k;
+        const uint64_t count = uint64_t(1) << n | low;
+        if (end_ + count > f_.rows) malformed("a cell with rows past the last");
+        key_ = key;
+        end_ += uint32_t(count);
+        i_++;
+    }
+
+    CellsFooter f_;
+    Src &blocks_, &dir_, &counts_, &samples_;
+    std::array<uint32_t, offset_index::BLOCK> v_{};
+    size_t b_ = 0;
+    uint64_t at_ = 0, pos_ = 0;
+    uint32_t next_start_ = 0, prev_ = 0, i_ = 0, key_ = 0, end_ = 0, acc_ = 0, have_ = 0;
+};
+
 // The visible node of a row: lat, lng, place type and rank (its type field)
 // and name; no flags, no parent.
-inline PlaceNode visible_node(uint32_t lat_bits, uint32_t lng_bits, uint32_t type, uint32_t name) {
+inline PlaceNode visible_node(float lat, float lng, uint32_t type, uint32_t name) {
     PlaceNode n{};
-    n.lat = float_of(lat_bits);
-    n.lng = float_of(lng_bits);
+    n.lat = lat;
+    n.lng = lng;
     n.name_id = name;
     n.place_type = uint8_t(type & (PROMOTED_BIT - 1));
     n.rank_address = rank_of_field(type);
@@ -340,81 +699,54 @@ inline LogicalPlace hidden_place(const uint8_t* row) {
     return p;
 }
 
-// The key of each visible row's cell, the rows asked in order, from
-// place_cells.bin's rows as next() hands them (8 bytes each): checked to
-// ascend by key from row 0 and to cover the rows without an empty cell.
-class CellCursor {
-public:
-    CellCursor(uint32_t rows, uint64_t cells) : rows_(rows), cells_(cells) {
-        if ((cells == 0) != (rows == 0)) malformed("place_cells.bin and place_nodes.bin disagree on whether there are visible nodes");
-    }
-    template <class Next>
-    uint32_t key_of(uint32_t row, Next next) {
-        while (row >= end_) {
-            if (started_ == cells_) malformed("visible rows past place_cells.bin's last cell");
-            uint32_t key, first;
-            if (started_) {
-                key = next_key_;
-                first = end_;
-            } else {
-                const uint8_t* c = next();
-                key = get32(c);
-                first = get32(c + 4);
-            }
-            if (first != row || (started_ && key <= key_)) malformed("place_cells.bin's rows are not ascending from row 0");
-            // The key a hidden node's row holds: no visible node has it.
-            if (key == NO_DATA) malformed("a visible node without a cell");
-            key_ = key;
-            if (++started_ < cells_) {
-                const uint8_t* c = next();
-                next_key_ = get32(c);
-                end_ = get32(c + 4);
-            } else {
-                end_ = rows_;
-            }
-            if (end_ <= first || end_ > rows_) malformed("a cell without rows, or with rows past the last");
-        }
-        return key_;
-    }
-    void finish() const {
-        if (started_ != cells_) malformed("place_cells.bin has cells past the last visible row");
-    }
-
-private:
-    uint32_t rows_;
-    uint64_t cells_, started_ = 0;
-    uint32_t key_ = 0, next_key_ = 0, end_ = 0;
-};
-
-// Block b's rows (its entry e, rows of them, its bytes [p, p + e.bytes(rows)))
-// to put(const LogicalPlace&), each with key(row), its cell's key. Refuses a
-// block the encoder would not write.
+// Block b's rows (its entry e, rows of them, its mask and its row bits [p, p +
+// e.row_bytes(rows, rank_width(mask))), to put(const LogicalPlace&), each with
+// key(row), its cell's key. Refuses a block the encoder would not write.
 template <class Key, class Put>
-void decode_block(size_t b, const BlockEntry& e, size_t rows, const uint8_t* p, Key key, Put put) {
-    const size_t bytes = e.bytes(rows);
+void decode_block(size_t b, const BlockEntry& e, size_t rows, uint32_t mask, const uint8_t* p, Key key, Put put) {
+    const std::string name = "block " + std::to_string(b);
+    if (!mask) malformed(name + " holds no type");
+    const uint32_t wt = rank_width(mask), types = uint32_t(__builtin_popcount(mask));
+    const size_t bytes = e.row_bytes(rows, wt);
     RowReader r{p, p + bytes};
-    uint32_t lat_max = 0, lng_max = 0, name_max = 0;
-    bool lat_at_base = false, lng_at_base = false;
+    uint32_t lat_max = 0, lng_max = 0, name_max = 0, used = 0;
+    bool lat_at_base = false, lng_at_base = false, on_grid = true;
     for (size_t k = 0; k < rows; k++) {
-        const uint32_t dl = r.take(e.wl), dg = r.take(e.wg), type = r.take(TYPE_BITS), name = r.take(e.wn);
+        const uint32_t dl = r.take(e.wl), dg = r.take(e.wg), rank = r.take(wt), nm = r.take(e.wn);
         if (uint64_t(e.lat_base) + dl > UINT32_MAX || uint64_t(e.lng_base) + dg > UINT32_MAX) malformed("a row's key past 32 bits");
+        if (rank >= types) malformed(name + " has a type rank past its mask");
+        const uint32_t type = field_of_rank(mask, rank);
+        used |= 1u << type;
         lat_max = std::max(lat_max, dl);
         lng_max = std::max(lng_max, dg);
-        name_max = std::max(name_max, name);
+        name_max = std::max(name_max, nm);
         lat_at_base |= dl == 0;
         lng_at_base |= dg == 0;
+        const uint32_t lu = e.lat_base + dl, gu = e.lng_base + dg;
+        float lat, lng;
+        if (e.k) {
+            if (lu > grid_max(LAT_OFFSET) || gu > grid_max(LNG_OFFSET)) malformed(name + " has a coordinate off the globe");
+            lat = grid_coord(lu, LAT_OFFSET);
+            lng = grid_coord(gu, LNG_OFFSET);
+        } else {
+            lat = float_of(from_order_key(lu));
+            lng = float_of(from_order_key(gu));
+            uint32_t unused;
+            on_grid = on_grid && grid_units(lat, LAT_OFFSET, unused) && grid_units(lng, LNG_OFFSET, unused);
+        }
         LogicalPlace pl;
-        pl.node = visible_node(from_order_key(e.lat_base + dl), from_order_key(e.lng_base + dg), type, name);
+        pl.node = visible_node(lat, lng, type, nm);
         pl.cell_key = key(uint32_t(b * BLOCK_ROWS + k));
         if (pl.node.name_id == NO_DATA) malformed("a node without a name");
         if ((type & PROMOTED_BIT) && !place_node_promotable(place_node_rank(pl.node.place_type)))
-            malformed("block " + std::to_string(b) + " promotes a node of rank " + std::to_string(place_node_rank(pl.node.place_type)));
+            malformed(name + " promotes a node of rank " + std::to_string(place_node_rank(pl.node.place_type)));
         put(pl);
     }
-    if (!lat_at_base || !lng_at_base || width_of(lat_max) != e.wl || width_of(lng_max) != e.wg || width_of(name_max) != e.wn)
-        malformed("block " + std::to_string(b) + " is not the encoder's");
-    const uint64_t used = uint64_t(rows) * e.row_bits();
-    if (used % 8 && (p[bytes - 1] >> (used % 8))) malformed("block " + std::to_string(b) + " has bits set past its last row");
+    if (!lat_at_base || !lng_at_base || width_of(lat_max) != e.wl || width_of(lng_max) != e.wg || width_of(name_max) != e.wn ||
+        used != mask || (!e.k && on_grid))
+        malformed(name + " is not the encoder's");
+    const uint64_t bits = uint64_t(rows) * e.row_bits(wt);
+    if (bits % 8 && (p[bytes - 1] >> (bits % 8))) malformed(name + " has bits set past its last row");
 }
 
 // The logical stream of the three files (whole, in memory), node by node to
@@ -423,22 +755,24 @@ template <class Put>
 void decode(const uint8_t* cells, size_t cells_size, const uint8_t* nodes, size_t nodes_size, const uint8_t* hidden,
             size_t hidden_size, Put put) {
     const Footer f = read_footer(nodes + nodes_size - std::min(nodes_size, FOOTER_BYTES), nodes_size);
-    if (cells_size % CELL_ROW_BYTES) malformed("place_cells.bin is not whole rows");
+    if (cells_size < CELLS_FOOTER_BYTES) malformed("place_cells.bin is shorter than its footer");
+    CellsFooter cf = read_cells_footer(cells + cells_size - CELLS_FOOTER_BYTES, cells_size);
+    check_keys(cf, cells + cf.keys_footer_at());
+    if (cf.rows != f.rows) malformed("place_cells.bin and place_nodes.bin disagree on the visible rows");
     if (hidden_size % HIDDEN_ROW_BYTES) malformed("place_hidden.bin is not whole rows");
-    CellCursor cursor(f.rows, cells_size / CELL_ROW_BYTES);
-    const uint8_t* next_cell = cells;
-    auto next = [&] {
-        const uint8_t* c = next_cell;
-        next_cell += CELL_ROW_BYTES;
-        return c;
-    };
+    ByteSource kb{cells, cf.keys.dir_at}, kd{cells + cf.keys.dir_at, cf.keys_footer_at() - cf.keys.dir_at},
+        cn{cells + cf.counts_at, cf.samples_at - cf.counts_at}, sm{cells + cf.samples_at, cf.footer_at - cf.samples_at};
+    CellsDecoder<ByteSource> cursor(cf, kb, kd, cn, sm);
     uint64_t at = 0;
     for (size_t b = 0; b < f.blocks; b++) {
         const BlockEntry e = read_entry(nodes + f.table_at + b * TABLE_ENTRY_BYTES);
-        const size_t rows = f.rows_of(b), bytes = e.bytes(rows);
+        const size_t rows = f.rows_of(b);
         if (e.offset != at) malformed("block " + std::to_string(b) + " is not where the blocks before it end");
+        if (at + MASK_BYTES > f.table_at) malformed("block " + std::to_string(b) + " runs into the block table");
+        const uint32_t mask = get32(nodes + at);
+        const size_t bytes = MASK_BYTES + (mask ? e.row_bytes(rows, rank_width(mask)) : 0);
         if (at + bytes > f.table_at) malformed("block " + std::to_string(b) + " runs into the block table");
-        decode_block(b, e, rows, nodes + at, [&](uint32_t row) { return cursor.key_of(row, next); }, put);
+        decode_block(b, e, rows, mask, nodes + at + MASK_BYTES, [&](uint32_t row) { return cursor.key_of(row); }, put);
         at += bytes;
     }
     if (at != f.table_at) malformed("place_nodes.bin has bytes between its blocks and its table");

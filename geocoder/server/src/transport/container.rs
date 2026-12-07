@@ -822,6 +822,17 @@ impl ScratchTable {
     }
 }
 
+/// A table as a writer, for the encoders that write to one (place_cells.bin's sections).
+impl Write for ScratchTable {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        self.file.write(b)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
 impl ScratchTable {
     /// The table as written, to be read back at random (an arcs unit's slot extents).
     pub fn into_reader(mut self) -> io::Result<ScratchReader> {

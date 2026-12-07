@@ -18,22 +18,9 @@ using place_files::LogicalPlace;
 
 namespace {
 
-struct Files {
-    std::vector<uint8_t> cells, nodes, hidden;
-    bool operator==(const Files& o) const { return cells == o.cells && nodes == o.nodes && hidden == o.hidden; }
-};
+using place_files::Files;
 
-Files encode(const std::vector<LogicalPlace>& rows) {
-    Files f;
-    auto into = [](std::vector<uint8_t>& v) { return [&v](const uint8_t* p, size_t n) { v.insert(v.end(), p, p + n); }; };
-    place_files::Encoder enc(into(f.cells), into(f.nodes), into(f.hidden));
-    for (const LogicalPlace& p : rows) enc.add(p);
-    enc.finish();
-    for (const auto& e : enc.table()) f.nodes.insert(f.nodes.end(), e.begin(), e.end());
-    const auto footer = enc.footer();
-    f.nodes.insert(f.nodes.end(), footer.begin(), footer.end());
-    return f;
-}
+using place_files::encode;
 
 std::vector<LogicalPlace> decode(const Files& f) {
     std::vector<LogicalPlace> out;
@@ -45,6 +32,9 @@ std::vector<LogicalPlace> decode(const Files& f) {
 bool same(const std::vector<LogicalPlace>& a, const std::vector<LogicalPlace>& b) {
     return a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(LogicalPlace)) == 0);
 }
+
+// The key of the k-th level 10 cell: k, then a one and eight zero bits.
+uint32_t key10(uint32_t k) { return k << 9 | 0x100; }
 
 // A visible node of its type's rank, two more where `promoted`.
 LogicalPlace visible(float lat, float lng, uint32_t name, uint8_t type, uint32_t key, bool promoted = false) {
@@ -72,15 +62,22 @@ LogicalPlace hidden(float lat, float lng, uint32_t name, uint8_t type, uint32_t 
 // labels.
 std::vector<LogicalPlace> random_stream(std::mt19937_64& rng, size_t n) {
     std::vector<LogicalPlace> rows;
-    uint32_t key = uint32_t(rng() % 1000);
+    uint32_t cell = uint32_t(rng() % 1000);
+    // Some runs of rows on the place grid (2^-16 degree), whose blocks take its units.
+    const bool grid = rng() % 2;
     // One draw a statement: the same stream whatever order a compiler evaluates arguments in.
     for (size_t i = 0; i < n; i++) {
         if (rng() % 4 == 0) {
-            const uint64_t reach = rng() % 2 ? 3 : 100000;
-            key += 1 + uint32_t(rng() % reach);
+            const uint64_t reach = rng() % 2 ? 3 : 1000;
+            cell += 1 + uint32_t(rng() % reach);
         }
-        const float lat = float(int64_t(rng() % 1800001) - 900000) / 10000.0f;
-        const float lng = float(int64_t(rng() % 3600001) - 1800000) / 10000.0f;
+        const uint32_t key = key10(cell);
+        float lat = float(int64_t(rng() % 1800001) - 900000) / 10000.0f;
+        float lng = float(int64_t(rng() % 3600001) - 1800000) / 10000.0f;
+        if (grid && (i / 64) % 3 != 1) {
+            lat = float(double(int64_t(rng() % (180u << 16))) / 65536.0 - 90.0);
+            lng = float(double(int64_t(rng() % (360u << 16))) / 65536.0 - 180.0);
+        }
         const bool zero = rng() % 13 == 0;
         const uint64_t shift = 32 + rng() % 32;
         const uint32_t name = uint32_t(rng() >> shift);
@@ -121,16 +118,237 @@ TEST(place_files_decode_to_the_stream_the_encoder_took) {
         CHECK_EQ(place_files::get32(f.nodes.data() + f.nodes.size() - 8), uint32_t(visible));
         CHECK_EQ(f.hidden.size(), (n / 5) * place_files::HIDDEN_ROW_BYTES);
         CHECK(f.nodes.size() >= blocks * place_files::TABLE_ENTRY_BYTES + place_files::FOOTER_BYTES);
+        CHECK_EQ(place_files::get32(f.cells.data() + f.cells.size() - 16), uint32_t(visible));
     }
 }
 
-TEST(a_cell_row_lists_each_cell_with_its_first_row) {
-    const Files f = encode({visible(1, 1, 0, 0, 5), visible(2, 2, 0, 0, 5), visible(3, 3, 0, 0, 9), hidden(0, 0, 1, 0, NO_DATA)});
-    REQUIRE(f.cells.size() == 2 * place_files::CELL_ROW_BYTES);
-    CHECK_EQ(place_files::get32(f.cells.data()), 5u);
-    CHECK_EQ(place_files::get32(f.cells.data() + 4), 0u);
-    CHECK_EQ(place_files::get32(f.cells.data() + 8), 9u);
-    CHECK_EQ(place_files::get32(f.cells.data() + 12), 2u);
+// place_cells.bin's sections, as its footer places them.
+struct CellSections {
+    place_files::CellsFooter f;
+    std::vector<uint32_t> keys;  // >> shift
+    std::vector<uint8_t> counts, samples;
+};
+CellSections sections(const std::vector<uint8_t>& cells) {
+    CellSections s;
+    s.f = place_files::read_cells_footer(cells.data() + cells.size() - place_files::CELLS_FOOTER_BYTES, cells.size());
+    place_files::check_keys(s.f, cells.data() + s.f.keys_footer_at());
+    offset_index::decode(cells.data(), s.f.counts_at, [&](uint32_t v) { s.keys.push_back(v); });
+    s.counts.assign(cells.begin() + std::ptrdiff_t(s.f.counts_at), cells.begin() + std::ptrdiff_t(s.f.samples_at));
+    s.samples.assign(cells.begin() + std::ptrdiff_t(s.f.samples_at), cells.begin() + std::ptrdiff_t(s.f.footer_at));
+    return s;
+}
+
+// A place_cells.bin put together by hand: the keys >> shift as an offset
+// index, the counts' bytes and the samples as given, and the footer.
+std::vector<uint8_t> cells_file(uint32_t shift, const std::vector<uint32_t>& keys, const std::vector<uint8_t>& counts,
+                                const std::vector<uint8_t>& samples, uint32_t rows) {
+    std::vector<uint8_t> out = offset_index::encode(keys);
+    const uint32_t counts_at = uint32_t(out.size());
+    out.insert(out.end(), counts.begin(), counts.end());
+    out.insert(out.end(), samples.begin(), samples.end());
+    uint8_t f[place_files::CELLS_FOOTER_BYTES] = {};
+    place_files::put32(f, uint32_t(keys.size()));
+    place_files::put32(f + 4, rows);
+    place_files::put32(f + 8, counts_at);
+    f[12] = uint8_t(shift);
+    std::memcpy(f + 16, "PCL1", 4);
+    out.insert(out.end(), f, f + sizeof f);
+    return out;
+}
+
+std::string decode_refusal(const Files& f) {
+    try {
+        decode(f);
+    } catch (const std::runtime_error& e) {
+        return e.what();
+    }
+    return "";
+}
+
+TEST(place_cells_hold_the_keys_shifted_and_each_cells_rows_as_a_gamma_code) {
+    // Cells of 2, 1 and 5 rows: keys of level 10 (a one and eight zero bits) shift by 9. The
+    // counts' codes, LSB first: 2 = 0 1 0, 1 = 1, 5 = 0 0 1 1 0 (its low bits 01).
+    const Files f = encode({visible(1, 1, 0, 0, key10(5)), visible(2, 2, 0, 0, key10(5)), visible(3, 3, 0, 0, key10(9)),
+                            visible(4, 4, 0, 0, key10(70)), visible(4, 4, 1, 0, key10(70)), visible(4, 4, 2, 0, key10(70)),
+                            visible(4, 4, 3, 0, key10(70)), visible(4, 4, 4, 0, key10(70)), hidden(0, 0, 1, 0, NO_DATA)});
+    const CellSections s = sections(f.cells);
+    CHECK_EQ(s.f.cells, 3u);
+    CHECK_EQ(s.f.rows, 8u);
+    CHECK_EQ(s.f.shift, 9u);
+    CHECK(s.keys == std::vector<uint32_t>({5, 9, 70}));
+    REQUIRE(s.counts.size() == 2);
+    CHECK_EQ(int(s.counts[0]), 0b11001010);
+    CHECK_EQ(int(s.counts[1]), 0);
+    // One sample: cell 0's first row and the bit its count starts at.
+    REQUIRE(s.samples.size() == place_files::SAMPLE_BYTES);
+    CHECK_EQ(place_files::get32(s.samples.data()), 0u);
+    CHECK_EQ(place_files::get32(s.samples.data() + 4), 0u);
+    const std::vector<LogicalPlace> rows = decode(f);
+    REQUIRE(rows.size() == 9);
+    CHECK_EQ(rows[1].cell_key, key10(5));
+    CHECK_EQ(rows[2].cell_key, key10(9));
+    CHECK_EQ(rows[7].cell_key, key10(70));
+    // No visible nodes: the keys' footer, no counts or samples, and the footer.
+    const Files none = encode({hidden(0, 0, 1, 0, NO_DATA)});
+    CHECK_EQ(none.cells.size(), offset_index::FOOTER_BYTES + place_files::CELLS_FOOTER_BYTES);
+}
+
+TEST(place_cells_sample_every_64th_cells_first_row_and_count_bit) {
+    // 200 cells of 1, 2, 3, 1, 2, 3, ... rows: samples at cells 0, 64, 128 and 192.
+    std::vector<LogicalPlace> rows;
+    std::vector<uint32_t> counts;
+    for (uint32_t c = 0; c < 200; c++) {
+        counts.push_back(1 + c % 3);
+        for (uint32_t r = 0; r < 1 + c % 3; r++) rows.push_back(visible(1, 1, r, 0, key10(3 * c + 1)));
+    }
+    const CellSections s = sections(encode(rows).cells);
+    REQUIRE(s.samples.size() == 4 * place_files::SAMPLE_BYTES);
+    uint32_t first = 0, bit = 0;
+    for (uint32_t c = 0; c < 200; c++) {
+        if (c % 64 == 0) {
+            CHECK_EQ(place_files::get32(s.samples.data() + c / 64 * 8), first);
+            CHECK_EQ(place_files::get32(s.samples.data() + c / 64 * 8 + 4), bit);
+        }
+        first += counts[c];
+        bit += counts[c] == 1 ? 1 : 3;
+    }
+    CHECK_EQ(s.counts.size(), size_t((bit + 7) / 8));
+}
+
+TEST(place_cells_the_encoder_would_not_write_are_refused) {
+    const Files good = encode({visible(1, 1, 0, 0, key10(5)), visible(2, 2, 0, 0, key10(5)), visible(3, 3, 0, 0, key10(9))});
+    const std::vector<uint8_t> sample = {0, 0, 0, 0, 0, 0, 0, 0};
+    auto with_cells = [&](std::vector<uint8_t> cells) {
+        Files f = good;
+        f.cells = std::move(cells);
+        return f;
+    };
+    // The file the encoder writes, put together by hand: counts 2 and 1 (bits 0,1,0, 1).
+    CHECK(with_cells(cells_file(9, {5, 9}, {0b1010}, sample, 3)) == good);
+    struct Case {
+        std::vector<uint8_t> cells;
+        std::string refusal;
+    };
+    const Case cases[] = {
+        {cells_file(9, {5, 5}, {0b1010}, sample, 3), "keys don't ascend"},
+        {cells_file(9, {5, 9}, {0b11010}, sample, 3), "bits set past its last count"},
+        {cells_file(9, {5, 9}, {0b1010, 0}, sample, 3), "bytes after its last count"},
+        {cells_file(9, {5, 9}, {0b0010}, sample, 3), "counts end before its cells"},
+        {cells_file(9, {5, 9}, {0b1010}, {0, 0, 0, 0, 1, 0, 0, 0}, 3), "sample of cell 0"},
+        {cells_file(9, {5, 9}, {0b1010}, sample, 4), "disagree on the visible rows"},
+        {cells_file(9, {5, 1u << 23}, {0b1010}, sample, 3), "key past 32 bits"},
+        {cells_file(30, {0, 1}, {0b1010}, sample, 3), "shift is not one a key gives"},
+        {cells_file(0, {5, 9}, {0b1010}, sample, 3), "shift is not one a key gives"},
+    };
+    for (const Case& c : cases) {
+        const std::string got = decode_refusal(with_cells(c.cells));
+        CHECK(got.find(c.refusal) != std::string::npos);
+        if (got.find(c.refusal) == std::string::npos) std::printf("    want %s, got %s\n", c.refusal.c_str(), got.c_str());
+    }
+}
+
+TEST(place_cells_take_keys_of_one_level_of_a_cell) {
+    auto refused = [](const std::vector<LogicalPlace>& rows) {
+        try {
+            encode(rows);
+        } catch (const std::runtime_error& e) {
+            return std::string(e.what());
+        }
+        return std::string();
+    };
+    CHECK(refused({visible(1, 1, 0, 0, key10(5)), visible(1, 1, 0, 0, 7u << 11 | 0x400)}).find("cell keys of two levels") !=
+          std::string::npos);
+    CHECK(refused({visible(1, 1, 0, 0, 0)}).find("a cell key of no cell of level 0 to 14") != std::string::npos);
+    CHECK(refused({visible(1, 1, 0, 0, 1u << 29)}).find("a cell key of no cell of level 0 to 14") != std::string::npos);
+    // Level 0 (a one and 28 zero bits) and level 14 (a one alone) are cells' keys.
+    CHECK_EQ(refused({visible(1, 1, 0, 0, 1u << 28), visible(1, 1, 0, 0, 3u << 28)}), std::string());
+    CHECK_EQ(refused({visible(1, 1, 0, 0, 1), visible(1, 1, 0, 0, 0xFFFFFFFDu)}), std::string());
+}
+
+TEST(a_visible_cell_keyed_as_a_hidden_node_is_refused) {
+    // NO_DATA is the key of a hidden node's row; the encoder refuses a visible node with it, so
+    // no file may decode to one: with shift 1 the key 0x7FFFFFFF << 1 | 1 would be.
+    Files f = encode({visible(1, 1, 0, 0, 5), visible(2, 2, 0, 0, 0xFFFFFFFDu), hidden(0, 0, 1, 0, NO_DATA)});
+    CHECK(f.cells == cells_file(1, {2, 0x7FFFFFFE}, {0b11}, {0, 0, 0, 0, 0, 0, 0, 0}, 2));
+    f.cells = cells_file(1, {2, 0x7FFFFFFF}, {0b11}, {0, 0, 0, 0, 0, 0, 0, 0}, 2);
+    CHECK(decode_refusal(f).find("a visible node without a cell") != std::string::npos);
+}
+
+TEST(a_block_of_grid_coordinates_holds_their_units) {
+    // Every row on the 2^-16 degree grid: grid exponent 16, keys in units from -90 and -180.
+    auto g = [](double units, double offset) { return float(units / 65536.0 - offset); };
+    const std::vector<LogicalPlace> rows{visible(g(5898240 + 3, 90), g(11796480 + 7, 180), 1, 1, key10(1)),
+                                         visible(g(0, 90), g(23592960, 180), 1, 1, key10(1)),
+                                         visible(g(11796480, 90), g(0, 180), 2, 1, key10(2))};
+    const Files f = encode(rows);
+    const place_files::Footer ft = place_files::read_footer(f.nodes.data() + f.nodes.size() - 8, f.nodes.size());
+    const place_files::BlockEntry e = place_files::read_entry(f.nodes.data() + ft.table_at);
+    CHECK_EQ(int(e.k), 16);
+    CHECK_EQ(e.lat_base, 0u);
+    CHECK_EQ(e.lng_base, 0u);
+    CHECK_EQ(int(e.wl), 24);  // 180 x 2^16 = 11796480 takes 24 bits
+    CHECK_EQ(int(e.wg), 25);
+    CHECK(same(decode(f), rows));
+    // A row off the grid, or at -0.0, keeps the block on order keys.
+    for (const float off : {g(5898240, 90) + 1e-6f, -0.0f, 1e-30f}) {
+        std::vector<LogicalPlace> r = rows;
+        r[1].node.lat = off;
+        const Files o = encode(r);
+        const place_files::Footer of = place_files::read_footer(o.nodes.data() + o.nodes.size() - 8, o.nodes.size());
+        CHECK_EQ(int(place_files::read_entry(o.nodes.data() + of.table_at).k), 0);
+        CHECK(same(decode(o), r));
+    }
+    // A grid exponent the format doesn't give is refused, and so is a block of order keys whose
+    // rows are all on the grid: one row at (-90, -180), its keys the bases.
+    Files bad = f;
+    bad.nodes[ft.table_at + 15] = 14;
+    CHECK(decode_refusal(bad).find("a block table entry out of range") != std::string::npos);
+    Files corner = encode({visible(-90.0f, -180.0f, 1, 1, key10(1))});
+    const uint64_t at = corner.nodes.size() - 8 - place_files::TABLE_ENTRY_BYTES;
+    CHECK_EQ(int(corner.nodes[at + 15]), 16);
+    place_files::put32(corner.nodes.data() + at, place_files::order_key(place_files::bits_of(-90.0f)));
+    place_files::put32(corner.nodes.data() + at + 4, place_files::order_key(place_files::bits_of(-180.0f)));
+    corner.nodes[at + 15] = 0;
+    CHECK(decode_refusal(corner).find("block 0 is not the encoder's") != std::string::npos);
+    // Every multiple of 2^-16 is an f32: the edges and their neighbours come back.
+    for (const double u : {0.0, 1.0, 5898239.0, 5898240.0, 5898241.0, 11796479.0, 11796480.0}) {
+        uint32_t units = 0;
+        CHECK(place_files::grid_units(g(u, 90), 90, units));
+        CHECK_EQ(units, uint32_t(u));
+    }
+    for (const double u : {0.0, 1.0, 11796480.0, 23592959.0, 23592960.0}) {
+        uint32_t units = 0;
+        CHECK(place_files::grid_units(g(u, 180), 180, units));
+        CHECK_EQ(units, uint32_t(u));
+    }
+}
+
+TEST(a_blocks_types_are_ranks_among_its_mask) {
+    // Types 1, 3 and promoted 2 (field 18): mask bits 1, 3, 18; ranks 0, 1, 2 in 2 bits.
+    const Files f = encode({visible(1, 1, 0, 1, key10(1)), visible(1, 1, 0, 3, key10(1)), visible(1, 1, 0, 2, key10(1), true)});
+    CHECK_EQ(place_files::get32(f.nodes.data()), (1u << 1) | (1u << 3) | (1u << 18));
+    // Rows of no coordinate or name bits: their ranks alone, 2 bits each.
+    CHECK_EQ(int(f.nodes[4]), 0b100100);
+    // One type: no rank bits.
+    const Files one = encode({visible(1, 1, 5, 1, key10(1)), visible(1, 1, 6, 1, key10(1))});
+    const place_files::Footer ft = place_files::read_footer(one.nodes.data() + one.nodes.size() - 8, one.nodes.size());
+    CHECK_EQ(ft.table_at, uint64_t(4 + 1));  // the mask, then two names of 3 bits
+    // A mask bit no row takes, and a rank past the mask, are refused.
+    Files bad = f;
+    bad.nodes[1] |= 0x80;
+    CHECK(decode_refusal(bad).find("is not the encoder's") != std::string::npos);
+    Files past = one;
+    past.nodes[0] = 0;
+    CHECK(decode_refusal(past).find("holds no type") != std::string::npos);
+    // Every type of the 5-bit fields in one block (32 fields, 5 rank bits): the ones a node can
+    // be, all of them promotable or not.
+    std::vector<LogicalPlace> all;
+    for (uint8_t t = 0; t < 16; t++) {
+        all.push_back(visible(1, 1, t, t, key10(1)));
+        if (place_node_promotable(place_node_rank(t))) all.push_back(visible(1, 1, t, t, key10(1), true));
+    }
+    const Files many = encode(all);
+    CHECK(same(decode(many), all));
 }
 
 TEST(the_encoder_refuses_a_stream_the_files_cant_hold) {
@@ -173,25 +391,19 @@ TEST(the_encoder_refuses_a_stream_the_files_cant_hold) {
 }
 
 TEST(a_visible_rows_top_type_bit_promotes_the_node_by_2) {
-    // One row a block: no coordinate bits, the type field first. A town (16) with the bit reads
-    // as 18; a neighbourhood (24), which nothing promotes, is refused.
-    Files town = encode({visible(1, 1, 3, 1, 10)});
-    CHECK_EQ(town.nodes[0] & 0x1F, 1);
-    town.nodes[0] |= 0x10;
+    // One row a block: its mask holds its type field's bit. A town (16) with the top bit (field
+    // 17) reads as 18; a neighbourhood (24, field 21), which nothing promotes, is refused.
+    Files town = encode({visible(1, 1, 3, 1, key10(1))});
+    CHECK_EQ(place_files::get32(town.nodes.data()), 1u << 1);
+    place_files::put32(town.nodes.data(), 1u << 17);
     const std::vector<LogicalPlace> rows = decode(town);
     REQUIRE(rows.size() == 1);
     CHECK_EQ(rows[0].node.place_type, uint8_t(1));
     CHECK_EQ(rows[0].node.rank_address, uint8_t(18));
     CHECK(encode(rows) == town);
-    Files neighbourhood = encode({visible(1, 1, 3, 5, 10)});
-    neighbourhood.nodes[0] |= 0x10;
-    std::string said;
-    try {
-        decode(neighbourhood);
-    } catch (const std::runtime_error& e) {
-        said = e.what();
-    }
-    CHECK(said.find("promotes a node of rank 24") != std::string::npos);
+    Files neighbourhood = encode({visible(1, 1, 3, 5, key10(1))});
+    place_files::put32(neighbourhood.nodes.data(), 1u << 21);
+    CHECK(decode_refusal(neighbourhood).find("promotes a node of rank 24") != std::string::npos);
 }
 
 // Every file a byte changed in, or cut short, either is refused or decodes
@@ -223,22 +435,6 @@ TEST(a_logical_stream_has_one_encoding) {
         CHECK(encode(rows) == g);
     }
     CHECK(refused > 0 && decoded > 0);
-}
-
-TEST(a_visible_cell_keyed_as_a_hidden_node_is_refused) {
-    // NO_DATA is the key of a hidden node's row; the encoder refuses a
-    // visible node with it, so no file may decode to one.
-    Files f = encode({visible(1, 1, 0, 0, 5), visible(2, 2, 0, 0, 9), hidden(0, 0, 1, 0, NO_DATA)});
-    REQUIRE(f.cells.size() == 2 * place_files::CELL_ROW_BYTES);
-    const uint32_t none = NO_DATA;
-    std::memcpy(f.cells.data() + place_files::CELL_ROW_BYTES, &none, sizeof none);
-    std::string said;
-    try {
-        decode(f);
-    } catch (const std::runtime_error& e) {
-        said = e.what();
-    }
-    CHECK(said.find("a visible node without a cell") != std::string::npos);
 }
 
 TEST(place_files_are_the_shared_vectors_byte_for_byte) {
@@ -290,9 +486,10 @@ TEST(place_files_are_the_shared_vectors_byte_for_byte) {
 }
 
 TEST(place_files_preserve_four_type_bits_in_visible_hidden_and_label_rows) {
-    const std::vector<LogicalPlace> rows{visible(1, 2, 0, 8, 10), hidden(1, 2, 1, 9, NO_DATA),
+    const std::vector<LogicalPlace> rows{visible(1, 2, 0, 8, key10(10)), hidden(1, 2, 1, 9, NO_DATA),
                                           hidden(1, 2, (1u << 28) - 1, 11, 7)};
     const Files files = encode(rows);
-    CHECK(std::string(files.nodes.end() - 4, files.nodes.end()) == "PNL5");
+    CHECK(std::string(files.nodes.end() - 4, files.nodes.end()) == "PNL6");
+    CHECK(std::string(files.cells.end() - 4, files.cells.end()) == "PCL1");
     CHECK(same(decode(files), rows));
 }

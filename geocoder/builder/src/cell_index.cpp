@@ -1551,22 +1551,20 @@ std::vector<uint32_t> place_file_order(const std::vector<PlaceNode>& nodes, std:
 void write_place_files(const std::string& dir, const std::vector<PlaceNode>& nodes, IndexMode mode) {
     std::vector<uint32_t> keys;
     const auto order = place_file_order(nodes, keys, mode);
-    std::vector<uint8_t> cells, blocks, hidden;
-    auto into = [](std::vector<uint8_t>& v) { return [&v](const uint8_t* p, size_t n) { v.insert(v.end(), p, p + n); }; };
-    place_files::Encoder enc(into(cells), into(blocks), into(hidden));
+    place_files::MemoryEncoder enc;
     for (const uint32_t i : order) {
         // A hidden node's row holds no rank.
         PlaceNode node = nodes[i];
         if (!place_files::is_visible(node)) node.rank_address = 0;
         enc.add({node, keys[i]});
     }
-    enc.finish();
-    for (const auto& entry : enc.table()) blocks.insert(blocks.end(), entry.begin(), entry.end());
-    const auto footer = enc.footer();
-    blocks.insert(blocks.end(), footer.begin(), footer.end());
-    write_binary_file(dir + "/" + place_files::CELLS_FILE, reinterpret_cast<const char*>(cells.data()), cells.size());
-    write_binary_file(dir + "/" + place_files::NODES_FILE, reinterpret_cast<const char*>(blocks.data()), blocks.size());
-    write_binary_file(dir + "/" + place_files::HIDDEN_FILE, reinterpret_cast<const char*>(hidden.data()), hidden.size());
+    const place_files::Files files = enc.finish();
+    auto write = [&](const char* name, const std::vector<uint8_t>& v) {
+        write_binary_file(dir + "/" + name, reinterpret_cast<const char*>(v.data()), v.size());
+    };
+    write(place_files::CELLS_FILE, files.cells);
+    write(place_files::NODES_FILE, files.nodes);
+    write(place_files::HIDDEN_FILE, files.hidden);
 }
 
 namespace {

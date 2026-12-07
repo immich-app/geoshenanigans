@@ -24,14 +24,8 @@ static std::string hex(const std::vector<uint8_t>& b) {
 }
 
 static void row(const char* what, const std::vector<LogicalPlace>& rows) {
-    std::vector<uint8_t> cells, blocks, hidden;
-    auto into = [](std::vector<uint8_t>& v) { return [&v](const uint8_t* p, size_t n) { v.insert(v.end(), p, p + n); }; };
-    place_files::Encoder enc(into(cells), into(blocks), into(hidden));
-    for (const LogicalPlace& p : rows) enc.add(p);
-    enc.finish();
-    for (const auto& e : enc.table()) blocks.insert(blocks.end(), e.begin(), e.end());
-    const auto footer = enc.footer();
-    blocks.insert(blocks.end(), footer.begin(), footer.end());
+    const place_files::Files f = place_files::encode(rows);
+    const std::vector<uint8_t>&cells = f.cells, &blocks = f.nodes, &hidden = f.hidden;
     std::string logical;
     for (const LogicalPlace& p : rows) {
         char b[112];
@@ -74,27 +68,30 @@ int main() {
     printf("# Regenerate with geocoder/testdata/gen_place_vectors.cpp.\n");
     printf("case\trows\tcells\tnodes\thidden\n");
     row("no nodes", {});
-    row("one visible node", {visible(52.37f, 4.89f, 7, 2, 0x47c60000)});
+    row("one visible node", {visible(52.37f, 4.89f, 7, 2, 0x47c60100)});
     row("one hidden label", {hidden(52.37f, 4.89f, 7, 0, 12)});
     row("promoted nodes of every promotable type",
-        {visible(52.37f, 4.89f, 3, 0, 0x47c60000, true), visible(52.371f, 4.891f, 4, 1, 0x47c60000, true),
-         visible(52.372f, 4.892f, 5, 2, 0x47c60000, true), visible(52.373f, 4.893f, 6, 3, 0x47c60000, true),
-         visible(52.374f, 4.894f, 7, 4, 0x47c60000, true), visible(52.375f, 4.895f, 8, 6, 0x47c60000, true),
-         visible(52.376f, 4.896f, 9, 5, 0x47c60000), visible(52.377f, 4.897f, 10, 11, 0x47c60000, true)});
+        {visible(52.37f, 4.89f, 3, 0, 0x47c60100, true), visible(52.371f, 4.891f, 4, 1, 0x47c60100, true),
+         visible(52.372f, 4.892f, 5, 2, 0x47c60100, true), visible(52.373f, 4.893f, 6, 3, 0x47c60100, true),
+         visible(52.374f, 4.894f, 7, 4, 0x47c60100, true), visible(52.375f, 4.895f, 8, 6, 0x47c60100, true),
+         visible(52.376f, 4.896f, 9, 5, 0x47c60100), visible(52.377f, 4.897f, 10, 11, 0x47c60100, true)});
     row("two cells, a label and a hidden node",
-        {visible(52.37f, 4.89f, 3, 1, 0x47c60000), visible(52.38f, 4.90f, 900, 8, 0x47c60000),
-         visible(-33.87f, 151.21f, 0, 6, 0x6b120000), hidden(52.37f, 4.89f, (1u << 28) - 1, 11, 5), hidden(0.0f, -0.0f, 1, 4, NO_DATA)});
+        {visible(52.37f, 4.89f, 3, 1, 0x47c60100), visible(52.38f, 4.90f, 900, 8, 0x47c60100),
+         visible(-33.87f, 151.21f, 0, 6, 0x6b120100), hidden(52.37f, 4.89f, (1u << 28) - 1, 11, 5), hidden(0.0f, -0.0f, 1, 4, NO_DATA)});
     row("signed zeros and the edges of the globe",
-        {visible(-0.0f, 0.0f, 1, 0, 0x10000000), visible(0.0f, -0.0f, 1, 0, 0x10000000), visible(-90.0f, -180.0f, 2, 3, 0x20000000),
-         visible(90.0f, 180.0f, (1u << 31) + 5, 5, 0x30000000), hidden(-90.0f, 180.0f, (1u << 28) - 1, 7, 0xFFFFFFFEu)});
+        {visible(-0.0f, 0.0f, 1, 0, 0x10000000), visible(0.0f, -0.0f, 1, 0, 0x10000000), visible(-90.0f, -180.0f, 2, 3, 0x30000000),
+         visible(90.0f, 180.0f, (1u << 31) + 5, 5, 0x50000000), hidden(-90.0f, 180.0f, (1u << 28) - 1, 7, 0xFFFFFFFEu)});
+    row("rows on the place grid and a block off it",
+        {visible(-90.0f, -180.0f, 1, 1, 0x10000000), visible(90.0f, 180.0f, 2, 1, 0x10000000),
+         visible(float(1.0 / 65536 - 90), float(180 - 1.0 / 65536), 3, 2, 0x30000000)});
     std::mt19937_64 rng(20261113);
     for (size_t n : {size_t(63), size_t(64), size_t(65), size_t(200)}) {
         std::vector<LogicalPlace> rows;
-        uint32_t key = 0x01000000;
+        uint32_t key = 0x01000100;
         // One draw a statement, so the vectors don't depend on the order a compiler evaluates
         // arguments in.
         for (size_t i = 0; i < n; i++) {
-            if (rng() % 5 == 0) key += 1 + uint32_t(rng() % 1000);
+            if (rng() % 5 == 0) key += (1 + uint32_t(rng() % 1000)) << 9;
             const float lat = float(int64_t(rng() % 1700000) - 850000) / 10000.0f;
             const float lng = float(int64_t(rng() % 3500000) - 1750000) / 10000.0f;
             const uint32_t name = uint32_t(rng() % 4000000);

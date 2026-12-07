@@ -1037,8 +1037,8 @@ struct Enc : Encoder {
 // ------------------------------------------------------------------ places (place_files.h)
 namespace place {
 namespace pf = place_files;
-// The codec's buffers: the place files stream front to back in units of a block (under 1 KiB) or a run
-// of hidden rows, so a few KiB each do; the codec holds about 56 KiB.
+// The codec's buffers: the place files stream front to back in units of a block (under 1 KiB), a key
+// block, a cell's count or a run of hidden rows, so a few KiB each do; the codec holds about 80 KiB.
 static const size_t SMALL_BUF = size_t(4) << 10, BLOCKS_BUF = size_t(16) << 10;
 
 // A dir's place files' decoded size, LOGICAL_STRIDE a node, from place_nodes.bin's footer and
@@ -1063,12 +1063,15 @@ inline uint64_t decoded_size(const std::string& dir) {
 // Port 0 = place_nodes.bin's logical stream (pf::LogicalPlace). A step: a block of visible rows, or
 // a run of hidden rows. A dir without the three files decodes to none. With the last of them it
 // checks how the files end, as place_files::decode does: the blocks end where their table starts,
-// and no cell is left over.
+// and every section of place_cells.bin is read to its end.
 struct Dec : Decoder {
     static constexpr size_t HIDDEN_PER_STEP = SMALL_BUF / pf::HIDDEN_ROW_BYTES;
-    std::unique_ptr<Reader> C, N, T, H;  // place_cells.bin, place_nodes.bin's blocks and its table, place_hidden.bin
+    // place_cells.bin's keys' blocks, their directory, its counts and samples; place_nodes.bin's
+    // blocks and its table; place_hidden.bin.
+    std::unique_ptr<Reader> KB, KD, CN, SM, N, T, H;
     pf::Footer f;
-    std::unique_ptr<pf::CellCursor> cells;
+    pf::CellsFooter cf;
+    std::unique_ptr<pf::CellsDecoder<Reader>> cells;
     size_t b = 0;
     uint64_t at = 0, hidden = 0;  // the bytes of the blocks decoded, and the hidden rows of the set
     explicit Dec(const std::string& src) : Decoder("places", {pf::NODES_FILE}) {
@@ -1078,16 +1081,26 @@ struct Dec : Decoder {
         if (!has) return;
         if (has != 3) die("%s has some of the place files", src.c_str());
         const uint64_t size = file_size(np), cs = file_size(cp), hs = file_size(hp);
+        auto tail = [](const std::string& p, uint64_t at, size_t n, uint8_t* out) {
+            Reader r(p, n, at, at + n);
+            memcpy(out, r.take(n), n);
+        };
         uint8_t ft[pf::FOOTER_BYTES] = {};
-        if (size >= pf::FOOTER_BYTES) {
-            Reader footer(np, pf::FOOTER_BYTES, size - pf::FOOTER_BYTES);
-            memcpy(ft, footer.take(pf::FOOTER_BYTES), pf::FOOTER_BYTES);
-        }
+        if (size >= pf::FOOTER_BYTES) tail(np, size - pf::FOOTER_BYTES, pf::FOOTER_BYTES, ft);
         f = pf::read_footer(ft, size);
-        if (cs % pf::CELL_ROW_BYTES) pf::malformed("place_cells.bin is not whole rows");
+        uint8_t ct[pf::CELLS_FOOTER_BYTES] = {}, kt[offset_index::FOOTER_BYTES] = {};
+        if (cs < pf::CELLS_FOOTER_BYTES) pf::malformed("place_cells.bin is shorter than its footer");
+        tail(cp, cs - pf::CELLS_FOOTER_BYTES, pf::CELLS_FOOTER_BYTES, ct);
+        cf = pf::read_cells_footer(ct, cs);
+        tail(cp, cf.keys_footer_at(), offset_index::FOOTER_BYTES, kt);
+        pf::check_keys(cf, kt);
+        if (cf.rows != f.rows) pf::malformed("place_cells.bin and place_nodes.bin disagree on the visible rows");
         if (hs % pf::HIDDEN_ROW_BYTES) pf::malformed("place_hidden.bin is not whole rows");
-        cells.reset(new pf::CellCursor(f.rows, cs / pf::CELL_ROW_BYTES));
-        C.reset(new Reader(cp, SMALL_BUF));
+        KB.reset(new Reader(cp, SMALL_BUF, 0, cf.keys.dir_at));
+        KD.reset(new Reader(cp, SMALL_BUF, cf.keys.dir_at, cf.keys_footer_at()));
+        CN.reset(new Reader(cp, SMALL_BUF, cf.counts_at, cf.samples_at));
+        SM.reset(new Reader(cp, SMALL_BUF, cf.samples_at, cf.footer_at));
+        cells.reset(new pf::CellsDecoder<Reader>(cf, *KB, *KD, *CN, *SM));
         N.reset(new Reader(np, BLOCKS_BUF, 0, f.table_at));
         T.reset(new Reader(np, SMALL_BUF, f.table_at, size - pf::FOOTER_BYTES));
         H.reset(new Reader(hp, SMALL_BUF));
@@ -1099,7 +1112,11 @@ struct Dec : Decoder {
     void end() {
         if (at != f.table_at) pf::malformed("place_nodes.bin has bytes between its blocks and its table");
         cells->finish();
-        C.reset();
+        cells.reset();
+        KB.reset();
+        KD.reset();
+        CN.reset();
+        SM.reset();
         N.reset();
         T.reset();
         H.reset();
@@ -1108,18 +1125,21 @@ struct Dec : Decoder {
         if (!N) return false;
         if (b < f.blocks) {
             const pf::BlockEntry e = pf::read_entry(T->take(pf::TABLE_ENTRY_BYTES));
-            const size_t rows = f.rows_of(b), bytes = e.bytes(rows);
+            const size_t rows = f.rows_of(b);
             if (e.offset != at) pf::malformed("block " + std::to_string(b) + " is not where the blocks before it end");
-            if (at + bytes > f.table_at) pf::malformed("block " + std::to_string(b) + " runs into the block table");
+            if (at + pf::MASK_BYTES > f.table_at) pf::malformed("block " + std::to_string(b) + " runs into the block table");
+            const uint32_t mask = rd32(N->take(pf::MASK_BYTES));
+            const size_t bytes = mask ? e.row_bytes(rows, pf::rank_width(mask)) : 0;
+            if (at + pf::MASK_BYTES + bytes > f.table_at) pf::malformed("block " + std::to_string(b) + " runs into the block table");
             const uint8_t* p = N->take(bytes);
             uint8_t* o = emit_reserve(0, rows * pf::LOGICAL_STRIDE);
             pf::decode_block(
-                b, e, rows, p, [&](uint32_t row) { return cells->key_of(row, [&] { return C->take(pf::CELL_ROW_BYTES); }); },
+                b, e, rows, mask, p, [&](uint32_t row) { return cells->key_of(row); },
                 [&](const pf::LogicalPlace& pl) {
                     memcpy(o, &pl, pf::LOGICAL_STRIDE);
                     o += pf::LOGICAL_STRIDE;
                 });
-            at += bytes;
+            at += pf::MASK_BYTES + bytes;
             b++;
         } else {
             const size_t n = size_t(std::min<uint64_t>(H->left() / pf::HIDDEN_ROW_BYTES, HIDDEN_PER_STEP));
@@ -1135,33 +1155,42 @@ struct Dec : Decoder {
     }
 };
 
-// Port 0 = the logical stream in; the three files out. The blocks go to place_nodes.bin as they are
-// packed and their table entries to a scratch file beside it, which finish appends to it with the
-// footer: nothing grows with the set but the files.
+// Port 0 = the logical stream in; the three files out. The blocks go to place_nodes.bin and the
+// keys' blocks to place_cells.bin as they are packed; the sections that follow them (the block
+// table, the keys' directory, the counts and the samples, each with what ends it) go to scratch
+// files beside them, which finish appends in order: nothing grows with the set but the files.
 struct Enc : Encoder {
     using Sink = std::function<void(const uint8_t*, size_t)>;
-    std::unique_ptr<Writer> CW, NW, HW, TW;
-    std::string tpath;
+    std::unique_ptr<Writer> CW, NW, HW;
+    // The scratch files: the table, the keys' directory, the counts, the samples.
+    std::unique_ptr<Writer> S[4];
+    std::string spath[4];
     pf::Encoder<Sink> enc;
+    static std::string scratch(const std::string& od, int i) {
+        static const char* const names[4] = {"/.place_nodes.table", "/.place_cells.dir", "/.place_cells.counts", "/.place_cells.samples"};
+        return od + names[i];
+    }
     explicit Enc(const std::string& od)
         : Encoder("places", od, 1),
           CW(new Writer(od + "/" + pf::CELLS_FILE, SMALL_BUF)),
           NW(new Writer(od + "/" + pf::NODES_FILE, BLOCKS_BUF)),
           HW(new Writer(od + "/" + pf::HIDDEN_FILE, SMALL_BUF)),
-          TW(new Writer(od + "/.place_nodes.table", SMALL_BUF, true)),
-          tpath(od + "/.place_nodes.table"),
-          enc([this](const uint8_t* p, size_t n) { CW->put(p, n); }, [this](const uint8_t* p, size_t n) { NW->put(p, n); },
-              [this](const uint8_t* p, size_t n) { HW->put(p, n); }) {}
-    void spill() {
-        if (enc.table().empty()) return;
-        for (const auto& e : enc.table()) TW->put(e.data(), e.size());
-        enc.clear_table();
-    }
+          S{std::unique_ptr<Writer>(new Writer(scratch(od, 0), SMALL_BUF, true)),
+            std::unique_ptr<Writer>(new Writer(scratch(od, 1), SMALL_BUF, true)),
+            std::unique_ptr<Writer>(new Writer(scratch(od, 2), SMALL_BUF, true)),
+            std::unique_ptr<Writer>(new Writer(scratch(od, 3), SMALL_BUF, true))},
+          spath{scratch(od, 0), scratch(od, 1), scratch(od, 2), scratch(od, 3)},
+          enc(pf::Sinks<Sink>{[this](const uint8_t* p, size_t n) { CW->put(p, n); },
+                              [this](const uint8_t* p, size_t n) { S[1]->put(p, n); },
+                              [this](const uint8_t* p, size_t n) { S[2]->put(p, n); },
+                              [this](const uint8_t* p, size_t n) { S[3]->put(p, n); },
+                              [this](const uint8_t* p, size_t n) { NW->put(p, n); },
+                              [this](const uint8_t* p, size_t n) { S[0]->put(p, n); },
+                              [this](const uint8_t* p, size_t n) { HW->put(p, n); }}) {}
     void add(const uint8_t* row) {
         pf::LogicalPlace p;
         memcpy(&p, row, pf::LOGICAL_STRIDE);
         enc.add(p);
-        spill();
     }
     // Every byte straight from the writer (nothing queued): a row a write cuts waits in carry.
     uint8_t carry[pf::LOGICAL_STRIDE];
@@ -1188,28 +1217,31 @@ struct Enc : Encoder {
             q.pop(pf::LOGICAL_STRIDE);
         }
     }
+    // Scratch file i onto the end of w.
+    void append(int i, Writer& w) {
+        S[i]->flush();
+        std::vector<uint8_t> buf(BLOCKS_BUF);
+        for (uint64_t off = 0, n = S[i]->tell(); off < n;) {
+            const size_t k = size_t(std::min<uint64_t>(buf.size(), n - off));
+            pread_all(S[i]->fd, buf.data(), k, off, spath[i]);
+            w.put(buf.data(), k);
+            off += k;
+        }
+    }
     void finish() override {
         require_empty();
         if (carried) die("places: the stream ends %zu bytes into a row", carried);
         enc.finish();
-        spill();
-        TW->flush();
-        std::vector<uint8_t> buf(BLOCKS_BUF);
-        for (uint64_t off = 0, n = TW->tell(); off < n;) {
-            const size_t k = size_t(std::min<uint64_t>(buf.size(), n - off));
-            pread_all(TW->fd, buf.data(), k, off, tpath);
-            NW->put(buf.data(), k);
-            off += k;
-        }
-        const auto footer = enc.footer();
-        NW->put(footer.data(), footer.size());
-        TW->finish();
+        append(0, *NW);
+        for (int i : {1, 2, 3}) append(i, *CW);
+        for (auto& s : S) s->finish();
         sample_patch_scratch();
-        if (unlink(tpath.c_str())) die("unlink %s: %s", tpath.c_str(), strerror(errno));
+        for (const std::string& p : spath)
+            if (unlink(p.c_str())) die("unlink %s: %s", p.c_str(), strerror(errno));
         CW->finish();
         NW->finish();
         HW->finish();
-        TW.reset();
+        for (auto& s : S) s.reset();
         CW.reset();
         NW.reset();
         HW.reset();
