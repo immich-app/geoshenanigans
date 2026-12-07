@@ -295,10 +295,24 @@ fn order_keys_order_the_floats_and_come_back() {
     }
 }
 
+fn hex(s: &str) -> Vec<u8> {
+    (0..s.len() / 2).map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap()).collect()
+}
+
+#[test]
+fn place_grid_vector_contains_an_aligned_block_and_an_off_grid_block() {
+    let rows = crate::exact_pip::tests::testdata_rows("place_files.tsv");
+    let row = rows.iter().find(|r| r[0] == "rows on the place grid and a block off it").unwrap();
+    let f = PlaceFiles::open(FileBytes::Owned(hex(&row[2])), FileBytes::Owned(hex(&row[3])), FileBytes::Owned(hex(&row[4]))).unwrap();
+    let exponents: Vec<_> = (0..(f.visible() as usize).div_ceil(BLOCK_ROWS))
+        .map(|b| f.block(b).unwrap().k)
+        .collect();
+    assert_eq!(exponents, [GRID_K, 0]);
+}
+
 #[test]
 fn place_files_read_as_the_shared_vectors_say_and_the_test_encoder_writes_them() {
     let rows = crate::exact_pip::tests::testdata_rows("place_files.tsv");
-    let hex = |s: &str| (0..s.len() / 2).map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap()).collect::<Vec<u8>>();
     for r in &rows {
         assert_eq!(r.len(), 5, "{r:?}");
         let logical: Vec<(PlaceNode, u32)> = r[1]

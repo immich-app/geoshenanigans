@@ -84,9 +84,15 @@ int main() {
     row("labels named by their polygons beside one named itself and a node that labels none",
         {visible(1.0f, 2.0f, 5, 1, 0x10000000), hidden(1.5f, 2.5f, NO_DATA, 3, 40), hidden(3.0f, 4.0f, NO_DATA, 1, 0),
          hidden(5.0f, 6.0f, 9, 2, 40), hidden(7.0f, 8.0f, NO_DATA - 1, 0, NO_DATA)});
-    row("rows on the place grid and a block off it",
-        {visible(-90.0f, -180.0f, 1, 1, 0x10000000), visible(90.0f, 180.0f, 2, 1, 0x10000000),
-         visible(float(1.0 / 65536 - 90), float(180 - 1.0 / 65536), 3, 2, 0x30000000)});
+    constexpr float grid_step = 1.0f / (1u << place_files::GRID_K);
+    constexpr uint32_t grid_cell = 0x10000000, off_grid_cell = 0x30000000;
+    std::vector<LogicalPlace> grid_rows;
+    for (uint32_t i = 1; i <= place_files::BLOCK_ROWS; i++) {
+        const float coord = float(i) * grid_step;
+        grid_rows.push_back(visible(coord, -coord, i, 1, grid_cell));
+    }
+    grid_rows.push_back(visible(0.1f, 90.0f, place_files::BLOCK_ROWS + 1, 2, off_grid_cell));
+    row("rows on the place grid and a block off it", grid_rows);
     std::mt19937_64 rng(20261113);
     for (size_t n : {size_t(63), size_t(64), size_t(65), size_t(200)}) {
         std::vector<LogicalPlace> rows;
