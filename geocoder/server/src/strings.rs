@@ -52,7 +52,9 @@ fn varint(d: &[u8], at: &mut usize) -> Option<usize> {
         *at += 1;
         v |= ((b & 0x7F) as usize) << s;
         if b & 0x80 == 0 {
-            return Some(v);
+            // A zero last byte after a continuation byte is a non-minimal escape, which
+            // string_files.h::get_varint refuses too.
+            return (b != 0 || s == 0).then_some(v);
         }
     }
     None
@@ -503,6 +505,37 @@ mod tests {
             for rank in 1..4 {
                 assert_eq!(t.get(rank), "", "bucket {bucket:02x?}, rank {rank}");
             }
+        }
+    }
+
+    #[test]
+    fn a_non_minimal_escape_reads_as_empty() {
+        // Each escape written minimally reads; the same bucket with the escape padded by a
+        // continuation byte (0x80 0x00 for 0) reads as "" past its first string, as the C++
+        // reader refuses it. Slen: "a", then 15 c's. Lcp: 16 a's, then 15 of them and "b".
+        let c15 = [b'c'; 15];
+        let a16 = [b'a'; 16];
+        let lcp_string = format!("{}b", "a".repeat(15));
+        for (minimal, padded, raw, first, second) in [
+            (
+                [&[0x01, b'a', 0x0F, 0x00][..], &c15].concat(),
+                [&[0x01, b'a', 0x0F, 0x80, 0x00][..], &c15].concat(),
+                16,
+                "a",
+                std::str::from_utf8(&c15).unwrap(),
+            ),
+            (
+                [&[0x0F, 0x01][..], &a16, &[0xF1, 0x00, b'b']].concat(),
+                [&[0x0F, 0x01][..], &a16, &[0xF1, 0x80, 0x00, b'b']].concat(),
+                32,
+                std::str::from_utf8(&a16).unwrap(),
+                lcp_string.as_str(),
+            ),
+        ] {
+            let t = one_bucket(&minimal, 2, raw);
+            assert_eq!((t.get(0), t.get(1)), (Cow::Borrowed(first), Cow::Borrowed(second)), "minimal {minimal:02x?}");
+            let t = one_bucket(&padded, 2, raw);
+            assert_eq!((t.get(0), t.get(1)), (Cow::Borrowed(first), Cow::Borrowed("")), "padded {padded:02x?}");
         }
     }
 
