@@ -10,7 +10,8 @@ pub fn start<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Re
         .map_err(|e| Error::from_reason(format!("could not start worker: {e}")))
 }
 
-/// Called only inside a dedicated short-lived audit thread.
+/// Called only inside a dedicated short-lived thread (`start`'s: an audit's, a background place
+/// search open's), whose priority it sets alone on Linux; the threads it starts inherit it.
 pub fn background_priority() -> Result<()> {
     #[cfg(target_os = "linux")]
     {

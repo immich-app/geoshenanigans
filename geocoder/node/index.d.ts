@@ -18,6 +18,8 @@ export interface PlaceSearchOptions {
    * full-search directory (or `indexDir`), opened as it is and never built on the device.
    */
   profile?: 'immich' | 'full';
+  /** Open and build at background priority (nice 19 on Linux) so a build yields the CPU to lookups. */
+  background?: boolean;
 }
 
 /**

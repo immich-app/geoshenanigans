@@ -887,6 +887,47 @@ test('a never open while a build holds the index dir rejects at once', { skip: p
   }
 });
 
+test('a background place search build runs at idle priority and builds the same index', { skip: process.platform !== 'linux' }, async () => {
+  // Field 19 of /proc's stat (after the parenthesised name) is the nice value. A process already at nice 19 shows
+  // no change, so only the index is compared there.
+  const nice = (stat) => Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[16]);
+  const observable = nice(readFileSync('/proc/self/stat', 'utf8')) !== 19;
+  const idle = () => readdirSync('/proc/self/task').filter((tid) => {
+    try {
+      return nice(readFileSync(`/proc/self/task/${tid}/stat`, 'utf8')) === 19;
+    } catch {
+      return false;
+    }
+  }).length;
+  const indexes = [];
+  for (const background of [false, true]) {
+    const dir = dataset(['Testville', 'Otherton']);
+    const indexDir = join(dir, 'search');
+    mkdirSync(indexDir);
+    // The open waits on its own thread, its priority already set, while the dir is held.
+    const lock = await holdLike(indexDir);
+    const handle = await api.open(dir);
+    const opening = handle.openPlaceSearch({ background });
+    // Released before any assert: a build left waiting on the held dir would keep the test process alive.
+    let seen = 0;
+    try {
+      for (let i = 0; observable && i < 50 && seen === 0; i++) {
+        await new Promise((r) => setTimeout(r, 10));
+        seen = idle();
+      }
+    } finally {
+      await lock.release();
+    }
+    assert.equal(await opening, 'built');
+    assert.match(await handle.searchPlaces('Testville'), /Testville/);
+    await handle.close();
+    if (observable) assert.equal(seen, background ? 1 : 0);
+    indexes.push(Object.fromEntries(readdirSync(indexDir, { withFileTypes: true }).filter((f) => f.isFile())
+      .map((f) => [f.name, sha256(readFileSync(join(indexDir, f.name)))])));
+  }
+  assert.deepEqual(indexes[1], indexes[0]);
+});
+
 test('cancelling an outstanding transport write drains the decoder and discards the unit', async () => {
   const { members, stream } = goldenUnits()[0];
   const dir = mkdtempSync(join(root, 'cancel-'));

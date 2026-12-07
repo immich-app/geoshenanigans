@@ -149,6 +149,10 @@ pub struct PlaceSearchOptions {
     /// selection downloads into the dataset's `full-search` dir (or `indexDir`), never built here.
     #[napi(ts_type = "'immich' | 'full'")]
     pub profile: Option<String>,
+    /// Open (and build) at background priority: the open's own thread, and the build threads it
+    /// starts, run at nice 19 on Linux (background QoS on macOS), so a build on this device
+    /// yields the CPU to lookups.
+    pub background: Option<bool>,
 }
 
 #[derive(Default)]
@@ -327,6 +331,7 @@ impl Geocoder {
             threads,
             profile,
             build,
+            background,
         } = options.unwrap_or_default();
         let profile = match profile {
             Some(profile) => profile.parse::<Profile>().map_err(|e| Error::from_reason(e.to_string()))?,
@@ -357,6 +362,10 @@ impl Geocoder {
         let admitted = data.clone();
         worker::dispatch(
             move || {
+                // The dispatch thread is the open's own, and build threads inherit its priority.
+                if background == Some(true) {
+                    worker::background_priority()?;
+                }
                 let (search, origin) = ProfileSearch::open(&data.index, index_dir.as_deref(), profile, &on_device).map_err(reason)?;
                 *data.search.write().unwrap() = Some(Arc::new(search));
                 Ok(if origin == Origin::Current { "current" } else { "built" })
