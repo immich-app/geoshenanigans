@@ -1704,7 +1704,9 @@ mod tests {
 
         let one = files(1);
 
-        assert_eq!(one.len(), 9);
+        let mut expected = crate::dataset::Engine::V2.index_files();
+        expected.sort();
+        assert_eq!(one.iter().map(|(name, _)| name).collect::<Vec<_>>(), expected.iter().collect::<Vec<_>>());
         for threads in [2, 3, 7] {
             assert_eq!(files(threads), one, "{threads} threads");
         }
