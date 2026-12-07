@@ -90,10 +90,34 @@ pub fn cc_str(cc: &[u8; 2]) -> &str {
     std::str::from_utf8(cc).unwrap_or("")
 }
 
-/// Country of a record through its parent polygon: a POI's containing one, a place node's
-/// claiming boundary (NO_DATA unless the node is its label).
-pub fn parent_cc(geo: &Index, parent: u32) -> [u8; 2] {
-    polygon_raw(geo, parent).map_or([0, 0], |ap| cc_of(ap.country_code))
+/// The most admin_parents links `parent_cc` follows, as the server's chain walk
+/// (find_admin_from_chain_in).
+const COUNTRY_WALK_STEPS: usize = 15;
+
+/// Country of a record through its parent polygon: a POI's containing one, a boundary's own, a
+/// place node's claiming boundary (NO_DATA unless the node is its label). Only countries and
+/// postal areas carry a code, so a polygon without one asks its admin_parents chain, up to
+/// COUNTRY_WALK_STEPS links and never round a loop; where there is no parent (NO_DATA), the set
+/// has no chain (admin and admin-minimal modes) or the chain ends without a code, the boundaries
+/// at the record's `point` answer (none at sea).
+pub fn parent_cc(geo: &Index, parent: u32, point: Option<(f32, f32)>) -> [u8; 2] {
+    let mut seen = [NO_DATA; COUNTRY_WALK_STEPS];
+    let mut poly = parent;
+    for step in 0..COUNTRY_WALK_STEPS {
+        let Some(ap) = (poly != NO_DATA).then(|| polygon_raw(geo, poly)).flatten() else { break };
+        if ap.country_code != 0 {
+            return cc_of(ap.country_code);
+        }
+        seen[step] = poly;
+        let Some(parents) = geo.admin_parents.as_ref().filter(|p| u64::from(poly) < p.len() / 4) else { break };
+        poly = parents.read_at::<u32>(u64::from(poly));
+        if seen[..=step].contains(&poly) {
+            break;
+        }
+    }
+    point
+        .and_then(|(lat, lng)| geo.find_admin(f64::from(lat), f64::from(lng)).country_code)
+        .map_or([0, 0], |cc| cc.map(|b| b.to_ascii_uppercase()))
 }
 
 /// The kind and type of a boundary by its label node. A label without a settlement type

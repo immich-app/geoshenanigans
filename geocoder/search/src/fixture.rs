@@ -209,6 +209,11 @@ impl Geo {
         (p.category, p.tier, p.flags) = (category, tier, flags);
     }
 
+    /// POI `poi` as lying in the polygon `poly`, its parent_poly_id.
+    pub fn poi_parent_poly(&mut self, poi: u32, poly: u32) {
+        self.pois[poi as usize].parent_poly_id = poly;
+    }
+
     /// POI `poi` as hanging from the street named `street`.
     pub fn poi_parent_street(&mut self, poi: u32, street: &str) {
         self.pois[poi as usize].parent_street_id = self.string(street);
