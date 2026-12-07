@@ -1154,8 +1154,8 @@ struct ArcCells {
     CellList of(uint32_t a) const { return {cells.data() + at[a], cells.data() + at[a + 1]}; }
 };
 
-ArcCells tier_arc_cells(const AdminArcs& arcs, const AdminExactRings& store, size_t t, unsigned threads) {
-    const ArcTier& tier = arcs.stage->tiers[t];
+ArcCells tier_arc_cells(const AdminArcs& arcs, const AdminExactRings& store, const ArcTier& tier,
+                        const ArcTierState& state, unsigned threads) {
     const size_t n = tier.set == ArcSet::Full ? arcs.arcs.size() : arcs.minimal.arcs.size();
     // Longest first, a few at a time: started last, a long arc would leave
     // one core working alone.
@@ -1181,7 +1181,7 @@ ArcCells tier_arc_cells(const AdminArcs& arcs, const AdminExactRings& store, siz
         Scratch& s = scratch[worker];
         for (size_t k = from; k < to; k++) {
             const uint32_t a = longest_first[k];
-            tier_vertices(arcs, store, tier, arcs.tiers[t], a, s.raw, s.stored);
+            tier_vertices(arcs, store, tier, state, a, s.raw, s.stored);
             s.vertices.resize(s.stored.size());
             for (size_t i = 0; i < s.stored.size(); i++) s.vertices[i] = s.stored[i].at;
             const size_t before = s.cells.size();
@@ -1206,13 +1206,17 @@ ArcCells tier_arc_cells(const AdminArcs& arcs, const AdminExactRings& store, siz
 
 AdminTierCells admin_tier_cells(const AdminArcs& arcs, const AdminExactRings& store, size_t t, unsigned threads,
                                 const std::function<void(const char*)>& phase_done) {
+    return admin_tier_cells(arcs, store, arcs.stage->tiers[t], arcs.tiers[t], threads, phase_done);
+}
+
+AdminTierCells admin_tier_cells(const AdminArcs& arcs, const AdminExactRings& store, const ArcTier& tier,
+                               const ArcTierState& state, unsigned threads, const std::function<void(const char*)>& phase_done) {
     if (threads == 0) threads = parallel_threads();
-    const ArcTier& tier = arcs.stage->tiers[t];
     // The exact tier's rings are the store's own: the same cycles its arcs chain.
     const bool exact = tier.set == ArcSet::Full && !tier.simplifies();
     const std::vector<uint32_t>& ring_refs = tier.set == ArcSet::Full ? arcs.ring_refs : arcs.minimal.ring_refs;
     const std::vector<ArcRef>& refs = tier.set == ArcSet::Full ? arcs.refs : arcs.minimal.refs;
-    const ArcCells arc_cells = tier_arc_cells(arcs, store, t, threads);
+    const ArcCells arc_cells = tier_arc_cells(arcs, store, tier, state, threads);
     if (phase_done) phase_done("arcs");
 
     auto in_set = [&](uint32_t p) {
@@ -1253,7 +1257,7 @@ AdminTierCells admin_tier_cells(const AdminArcs& arcs, const AdminExactRings& st
                 s.vertices.clear();
                 s.spans.clear();
                 for (uint32_t r = poly.first_ring; r < poly.first_ring + poly.ring_count; r++) {
-                    tier_ring(arcs, store, tier, arcs.tiers[t], r, s.ring, s.raw, s.stored);
+                    tier_ring(arcs, store, tier, state, r, s.ring, s.raw, s.stored);
                     s.spans.push_back({static_cast<uint32_t>(s.vertices.size()), static_cast<uint32_t>(s.ring.size())});
                     s.vertices.insert(s.vertices.end(), s.ring.begin(), s.ring.end());
                 }

@@ -91,7 +91,7 @@ struct OutlineCounts {
     // Polygons that keep their rings: over the area cap at every distance,
     // rings S2 refuses, at the antimeridian or a pole, an outline that
     // would leave the island.
-    size_t over_cap = 0, refused = 0, at_edge = 0, uncontained = 0;
+    size_t over_cap = 0, refused = 0, at_edge = 0, uncontained = 0, snap_fallbacks = 0;
     // Islands S2 takes only as their hulls, of the shapes' so far.
     size_t hulls = 0;
     // Outlines that gave something up to a neighbour, and the parts of them
@@ -108,6 +108,11 @@ struct OutlineCounts {
     size_t vertices_kept = 0, vertices_clipped = 0, vertices_blockers = 0;
 };
 
+struct OutlinePolygons {
+    std::vector<std::vector<std::vector<PackedLocation>>> polygons;
+    std::vector<bool> keep_fine;
+};
+
 // The polygons of `islands` a small preset's island layer ships, `keep`
 // marking them on the way in (kOutlined, else kLeftOut; parallel to its
 // polygons) and on the way out (the blockers kBlocker): each its rings, the
@@ -115,11 +120,9 @@ struct OutlineCounts {
 // its own rings for a blocker. `shapes` are the store's, `object_of` names
 // each polygon's object and `object_rank` each object's place in the
 // server's order.
-std::vector<std::vector<std::vector<PackedLocation>>> outward_outlines(const AdminExactRings& islands,
-                                                                       const IslandShapes& shapes,
-                                                                       const std::vector<uint32_t>& object_of,
-                                                                       const std::vector<uint32_t>& object_rank,
-                                                                       std::vector<uint8_t>& keep, unsigned threads,
-                                                                       OutlineCounts& counts);
+OutlinePolygons outward_outlines(const AdminExactRings& islands, const IslandShapes& shapes,
+                                 const std::vector<uint32_t>& object_of, const std::vector<uint32_t>& object_rank,
+                                 std::vector<uint8_t>& keep, unsigned threads, OutlineCounts& counts,
+                                 int output_grid_exponent);
 
 }  // namespace land

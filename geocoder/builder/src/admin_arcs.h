@@ -582,7 +582,8 @@ std::vector<bool> exact_rings_nest(const AdminExactRings& store, unsigned thread
 // `phase_done` is told as each step ends.
 ArcTierState build_arc_tier(const AdminArcs& arcs, const AdminExactRings& store, const ArcTier& tier,
                             const std::vector<bool>& nests_exact, unsigned threads,
-                            const std::function<void(const char*)>& phase_done = {});
+                            const std::function<void(const char*)>& phase_done = {},
+                            const std::vector<bool>& keep_fine_rings = {});
 
 // A coordinate on a grid of `step` e7 units, half up: floordiv(c + step / 2, step).
 inline int32_t snap(int32_t c, int32_t step) {
@@ -665,9 +666,11 @@ AdminArcs build_admin_arcs(const AdminExactRings& store, const std::vector<bool>
 // `in_minimal` is then unread. The arcs point at `stage` (AdminArcs::stage),
 // as do the blocks encoded from them and every subset of those: the stage,
 // its tiers and its strings must outlive them all (kAdminArcStage and
-// kWaterArcStage are static).
+// kWaterArcStage are static). In a coarsened full tier, keep_fine_rings
+// marks rings whose arcs and junctions keep the fine grid.
 AdminArcs build_arc_stage(const ArcStage& stage, const AdminExactRings& store, const std::vector<bool>& in_minimal,
-                          const std::string& prev_planet_dir, unsigned threads);
+                          const std::string& prev_planet_dir, unsigned threads,
+                          const std::vector<bool>& keep_fine_rings = {});
 
 // Ring `ring` of the store as set `set`'s refs chain its arcs: each arc
 // walked as its ref says, a junction two arcs share once, ending where it
@@ -773,6 +776,8 @@ struct AdminArcBlocks {
 // its arc blocks store it and every arc ending at a junction kept fine is
 // stored on the fine grid or finer. Logs its counts as ARC_CHECK lines.
 AdminArcBlocks encode_admin_arcs(const AdminArcs& arcs, const AdminExactRings& store, unsigned threads);
+ArcBlocks encode_arc_tier(const AdminArcs& arcs, const AdminExactRings& store, const ArcTier& tier,
+                          const ArcTierState& state, unsigned threads);
 
 // ring_folds_over's scratch, kept from one call to the next.
 struct FoldScratch {

@@ -53,13 +53,21 @@ struct ParsedData;
 
 namespace land {
 
+struct IslandSelection {
+    ArcBlocks arcs;
+    std::vector<CellItemPair> cells;
+};
+
 // What the small presets' island layers start from: the island layer's
 // objects (their areas summed), every polygon's rings as its simplified tier
 // stores them, and the polygons' identities.
 struct IslandSource {
     water::Build build;
     water::PolygonIdentities identities;
+    IslandSelection minimal_selection;
 };
+
+IslandSelection build_island_selection(const AdminArcs& arcs, const AdminExactRings& store, unsigned threads);
 
 // The rings of polygon p in set `set` at tier `tier` of `blocks`, as a
 // reader gets them: each closed, the outer first. Appended to `store` as
@@ -153,7 +161,8 @@ private:
 
 // The cover of mode `mode` (kPresetModes) of the build's admin polygons,
 // arcs, cells and place nodes, and for admin its major POI tier's polygons.
-std::unique_ptr<PlaceCover> mode_place_cover(const ParsedData& data, const std::string& mode);
+std::unique_ptr<PlaceCover> mode_place_cover(const ParsedData& data, const std::string& mode,
+                                            const IslandSelection& minimal_selection);
 
 // Each object's place in the server's order of the island records
 // (LandLayer::order: the object's area as its record holds it, then its

@@ -1155,7 +1155,8 @@ static std::string arc_step_name(const ArcStage& stage, const std::string& step)
 // Builds the tiers of `set` in the stage's order onto arcs.tiers, which holds every tier before
 // them: the full set's come first.
 static void build_set_tiers(AdminArcs& arcs, const AdminExactRings& store, ArcSet set, unsigned threads,
-                            std::chrono::steady_clock::time_point& t, CpuTicks& cpu) {
+                            std::chrono::steady_clock::time_point& t, CpuTicks& cpu,
+                            const std::vector<bool>& keep_fine_rings = {}) {
     const ArcStage& stage = *arcs.stage;
     for (size_t k = 0; k < stage.tier_count; k++) {
         const ArcTier& tier = stage.tiers[k];
@@ -1163,13 +1164,14 @@ static void build_set_tiers(AdminArcs& arcs, const AdminExactRings& store, ArcSe
         if (arcs.tiers.size() != k) throw std::logic_error("the full set's arc tiers must precede the minimal set's");
         arcs.tiers.push_back(build_arc_tier(arcs, store, tier, arcs.nests_exact, threads, [&](const char* step) {
             log_phase(arc_step_name(stage, std::string(tier.dir) + " " + step).c_str(), t, cpu);
-        }));
+        }, keep_fine_rings));
         log_phase(arc_step_name(stage, tier.dir).c_str(), t, cpu);
     }
 }
 
 static AdminArcs build_full_arc_stage(const ArcStage& stage, const AdminExactRings& store,
-                                      const std::string& prev_planet_dir, unsigned threads) {
+                                      const std::string& prev_planet_dir, unsigned threads,
+                                      const std::vector<bool>& keep_fine_rings = {}) {
     threads = std::min(threads ? threads : parallel_threads(), kArcTopologyMaxThreads);
     auto t = std::chrono::steady_clock::now();
     auto cpu = CpuTicks::now();
@@ -1198,7 +1200,7 @@ static AdminArcs build_full_arc_stage(const ArcStage& stage, const AdminExactRin
     arcs.nests_exact = exact_rings_nest(store, threads);
     arcs.rings_nest_raw = static_cast<size_t>(std::count(arcs.nests_exact.begin(), arcs.nests_exact.end(), false));
     log_phase(step_name("exact nesting").c_str(), t, cpu);
-    build_set_tiers(arcs, store, ArcSet::Full, threads, t, cpu);
+    build_set_tiers(arcs, store, ArcSet::Full, threads, t, cpu, keep_fine_rings);
 
     const AdminArcCounts& c = arcs.counts;
     std::ostringstream line;
@@ -1273,8 +1275,8 @@ AdminArcs build_admin_arcs(const AdminExactRings& store, const std::vector<bool>
 }
 
 AdminArcs build_arc_stage(const ArcStage& stage, const AdminExactRings& store, const std::vector<bool>& in_minimal,
-                          const std::string& prev_planet_dir, unsigned threads) {
-    AdminArcs arcs = build_full_arc_stage(stage, store, prev_planet_dir, threads);
+                          const std::string& prev_planet_dir, unsigned threads, const std::vector<bool>& keep_fine_rings) {
+    AdminArcs arcs = build_full_arc_stage(stage, store, prev_planet_dir, threads, keep_fine_rings);
     build_minimal_admin_arcs(arcs, store, in_minimal, prev_planet_dir, threads);
     return arcs;
 }

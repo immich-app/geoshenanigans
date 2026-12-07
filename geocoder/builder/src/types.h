@@ -538,6 +538,8 @@ inline constexpr double kOutlineAreaCapFraction = 0.25;
 inline constexpr double kOutlineAreaCapFloorM2 = 1e6;
 // 1e-5 degrees, kSimplifiedGridE7.
 inline constexpr int kOutlineGridExponent = 5;
+inline constexpr int kOutlineMinimalGridExponent = 4;
+inline constexpr int32_t kOutlineMinimalGridE7 = 1000;
 // An outline's longest edge: the reader's straight e7 lines stay within a
 // few metres of its geodesic edges up to 80 degrees of latitude.
 inline constexpr double kOutlineMaxEdgeM = 10000;
@@ -568,6 +570,12 @@ inline constexpr ArcTier kOutlineTiers[] = {
 inline constexpr size_t kOutlineTier = 0;
 inline constexpr ArcStage kOutlineStage{"Island outline", "outline", kOutlineTiers, std::size(kOutlineTiers),
                                         ArcCuts::Junctions, "."};
+inline constexpr ArcTier kOutlineTiersMinimal[] = {
+    {ArcSet::Full, "outline", kOutlineStoreToleranceM, 0, kOutlineMinimalGridE7, kSimplifiedGridE7, true, true},
+    kOutlineTiers[1],
+};
+inline constexpr ArcStage kOutlineStageMinimal{"Island outline", "outline", kOutlineTiersMinimal,
+                                               std::size(kOutlineTiersMinimal), ArcCuts::Junctions, "."};
 }  // namespace land
 static_assert(kWaterArcTierCount <= kArcTierCount, "the encoded arcs hold kArcTierCount tiers at most");
 
@@ -584,7 +592,7 @@ static constexpr uint32_t kRefChunkMin = 4;
 static constexpr uint32_t kRefChunkMax = 16;
 static constexpr uint64_t kRefChunkCutMask = 7;
 constexpr bool every_fine_grid_is_its_tiers_or_finer() {
-    for (const ArcStage* stage : {&kAdminArcStage, &kWaterArcStage, &land::kStage, &land::kOutlineStage})
+    for (const ArcStage* stage : {&kAdminArcStage, &kWaterArcStage, &land::kStage, &land::kOutlineStage, &land::kOutlineStageMinimal})
         for (size_t t = 0; t < stage->tier_count; t++)
             if (stage->tiers[t].fine_grid_e7 > stage->tiers[t].grid_e7) return false;
     return true;

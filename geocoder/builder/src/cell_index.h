@@ -35,6 +35,9 @@ struct AdminTierCells {
 };
 AdminTierCells admin_tier_cells(const AdminArcs& arcs, const AdminExactRings& store, size_t t, unsigned threads = 0,
                                 const std::function<void(const char*)>& phase_done = {});
+AdminTierCells admin_tier_cells(const AdminArcs& arcs, const AdminExactRings& store, const ArcTier& tier,
+                                const ArcTierState& state, unsigned threads,
+                                const std::function<void(const char*)>& phase_done = {});
 
 // Fills the admin cell indexes the reader reads (data.admin_index_cells,
 // data.admin_minimal_index_cells) from the arc stage's tiers (`arcs` of

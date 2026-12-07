@@ -703,7 +703,7 @@ public:
     // on its own grid, every arc and junction there, and keeps the rings
     // that collapses fine (keep_collapsing_rings_fine). The segment grid
     // must be gone (count_left).
-    void coarsen(ArcTierCounts& counts) {
+    void coarsen(ArcTierCounts& counts, const std::vector<bool>& keep_fine_rings) {
         std::vector<Scratch> scratch(threads_);
         fine_valid_.assign(store_.rings.size(), 0);
         fine_winding_.assign(store_.rings.size(), 0);
@@ -734,6 +734,15 @@ public:
         }, threads_);
         parallel_sort(ends_.begin(), ends_.end(), std::less<ArcEnd>(), threads_);
         kept_fine_.assign(store_.rings.size(), 0);
+        if (!keep_fine_rings.empty()) {
+            std::vector<uint32_t> arcs;
+            for (uint32_t r : rings_) {
+                if (!keep_fine_rings[r]) continue;
+                for (uint32_t i = set_.ring_refs()[r]; i < set_.ring_refs()[r + 1]; ++i)
+                    arcs.push_back(set_.refs()[i].arc);
+            }
+            keep_fine(std::move(arcs));
+        }
         keep_collapsing_rings_fine(rings_, counts);
     }
 
@@ -1457,13 +1466,15 @@ std::vector<bool> exact_rings_nest(const AdminExactRings& store, unsigned thread
 
 ArcTierState build_arc_tier(const AdminArcs& arcs, const AdminExactRings& store, const ArcTier& tier,
                             const std::vector<bool>& nests_exact, unsigned threads,
-                            const std::function<void(const char*)>& phase_done) {
+                            const std::function<void(const char*)>& phase_done, const std::vector<bool>& keep_fine_rings) {
     auto done = [&](const char* step) {
         if (phase_done) phase_done(step);
     };
     if (threads == 0) threads = parallel_threads();
     if (nests_exact.size() != store.polygons.size())
         throw std::logic_error("exact nesting marks out of step with the polygons");
+    if (!keep_fine_rings.empty() && keep_fine_rings.size() != store.rings.size())
+        throw std::logic_error("fine grid marks out of step with the rings");
     ArcTierState state;
     if (!tier.simplifies()) {
         const SetArcs set(arcs, store, tier.set);
@@ -1500,7 +1511,7 @@ ArcTierState build_arc_tier(const AdminArcs& arcs, const AdminExactRings& store,
         builder.count_left(fine);
         state.counts.fine_crossings_left = fine.crossings_left;
         done("fine grid left");
-        builder.coarsen(state.counts);
+        builder.coarsen(state.counts, keep_fine_rings);
         done("coarsen");
         builder.build_grid();
         done("coarse segment grid");

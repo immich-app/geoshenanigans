@@ -731,7 +731,7 @@ inline void reorder_interps(ParsedData& data, unsigned threads = 0) {
 // rings and admin cell entries in lockstep; returns old_to_new.
 // Other references to polygons are the caller's to remap.
 inline std::vector<uint32_t> permute_admin_polygons(ParsedData& data, const std::vector<uint32_t>& order,
-                                                    unsigned threads) {
+                                                    unsigned threads, std::vector<CellItemPair>* selection_cells = nullptr) {
     const size_t n = order.size();
     auto& arc_polygons = data.admin_arcs.polygons;
     if (!arc_polygons.empty() && arc_polygons.size() != n)
@@ -743,11 +743,13 @@ inline std::vector<uint32_t> permute_admin_polygons(ParsedData& data, const std:
     if (exact.size() == n) exact = gather(exact, order, threads);
     if (!arc_polygons.empty()) arc_polygons = gather(arc_polygons, order, threads);
     for (std::vector<CellItemPair>* cells :
-         {&data.admin_index_cells, &data.admin_minimal_index_cells, &data.admin_country_cells})
+         {&data.admin_index_cells, &data.admin_minimal_index_cells, &data.admin_country_cells, selection_cells}) {
+        if (!cells) continue;
         remap_cell_pairs(*cells, [&](uint32_t& id) {
             const uint32_t masked = id & ID_MASK;
             if (masked < n) id = old_to_new[masked] | (id & INTERIOR_FLAG);
         });
+    }
     return old_to_new;
 }
 
@@ -770,7 +772,8 @@ inline std::vector<uint64_t> exact_outer_least_vertices(const AdminExactRings& e
 // Sorts admin polygons by (name, level, country, their exact rings' vertex
 // occurrences, the smallest vertex of their exact outer ring, osm id): none
 // of which hangs on a ring's rotation or direction, or on slots.
-inline void reorder_admin_polygons(ParsedData& data, unsigned threads = 0) {
+inline void reorder_admin_polygons(ParsedData& data, unsigned threads = 0,
+                                   std::vector<CellItemPair>* selection_cells = nullptr) {
     if (data.admin_polygons.empty()) return;
 
     const size_t n = data.admin_polygons.size();
@@ -801,7 +804,7 @@ inline void reorder_admin_polygons(ParsedData& data, unsigned threads = 0) {
                    parallel_sort_indices(n, admin_less, [](uint32_t, uint32_t) { return true; }, threads));
     // No dedup happens in this sort — just a permutation — so
     // admin_osm_ids keeps its size.
-    const std::vector<uint32_t> old_to_new = permute_admin_polygons(data, order, threads);
+    const std::vector<uint32_t> old_to_new = permute_admin_polygons(data, order, threads, selection_cells);
 
     auto remap_each = [&](size_t count, auto&& remap_one) {
         parallel_for(count, [&](size_t b, size_t e, unsigned) {

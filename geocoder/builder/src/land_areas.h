@@ -29,10 +29,4 @@ water::Build assemble_coast(std::vector<CoastWay> ways);
 // polygons' identities (island_presets.h).
 void write_regions(water::Build build, const char* layer, const std::string& output, const std::string& previous,
                    bool continents, bool multi, unsigned threads, IslandSource* source = nullptr);
-// Writes `build`'s polygons (`identities` theirs) in the outline tier
-// (kOutlineStage) at <region>/<layer>/ for the planet and, with
-// `continents`, each continent.
-void write_outline_layer(water::Build build, water::PolygonIdentities identities, const std::string& layer,
-                         const std::string& output, const std::string& previous, bool continents, unsigned threads);
-
 }  // namespace land
