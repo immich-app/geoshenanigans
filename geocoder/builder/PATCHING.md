@@ -217,8 +217,10 @@ geocoder-patch old/ patch.gcpatch → new/  (must be byte-identical to fresh bui
   are three footers, which merge as a dir without the files does; a dir that gets its first
   address point or loses its last is patched like any other day: its points go as one INSERT
   or one DELETE, and their footprints as the child stream of that merge.
-  The string tiers are FCC2 files, front-coded buckets cut by content (`src/string_files.h`);
-  the diff decodes each tier it reads into its pool and diffs the pools.
+  The string tiers are FCC4 files, front-coded buckets cut by content, each string a one-byte
+  header of its shared prefix and suffix lengths and each bucket's table entry the count of its
+  strings (`src/string_files.h`); a string's id is its tier's base plus its rank among the tier's
+  strings. The diff decodes each tier it reads into its pool and diffs the pools.
   The five per-record side files (`way_parents.bin`, `way_postcodes.bin`, `interp_postcodes.bin`,
   `addr_postcodes.bin`, `addr_cities.bin`) are side blocks on disk (`src/side_blocks.h`); the diff decodes each into
   its u32 values, and a side file's section carries those: its sizes are 4 bytes a value, and a
@@ -284,16 +286,16 @@ finish the last frame and close the raw file before opening dataset outputs.
   most 4,096 sampled keys, at most 4,096 buckets and a 4 KiB key filter.
   A single 512 KiB cache retains complete lookup tables that fit. Once
   that budget is used, further tables use the positional windows. Each
-  string field remembers its current range of old offsets and the shift
+  string field remembers its current range of old ids and the shift
   for that range. Explicit string pairs still take precedence.
 - **Old files and strings.** Old records and their geometry advance in
   bounded windows. Long unchanged spans use `copy_file_range` where
   supported, then start writeback of the range they copied. Without it,
   the chain dictionary's copies at 32 MiB left enough dirty pages that
-  later writes waited in dirty page throttling. FCC2 has independent
+  later writes waited in dirty page throttling. FCC4 has independent
   table, body and lookahead positions so peeking at the following bucket
   preserves the current bucket. Only bounded strings and buckets are
-  decoded. The new FCC2 table is written to scratch and appended after the
+  decoded. The new FCC4 table is written to scratch and appended after the
   body. On Linux, the writer starts asynchronous writeback of completed
   512 KiB regions as it emits later buckets. This limits stalls on dirty
   output pages at 32 MiB.
@@ -444,7 +446,7 @@ and 1450 s in 32 MiB (19.2 GiB).
 
 **Diff tool:**
 1. Build string-level diff (per tier, keep the longest run of common strings in the same order, every one of them in a sorted tier; emit the other old strings as deleted and the other new ones as added, with their new index unless the new tier is sorted)
-2. Build string remap (old string pool offsets → new, derived from string diff); the surviving strings no tier's edit keeps go as pairs, at most 65,536 of them (v12: with more, none does, and step 3 sends their values)
+2. Build string remap (old string ids → new, derived from string diff); the surviving strings no tier's edit keeps go as pairs, at most 65,536 of them (v12: with more, none does, and step 3 sends their values)
 3. For each data file: apply string remap to old, match records by content hash (for ways: also fix node_offset/vertex_offset fields), build merge sequence (MATCH/INSERT/DELETE at record stride); past the pairs' cap, the MATCH records' fields that hold a moved string go as string fixups, and the side files' values that hold one as changes. (v14) The admin geometry merges by slot: `arc_index.bin` and `admin_polygons.bin` record j against old record j, tombstones included (no content match), their byte streams a block per record along them, ahead of the admin cells
 4. For coordinate files (nodes/vertices): derive merge from parent way/polygon merge — verify node blocks match before COPY, INSERT if nodes changed
 5. Derive ID remaps from merge sequences (MATCH ops define old→new record correspondence)
@@ -497,13 +499,13 @@ A client holds some variant dirs (a mode dir, maybe a quality and a poi dir)
 and patches each one from its own files only: the patcher never reads
 outside the dir it is given, and CI applies every patch to an isolated copy
 of the old dir (`tools/link_client_files.sh`) to prove it. Every dir of a
-build shares one global string layout, so each tier's offsets are the sum of
-the tier sizes before it, which the patch carries.
+build shares one global string layout, so each tier's ids start at the sum
+of the string counts of the tiers before it, which the patch carries.
 
 - **Shipped tier**: a `strings_<tier>.bin` the old and new dir both hold
   (empty pools count). The patch sends its pool's string diff and size and
   its files' hash stamps; the patcher rebuilds it and derives its remap runs
-  from the same walk. The walk passes the old FCC2 file a bucket at a time
+  from the same walk. The walk passes the old FCC4 file a bucket at a time
   (`string_files::Decoder`), giving back the pages of its body and of its
   bucket table behind it, and encodes the new pool as it writes it, one
   bucket in memory, its bucket table set aside in the scratch dir until the
@@ -519,7 +521,7 @@ the tier sizes before it, which the patch carries.
   (the names of POI tier 0, 1, 2, 3 in turn, each at its first record of
   that tier, so a reader walking the records reads the names front to
   back). A string a tier's order moves past others is deleted and added,
-  and its offset travels as a pair. A tier
+  and its id travels as a pair. A tier
   only the new dir holds is newly shipped: it counts as unshipped in the
   strings section, and its file comes whole in a full-replacement section.
 - **Referenced tier**: a tier that some string field of the dir's own old
@@ -529,13 +531,12 @@ the tier sizes before it, which the patch carries.
   the tier itself and sends the shift runs.
 - A tier neither shipped nor referenced sends nothing.
 
-Every run, derived or sent, shifts each offset it covers, with no
-string-start check against the old tier: every stored reference is a string
-start or NO_DATA (`partition_strings_into_tiers`), and the daily
+Every run, derived or sent, shifts each id it covers: every stored reference
+is a string id or NO_DATA (`partition_strings_into_tiers`), and the daily
 byte-identity check proves it.
 
 Dirs patched on different days don't fit together: the server combines a
-mode dir with a quality or poi dir by global string offsets, so the selected
+mode dir with a quality or poi dir by global string ids, so the selected
 dirs must all be patched to the same date and swapped in together.
 
 ### The water dirs
@@ -776,7 +777,7 @@ and the portal open it as it is. The nightly passes neither flag, so its
 outputs stay as they were.
 
 The place search index (`geocoder/search`) points into a selection's own
-files by record index and string offset, so it answers right only beside the
+files by record index and string id, so it answers right only beside the
 exact files it was built from. Its `search_meta.json` records the sha256 of
 each of them (`dataset`: admin_polygons, admin_rings, arc_index, arc_vertices,
 place_cells, place_hidden, place_nodes, poi_records, strings_core,
@@ -849,7 +850,7 @@ what they did. Three of the 7,115 photo-like points and one of the 421
 loc-to-city points (the same point in Libreville) lose the borough Nominatim
 names; the format 2 index gives the 32,152 Immich queries the same results.
 strings_core.bin still holds the five types' names: 17,519,267 B as `.zst`,
-11,681,413 on main. The build has one core tier, whose offsets the boundary
+11,681,413 on main. The build has one core tier, whose ids the boundary
 tiers and the POI tiers name, so admin carries it whole.
 
 The index meets the shipping size target when it adds at most 5% (zstd) to
@@ -1009,12 +1010,12 @@ build 23's unit of the old rows with their cells and entries files, and take
 257,858,727 B (245.91 MiB), and addresses and max, whose full
 dir holds the same two files, 0.14 MiB more than above too.
 
-## Patch Format (.gcpatch, version 32)
+## Patch Format (.gcpatch, version 34)
 
 Tag row files (`place_tags.bin`, `admin_tags.bin` and `poi_tags.bin`, ids 44–46)
 use STG1 in the dataset and the existing u32 logical rows in the patch.
-An absent row has no stored value. Offsets address the corresponding tag pool
-(ids 41–42), and the patch remaps those offsets within that pool.
+An absent row has no stored value. Its ids are ranks in the corresponding tag
+pool (ids 41–42), and the patch remaps those ids within that pool.
 
 Whole file is zstd-compressed for transport, at level 19 with its 8 MiB window
 pinned (`--zstd=wlog=23`, PATCH_ZSTD_WINDOW_LOG); a patcher built on the zstd
@@ -1024,8 +1025,8 @@ files, old file sizes and strings sections are read by position, everything
 after them by marker):
 
 ```
-Header: "GCPATCH\0" (8) + version=33 (u32) + flags=0 (u32)
-  (a v33 patcher accepts only v33 patches; the v8 to v33 changes are marked
+Header: "GCPATCH\0" (8) + version=34 (u32) + flags=0 (u32)
+  (a v34 patcher accepts only v34 patches; the v8 to v34 changes are marked
   below)
 
 Client Files: marker 0xFFFFFFF2 (u32) + n (u32)
@@ -1044,32 +1045,35 @@ Old file sizes: n (u32) + n × {file_id:u32, old_size:u64}
   file, which no build writes); 0 = absent. The patcher checks them first.)
 
 Strings: marker 0xFFFFFFF6 (u32)
-  + 7 × {old_size:u32, new_size:u32, old_gap:u32, new_gap:u32}
-  (core, street, addr, postcode, poi, tags_core, tags_poi).
-  Size counts the decoded bytes present. Size plus gap gives the extent
-  in strings_layout.json, including the unshipped tail of a POI tier.
+  + 8 × {old_strings:u32, new_strings:u32, old_gap:u32, new_gap:u32}
+  (core, street, addr, postcode, poi, tags_core, tags_poi, poi_everything).
+  Strings counts the strings present (v34; were the decoded bytes, string
+  ids being byte offsets then). Strings plus gap gives the extent in
+  strings_layout.json, including the unshipped tail of a POI tier.
   + shipped (u32, bit per tier the dir rebuilds; each must be a listed
   client file, and a listed tier without its bit comes in a per-file section)
   + sent (u32, bit per unshipped tier the dir's old files reference)
   + per tier in order:
-    shipped: old_hash:u64, new_hash:u64 (the FCC2 files' lane_hash: each
+    shipped: old_hash:u64, new_hash:u64 (the FCC4 files' lane_hash: each
       bucket's bytes then its table entry, then the footer, seeded with the
-      pool's size), n_added:u32, n_deleted:u32,
+      pool's strings), n_added:u32, n_deleted:u32,
       order:u32 (v9; 0 sorted: both tiers sort and an added string
       goes where it sorts; 1 indexed: the new indices follow the strings),
       [string\0] × n_added, indexed only [new index:u32] × n_added,
       [old index:u32] × n_deleted (indices and a sorted tier's added
       strings ascending; the patcher reads them where they sit, refuses an
-      old tier of another size or hash and checks the one it rebuilds)
+      old tier of another count of strings or hash and checks the one it
+      rebuilds)
     sent: n_runs:u32, runs_size:u32, runs of varint (start - previous end,
-      end - start, zigzag change of the shift), from the tier's old base
-  + n_pairs (u32) + [(old_off:u32, new_off:u32)] × n_pairs (surviving
+      end - start, zigzag change of the shift) over string ids, from the
+      tier's old base
+  + n_pairs (u32) + [(old_id:u32, new_id:u32)] × n_pairs (surviving
   strings no tier's edit keeps: they changed tier, or (v9) the POI tier's
   order moved them; out of a shipped or referenced tier; ascending by
-  old_off, each string once. The patcher reads them where they sit and
+  old_id, each string once. The patcher reads them where they sit and
   refuses one out of order) (v12) At most 65,536 (STRING_PAIRS_MAX), which
   the patcher looks up at random; it refuses more. A patch that moves more
-  strings sends n_pairs 0, and the patcher's remap leaves their old offsets
+  strings sends n_pairs 0, and the patcher's remap leaves their old ids
   as they were: the merge sections' string fixups give the MATCH records'
   fields that hold them their new values, and the sparse and parallel deltas
   send the side-file values that hold them as changes.
@@ -1160,7 +1164,7 @@ Per-file section: file_id (u32) + stride (u32) + old_size (u64) + new_size (u64)
     else replays this one as a MATCH of every record). new_size is old_size, and the patcher
     refuses any other ("Malformed copy-old section")
   stride=0xFC: sparse delta (value_stride, remap_kind, n, [(pos, value)] × n;
-    remap_kind 0 raw, 2 a string offset, as its file's row of
+    remap_kind 0 raw, 2 a string id, as its file's row of
     SPARSE_DELTA_FILES gives it, and the patcher refuses any other.
     v14: no kind 1, an admin id the patch remapped; v19: no kind 3, a
     16-byte postcode centroid, whose file merges instead; v24: file id 39,
@@ -1448,7 +1452,7 @@ own names beside the admin polygons.
 | 26 | `arc_index.bin` | merge by slot at stride 4, the record its block's offset (v14; v13: `postal_polygons.bin`), of the file's logical form: the file is a fixed index of the offsets and the end (build 33, `builder/src/fixed_index.h`), which the patcher decodes and encodes ("arc_index" family) and whose size and hash the client list gives |
 | 27 | `arc_vertices.bin` | child stream of arc_index, at stride 1 (v14; v13: `postal_vertices.bin`) |
 | 28 | `addr_vertices.bin` | child stream of addr_points, of the footprints' logical stream, at stride 2 (v18; was 1); whole in a dir whose address family has no record on either day |
-| 29-33 | `strings_core.bin` … `strings_poi.bin` | the strings section, of the decoded pools; a tier the old dir lacks, whole (its FCC2 file) |
+| 29-33 | `strings_core.bin` … `strings_poi.bin` | the strings section, of the decoded pools; a tier the old dir lacks, whole (its FCC4 file) |
 | 34 | `interp_postcodes.bin` | parallel delta along interp_ways, remap kind 2 |
 | 35 | `geo_entries.bin` | the geo index's blocks, rebuilt with `geo_cells.bin` (8) |
 | 36 | `postcode_grid.bin` | merge of the postcode grid's logical rows (`builder/src/postcode_grid.h`, decoded) at stride 24 (v20), no string field; the patcher encodes `postcode_grid.bin` from them |
@@ -1456,10 +1460,10 @@ own names beside the admin polygons.
 | 38 | `addr_cities.bin` | parallel delta along addr_points, remap kind 2 (v22), after `interp_postcodes.bin`'s |
 | 39 | `water_cut_arcs.bin` | a water dir's cut arcs: sparse delta of its u32 words, remap kind 0 (v24) |
 | 40 | `admin_own_names.bin` | merge at stride 8 (v25), string field `name_id` at byte 4 (the slot at 0 a polygon keeps), after the admin geometry |
-| 41, 42 | `strings_tags_core.bin`, `strings_tags_poi.bin` | FCC2 bundle tiers, edited in record order |
-| 43 | `strings_poi_everything.bin` | the planet everything tier’s FCC2 name pool, edited in slot order (v31) |
-| 44, 46 | `place_tags.bin`, `poi_tags.bin` | STG1 offsets remapped into the names dir's own tier. Place rows and compact POI tiers carry the parent's merge runs inline (stride 0xFE, v28). The all and everything POI tiers use sparse deltas by slot. |
-| 45 | `admin_tags.bin` | STG1 offsets into the names dir's own tier, sparse delta by polygon slot, string remap |
+| 41, 42 | `strings_tags_core.bin`, `strings_tags_poi.bin` | FCC4 bundle tiers, edited in record order |
+| 43 | `strings_poi_everything.bin` | the planet everything tier’s FCC4 name pool, edited in slot order (v31) |
+| 44, 46 | `place_tags.bin`, `poi_tags.bin` | STG1 ids (ranks) remapped into the names dir's own tier. Place rows and compact POI tiers carry the parent's merge runs inline (stride 0xFE, v28). The all and everything POI tiers use sparse deltas by slot. |
+| 45 | `admin_tags.bin` | STG1 ids (ranks) into the names dir's own tier, sparse delta by polygon slot, string remap |
 | 47–49 | `place_imp.bin`, `admin_imp.bin`, `poi_imp.bin` | SDB1 importance values and fallback overrides, no remap |
 | 50 | `search_chains.bin` | tuple source runs, inserted tuples and polygon slot edits |
 | 51–53 | `place_chains.bin`, `admin_chains.bin`, `poi_chains.bin` | SDB1 chain ids, remapped row merges |
@@ -1586,10 +1590,10 @@ about 26,000 of them.
 
 Each bundle holds bytewise-sorted key/value pairs separated by U+001E.
 U+001F separates each key from its value. A row holding only its existing
-name has offset NO_DATA. Places and admin slots share tier 5. POIs use
+name has id NO_DATA. Places and admin slots share tier 5. POIs use
 tier 6 and each POI directory ships a prefix ordered by the first tier
 that needs each bundle. The seven entries in `strings_layout.json` give
-the global offsets even for selections that omit tiers. The planet's
+the global ids even for selections that omit tiers. The planet's
 `poi/everything` layout alone lists an eighth, its own name tier. Admin-minimal
 compacts its rows, slots and bundles.
 

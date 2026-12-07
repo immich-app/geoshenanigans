@@ -419,7 +419,8 @@ TEST(patch_format_hashed_old_files_are_the_ones_a_replay_copies_unread_or_copies
 
 TEST(patch_format_magic_and_version) {
     // GCPATCH_VERSION is bound to the value actually emitted/checked by the
-    // diff/patch tools. v33 adds the Cities landmarks' radius bytes, v32 the
+    // diff/patch tools. v34 makes string ids ranks, v33 adds the Cities
+    // landmarks' radius bytes, v32 the
     // land directories, v31 the eighth
     // string tier, v30 the four place type bits, v29 the search chain
     // dictionary and columns, v28 the detached tag columns' row runs, v27 the
@@ -429,7 +430,7 @@ TEST(patch_format_magic_and_version) {
     // logical stream; v22: the address points' addr:city side file; v20: the
     // postcode grid's logical stream; v19: the postcode centroids'). The
     // patcher accepts this version only.
-    CHECK_EQ(GCPATCH_VERSION, uint32_t(33));
+    CHECK_EQ(GCPATCH_VERSION, uint32_t(34));
     const char expect[8] = {'G','C','P','A','T','C','H','\0'};
     for (int i = 0; i < 8; i++) CHECK_EQ(GCPATCH_MAGIC[i], expect[i]);
 }
@@ -882,7 +883,7 @@ TEST(patch_format_lane_hasher_equals_lane_hash_over_any_split) {
     CHECK_EQ(blind, size_t(0));
 }
 
-// --- string offset fields ---
+// --- string id fields ---
 
 TEST(patch_format_string_fields_match_the_record_layouts) {
     using V = std::vector<size_t>;
@@ -902,7 +903,7 @@ TEST(patch_format_string_fields_match_the_record_layouts) {
     CHECK(string_field_offsets(PatchFileId::STREET_NODES).empty());
     CHECK(string_field_offsets(PatchFileId::POI_VERTICES).empty());
 
-    // Sparse files: string offsets are kind 2 (the u32 itself); kind 0 holds
+    // Sparse files: string ids are kind 2 (the u32 itself); kind 0 holds
     // admin slots and a water dir's cut arc words, raw. No other kind names a
     // file (kind 3 was the 16-byte postcode centroids', which merge as
     // logical rows from v19).
@@ -951,8 +952,8 @@ TEST(patch_format_v19_names_no_file_for_ids_24_and_25) {
 }
 
 // v22: file id 38 names addr_cities.bin, an address point's addr:city as a
-// core string offset, which follows addr_points.bin as a parallel delta of
-// string offsets (remap kind 2) after the other side files; id 36 is still
+// core string id, which follows addr_points.bin as a parallel delta of
+// string ids (remap kind 2) after the other side files; id 36 is still
 // the postcode grid's (v20), and id 37, which named no file in v22, the
 // postal cities' (v23), which merge and travel in no delta.
 TEST(patch_format_v22_sends_the_addr_cities_after_the_other_side_files) {
@@ -975,7 +976,7 @@ TEST(patch_format_v22_sends_the_addr_cities_after_the_other_side_files) {
 
 // v25: file id 40 names admin_own_names.bin, the own name of each polygon
 // that goes by its place node's English name (types.h AdminOwnName): records
-// of 8 bytes, the polygon's slot and its own name, a string offset at byte 4,
+// of 8 bytes, the polygon's slot and its own name, a string id at byte 4,
 // which merge as a record file of a string field, after the postal cities
 // (37) and the water cut arcs (39). No sparse or parallel delta carries it,
 // and no replay copies it unread.
@@ -2622,6 +2623,16 @@ std::string pool_of(std::vector<std::string> words) {
     return pool_in_order(words);
 }
 
+// A pool's strings in order: string k has rank k.
+std::vector<std::string> strings_of(const std::string& pool) {
+    std::vector<std::string> out;
+    for (size_t i = 0; i < pool.size(); i += strlen(pool.c_str() + i) + 1) out.emplace_back(pool.c_str() + i);
+    return out;
+}
+
+// How many strings a pool holds.
+uint32_t strings_in(const std::string& pool) { return static_cast<uint32_t>(std::count(pool.begin(), pool.end(), '\0')); }
+
 // d as the strings section carries a shipped tier.
 std::vector<char> bytes_of(const StringTierDiff& d) {
     std::vector<char> out;
@@ -2653,7 +2664,7 @@ struct TierEdit {
     StringTierEdit edit() const { return edit_of(bytes); }
 };
 
-// The hash of a pool's FCC2 file (string_tier_file_hash), as the diff takes
+// The hash of a pool's FCC4 file (string_tier_file_hash), as the diff takes
 // it from the file.
 uint64_t pool_file_hash(std::string_view pool) {
     const std::vector<uint8_t> f = string_files::encode(pool.data(), pool.size());
@@ -2662,16 +2673,17 @@ uint64_t pool_file_hash(std::string_view pool) {
 
 // A shipped tier's pools as the diff loads them, with their files' hashes.
 StringTierPools pools_of(const std::string& o, const std::string& n) {
-    return {o.data(), o.size(), n.data(), n.size(), pool_file_hash(o), pool_file_hash(n)};
+    return {o.data(), o.size(), n.data(), n.size(), pool_file_hash(o), pool_file_hash(n), strings_in(o), strings_in(n)};
 }
 
 TierEdit tier_edit(const std::string& o, const std::string& n) {
-    std::unordered_map<std::string, uint32_t> new_at;
-    for (size_t i = 0; i < n.size(); i += strlen(n.c_str() + i) + 1) new_at[n.c_str() + i] = (uint32_t)i;
+    std::unordered_map<std::string, uint32_t> new_rank;
+    const std::vector<std::string> os = strings_of(o), ns = strings_of(n);
+    for (uint32_t k = 0; k < ns.size(); k++) new_rank[ns[k]] = k;
     std::vector<std::pair<uint32_t, uint32_t>> common;
-    for (size_t i = 0; i < o.size(); i += strlen(o.c_str() + i) + 1) {
-        auto it = new_at.find(o.c_str() + i);
-        if (it != new_at.end()) common.push_back({(uint32_t)i, it->second});
+    for (uint32_t k = 0; k < os.size(); k++) {
+        auto it = new_rank.find(os[k]);
+        if (it != new_rank.end()) common.push_back({k, it->second});
     }
     TierEdit e;
     e.kept = kept_strings(common);
@@ -2681,26 +2693,27 @@ TierEdit tier_edit(const std::string& o, const std::string& n) {
 }
 
 // The per-string pairs the patcher used to hold: every surviving string's old
-// start → new start.
+// id → new id, where they differ.
 std::unordered_map<uint32_t, uint32_t> pairs_of(const std::string& o, const std::string& n, uint32_t ob, uint32_t nb) {
-    std::unordered_map<std::string, uint32_t> new_at;
-    for (size_t i = 0; i < n.size(); i += strlen(n.c_str() + i) + 1) new_at[n.c_str() + i] = nb + (uint32_t)i;
+    std::unordered_map<std::string, uint32_t> new_id;
+    const std::vector<std::string> os = strings_of(o), ns = strings_of(n);
+    for (uint32_t k = 0; k < ns.size(); k++) new_id[ns[k]] = nb + k;
     std::unordered_map<uint32_t, uint32_t> out;
-    for (size_t i = 0; i < o.size(); i += strlen(o.c_str() + i) + 1) {
-        auto it = new_at.find(o.c_str() + i);
-        if (it != new_at.end() && it->second != ob + i) out[ob + (uint32_t)i] = it->second;
+    for (uint32_t k = 0; k < os.size(); k++) {
+        auto it = new_id.find(os[k]);
+        if (it != new_id.end() && it->second != ob + k) out[ob + k] = it->second;
     }
     return out;
 }
 
-// Every string start of a pool, as global offsets from base.
-std::vector<uint32_t> starts_of(const std::string& pool, uint32_t base) {
-    std::vector<uint32_t> out;
-    for (size_t i = 0; i < pool.size(); i += strlen(pool.c_str() + i) + 1) out.push_back(base + (uint32_t)i);
+// Every string id of a pool from base: base plus each string's rank.
+std::vector<uint32_t> ids_of(const std::string& pool, uint32_t base) {
+    std::vector<uint32_t> out(strings_in(pool));
+    for (uint32_t k = 0; k < out.size(); k++) out[k] = base + k;
     return out;
 }
 
-// A shipped tier's walk (rebuild_string_tier) over an old pool's FCC2 file
+// A shipped tier's walk (rebuild_string_tier) over an old pool's FCC4 file
 // in memory, its runs added to remap: the new file it wrote (its hash in the
 // walk's new_hash, as the patcher fills it) and the pool it holds, and what it
 // read and wrote.
@@ -2726,16 +2739,16 @@ Rebuilt rebuild(std::string_view old_pool, const StringTierEdit& edit, const Str
     return rebuild_file(string_files::encode(old_pool.data(), old_pool.size()), edit, at, remap);
 }
 
-// The place of a tier at old offset ob and new offset nb whose new pool is n.
+// The place of a tier at old base ob and new base nb whose new pool is n.
 StringTierPlace place_of(uint32_t ob, uint32_t nb, const std::string& n) {
-    return {ob, nb, static_cast<uint32_t>(n.size())};
+    return {ob, nb, strings_in(n)};
 }
 
 }  // namespace
 
 TEST(patch_format_string_remap_runs_match_per_string_pairs) {
-    // Random edits to two tiers: every string start (kept, deleted or
-    // unmoved) and every offset past the tiers maps exactly as the pairs did.
+    // Random edits to two tiers: every string id (kept, deleted or unmoved)
+    // and every id past the tiers maps exactly as the pairs did.
     uint64_t seed = 7;
     auto rnd = [&](uint32_t n) { seed = seed * 6364136223846793005ull + 1442695040888963407ull; return (uint32_t)(seed >> 33) % n; };
     auto word = [&] { std::string w; for (uint32_t k = 0, len = 1 + rnd(5); k < len; k++) w.push_back('a' + rnd(6)); return w; };
@@ -2758,8 +2771,8 @@ TEST(patch_format_string_remap_runs_match_per_string_pairs) {
         for (int t = 0; t < 2; t++) {
             rebuild(olds[t], tier_edit(olds[t], news[t]).edit(), place_of(ob, nb, news[t]), remap);
             for (auto& kv : pairs_of(olds[t], news[t], ob, nb)) want.insert(kv);
-            for (uint32_t v : starts_of(olds[t], ob)) looked_up.push_back(v);
-            ob += olds[t].size(); nb += news[t].size();
+            for (uint32_t v : ids_of(olds[t], ob)) looked_up.push_back(v);
+            ob += strings_in(olds[t]); nb += strings_in(news[t]);
         }
         const std::vector<char> moved = pair_bytes({{ob + 100, 3}});  // a string that moved tier
         remap.finish(pair_table(moved));
@@ -2773,10 +2786,10 @@ TEST(patch_format_string_remap_runs_match_per_string_pairs) {
     }
 }
 
-TEST(patch_format_derived_and_sent_string_runs_map_every_offset_alike) {
+TEST(patch_format_derived_and_sent_string_runs_map_every_id_alike) {
     // Random edits to a tier: the runs the patcher derives from the tier's
-    // old pool and the runs the diff sends for it shift every offset alike,
-    // string start or not.
+    // old pool and the runs the diff sends for it shift every id alike, the
+    // ids either side of the tier too.
     uint64_t seed = 13;
     auto rnd = [&](uint32_t n) { seed = seed * 6364136223846793005ull + 1442695040888963407ull; return (uint32_t)(seed >> 33) % n; };
     auto word = [&] { std::string w; for (uint32_t k = 0, len = 1 + rnd(5); k < len; k++) w.push_back('a' + rnd(6)); return w; };
@@ -2789,9 +2802,9 @@ TEST(patch_format_derived_and_sent_string_runs_map_every_offset_alike) {
             if (kind != 1) n.push_back(w);  // kind 1: deleted
         }
         const std::string old_pool = pool_of(o), new_pool = pool_of(n);
-        const uint32_t ob = 1000 + rnd(50), nb = 1000 + rnd(50), end = ob + (uint32_t)old_pool.size();
+        const uint32_t ob = 1000 + rnd(50), nb = 1000 + rnd(50), end = ob + strings_in(old_pool);
         const TierEdit e = tier_edit(old_pool, new_pool);
-        const StringTierRuns runs = encode_string_tier_runs(old_pool.data(), old_pool.size(), ob, nb, e.kept);
+        const StringTierRuns runs = encode_string_tier_runs(ob, nb, e.kept);
         StringRemap derived(scratch_tables()), sent(scratch_tables());
         rebuild(old_pool, e.edit(), place_of(ob, nb, new_pool), derived);
         sent.add_sent_tier(runs.bytes.data(), runs.bytes.size(), runs.n_runs, ob, end);
@@ -2808,7 +2821,7 @@ TEST(patch_format_derived_and_sent_string_runs_map_every_offset_alike) {
 
 TEST(patch_format_string_remap_lookups_never_read_the_old_pool) {
     // The patcher releases a shipped tier's old pool once its walk is done:
-    // scribbled over afterwards, every string start still maps as the
+    // scribbled over afterwards, every string id still maps as the
     // per-string pairs did.
     const std::string o = pool_of({"a", "bb", "c", "dd", "e", "ff", "g"});
     const std::string n = pool_of({"a", "aa", "bb", "c", "e", "eee", "ff", "g", "h"});
@@ -2821,7 +2834,7 @@ TEST(patch_format_string_remap_lookups_never_read_the_old_pool) {
     std::fill(old_pool.begin(), old_pool.end(), 'x');
 
     const auto want = pairs_of(o, n, ob, nb);
-    for (uint32_t v : starts_of(o, ob)) {
+    for (uint32_t v : ids_of(o, ob)) {
         auto it = want.find(v);
         CHECK_EQ(remap.lookup(v), it != want.end() ? it->second : v);
     }
@@ -2829,31 +2842,31 @@ TEST(patch_format_string_remap_lookups_never_read_the_old_pool) {
 
 TEST(patch_format_sent_string_runs_map_every_string_start) {
     // A tier the client doesn't hold: its runs travel encoded and are looked
-    // up without the old pool, exactly for every string start.
+    // up without the old pool, exactly for every string id.
     const std::string o = pool_of({"a", "bb", "c", "dd", "e", "ff", "g"});
     const std::string n = pool_of({"a", "aa", "bb", "c", "e", "eee", "ff", "g", "h"});
     const uint32_t ob = 1000, nb = 990;
-    auto runs = encode_string_tier_runs(o.data(), o.size(), ob, nb, tier_edit(o, n).kept);
+    auto runs = encode_string_tier_runs(ob, nb, tier_edit(o, n).kept);
     StringRemap remap(scratch_tables());
-    remap.add_sent_tier(runs.bytes.data(), runs.bytes.size(), runs.n_runs, ob, ob + (uint32_t)o.size());
+    remap.add_sent_tier(runs.bytes.data(), runs.bytes.size(), runs.n_runs, ob, ob + strings_in(o));
     remap.finish();
     CHECK(!remap.empty());
     CHECK_EQ(remap.run_count(), size_t(runs.n_runs));
     auto want = pairs_of(o, n, ob, nb);
-    for (uint32_t v : starts_of(o, ob)) {
+    for (uint32_t v : ids_of(o, ob)) {
         auto it = want.find(v);
         CHECK_EQ(remap.lookup(v), it != want.end() ? it->second : v);
     }
     CHECK_EQ(remap.lookup(ob - 1), ob - 1);
-    CHECK_EQ(remap.lookup(ob + (uint32_t)o.size()), ob + (uint32_t)o.size());
+    CHECK_EQ(remap.lookup(ob + strings_in(o)), ob + strings_in(o));
 }
 
 TEST(patch_format_sent_string_runs_reject_malformed_input) {
     const std::string o = pool_of({"a", "b", "c", "d", "e", "f"});
     const std::string n = pool_of({"0", "a", "b", "bb", "c", "d", "e", "f"});
-    auto runs = encode_string_tier_runs(o.data(), o.size(), 100, 100, tier_edit(o, n).kept);
+    auto runs = encode_string_tier_runs(100, 100, tier_edit(o, n).kept);
     REQUIRE(runs.n_runs == 2);
-    const uint32_t end = 100 + (uint32_t)o.size();
+    const uint32_t end = 100 + strings_in(o);
     // What add_sent_tier refused the runs with, or "".
     auto add = [](const std::vector<char>& bytes, uint32_t n_runs, uint32_t tier_start, uint32_t tier_end) {
         StringRemap remap(scratch_tables());
@@ -2879,7 +2892,7 @@ TEST(patch_format_sent_string_runs_reject_malformed_input) {
     CHECK_EQ(add(encode({0, 0, 2}), 1, 100, end), malformed);  // empty run
     // A start past 2^32 must not wrap back into the tier.
     CHECK_EQ(add(encode({0xFFFFFFF0u, 4, 2}), 1, 100, end), malformed);
-    // Tiers are added in offset order; a tier below earlier runs is refused.
+    // Tiers are added in id order; a tier below earlier runs is refused.
     StringRemap remap(scratch_tables());
     remap.add_sent_tier(runs.bytes.data(), runs.bytes.size(), 2, 100, end);
     CHECK_EQ(refusal_of([&] { remap.add_sent_tier(runs.bytes.data(), runs.bytes.size(), 2, 50, end); }), malformed);
@@ -2888,9 +2901,9 @@ TEST(patch_format_sent_string_runs_reject_malformed_input) {
 TEST(patch_format_string_remap_maps_shipped_and_sent_tiers_and_tier_moves) {
     // Random builds of up to 5 tiers: some shipped (derived runs over the
     // client's own pools), the rest sent (runs decoded from the patch), and
-    // strings that move tier (pairs). Every old string start maps to where
-    // the diff's per-string remap (build_string_remap) sends it, and no run
-    // covers a pair's offset, so the lookup order can't matter.
+    // strings that move tier (pairs). Every old string id maps to where the
+    // diff's per-string remap (build_string_remap) sends it, and no run
+    // covers a pair's id, so the lookup order can't matter.
     uint64_t seed = 11;
     auto rnd = [&](uint32_t n) { seed = seed * 6364136223846793005ull + 1442695040888963407ull; return (uint32_t)(seed >> 33) % n; };
     auto word = [&] { std::string w; for (uint32_t k = 0, len = 1 + rnd(4); k < len; k++) w.push_back('a' + rnd(5)); return w; };
@@ -2917,26 +2930,31 @@ TEST(patch_format_string_remap_maps_shipped_and_sent_tiers_and_tier_moves) {
         }
         std::vector<uint32_t> ob(n_tiers + 1, 0), nb(n_tiers + 1, 0);
         for (int t = 0; t < n_tiers; t++) {
-            ob[t + 1] = ob[t] + (uint32_t)olds[t].size();
-            nb[t + 1] = nb[t] + (uint32_t)news[t].size();
+            ob[t + 1] = ob[t] + strings_in(olds[t]);
+            nb[t + 1] = nb[t] + strings_in(news[t]);
         }
-        // D: old start → new start of the same string, wherever it lives.
+        // D: old id → new id of the same string, wherever it lives.
         std::unordered_map<std::string, uint32_t> new_at;
-        for (int t = 0; t < n_tiers; t++)
-            for (uint32_t v : starts_of(news[t], nb[t])) new_at[news[t].c_str() + (v - nb[t])] = v;
+        for (int t = 0; t < n_tiers; t++) {
+            const std::vector<std::string> s = strings_of(news[t]);
+            for (uint32_t k = 0; k < s.size(); k++) new_at[s[k]] = nb[t] + k;
+        }
         std::unordered_map<uint32_t, uint32_t> D;
-        std::vector<RemapPair> moves;  // by old start
+        std::vector<RemapPair> moves;  // by old id
         auto tier_of = [&](uint32_t v, const std::vector<uint32_t>& b) {
             for (int t = 0; t < n_tiers; t++) if (v >= b[t] && v < b[t + 1]) return t;
             return -1;
         };
-        for (int t = 0; t < n_tiers; t++)
-            for (uint32_t v : starts_of(olds[t], ob[t])) {
-                auto it = new_at.find(olds[t].c_str() + (v - ob[t]));
+        for (int t = 0; t < n_tiers; t++) {
+            const std::vector<std::string> s = strings_of(olds[t]);
+            for (uint32_t k = 0; k < s.size(); k++) {
+                const uint32_t v = ob[t] + k;
+                auto it = new_at.find(s[k]);
                 if (it == new_at.end()) continue;
                 D[v] = it->second;
                 if (tier_of(it->second, nb) != t) moves.push_back({v, it->second});
             }
+        }
 
         const uint32_t shipped = rnd(1u << n_tiers);
         StringRemap remap(scratch_tables()), runs_only(scratch_tables());
@@ -2946,7 +2964,7 @@ TEST(patch_format_string_remap_maps_shipped_and_sent_tiers_and_tier_moves) {
                 if (shipped >> t & 1) {
                     rebuild(olds[t], e.edit(), place_of(ob[t], nb[t], news[t]), *r);
                 } else {
-                    auto runs = encode_string_tier_runs(olds[t].data(), olds[t].size(), ob[t], nb[t], e.kept);
+                    auto runs = encode_string_tier_runs(ob[t], nb[t], e.kept);
                     r->add_sent_tier(runs.bytes.data(), runs.bytes.size(), runs.n_runs, ob[t], ob[t + 1]);
                 }
             }
@@ -2955,16 +2973,16 @@ TEST(patch_format_string_remap_maps_shipped_and_sent_tiers_and_tier_moves) {
         remap.finish(pair_table(moved));
         runs_only.finish();
         // The hinted lookup answers alike, front to back as a replay looks
-        // offsets up in record order, and back to front.
+        // ids up in record order, and back to front.
         StringRemap::Hint forward, backward;
         for (int t = 0; t < n_tiers; t++)
-            for (uint32_t v : starts_of(olds[t], ob[t])) {
+            for (uint32_t v : ids_of(olds[t], ob[t])) {
                 auto it = D.find(v);
                 CHECK_EQ(remap.lookup(v), it != D.end() ? it->second : v);
                 CHECK_EQ(remap.lookup(v, forward), remap.lookup(v));
             }
         for (int t = n_tiers - 1; t >= 0; t--) {
-            const std::vector<uint32_t> starts = starts_of(olds[t], ob[t]);
+            const std::vector<uint32_t> starts = ids_of(olds[t], ob[t]);
             for (auto v = starts.rbegin(); v != starts.rend(); ++v) CHECK_EQ(remap.lookup(*v, backward), remap.lookup(*v));
         }
         for (auto [a, b] : moves) CHECK_EQ(runs_only.lookup(a), a);
@@ -3004,7 +3022,7 @@ TEST(patch_format_referenced_string_tiers_reads_the_listed_fields) {
     CHECK_EQ(mask_of(records({{0, 50, 59}})), 1u << (STRING_TIER_COUNT - 1));
     CHECK_EQ(mask_of(records({})), 0u);
     CHECK_EQ(refusal_of([&] { mask_of(records({{0, 1, 60}})); }),
-             std::string("test.bin references string offset 60 past the old pool (60 bytes)"));
+             std::string("test.bin references string 60 past the old pool (60 strings)"));
 }
 
 namespace {
@@ -3014,17 +3032,21 @@ namespace {
 struct RandomTiers {
     std::array<std::string, STRING_TIER_COUNT> olds, news;
     std::array<uint32_t, STRING_TIER_COUNT + 1> ob{}, nb{};
-    std::unordered_map<uint32_t, uint32_t> moved;  // old start → new start, every survivor (the diff's str_remap)
+    std::unordered_map<uint32_t, uint32_t> moved;  // old id → new id, every survivor (the diff's str_remap)
     // Fills `moved` from the pools.
     void find_moved() {
         std::unordered_map<std::string, uint32_t> new_at;
-        for (int t = 0; t < STRING_TIER_COUNT; t++)
-            for (uint32_t v : starts_of(news[t], nb[t])) new_at[news[t].c_str() + (v - nb[t])] = v;
-        for (int t = 0; t < STRING_TIER_COUNT; t++)
-            for (uint32_t v : starts_of(olds[t], ob[t])) {
-                auto it = new_at.find(olds[t].c_str() + (v - ob[t]));
-                if (it != new_at.end()) moved[v] = it->second;
+        for (int t = 0; t < STRING_TIER_COUNT; t++) {
+            const std::vector<std::string> s = strings_of(news[t]);
+            for (uint32_t k = 0; k < s.size(); k++) new_at[s[k]] = nb[t] + k;
+        }
+        for (int t = 0; t < STRING_TIER_COUNT; t++) {
+            const std::vector<std::string> s = strings_of(olds[t]);
+            for (uint32_t k = 0; k < s.size(); k++) {
+                auto it = new_at.find(s[k]);
+                if (it != new_at.end()) moved[ob[t] + k] = it->second;
             }
+        }
     }
     std::array<StringTierPools, STRING_TIER_COUNT> pools() const {
         std::array<StringTierPools, STRING_TIER_COUNT> p;
@@ -3078,8 +3100,8 @@ RandomTiers random_tiers(Rnd& rnd, PoolOrder order = PoolOrder::Sorted) {
     for (int t = 0; t < STRING_TIER_COUNT; t++) {
         r.olds[t] = order == PoolOrder::Sorted ? pool_of(o[t]) : pool_in_order(o[t]);
         r.news[t] = order == PoolOrder::Sorted ? pool_of(n[t]) : pool_in_order(n[t]);
-        r.ob[t + 1] = r.ob[t] + (uint32_t)r.olds[t].size();
-        r.nb[t + 1] = r.nb[t] + (uint32_t)r.news[t].size();
+        r.ob[t + 1] = r.ob[t] + strings_in(r.olds[t]);
+        r.nb[t + 1] = r.nb[t] + strings_in(r.news[t]);
     }
     r.find_moved();
     return r;
@@ -3111,8 +3133,8 @@ void decode_strings(const std::vector<char>& buf, const RandomTiers& r, DecodedS
 }
 
 // Random builds with every mix of shipped, referenced (sent) and neither
-// tiers: shipped tiers rebuild byte for byte, every string start of a shipped
-// or referenced tier maps exactly where the diff's per-string remap sends it,
+// tiers: shipped tiers rebuild byte for byte, every string id of a shipped or
+// referenced tier maps exactly where the diff's per-string remap sends it,
 // and no pair leaves a tier nobody looks up. Returns the pairs of strings
 // that kept their tier.
 size_t check_strings_section_round_trip(uint64_t seed, PoolOrder order) {
@@ -3132,12 +3154,12 @@ size_t check_strings_section_round_trip(uint64_t seed, PoolOrder order) {
         CHECK_EQ(s.pairs.size(), size_t(stats.n_pairs));
         const uint32_t looked_up = shipped | referenced;
         for (int t = 0; t < STRING_TIER_COUNT; t++) {
-            CHECK_EQ(s.old_size(t), uint32_t(r.olds[t].size()));
-            CHECK_EQ(s.new_size(t), uint32_t(r.news[t].size()));
+            CHECK_EQ(s.old_strings(t), strings_in(r.olds[t]));
+            CHECK_EQ(s.new_strings(t), strings_in(r.news[t]));
             CHECK_EQ(bool(s.sent >> t & 1), !(shipped >> t & 1) && (referenced >> t & 1) && !r.olds[t].empty());
             if (shipped >> t & 1) CHECK(dec.rebuilt[t] == r.news[t]);
             if (!(looked_up >> t & 1)) continue;
-            for (uint32_t v : starts_of(r.olds[t], r.ob[t])) {
+            for (uint32_t v : ids_of(r.olds[t], r.ob[t])) {
                 auto it = r.moved.find(v);
                 CHECK_EQ(remap.lookup(v), it != r.moved.end() ? it->second : v);
             }
@@ -3176,7 +3198,7 @@ TEST(patch_format_strings_section_round_trip) {
 
 TEST(patch_format_strings_section_round_trips_tiers_in_any_order) {
     // The POI tier is in record order: a string whose first record moves
-    // past others is deleted and added, and its offset goes as a pair.
+    // past others is deleted and added, and its id goes as a pair.
     CHECK(check_strings_section_round_trip(29, PoolOrder::Shuffled) > 0);
 }
 
@@ -3186,21 +3208,22 @@ TEST(patch_format_string_tier_edit_moves_a_string_out_of_order) {
     const std::string o = pool_in_order({"zoo", "cafe", "bank"});
     const std::string n = pool_in_order({"zoo", "bank", "cafe", "tea"});
     const TierEdit e = tier_edit(o, n);
-    CHECK(e.kept == (std::vector<std::pair<uint32_t, uint32_t>>{{0, 0}, {9, 4}}));
+    CHECK(e.kept == (std::vector<std::pair<uint32_t, uint32_t>>{{0, 0}, {2, 1}}));
     CHECK(e.diff.deleted == std::vector<uint32_t>({1}));
     CHECK(e.diff.added_at == std::vector<uint32_t>({2, 3}));
     REQUIRE(e.diff.added.size() == 2);
     CHECK_EQ(std::string(e.diff.added[0]), std::string("cafe"));
     CHECK_EQ(std::string(e.diff.added[1]), std::string("tea"));
-    // bank shifts by a run; cafe, which the edit doesn't keep, by a pair.
+    // bank shifts by a run (102 to 101); cafe, which the edit doesn't keep,
+    // by a pair (101 to 102).
     StringRemap remap(scratch_tables());
     CHECK(rebuild(o, e.edit(), place_of(100, 100, n), remap).pool == n);
-    const std::vector<char> moved = pair_bytes({{104, 109}});
+    const std::vector<char> moved = pair_bytes({{101, 102}});
     remap.finish(pair_table(moved));
     CHECK_EQ(remap.run_count(), size_t(1));
     CHECK_EQ(remap.lookup(100), 100u);
-    CHECK_EQ(remap.lookup(109), 104u);
-    CHECK_EQ(remap.lookup(104), 109u);
+    CHECK_EQ(remap.lookup(102), 101u);
+    CHECK_EQ(remap.lookup(101), 102u);
 }
 
 TEST(patch_format_rebuild_finds_a_diff_the_old_pool_cannot_place) {
@@ -3221,7 +3244,7 @@ TEST(patch_format_rebuild_finds_a_diff_the_old_pool_cannot_place) {
 }
 
 TEST(patch_format_string_tier_walk_writes_strings_and_reads_nothing_it_passed) {
-    // 120,000 names, one of the longest length a tier holds. Mixed: every
+    // 160,000 names, one of the longest length a tier holds. Mixed: every
     // seventh deleted and every fifth followed by an added one (sorted, or
     // put before it, which an indexed tier's order allows). Deleted suffix:
     // the same up to name 10,000, then every name deleted, the long one too.
@@ -3245,7 +3268,7 @@ TEST(patch_format_string_tier_walk_writes_strings_and_reads_nothing_it_passed) {
                          Case{"all deleted", Shape::AllDeleted, true}}) {
         const int failures_before = gctest::failures();
         std::vector<std::string> o, n;
-        for (uint32_t i = 0; i < 120000; i++) {
+        for (uint32_t i = 0; i < 160000; i++) {
             char b[16];
             std::snprintf(b, sizeof b, "name %07u", i);
             const std::string w = i == 12345 ? b + std::string(string_files::MAX_STRING - 12, 'z') : b;
@@ -3295,7 +3318,7 @@ TEST(patch_format_string_tier_walk_writes_strings_and_reads_nothing_it_passed) {
 
         CHECK(w.finish() == string_files::encode(new_pool.data(), new_pool.size()));
         CHECK(walk.placed);
-        CHECK_EQ(walk.new_size, uint64_t(new_pool.size()));
+        CHECK_EQ(walk.new_strings, uint64_t(strings_in(new_pool)));
         CHECK_EQ(walk.old_hash, old_hash);
         CHECK_EQ(off_end, size_t(0));
         CHECK_EQ(late, size_t(0));
@@ -3307,7 +3330,7 @@ TEST(patch_format_string_tier_walk_writes_strings_and_reads_nothing_it_passed) {
         remap.finish();
         const auto want = pairs_of(old_pool, new_pool, 1000, 900);
         size_t wrong = 0;
-        for (uint32_t v : starts_of(old_pool, 1000)) {
+        for (uint32_t v : ids_of(old_pool, 1000)) {
             auto it = want.find(v);
             wrong += remap.lookup(v) != (it != want.end() ? it->second : v);
         }
@@ -3405,14 +3428,14 @@ TEST(patch_format_string_tier_walk_copies_whole_buckets_as_a_full_encode_would) 
         const Rebuilt b = rebuild_file(old_file, e.edit(), at, remap);
         CHECK(b.file == string_files::encode(new_pool.data(), new_pool.size()));
         CHECK(b.walk.placed);
-        CHECK_EQ(b.walk.new_size, uint64_t(new_pool.size()));
+        CHECK_EQ(b.walk.new_strings, uint64_t(strings_in(new_pool)));
         CHECK_EQ(b.walk.old_hash, e.diff.old_hash);
         CHECK_EQ(b.walk.new_hash, e.diff.new_hash);
         CHECK_EQ(b.walk.copied + b.walk.decoded, uint64_t(starts.size()));
         remap.finish();
         const auto want = pairs_of(old_pool, new_pool, 700, 300);
         size_t wrong = 0;
-        for (uint32_t v : starts_of(old_pool, 700)) {
+        for (uint32_t v : ids_of(old_pool, 700)) {
             auto it = want.find(v);
             wrong += remap.lookup(v) != (it != want.end() ? it->second : v);
         }
@@ -3481,7 +3504,7 @@ TEST(patch_format_string_tier_rebuild_is_refused_for_its_first_fault) {
     CHECK_EQ(refusal(o, unplaced, at), std::string("Malformed strings section"));
     CHECK_EQ(refusal(letter, other_new, at), stale);
     CHECK_EQ(refusal(o, other_new, at), rebuilt);
-    CHECK_EQ(refusal(o, e.diff, place_of(0, 0, n + "x")), rebuilt);
+    CHECK_EQ(refusal(o, e.diff, place_of(0, 0, n + std::string("x\0", 2))), rebuilt);
 }
 
 TEST(patch_format_sorted_tier_sends_no_indices) {
@@ -3497,7 +3520,7 @@ TEST(patch_format_sorted_tier_sends_no_indices) {
     // The section holds the order flag but no index of the three added strings.
     std::array<StringTierPools, STRING_TIER_COUNT> tiers{};
     tiers[0] = pools_of(o, n);
-    const std::vector<std::pair<uint32_t, uint32_t>> moved = {{0, 2}, {4, 6}};
+    const std::vector<std::pair<uint32_t, uint32_t>> moved = {{0, 1}, {2, 3}};
     std::vector<char> buf;
     append_strings_section(buf, tiers, 1, 0, moved);
     const size_t header = 4 + STRING_TIER_COUNT * 16 + 8, tier = 16 + 12 + (2 * 3) + 4, pairs = 4;
@@ -3518,12 +3541,12 @@ TEST(a_tag_tier_follows_the_global_extent_of_a_poi_prefix) {
     tiers[STR_TIER_TAGS_CORE].old_gap = 7;
     tiers[STR_TIER_TAGS_CORE].new_gap = 9;
     tiers[STR_TIER_TAGS_POI] = pools_of(old, next);
-    const std::vector<std::pair<uint32_t, uint32_t>> moved{{7, 11}, {9, 9}};
+    const std::vector<std::pair<uint32_t, uint32_t>> moved{{7, 10}, {8, 9}};
     std::vector<char> bytes;
     const auto stats = append_strings_section(bytes, tiers, 1u << STR_TIER_TAGS_POI, 0, moved);
     size_t pos = 0;
     const auto section = parse_strings_section(bytes.data(), bytes.size(), pos);
-    CHECK(section.old_size(STR_TIER_TAGS_CORE) == 0);
+    CHECK(section.old_strings(STR_TIER_TAGS_CORE) == 0);
     CHECK(section.old_base[STR_TIER_TAGS_POI] == 7 && section.new_base[STR_TIER_TAGS_POI] == 9);
     CHECK(stats.n_pairs == 1);
     CHECK(stats.edit_bytes[STR_TIER_TAGS_POI] == bytes.size() - (4 + STRING_TIER_COUNT * 16 + 8 + 4));
@@ -3552,7 +3575,7 @@ TEST(patch_format_strings_section_refuses_indices_out_of_order) {
     // A sorted tier's added strings must ascend: "a b" → "c d" sends c, d
     // before deleted (8 bytes) and n_pairs (4); swapped, they are refused.
     const std::string sorted_new = pool_of({"c", "d"});
-    tiers[0] = {o.data(), o.size(), sorted_new.data(), sorted_new.size()};
+    tiers[0] = pools_of(o, sorted_new);
     std::vector<char> sorted_buf;
     append_strings_section(sorted_buf, tiers, 1, 0, std::vector<std::pair<uint32_t, uint32_t>>());
     pos = 0;
@@ -3566,11 +3589,11 @@ TEST(patch_format_strings_section_refuses_indices_out_of_order) {
 
 TEST(patch_format_strings_section_reads_tier_edits_where_they_sit) {
     // The POI tier zoo cafe bank → zoo bank cafe tea (indexed): cafe deleted
-    // at 1 and added at 2, tea added at 3, and cafe's offset as a pair.
+    // at 1 and added at 2, tea added at 3, and cafe's id as a pair.
     const std::string o = pool_in_order({"zoo", "cafe", "bank"}), n = pool_in_order({"zoo", "bank", "cafe", "tea"});
     std::array<StringTierPools, STRING_TIER_COUNT> tiers{};
     tiers[4] = pools_of(o, n);
-    const std::vector<std::pair<uint32_t, uint32_t>> moved = {{0, 0}, {4, 9}, {9, 4}};
+    const std::vector<std::pair<uint32_t, uint32_t>> moved = {{0, 0}, {1, 2}, {2, 1}};
     std::vector<char> buf;
     append_strings_section(buf, tiers, 1u << 4, 0, moved);
     size_t pos = 0;
@@ -3588,7 +3611,7 @@ TEST(patch_format_strings_section_reads_tier_edits_where_they_sit) {
     CHECK(indices_of(e.deleted, 1) == std::vector<uint32_t>({1}));
     REQUIRE(s.pairs.size() == 1);
     CHECK(in_buf(s.pairs.data(), 8));
-    CHECK_EQ(s.pairs.find(4)->to, 9u);
+    CHECK_EQ(s.pairs.find(1)->to, 2u);
 }
 
 TEST(patch_format_strings_section_refuses_moved_strings_out_of_order_or_twice) {
@@ -3597,7 +3620,7 @@ TEST(patch_format_strings_section_refuses_moved_strings_out_of_order_or_twice) {
     const std::string o = pool_in_order({"a", "b", "c"}), n = pool_in_order({"c", "b", "a"});
     std::array<StringTierPools, STRING_TIER_COUNT> tiers{};
     tiers[0] = pools_of(o, n);
-    const std::vector<std::pair<uint32_t, uint32_t>> moved = {{0, 4}, {2, 2}, {4, 0}};
+    const std::vector<std::pair<uint32_t, uint32_t>> moved = {{0, 2}, {1, 1}, {2, 0}};
     std::vector<char> buf;
     append_strings_section(buf, tiers, 1, 0, moved);
     size_t pos = 0;
@@ -3617,29 +3640,29 @@ TEST(patch_format_strings_section_sends_no_pair_past_its_cap) {
     // One shipped tier "a b c" → "c b a" (indexed): its edit keeps "c", and
     // "a" and "b" leave it as two pairs. Under a cap of 2 they are sent; under
     // a cap of 1 neither is, and both come back unsent, ascending: the
-    // patcher's remap then keeps their old offsets, which the merges' string
+    // patcher's remap then keeps their old ids, which the merges' string
     // fixups give new values.
     const std::string o = pool_in_order({"a", "b", "c"}), n = pool_in_order({"c", "b", "a"});
     std::array<StringTierPools, STRING_TIER_COUNT> tiers{};
     tiers[0] = pools_of(o, n);
-    const std::vector<std::pair<uint32_t, uint32_t>> moved = {{0, 4}, {2, 2}, {4, 0}};
+    const std::vector<std::pair<uint32_t, uint32_t>> moved = {{0, 2}, {1, 1}, {2, 0}};
     std::vector<char> sent, unsent;
     const StringsSectionStats at_cap = append_strings_section(sent, tiers, 1, 0, moved, 2);
     const StringsSectionStats past_cap = append_strings_section(unsent, tiers, 1, 0, moved, 1);
     CHECK_EQ(at_cap.n_pairs, 2u);
     CHECK(at_cap.unsent_pairs.empty());
     CHECK_EQ(past_cap.n_pairs, 0u);
-    const std::vector<std::pair<uint32_t, uint32_t>> a_and_b = {{0, 4}, {2, 2}};
+    const std::vector<std::pair<uint32_t, uint32_t>> a_and_b = {{0, 2}, {1, 1}};
     CHECK(past_cap.unsent_pairs == a_and_b);
     CHECK_EQ(unsent.size(), sent.size() - 2 * sizeof(RemapPair));
-    for (const auto& [buf, a, b] : {std::tuple{&sent, 4u, 2u}, std::tuple{&unsent, 0u, 2u}}) {
+    for (const auto& [buf, a, b] : {std::tuple{&sent, 2u, 1u}, std::tuple{&unsent, 0u, 1u}}) {
         size_t pos = 0;
         const StringsSection s = parse_strings_section(buf->data(), buf->size(), pos);
         StringRemap remap(scratch_tables());
         load_string_remap(s, remap, [&](int t) { CHECK(rebuild(o, s.edits[t], s.place(t), remap).pool == n); });
         CHECK_EQ(remap.lookup(0), a);
-        CHECK_EQ(remap.lookup(2), b);
-        CHECK_EQ(remap.lookup(4), 0u);
+        CHECK_EQ(remap.lookup(1), b);
+        CHECK_EQ(remap.lookup(2), 0u);
     }
 }
 
@@ -3709,11 +3732,11 @@ TEST(patch_format_newly_shipped_tier_is_sent_and_arrives_whole) {
     r.olds = {pool_of({"a", "c"}), pool_of({"main st"}), pool_of({"12"}), pool_of({"2000", "2010"}), ""};
     r.news = {pool_of({"a", "b", "c"}), pool_of({"main st"}), pool_of({"12"}), pool_of({"2000", "2005", "2010"}), ""};
     for (int t = 0; t < STRING_TIER_COUNT; t++) {
-        r.ob[t + 1] = r.ob[t] + (uint32_t)r.olds[t].size();
-        r.nb[t + 1] = r.nb[t] + (uint32_t)r.news[t].size();
+        r.ob[t + 1] = r.ob[t] + strings_in(r.olds[t]);
+        r.nb[t + 1] = r.nb[t] + strings_in(r.news[t]);
     }
     r.find_moved();
-    const uint32_t old_2010 = r.ob[3] + 5, new_2010 = r.nb[3] + 10;
+    const uint32_t old_2010 = r.ob[3] + 1, new_2010 = r.nb[3] + 2;
     const uint32_t referenced = 0b1001;  // core, postcode
     std::vector<char> buf;
     const auto stats = append_strings_section(buf, r.pools(), tiers.shipped, referenced, r.moved);
@@ -3740,7 +3763,7 @@ TEST(patch_format_newly_shipped_tier_is_sent_and_arrives_whole) {
 std::vector<std::string> builder_string_tier_files();
 
 TEST(patch_format_string_tier_files_stack_in_the_builder_order) {
-    // Global string offsets stack the tiers in the builder's order.
+    // String ids stack the tiers in the builder's order.
     const std::vector<std::string> builder_order = builder_string_tier_files();
     REQUIRE(builder_order.size() == size_t(STRING_TIER_COUNT));
     for (int t = 0; t < STRING_TIER_COUNT; t++) CHECK_EQ(std::string(STRING_TIER_FILES[t]), builder_order[t]);
@@ -3748,8 +3771,8 @@ TEST(patch_format_string_tier_files_stack_in_the_builder_order) {
 
 TEST(patch_format_string_tier_runs_are_maximal_and_skip_unmoved_strings) {
     // old: a c e g i   new: a c d e i  (d added, g deleted).
-    // a, c don't move; e moves by +2 ("d\0"); g is gone; i moves by 0
-    // (d's +2 cancels g's -2) and opens no run.
+    // a, c don't move; e moves by +1 (d); g is gone; i moves by 0 (d's +1
+    // cancels g's -1) and opens no run.
     const std::string o = pool_of({"a", "c", "e", "g", "i"});
     const std::string n = pool_of({"a", "c", "d", "e", "i"});
     std::vector<std::array<uint32_t, 3>> runs;
@@ -3757,17 +3780,17 @@ TEST(patch_format_string_tier_runs_are_maximal_and_skip_unmoved_strings) {
         runs.clear();
         StringRunJoiner joiner([&](uint32_t s, uint32_t e, uint32_t sh) { runs.push_back({s, e, sh}); });
         for (const auto& [os, ns] : tier_edit(old_pool, new_pool).kept)
-            joiner.kept(ob + os, ob + os + (uint32_t)strlen(old_pool.c_str() + os) + 1, nb + ns);
+            joiner.kept(ob + os, ob + os + 1, nb + ns);
         joiner.finish();
     };
     runs_of(o, n, 100, 100);
     REQUIRE(runs.size() == 1);
-    CHECK(runs[0] == (std::array<uint32_t, 3>{104, 106, 2}));
+    CHECK(runs[0] == (std::array<uint32_t, 3>{102, 103, 1}));
     // Two tiers' worth of bases: every surviving string moves by the base
     // difference, so the whole pool is one run.
     runs_of(o, o, 10, 7);
     REQUIRE(runs.size() == 1);
-    CHECK(runs[0] == (std::array<uint32_t, 3>{10, 20, uint32_t(-3)}));
+    CHECK(runs[0] == (std::array<uint32_t, 3>{10, 15, uint32_t(-3)}));
 }
 
 TEST(patch_format_longest_increasing_subsequence) {
@@ -3843,7 +3866,7 @@ TEST(patch_format_record_remap_lookup_with_a_hint_matches_the_index) {
 
 TEST(patch_format_parallel_delta_files_follow_their_parent) {
     // v8 side files: one u32 per parent record, remapped like their sparse
-    // delta (way_parents' admin slots raw, string offsets for postcodes).
+    // delta (way_parents' admin slots raw, string ids for postcodes).
     const ParallelDeltaFile* f = parallel_delta_file(PatchFileId::WAY_PARENTS);
     REQUIRE(f != nullptr);
     CHECK(f->parent == PatchFileId::STREET_WAYS);

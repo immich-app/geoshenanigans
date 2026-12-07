@@ -40,6 +40,7 @@
 #include "string_files.h"
 #include "tag_columns.h"
 #include "test_framework.h"
+#include "pool_strings.h"
 #include "types.h"
 
 namespace {
@@ -643,7 +644,8 @@ TEST(a_linked_boundary_keeps_its_own_name_beside_the_english_one_it_goes_by) {
         const std::vector<char> core_file = file_bytes(dir + "full/strings_core.bin");
         string_files::decode(reinterpret_cast<const uint8_t*>(core_file.data()), core_file.size(),
                              [&](const char* p, size_t n) { core.append(p, n); });
-        auto core_string = [&](uint32_t id) { return id < core.size() ? std::string(core.c_str() + id) : std::string(); };
+        const std::vector<std::string> core_strings = gctest::pool_strings(core);
+        auto core_string = [&](uint32_t id) { return gctest::string_at(core_strings, id); };
         const std::vector<uint8_t> rows = admin_polygon_files::read_rows(dir + "quality/exact");
         const std::vector<char> polygons(rows.begin(), rows.end()), own = file_bytes(dir + "quality/exact/" + kAdminOwnNamesFile);
         REQUIRE(own.size() == sizeof(AdminOwnName));
@@ -1438,12 +1440,11 @@ TEST(search_tags_follow_the_pbf_records_and_host_data_is_optional) {
             const auto place_count = place_files::read_footer(np + nodes.size() - place_files::FOOTER_BYTES, nodes.size()).rows;
             CHECK(side_blocks::read_footer("place_tags.bin", rp + rows.size() - side_blocks::FOOTER_BYTES, rows.size()).values == place_count);
             if (dir == minimal) {
+                const std::vector<std::string> bundles = gctest::pool_strings(pool);
                 side_blocks::decode("place_tags.bin", rp, rows.size(), [&](const uint32_t* p, size_t n) {
                     for (size_t i = 0; i < n; ++i) if (p[i] != NO_DATA) {
-                        const size_t off = p[i];
-                        REQUIRE(off < pool.size());
-                        CHECK(off == 0 || pool[off - 1] == 0);
-                        CHECK(std::strchr(pool.c_str() + off, TAG_KEY_SEP) != nullptr);
+                        REQUIRE(p[i] < bundles.size());
+                        CHECK(bundles[p[i]].find(TAG_KEY_SEP) != std::string::npos);
                     }
                 });
             }

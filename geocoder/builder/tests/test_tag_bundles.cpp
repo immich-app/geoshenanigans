@@ -198,8 +198,10 @@ TEST(a_tier_laid_out_in_record_order_holds_each_bundle_once_where_its_home_group
     // Group 0: b (record 3) then a (record 5); group 2: c.
     const std::string bytes(t.bytes.begin(), t.bytes.end());
     CHECK_EQ(bytes, std::string("b\x1F" "1\0a\x1F" "1\0c\x1F" "1\0", 12));
-    CHECK(t.offsets == std::vector<uint32_t>({0, NO_DATA, 4, 0, 8, 4}));
-    CHECK(t.group_ends == std::vector<uint32_t>({8, 8, 12}));
+    CHECK(t.ranks == std::vector<uint32_t>({0, NO_DATA, 1, 0, 2, 1}));
+    CHECK(t.group_strings == std::vector<uint32_t>({2, 2, 3}));
+    CHECK(t.group_bytes == std::vector<uint32_t>({8, 8, 12}));
+    CHECK_EQ(t.count(), 3u);
 }
 
 TEST(search_columns_select_the_tags_of_their_own_carrier) {

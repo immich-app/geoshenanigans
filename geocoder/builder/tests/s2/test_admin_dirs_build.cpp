@@ -56,6 +56,7 @@
 #include "side_blocks.h"
 #include "string_files.h"
 #include "test_framework.h"
+#include "pool_strings.h"
 #include "tool_runs.h"
 #include "types.h"
 #include "vertex_pack.h"
@@ -868,6 +869,7 @@ TEST(a_build_keeps_an_addresss_addr_city_where_a_place_has_its_name) {
         const Addresses addresses = addresses_of(files, dir);
         const std::vector<uint32_t> cities = side_files(files, dir).at("addr_cities.bin");
         const std::string core = core_strings(files, dir);
+        const std::vector<std::string> core_names = gctest::pool_strings(core);
         const std::vector<CityAt> want = cities_at();
         REQUIRE(addresses.points.size() == want.size());
         size_t found = 0;
@@ -881,8 +883,8 @@ TEST(a_build_keeps_an_addresss_addr_city_where_a_place_has_its_name) {
                 if (w.city.empty()) {
                     CHECK_EQ(v, NO_DATA);
                 } else {
-                    REQUIRE(v < core.size());
-                    CHECK(std::string(core.c_str() + v) == w.city);
+                    REQUIRE(v < core_names.size());
+                    CHECK(core_names[v] == w.city);
                 }
                 if (gctest::failures() > failures_before) std::printf("    %s at %.4f %.4f\n", dir.c_str(), w.lat, w.lng);
             }
@@ -940,7 +942,7 @@ TEST(a_build_keeps_an_addresss_addr_city_where_a_place_has_its_name) {
         const std::string dir = std::string(region) + "/full/";
         const Addresses addresses = addresses_of(chained_files, dir);
         const std::vector<uint32_t> cities = side_files(chained_files, dir).at("addr_cities.bin");
-        const std::string core = core_strings(chained_files, dir);
+        const std::vector<std::string> core = gctest::pool_strings(core_strings(chained_files, dir));
         REQUIRE(cities.size() == addresses.points.size());
         CHECK(points_of(addresses) != points_of(addresses_of(fresh_files, dir)));
         size_t found = 0;
@@ -958,7 +960,7 @@ TEST(a_build_keeps_an_addresss_addr_city_where_a_place_has_its_name) {
                     CHECK_EQ(cities[i], NO_DATA);
                 } else {
                     REQUIRE(cities[i] < core.size());
-                    CHECK(std::string(core.c_str() + cities[i]) == w.city);
+                    CHECK(core[cities[i]] == w.city);
                 }
                 if (gctest::failures() > failures_before) std::printf("    chained %s at %.4f %.4f\n", dir.c_str(), w.lat, w.lng);
             }

@@ -23,6 +23,7 @@
 #include "pbf_test_objects.h"
 #include "scratch_dir.h"
 #include "string_files.h"
+#include "pool_strings.h"
 #include "test_framework.h"
 #include "tool_runs.h"
 #include "types.h"
@@ -121,7 +122,7 @@ std::map<std::string, std::vector<char>> tree(const std::string& dir) {
     return files;
 }
 
-// The names a strings_core.bin (FCC2) holds, in its order.
+// The names a strings_core.bin (FCC4) holds, in its order.
 std::vector<std::string> names_in(const std::vector<char>& file) {
     string_files::Decoder d(reinterpret_cast<const uint8_t*>(file.data()), file.size());
     std::vector<char> pool;
@@ -140,11 +141,12 @@ std::vector<std::string> slot_names(const std::string& dir) {
     string_files::Decoder d(reinterpret_cast<const uint8_t*>(core.data()), core.size());
     std::vector<char> pool;
     while (d.next()) pool.insert(pool.end(), d.data(), d.data() + d.size());
+    const std::vector<std::string> names = gctest::pool_strings(pool);
     std::vector<std::string> out;
     for (size_t at = 0; at + sizeof(AdminPolygonRecord) <= records.size(); at += sizeof(AdminPolygonRecord)) {
         AdminPolygonRecord r;
         std::memcpy(&r, records.data() + at, sizeof r);
-        out.push_back(r.name_id == NO_DATA ? "" : r.name_id < pool.size() ? pool.data() + r.name_id : "(out of the pool)");
+        out.push_back(r.name_id == NO_DATA ? "" : r.name_id < names.size() ? names[r.name_id] : "(out of the pool)");
     }
     return out;
 }

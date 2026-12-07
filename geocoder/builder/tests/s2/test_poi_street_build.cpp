@@ -1,4 +1,5 @@
 #include "pbf_fixture.h"
+#include "pool_strings.h"
 #include "poi_files.h"
 #include "string_files.h"
 #include <cmath>
@@ -56,6 +57,7 @@ TEST(poi_street_filing_keeps_curated_reverse_roads) {
         string_files::decode(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(),
                              [&](const char* p, size_t n) { pool.append(p, n); });
     }
+    const std::vector<std::string> strings = gctest::pool_strings(pool);
     for (const auto tier : {"all", "everything"}) {
         const auto dir = out + "/planet/poi/" + tier;
         const auto rows = read_file(dir + "/poi_records.bin"), verts = read_file(dir + "/poi_vertices.bin");
@@ -65,7 +67,7 @@ TEST(poi_street_filing_keeps_curated_reverse_roads) {
             float lat;
             std::memcpy(&lat, row + poi_files::OFF_LAT, sizeof(lat));
             uint32_t street = poi_files::rd32(row + poi_files::OFF_STREET);
-            parents[poi_files::rd32(row + poi_files::OFF_VERTEX_COUNT) ? 4000 : std::lround(lat * 100)] = street < pool.size() ? pool.c_str() + street : "";
+            parents[poi_files::rd32(row + poi_files::OFF_VERTEX_COUNT) ? 4000 : std::lround(lat * 100)] = gctest::string_at(strings, street);
         }, [](const uint8_t*, size_t) {});
         for (int i : {3025, 3026, 3027, 3028, 3029, 3030, 3032, 3033, 3034, 3047, 3075, 3090, 3094, 4000}) REQUIRE(parents.count(i));
         if (std::string_view(tier) == "all") {

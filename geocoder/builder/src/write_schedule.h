@@ -52,6 +52,7 @@ inline KindValues record_bytes(const ParsedData& d) {
         + vector_bytes(d.sorted_place_cells);
     uint64_t strings = d.string_pool.data().size();
     for (const auto& tier : d.strings_tiers) strings += tier.size();
+    for (const auto& starts : d.strings_tier_starts) strings += vector_bytes(starts);
     at(b, RecordKind::Admins) = vector_bytes(d.admin_polygons) + vector_bytes(d.admin_osm_ids)
         + vector_bytes(d.admin_sidecar_blob) + vector_bytes(d.admin_parent_ids) + vector_bytes(d.admin_index_cells)
         + vector_bytes(d.admin_minimal_index_cells) + map_bytes_approx(d.postcode_accum) + strings

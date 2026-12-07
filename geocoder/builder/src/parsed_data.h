@@ -669,26 +669,29 @@ struct ParsedData {
     // which reads it, then frees it.
     PlaceNodeLinks place_node_links;
 
-    // Post-canonical-sort: strings partitioned into per-consumer tiers.
-    // Global offset space is contiguous: tier N occupies
-    // [strings_tier_bases[N], strings_tier_bases[N+1]). Record name_ids
-    // are global offsets.  string_pool.data() is rebuilt as the tiers
-    // back to back, so a global offset still resolves into it.
+    // Post-canonical-sort: strings partitioned into per-consumer tiers. A
+    // string id is its tier's base plus its rank, its index among the tier's
+    // strings: tier N holds ids [strings_tier_bases[N],
+    // strings_tier_bases[N+1]). strings_tiers[N] holds its strings back to
+    // back, each ended by a NUL, and strings_tier_starts[N] where each starts
+    // (the string pool holds none once they are made).
     std::array<std::vector<char>, STR_TIER_COUNT> strings_tiers;
+    std::array<std::vector<uint32_t>, STR_TIER_COUNT> strings_tier_starts;
     std::array<uint32_t, STR_TIER_COUNT + 1> strings_tier_bases{};
-    // Per POI tier t, the bytes at the head of the POI string tier that hold
-    // every name a POI of tier <= t uses (order_poi_strings_by_record puts
-    // them first; the whole tier until it runs).
+    // Per POI tier t, the strings at the head of the POI string tier that
+    // hold every name a POI of tier <= t uses (order_poi_strings_by_record
+    // puts them first; the whole tier until it runs), and their bytes.
     std::array<uint32_t, POI_MAX_SHIPPED_TIER + 1> poi_tier_string_ends{};
+    std::array<uint32_t, POI_MAX_SHIPPED_TIER + 1> poi_tier_string_bytes{};
 
-    // Look up a string by its global offset (post-partition).  Returns
-    // nullptr if the offset is NO_DATA or out of range.
-    const char* get_string(uint32_t off) const {
-        if (off == NO_DATA) return nullptr;
+    // Look up a string by its id (post-partition).  Returns nullptr if the
+    // id is NO_DATA or past the last tier's strings.
+    const char* get_string(uint32_t id) const {
+        if (id == NO_DATA) return nullptr;
         for (size_t t = 0; t < STR_TIER_COUNT; t++) {
-            if (off < strings_tier_bases[t + 1]) {
-                uint32_t local = off - strings_tier_bases[t];
-                return strings_tiers[t].data() + local;
+            if (id < strings_tier_bases[t + 1]) {
+                const uint32_t rank = id - strings_tier_bases[t];
+                return strings_tiers[t].data() + strings_tier_starts[t][rank];
             }
         }
         return nullptr;
@@ -782,22 +785,23 @@ inline RankedBits string_starts(const std::vector<char>& pool, unsigned threads 
     }, threads);
 }
 
-// Partition the string pool in `data` into 5 per-consumer tiers, sorting
+// Partition the string pool in `data` into the per-consumer tiers, sorting
 // alphabetically within each (order_poi_strings_by_record later lays the POI
-// tier out by record), and remap all record name_id fields to the
-// new globally-contiguous offset space. Used by both the canonical sort
-// step (applied to the full planet pool) and continent filter (applied
-// per-continent subset after a flat pool is rebuilt).  Each string goes
-// to string_home_tier of its consumer mask.  On
-// return, `data.strings_tiers` + `data.strings_tier_bases` are populated
-// and `data.string_pool.mutable_data()` is replaced with a concat view
-// of the tier buffers (so legacy `string_pool.data().data() + off` reads
-// continue to work for global offsets).
+// tier out by record), and remap all record name_id fields to the new ids,
+// tier base plus rank. Used by both the canonical sort step (applied to the
+// full planet pool) and continent filter (applied per-continent subset after
+// a flat pool is rebuilt).  Each string goes to string_home_tier of its
+// consumer mask.  On return, `data.strings_tiers`,
+// `data.strings_tier_starts` and `data.strings_tier_bases` are populated and
+// the string pool is empty: get_string reads an id.
 inline void partition_strings_into_tiers(ParsedData& data, unsigned threads = 0) {
     auto& pool_data = data.string_pool.mutable_data();
     if (pool_data.empty()) {
         data.strings_tiers = {};
+        data.strings_tier_starts = {};
         data.strings_tier_bases = {};
+        data.poi_tier_string_ends = {};
+        data.poi_tier_string_bytes = {};
         return;
     }
     const char* pool = pool_data.data();
@@ -925,35 +929,33 @@ inline void partition_strings_into_tiers(ParsedData& data, unsigned threads = 0)
     }
 
     std::array<std::vector<char>, STR_TIER_COUNT> tier_bufs;
+    std::array<std::vector<uint32_t>, STR_TIER_COUNT> tier_starts;
     std::array<uint32_t, STR_TIER_COUNT + 1> bases{};
     std::vector<uint32_t> new_off(n);
     for (size_t t = 0; t < STR_TIER_COUNT; t++) {
         const auto& list = sorted[t];
         auto at = parallel_offsets<size_t>(list.size(), [&](size_t k) { return strlen(pool + list[k]) + 1; }, threads);
+        if (at.back() > UINT32_MAX) throw std::runtime_error("A string tier of 4 GiB or more");
         tier_bufs[t].resize(at.back());
+        tier_starts[t].resize(list.size());
         parallel_for(list.size(), [&](size_t b, size_t e, unsigned) {
             for (size_t k = b; k < e; k++) {
                 std::memcpy(tier_bufs[t].data() + at[k], pool + list[k], at[k + 1] - at[k]);
-                new_off[starts.index(list[k])] = bases[t] + static_cast<uint32_t>(at[k]);
+                tier_starts[t][k] = static_cast<uint32_t>(at[k]);
+                new_off[starts.index(list[k])] = bases[t] + static_cast<uint32_t>(k);
             }
         }, threads);
-        bases[t + 1] = bases[t] + static_cast<uint32_t>(at.back());
+        bases[t + 1] = bases[t] + static_cast<uint32_t>(list.size());
     }
-    const uint32_t global_off = bases[STR_TIER_COUNT];
 
     data.strings_tiers = std::move(tier_bufs);
+    data.strings_tier_starts = std::move(tier_starts);
     data.strings_tier_bases = bases;
-    data.poi_tier_string_ends.fill(static_cast<uint32_t>(data.strings_tiers[STR_TIER_POI].size()));
-
-    // Rebuild pool_data as concat-of-tiers so legacy reads (pool_data.data()
-    // + global_offset) still resolve correctly. Cheap vs. updating every
-    // call site.
-    pool_data.clear();
-    pool_data.reserve(global_off);
-    for (size_t t = 0; t < STR_TIER_COUNT; t++) {
-        pool_data.insert(pool_data.end(),
-            data.strings_tiers[t].begin(), data.strings_tiers[t].end());
-    }
+    data.poi_tier_string_ends.fill(bases[STR_TIER_POI + 1] - bases[STR_TIER_POI]);
+    data.poi_tier_string_bytes.fill(static_cast<uint32_t>(data.strings_tiers[STR_TIER_POI].size()));
+    // The tiers hold every string an id names: the pool goes.
+    sorted = {};
+    std::vector<char>().swap(pool_data);
 
     auto new_offset = [&](uint32_t off) -> uint32_t {
         if (off == NO_DATA) return NO_DATA;
@@ -1044,28 +1046,25 @@ inline void partition_strings_into_tiers(ParsedData& data, unsigned threads = 0)
 // the names of each home tier sit together, lowest tier first, each where the
 // first record of its home tier using it sits in the records' final order. So
 // the names of the POIs of tier <= t are the head of the tier
-// (poi_tier_string_ends[t]). Run once the records stop moving (strategy 2).
-// Each name keeps its one copy and the tier its size, so no offset outside the
-// tier moves; a name no record uses (none in a build) goes last, in its old
-// order. Every record's tier is one a dir ships (classify_poi).
+// (poi_tier_string_ends[t] strings, poi_tier_string_bytes[t] bytes). Run once
+// the records stop moving (strategy 2). Each name keeps its one copy and the
+// tier its strings, so no id outside the tier moves; a name no record uses
+// (none in a build) goes last, in its old order. Every record's tier is one a
+// dir ships (classify_poi).
 inline void order_poi_strings_by_record(ParsedData& data, unsigned threads = 0) {
     std::vector<PoiRecord>& records = data.poi_records;
     if (parallel_any(records.size(), [&](size_t i) { return records[i].tier > POI_MAX_SHIPPED_TIER; }, threads))
         throw std::logic_error("order_poi_strings_by_record: a POI of a tier no dir ships");
     std::vector<char>& tier = data.strings_tiers[STR_TIER_POI];
+    std::vector<uint32_t>& old_at = data.strings_tier_starts[STR_TIER_POI];
     if (tier.empty()) return;
 
     const uint32_t base = data.strings_tier_bases[STR_TIER_POI];
-    std::vector<char>& pool = data.string_pool.mutable_data();
-    if (pool.size() != data.strings_tier_bases[STR_TIER_COUNT] ||
-        base + tier.size() != data.strings_tier_bases[STR_TIER_POI + 1])
-        throw std::logic_error("order_poi_strings_by_record: the pool is not the tiers back to back");
-
-    const RankedBits starts = string_starts(tier, threads);
-    const size_t n = starts.count();
-    auto name_of = [&](uint32_t off) {
-        return off == NO_DATA || off < base ? RankedBits::npos : starts.index(off - base);
-    };
+    const size_t n = old_at.size();
+    if (base + n != data.strings_tier_bases[STR_TIER_POI + 1])
+        throw std::logic_error("order_poi_strings_by_record: the POI tier's strings are not its ids");
+    constexpr size_t npos = RankedBits::npos;
+    auto name_of = [&](uint32_t id) { return id == NO_DATA || id < base || id - base >= n ? npos : size_t(id - base); };
 
     std::vector<std::atomic<uint8_t>> home(n);
     std::vector<std::atomic<uint32_t>> first(n);
@@ -1078,7 +1077,7 @@ inline void order_poi_strings_by_record(ParsedData& data, unsigned threads = 0) 
     parallel_for(records.size(), [&](size_t b, size_t e, unsigned) {
         for (size_t i = b; i < e; i++) {
             const size_t s = name_of(records[i].name_id);
-            if (s == RankedBits::npos) continue;
+            if (s == npos) continue;
             const uint8_t tier = poi_lowest_tier(records[i]);
             uint8_t seen = home[s].load(std::memory_order_relaxed);
             while (tier < seen && !home[s].compare_exchange_weak(seen, tier, std::memory_order_relaxed)) {}
@@ -1087,7 +1086,7 @@ inline void order_poi_strings_by_record(ParsedData& data, unsigned threads = 0) 
     parallel_for(records.size(), [&](size_t b, size_t e, unsigned) {
         for (size_t i = b; i < e; i++) {
             const size_t s = name_of(records[i].name_id);
-            if (s == RankedBits::npos || poi_lowest_tier(records[i]) != home[s].load(std::memory_order_relaxed)) continue;
+            if (s == npos || poi_lowest_tier(records[i]) != home[s].load(std::memory_order_relaxed)) continue;
             uint32_t seen = first[s].load(std::memory_order_relaxed);
             while (i < seen && !first[s].compare_exchange_weak(seen, static_cast<uint32_t>(i), std::memory_order_relaxed)) {}
         }
@@ -1097,7 +1096,7 @@ inline void order_poi_strings_by_record(ParsedData& data, unsigned threads = 0) 
     for (uint8_t t = 0; t <= POI_MAX_SHIPPED_TIER; t++) {
         const std::vector<uint32_t> group = parallel_collect<uint32_t>(records.size(), [&](size_t i, std::vector<uint32_t>& out) {
             const size_t s = name_of(records[i].name_id);
-            if (s != RankedBits::npos && first[s].load(std::memory_order_relaxed) == i &&
+            if (s != npos && first[s].load(std::memory_order_relaxed) == i &&
                 home[s].load(std::memory_order_relaxed) == t)
                 out.push_back(static_cast<uint32_t>(s));
         }, threads);
@@ -1110,37 +1109,40 @@ inline void order_poi_strings_by_record(ParsedData& data, unsigned threads = 0) 
     free_storage(first);
     free_storage(home);
 
-    const std::vector<uint32_t> old_at = starts.ones(threads);
     const std::vector<uint32_t> at = parallel_offsets<uint32_t>(n, [&](size_t k) {
         const uint32_t s = order[k];
         return (s + 1 < n ? old_at[s + 1] : static_cast<uint32_t>(tier.size())) - old_at[s];
     }, threads);
     std::vector<char> laid;
     parallel_resize(laid, tier.size());
-    std::vector<uint32_t> new_off(n);
+    std::vector<uint32_t> new_rank(n);
     parallel_for(n, [&](size_t b, size_t e, unsigned) {
         for (size_t k = b; k < e; k++) {
             std::memcpy(laid.data() + at[k], tier.data() + old_at[order[k]], at[k + 1] - at[k]);
-            new_off[order[k]] = base + at[k];
+            new_rank[order[k]] = base + static_cast<uint32_t>(k);
         }
     }, threads);
     parallel_for(records.size(), [&](size_t b, size_t e, unsigned) {
         for (size_t i = b; i < e; i++) {
             const size_t s = name_of(records[i].name_id);
-            if (s != RankedBits::npos) records[i].name_id = new_off[s];
+            if (s != npos) records[i].name_id = new_rank[s];
         }
     }, threads);
-    std::memcpy(pool.data() + base, laid.data(), laid.size());
     tier = std::move(laid);
-    for (size_t t = 0; t < POI_MAX_SHIPPED_TIER; t++) data.poi_tier_string_ends[t] = at[group_end[t]];
-    data.poi_tier_string_ends[POI_MAX_SHIPPED_TIER] = static_cast<uint32_t>(tier.size());
+    old_at.assign(at.begin(), at.end() - 1);
+    for (size_t t = 0; t < POI_MAX_SHIPPED_TIER; t++) {
+        data.poi_tier_string_ends[t] = static_cast<uint32_t>(group_end[t]);
+        data.poi_tier_string_bytes[t] = at[group_end[t]];
+    }
+    data.poi_tier_string_ends[POI_MAX_SHIPPED_TIER] = static_cast<uint32_t>(n);
+    data.poi_tier_string_bytes[POI_MAX_SHIPPED_TIER] = static_cast<uint32_t>(tier.size());
 }
 
 // The POI string tier as the dir of the POIs of tier <= max_tier ships it:
-// the head that holds their names.
+// the head that holds their names (poi_tier_string_ends[max_tier] of them).
 inline std::string_view poi_dir_strings(const ParsedData& data, uint8_t max_tier) {
     const std::vector<char>& tier = data.strings_tiers[STR_TIER_POI];
-    return {tier.data(), std::min<size_t>(data.poi_tier_string_ends.at(max_tier), tier.size())};
+    return {tier.data(), std::min<size_t>(data.poi_tier_string_bytes.at(max_tier), tier.size())};
 }
 
 // --- Deduplicate IDs per cell ---

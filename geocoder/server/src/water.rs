@@ -853,7 +853,7 @@ pub(crate) mod fixture {
             let (mut pool, mut offsets) = (Vec::new(), BTreeMap::new());
             for a in &self.areas {
                 offsets.entry(a.name.clone()).or_insert_with(|| {
-                    let at = pool.len() as u32;
+                    let at = strings::count_of(&pool);
                     pool.extend_from_slice(a.name.as_bytes());
                     pool.push(0);
                     at
@@ -903,7 +903,7 @@ pub(crate) mod fixture {
                 }
             }
             let (cells, entries) = cell_pairs::write(&listed.into_iter().collect::<Vec<_>>(), cell_pairs::ADMIN);
-            let end = pool.len();
+            let end = strings::count_of(&pool);
             let tiers: Vec<String> = (0..STR_TIER_COUNT).map(|t| format!("{{\"start\": {}, \"end\": {end}}}", if t == 0 { 0 } else { end })).collect();
             let mut words = vec![0u32; arcs.arc_slots().div_ceil(32)];
             for slot in cut {

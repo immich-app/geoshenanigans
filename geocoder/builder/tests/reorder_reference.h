@@ -78,18 +78,17 @@ inline std::vector<uint32_t> renumber_cells(std::vector<CellItemPair>& cells, co
 
 // Partition the string pool in `data` into 5 per-consumer tiers, sorting
 // alphabetically within each, and remap all record name_id fields to the
-// new globally-contiguous offset space. Used by both the canonical sort
-// step (applied to the full planet pool) and continent filter (applied
-// per-continent subset after a flat pool is rebuilt).  Each string goes
-// to string_home_tier of its consumer mask.  On
-// return, `data.strings_tiers` + `data.strings_tier_bases` are populated
-// and `data.string_pool.mutable_data()` is replaced with a concat view
-// of the tier buffers (so legacy `string_pool.data().data() + off` reads
-// continue to work for global offsets).
+// new string ids: a tier's base plus the string's rank in it. Used by both
+// the canonical sort step (applied to the full planet pool) and continent
+// filter (applied per-continent subset after a flat pool is rebuilt).  Each
+// string goes to string_home_tier of its consumer mask.  On return,
+// `data.strings_tiers`, `data.strings_tier_starts` and
+// `data.strings_tier_bases` are populated and the string pool is empty.
 inline void partition_strings_into_tiers(ParsedData& data) {
     auto& pool_data = data.string_pool.mutable_data();
     if (pool_data.empty()) {
         data.strings_tiers = {};
+        data.strings_tier_starts = {};
         data.strings_tier_bases = {};
         return;
     }
@@ -144,41 +143,33 @@ inline void partition_strings_into_tiers(ParsedData& data) {
         });
 
     std::array<std::vector<char>, STR_TIER_COUNT> tier_bufs;
-    for (auto& b : tier_bufs) b.clear();
+    std::array<std::vector<uint32_t>, STR_TIER_COUNT> tier_starts;
     std::unordered_map<uint32_t, uint32_t> remap;
     remap.reserve(strings.size());
 
-    uint32_t global_off = 0;
+    uint32_t global_id = 0;
     std::array<uint32_t, STR_TIER_COUNT + 1> bases{};
     size_t cur_tier = 0;
     for (auto& [old_off, str] : strings) {
         uint8_t t = home_tier(old_off);
         while (cur_tier < t) {
-            bases[cur_tier + 1] = global_off;
+            bases[cur_tier + 1] = global_id;
             cur_tier++;
         }
-        remap[old_off] = global_off;
+        remap[old_off] = global_id++;
         size_t len = strlen(str);
+        tier_starts[t].push_back(static_cast<uint32_t>(tier_bufs[t].size()));
         tier_bufs[t].insert(tier_bufs[t].end(), str, str + len + 1);
-        global_off += static_cast<uint32_t>(len + 1);
     }
     while (cur_tier < STR_TIER_COUNT) {
-        bases[cur_tier + 1] = global_off;
+        bases[cur_tier + 1] = global_id;
         cur_tier++;
     }
 
     data.strings_tiers = std::move(tier_bufs);
+    data.strings_tier_starts = std::move(tier_starts);
     data.strings_tier_bases = bases;
-
-    // Rebuild pool_data as concat-of-tiers so legacy reads (pool_data.data()
-    // + global_offset) still resolve correctly. Cheap vs. updating every
-    // call site.
-    pool_data.clear();
-    pool_data.reserve(global_off);
-    for (size_t t = 0; t < STR_TIER_COUNT; t++) {
-        pool_data.insert(pool_data.end(),
-            data.strings_tiers[t].begin(), data.strings_tiers[t].end());
-    }
+    std::vector<char>().swap(pool_data);
 
     const auto& rm = remap;
     auto remap_one = [&](uint32_t& off) {
@@ -232,7 +223,7 @@ inline void partition_strings_into_tiers(ParsedData& data) {
 }
 
 // Sorts addr_points by (street_id, housenumber_id, lat_bits, lng_bits, ...).
-// String offsets are already remapped to the sorted pool, so they order
+// String ids are already remapped to the sorted pool, so they order
 // deterministically; raw float bits break the remaining ties.
 inline void reorder_addr_points(ParsedData& data) {
     if (!data.sorted_addr_cells.empty()) {

@@ -52,15 +52,15 @@ void append(std::vector<char>& out, const T& v) {
     out.insert(out.end(), p, p + sizeof v);
 }
 
-// Old pool A B C, new pool B C D: offsets 2 and 4 name B and C on the old day
-// and C and D on the new one. The string remap moves B to 0 and C to 2, so
-// two records named 2 and 4 on both days, otherwise alike, merge by content
-// as old 1 -> new 0, with old 0 deleted and new 1 inserted.
+// Old pool A B C, new pool B C D: ids 1 and 2 name B and C on the old day and
+// C and D on the new one. The string remap moves B to 0 and C to 1, so two
+// records named 1 and 2 on both days, otherwise alike, merge by content as
+// old 1 -> new 0, with old 0 deleted and new 1 inserted.
 const std::string OLD_POOL("A\0B\0C\0", 6);
 const std::string NEW_POOL("B\0C\0D\0", 6);
-constexpr uint32_t NAME_2 = 2, NAME_4 = 4;
+constexpr uint32_t NAME_1 = 1, NAME_2 = 2;
 // The pools' strings by day.
-constexpr uint32_t OLD_A = 0, OLD_B = 2, OLD_C = 4, NEW_B = 0, NEW_C = 2, NEW_D = 4;
+constexpr uint32_t OLD_A = 0, OLD_B = 1, OLD_C = 2, NEW_B = 0, NEW_C = 1, NEW_D = 2;
 
 constexpr uint64_t CELL = 0x89c2590000000000ull, CELL_2 = 0x89c25b0000000000ull;
 
@@ -188,11 +188,11 @@ RoundTrip round_trip(const BuildDir& old_files, const BuildDir& new_files, const
 
 bool logged(const RoundTrip& r, const std::string& line) { return r.log.find(line) != std::string::npos; }
 
-// Ways named 2 and 4 on both days. The old nodes are X then Y, the new ones Y
+// Ways named 1 and 2 on both days. The old nodes are X then Y, the new ones Y
 // then Z, so street_nodes.bin changes while street_ways.bin does not, and the
 // node fixup pairs old way 1 (C, nodes Y) with new way 0 (C, nodes Y).
 void put_shifted_streets(BuildDir& old_d, BuildDir& new_d) {
-    const std::vector<WayHeader> ways = {{0, 1, 0, NAME_2}, {1, 1, 0, NAME_4}};
+    const std::vector<WayHeader> ways = {{0, 1, 0, NAME_1}, {1, 1, 0, NAME_2}};
     const NodeCoord x{10.0f, 20.0f}, y{11.0f, 21.0f}, z{12.0f, 22.0f};
     old_d["street_ways.bin"] = new_d["street_ways.bin"] = bytes_of(ways);
     old_d["street_nodes.bin"] = bytes_of(std::vector<NodeCoord>{x, y});
@@ -604,10 +604,10 @@ TEST(patch_round_trip_keeps_tag_offsets_in_the_tier_their_rows_reference) {
         new_d[file] = {'a', TAG_KEY_SEP, 'y', 0, 'a', TAG_KEY_SEP, 'x', 0};
     }
     for (const std::string k : {"place", "admin", "poi"}) {
-        const uint32_t old_base = k == "poi" ? 4 : 0;
-        const uint32_t new_base = k == "poi" ? 8 : 0;
+        const uint32_t old_base = k == "poi" ? 1 : 0;
+        const uint32_t new_base = k == "poi" ? 2 : 0;
         old_d[k + "_tags.bin"] = bytes_of(std::vector<uint32_t>{old_base, NO_DATA});
-        new_d[k + "_tags.bin"] = bytes_of(std::vector<uint32_t>{new_base + 4, new_base});
+        new_d[k + "_tags.bin"] = bytes_of(std::vector<uint32_t>{new_base + 1, new_base});
         old_d[k + "_imp.bin"] = bytes_of(std::vector<uint32_t>{0, 0});
         new_d[k + "_imp.bin"] = bytes_of(std::vector<uint32_t>{0, 7});
     }
@@ -626,8 +626,8 @@ TEST(patch_round_trip_keeps_the_street_ids_of_unchanged_street_ways) {
 TEST(patch_round_trip_walks_the_side_files_of_unchanged_street_ways_as_kept) {
     BuildDir old_d = with_pool(OLD_POOL), new_d = with_pool(NEW_POOL);
     put_shifted_streets(old_d, new_d);
-    old_d["way_postcodes.bin"] = bytes_of(std::vector<uint32_t>{NAME_2, NAME_4});
-    new_d["way_postcodes.bin"] = bytes_of(std::vector<uint32_t>{NAME_4, NAME_2});
+    old_d["way_postcodes.bin"] = bytes_of(std::vector<uint32_t>{NAME_1, NAME_2});
+    new_d["way_postcodes.bin"] = bytes_of(std::vector<uint32_t>{NAME_2, NAME_1});
 
     const RoundTrip r = round_trip(old_d, new_d);
 
@@ -665,7 +665,7 @@ TEST(patch_round_trip_keeps_the_parent_ways_of_unchanged_street_ways) {
 TEST(patch_round_trip_keeps_the_addr_ids_of_unchanged_addr_points) {
     BuildDir old_d = with_pool(OLD_POOL), new_d = with_pool(NEW_POOL);
     old_d["addr_points.bin"] = new_d["addr_points.bin"] =
-        bytes_of(std::vector<AddrPoint>{addr_point(NAME_2, NO_DATA), addr_point(NAME_4, NO_DATA)});
+        bytes_of(std::vector<AddrPoint>{addr_point(NAME_1, NO_DATA), addr_point(NAME_2, NO_DATA)});
     put_geo_cells(old_d, {{CELL, {}, {0, 1}, {}}});
     put_geo_cells(new_d, {{CELL, {}, {0, 1}, {}}});
 
@@ -674,7 +674,7 @@ TEST(patch_round_trip_keeps_the_addr_ids_of_unchanged_addr_points) {
 
 TEST(patch_round_trip_keeps_the_interp_ids_of_unchanged_interp_ways) {
     BuildDir old_d = with_pool(OLD_POOL), new_d = with_pool(NEW_POOL);
-    InterpWay a{0, 1, 0, NAME_2, 1, 9, 0}, b{1, 1, 0, NAME_4, 1, 9, 0};
+    InterpWay a{0, 1, 0, NAME_1, 1, 9, 0}, b{1, 1, 0, NAME_2, 1, 9, 0};
     old_d["interp_ways.bin"] = new_d["interp_ways.bin"] = bytes_of(std::vector<InterpWay>{a, b});
     const NodeCoord node{10.0f, 20.0f};
     old_d["interp_nodes.bin"] = new_d["interp_nodes.bin"] = bytes_of(std::vector<NodeCoord>{node, node});
@@ -753,7 +753,7 @@ TEST(patch_round_trip_rebuilds_a_geo_index_of_many_groups_as_the_builder_writes_
 
 TEST(patch_round_trip_keeps_the_poi_ids_of_unchanged_poi_records) {
     BuildDir old_d = with_pool(OLD_POOL), new_d = with_pool(NEW_POOL);
-    old_d["poi_records.bin"] = new_d["poi_records.bin"] = bytes_of(std::vector<PoiRecord>{poi(NAME_2), poi(NAME_4)});
+    old_d["poi_records.bin"] = new_d["poi_records.bin"] = bytes_of(std::vector<PoiRecord>{poi(NAME_1), poi(NAME_2)});
     put_cell_index(old_d, "poi", {0, 1});
     put_cell_index(new_d, "poi", {0, 1});
 
@@ -791,10 +791,10 @@ TEST(patch_round_trip_matches_the_pois_kept_among_reranked_ones) {
 // three of them from place_nodes.bin's logical section.
 TEST(patch_round_trip_keeps_the_place_files) {
     BuildDir old_d = with_pool(OLD_POOL), new_d = with_pool(NEW_POOL);
-    PlaceNode hidden = place(NAME_4);
+    PlaceNode hidden = place(NAME_2);
     hidden._pad1 = PLACE_FLAG_HIDDEN;
-    put_places(old_d, {place(NAME_2), hidden});
-    put_places(new_d, {place(NAME_2), hidden});
+    put_places(old_d, {place(NAME_1), hidden});
+    put_places(new_d, {place(NAME_1), hidden});
 
     const RoundTrip r = round_trip(old_d, new_d);
 
@@ -822,10 +822,10 @@ TEST(decode_logical_writes_the_poi_and_place_files_a_dir_holds_and_none_it_lacks
         return std::pair<bool, std::string>(ok, std::string(text.begin(), text.end()));
     };
     const BuildDir pois = poi_polygons(false);
-    PlaceNode hidden = place(NAME_4);
+    PlaceNode hidden = place(NAME_2);
     hidden._pad1 = PLACE_FLAG_HIDDEN;
     hidden.rank_address = 0;  // a hidden row holds none
-    const std::vector<PlaceNode> visible = {place(NAME_2), place(NAME_4), place(NAME_2), place(NAME_4), place(NAME_2)};
+    const std::vector<PlaceNode> visible = {place(NAME_1), place(NAME_2), place(NAME_1), place(NAME_2), place(NAME_1)};
     std::vector<PlaceNode> nodes = visible;
     nodes.insert(nodes.begin() + 2, hidden);
     // put_places' rows: visible node i in the cell of key i / 3.
@@ -833,9 +833,9 @@ TEST(decode_logical_writes_the_poi_and_place_files_a_dir_holds_and_none_it_lacks
     for (uint32_t i = 0; i < visible.size(); i++) rows.push_back({visible[i], i / 3});
     rows.push_back({hidden, NO_DATA});
     const BuildDir places = {{place_files::NODES_FILE, bytes_of(rows)}};
-    const std::vector<postcode_files::LogicalCentroid> centroids = {test_centroid(52.5f, 13.4f, NAME_2, DE, 5),
-                                                                     test_centroid(52.51f, 13.4f, NAME_4, DE, 5),
-                                                                     test_centroid(-33.9f, 151.2f, NAME_2, DE, 900)};
+    const std::vector<postcode_files::LogicalCentroid> centroids = {test_centroid(52.5f, 13.4f, NAME_1, DE, 5),
+                                                                     test_centroid(52.51f, 13.4f, NAME_2, DE, 5),
+                                                                     test_centroid(-33.9f, 151.2f, NAME_1, DE, 900)};
 
     struct Case {
         std::string name;
@@ -846,7 +846,7 @@ TEST(decode_logical_writes_the_poi_and_place_files_a_dir_holds_and_none_it_lacks
                           {"no-centroids", false, false, 0}, {"none", false, false, -1}}) {
         // Beside a string tier and a file of u32s, which are no such family's.
         BuildDir d = with_pool(OLD_POOL), want;
-        d["admin_parents.bin"] = bytes_of(std::vector<uint32_t>{NAME_2});
+        d["admin_parents.bin"] = bytes_of(std::vector<uint32_t>{NAME_1});
         if (e.poi) {
             d.insert(pois.begin(), pois.end());
             want.insert(pois.begin(), pois.end());
@@ -934,7 +934,7 @@ TEST(decode_logical_writes_the_values_of_the_side_files_a_dir_holds) {
     std::vector<uint32_t> parents, postcodes;
     for (uint32_t i = 0; i < 200; i++) {
         parents.push_back(i % 7 == 3 ? NO_DATA : 5000 + i * i);
-        postcodes.push_back(i < 70 ? NAME_2 : NAME_4);
+        postcodes.push_back(i < 70 ? NAME_1 : NAME_2);
     }
     const BuildDir sides = {{"way_parents.bin", bytes_of(parents)}, {"addr_postcodes.bin", bytes_of(postcodes)}};
     BuildDir d = sides;
@@ -1010,8 +1010,8 @@ TEST(decode_logical_writes_the_way_pairs) {
         const std::vector<char> text = read_file(log);
         return std::pair<bool, std::string>(ok, std::string(text.begin(), text.end()));
     };
-    const std::vector<WayHeader> street_ways = {{0, 2, 0, NAME_2}, {0, 0, 0, NAME_4}, {2, 3, 0, NO_DATA}};
-    const std::vector<InterpWay> interp_ways = {{0, 1, 0, NAME_2, 1, 9, 1}, {1, 2, 0, NAME_4, 2, 8, 2}};
+    const std::vector<WayHeader> street_ways = {{0, 2, 0, NAME_1}, {0, 0, 0, NAME_2}, {2, 3, 0, NO_DATA}};
+    const std::vector<InterpWay> interp_ways = {{0, 1, 0, NAME_1, 1, 9, 1}, {1, 2, 0, NAME_2, 2, 8, 2}};
     const BuildDir streets = {{"street_ways.bin", bytes_of(street_ways)}, {"street_nodes.bin", nodes_of({1, 2, 3, 4, 5})}};
     const BuildDir interps = {{"interp_ways.bin", bytes_of(interp_ways)}, {"interp_nodes.bin", nodes_of({6, 7, 8})}};
     const BuildDir no_streets = {{"street_ways.bin", {}}, {"street_nodes.bin", {}}};
@@ -1077,10 +1077,10 @@ TEST(decode_logical_writes_the_address_pair) {
         return std::pair<bool, std::string>(ok, std::string(text.begin(), text.end()));
     };
     // A point, an open footprint, a dead slot and a closed footprint.
-    const std::vector<AddrPoint> points = {{48.0f, 11.0f, NAME_2, NAME_4, 7, NO_DATA, 0},
-                                           {48.1f, 11.1f, NAME_4, NAME_2, NO_DATA, 0, 2},
+    const std::vector<AddrPoint> points = {{48.0f, 11.0f, NAME_1, NAME_2, 7, NO_DATA, 0},
+                                           {48.1f, 11.1f, NAME_2, NAME_1, NO_DATA, 0, 2},
                                            addr_point_tombstone(),
-                                           {48.2f, 11.2f, NAME_2, NAME_2, 9, addr_files::vertex_offset_of(18), 3}};
+                                           {48.2f, 11.2f, NAME_1, NAME_1, 9, addr_files::vertex_offset_of(18), 3}};
     const BuildDir addrs = {{"addr_points.bin", bytes_of(points)}, {"addr_vertices.bin", footprints_of({{1, 2}, {3, 4, 3}})}};
     const BuildDir no_addrs = {{"addr_points.bin", {}}, {"addr_vertices.bin", {}}};
     struct Case {
@@ -1150,17 +1150,17 @@ TEST(logical_size_prints_the_mapped_and_the_scratch_bytes_of_a_dir) {
 
     const BuildDir pois = poi_polygons(false);
     const uint64_t poi_bytes = pois.at("poi_records.bin").size() + pois.at("poi_vertices.bin").size();
-    PlaceNode hidden = place(NAME_4);
+    PlaceNode hidden = place(NAME_2);
     hidden._pad1 = PLACE_FLAG_HIDDEN;
-    const std::vector<PlaceNode> nodes = {place(NAME_2), place(NAME_4), hidden, place(NAME_2)};
+    const std::vector<PlaceNode> nodes = {place(NAME_1), place(NAME_2), hidden, place(NAME_1)};
     const uint64_t place_bytes = nodes.size() * place_files::LOGICAL_STRIDE;
     const std::vector<char> way_parents = bytes_of(std::vector<uint32_t>{5, 6});
     const uint64_t side_bytes = way_parents.size();
-    const std::vector<char> street_ways = bytes_of(std::vector<WayHeader>{{0, 2, 0, NAME_2}, {2, 1, 0, NAME_4}});
+    const std::vector<char> street_ways = bytes_of(std::vector<WayHeader>{{0, 2, 0, NAME_1}, {2, 1, 0, NAME_2}});
     const std::vector<char> street_nodes = nodes_of({1, 2, 3});
     const uint64_t street_bytes = street_ways.size() + street_nodes.size();
     const std::vector<char> addr_points =
-        bytes_of(std::vector<AddrPoint>{addr_point(NAME_2, 0), {48.0f, 11.0f, NAME_4, NAME_4, 1, 0, 2}});
+        bytes_of(std::vector<AddrPoint>{addr_point(NAME_1, 0), {48.0f, 11.0f, NAME_2, NAME_2, 1, 0, 2}});
     const std::vector<char> addr_vertices = footprints_of({{1, 2}});
     const uint64_t addr_bytes = addr_points.size() + addr_vertices.size();
     const std::string street_pool("Elm\0Oak\0Pine\0", 13);
@@ -1252,7 +1252,7 @@ TEST(patch_round_trip_rebuilds_a_cell_index_without_its_records) {
 // postcode_centroids. "A" moves within the core tier (a run of the remap) and
 // "20095" stays where it was.
 static void put_moved_postcode(BuildDir& old_d, BuildDir& new_d) {
-    constexpr uint32_t OLD_POSTCODE = 0, NEW_POSTCODE = 2, KEPT_POSTCODE = 8, OLD_NAME = 6, NEW_NAME = 0;
+    constexpr uint32_t OLD_POSTCODE = 0, NEW_POSTCODE = 1, KEPT_POSTCODE = 2, OLD_NAME = 1, NEW_NAME = 0;
     old_d["strings_core.bin"] = {'1', '0', '1', '1', '5', 0, 'A', 0};
     new_d["strings_core.bin"] = {'A', 0};
     old_d["strings_postcode.bin"] = {'2', '0', '0', '9', '5', 0};
@@ -1276,9 +1276,9 @@ static void put_moved_postcode(BuildDir& old_d, BuildDir& new_d) {
 }
 
 // The moved postcode (put_moved_postcode) past the strings section's pairs
-// (--string-pairs-max 0): the patcher's string remap keeps its old offset.
-// The address whose housenumber names it and its postcode's centroid, MATCH
-// records of their merges, take its new offset as a string fixup each, and
+// (--string-pairs-max 0): the patcher's string remap keeps its old id. The
+// address whose housenumber names it and its postcode's centroid, MATCH
+// records of their merges, take its new id as a string fixup each, and
 // addr_postcodes (a parallel delta along the addresses, remap kind 2) as a
 // change. With the pair sent instead, none has a fixup or a change: the
 // centroids, their strings moved by the remap, all MATCH.
@@ -1306,21 +1306,21 @@ TEST(patch_round_trip_sends_moved_postcodes_past_the_pair_table_as_changes) {
 // insert; a day that changes no centroid sends the family unchanged, and the
 // patcher copies both files from the old dir as they sit.
 TEST(patch_round_trip_merges_postcode_centroids_as_logical_rows) {
-    // Postcodes "P00" to "P49", 4 bytes apart in the postcode tier.
+    // Postcodes "P00" to "P49", ids 0 to 49 in the postcode tier.
     std::string pool;
     for (int i = 0; i < 50; i++) pool += std::string("P") + char('0' + i / 10) + char('0' + i % 10) + '\0';
     BuildDir old_d, new_d;
     old_d["strings_postcode.bin"] = new_d["strings_postcode.bin"] = std::vector<char>(pool.begin(), pool.end());
     std::vector<postcode_files::LogicalCentroid> old_rows, new_rows;
-    for (uint32_t i = 0; i < 40; i++) old_rows.push_back(test_centroid(52.0f + float(i) * 0.001f, 13.0f, 4 * i, DE, 7 + i / 10));
+    for (uint32_t i = 0; i < 40; i++) old_rows.push_back(test_centroid(52.0f + float(i) * 0.001f, 13.0f, i, DE, 7 + i / 10));
     for (uint32_t i = 0; i < 40; i++) {
         postcode_files::LogicalCentroid c = old_rows[i];
         if (i == 3) c.lat += 0.0005f;  // moved in its cell
         if (i == 12 || i == 25) continue;  // gone, and moved below
         new_rows.push_back(c);
     }
-    new_rows.push_back(test_centroid(52.9f, 13.9f, 4 * 25, DE, 29));  // P25 moved from cell 9 to cell 29
-    new_rows.push_back(test_centroid(53.0f, 14.0f, 4 * 45, DE, 30));  // born, in a cell of its own
+    new_rows.push_back(test_centroid(52.9f, 13.9f, 25, DE, 29));  // P25 moved from cell 9 to cell 29
+    new_rows.push_back(test_centroid(53.0f, 14.0f, 45, DE, 30));  // born, in a cell of its own
     put_centroids(old_d, old_rows);
     put_centroids(new_d, new_rows);
     const RoundTrip moved = round_trip(old_d, new_d);
@@ -1337,16 +1337,16 @@ TEST(patch_round_trip_merges_postcode_centroids_as_logical_rows) {
 
 // The own names of the polygons named by their place nodes (admin_own_names.bin, types.h
 // AdminOwnName), a slot and a core string each, ascending by slot, merge as records of a string
-// field. The old pool is A Bonn Hafen Mitte, the new one Bonn Hafen Kai Mitte, so every name
+// field. The old pool is A Bonn Hafen Mitte, the new one Bonn Hafen Kai Kiel Mitte, so every name
 // moves: slots 1 and 7 keep Bonn and Mitte, MATCHes once the strings move, slot 4's own name
 // changes, slot 9's goes and slot 12's comes. They round-trip, under a cap of no moved-string
 // pairs too; an unchanged file is copied, a first one sent whole and an empty one written.
 TEST(patch_round_trip_merges_the_admin_own_names_as_records_of_a_string_field) {
-    const std::string old_pool("A\0Bonn\0Hafen\0Mitte\0", 19), new_pool("Bonn\0Hafen\0Kai\0Mitte\0", 21);
+    const std::string old_pool("A\0Bonn\0Hafen\0Mitte\0", 19), new_pool("Bonn\0Hafen\0Kai\0Kiel\0Mitte\0", 26);
     auto own = [](std::initializer_list<AdminOwnName> names) { return bytes_of(std::vector<AdminOwnName>(names)); };
     BuildDir old_d = with_pool(old_pool), new_d = with_pool(new_pool);
-    old_d[kAdminOwnNamesFile] = own({{1, 2}, {4, 7}, {7, 13}, {9, 0}});
-    new_d[kAdminOwnNamesFile] = own({{1, 0}, {4, 11}, {7, 15}, {12, 5}});
+    old_d[kAdminOwnNamesFile] = own({{1, 1}, {4, 2}, {7, 3}, {9, 0}});
+    new_d[kAdminOwnNamesFile] = own({{1, 0}, {4, 2}, {7, 4}, {12, 1}});
 
     const RoundTrip moved = round_trip(old_d, new_d);
     CHECK(moved.mismatches.empty());
@@ -1418,8 +1418,8 @@ TreeTrip tree_trip(const Tree& old_tree, const Tree& new_tree, const std::vector
     return t;
 }
 
-// A strings_layout.json of core, POI and tag tiers of these sizes, the rest
-// empty, as the builder writes it.
+// A strings_layout.json of core, POI and tag tiers of these many strings, the
+// rest empty, as the builder writes it.
 std::vector<char> layout_json(uint32_t core, uint32_t poi, uint32_t tags_core, uint32_t tags_poi) {
     const uint32_t ends[] = {core, core, core, core, core + poi, core + poi + tags_core, core + poi + tags_core + tags_poi};
     const char* names[] = {"core", "street", "addr", "postcode", "poi", "tags_core", "tags_poi"};
@@ -1447,19 +1447,20 @@ PoiRecord landmark(uint32_t name, float lat) {
 
 // admin-minimal/ and its landmarks, admin-minimal/poi/, whose names are in
 // admin-minimal's core or in the landmarks' POI tier after it, and whose
-// names dir follows the landmarks' rows. Day 2 renames a core name (Alpha,
-// which shifts Bridge), moves Dome from the POI tier into the core, inserts
-// Fort before the first landmark, drops Castle and changes Eiffel's radius.
+// names dir follows the landmarks' rows. Day 2 puts Aachen and Alpine in the
+// core for Alpha (which shifts Bridge), moves Dome from the POI tier into the
+// core, inserts Fort before the first landmark, drops Castle and changes
+// Eiffel's radius.
 // Each dir patches to the new one's bytes; the landmarks merge by content
 // against admin-minimal's strings (full/'s, a decoy, would remap Bridge
 // wrong), and their radius bytes and tag rows follow that merge.
 TEST(patch_round_trip_of_admin_minimal_and_its_landmarks) {
-    const std::string old_core("Alpha\0Bridge\0Castle\0", 20), new_core("Alpine\0Bridge\0Castle\0Dome\0", 26);
+    const std::string old_core("Alpha\0Bridge\0Castle\0", 20), new_core("Aachen\0Alpine\0Bridge\0Castle\0Dome\0", 33);
     const std::string old_poi("Dome\0Eiffel\0", 12), new_poi("Eiffel\0Fort\0", 12);
     const std::string decoy("Zulu\0Bridge\0Alpha\0", 19);
     const std::string old_tags("a\x1fx\0", 4), new_tags("a\x1fy\0a\x1fx\0", 8);
     REQUIRE(TAG_KEY_SEP == '\x1f');
-    const uint32_t old_c = 20, new_c = 26;
+    const uint32_t old_c = 3, new_c = 5;  // the cores' strings
     Tree old_tree, new_tree;
     for (auto [tree, core] : {std::pair<Tree*, const std::string*>{&old_tree, &old_core}, {&new_tree, &new_core}}) {
         BuildDir& minimal = (*tree)["admin-minimal"];
@@ -1472,30 +1473,30 @@ TEST(patch_round_trip_of_admin_minimal_and_its_landmarks) {
     old_l["strings_poi.bin"].assign(old_poi.begin(), old_poi.end());
     new_l["strings_poi.bin"].assign(new_poi.begin(), new_poi.end());
     // Bridge (core), Dome (POI tier), Eiffel (POI tier), Castle (core).
-    old_l["poi_records.bin"] = bytes_of(std::vector<PoiRecord>{landmark(6, 48.1f), landmark(old_c + 0, 48.2f),
-                                                               landmark(old_c + 5, 48.3f), landmark(13, 48.4f)});
+    old_l["poi_records.bin"] = bytes_of(std::vector<PoiRecord>{landmark(1, 48.1f), landmark(old_c + 0, 48.2f),
+                                                               landmark(old_c + 1, 48.3f), landmark(2, 48.4f)});
     old_l["poi_radius.bin"] = bytes_of(std::vector<uint32_t>{40, 0, 90, 1});
     // Fort (POI tier), Bridge, Dome (now core), Eiffel.
-    new_l["poi_records.bin"] = bytes_of(std::vector<PoiRecord>{landmark(new_c + 7, 48.0f), landmark(7, 48.1f),
-                                                               landmark(21, 48.2f), landmark(new_c + 0, 48.3f)});
+    new_l["poi_records.bin"] = bytes_of(std::vector<PoiRecord>{landmark(new_c + 1, 48.0f), landmark(2, 48.1f),
+                                                               landmark(4, 48.2f), landmark(new_c + 0, 48.3f)});
     new_l["poi_radius.bin"] = bytes_of(std::vector<uint32_t>{70, 40, 0, 91});
     put_cell_index(old_l, "poi", {0, 1, 2, 3});
     put_cell_index(new_l, "poi", {0, 1, 2, 3});
-    for (auto [tree, core, poi_size] : {std::tuple<Tree*, uint32_t, uint32_t>{&old_tree, old_c, 12}, {&new_tree, new_c, 12}})
+    for (auto [tree, core, poi_size] : {std::tuple<Tree*, uint32_t, uint32_t>{&old_tree, old_c, 2}, {&new_tree, new_c, 2}})
         (*tree)["admin-minimal"]["strings_layout.json"] = (*tree)["admin-minimal/poi"]["strings_layout.json"] =
-            layout_json(core, poi_size, 0, tree == &old_tree ? 4 : 8);
+            layout_json(core, poi_size, 0, tree == &old_tree ? 1 : 2);
     BuildDir& old_n = old_tree["admin-minimal/poi/names-en"];
     BuildDir& new_n = new_tree["admin-minimal/poi/names-en"];
     old_n["strings_tags_poi.bin"].assign(old_tags.begin(), old_tags.end());
     new_n["strings_tags_poi.bin"].assign(new_tags.begin(), new_tags.end());
     old_n["poi_tags.bin"] = bytes_of(std::vector<uint32_t>{0, NO_DATA, NO_DATA, 0});
-    new_n["poi_tags.bin"] = bytes_of(std::vector<uint32_t>{0, 4, NO_DATA, NO_DATA});
+    new_n["poi_tags.bin"] = bytes_of(std::vector<uint32_t>{0, 1, NO_DATA, NO_DATA});
 
     const TreeTrip t = tree_trip(old_tree, new_tree, {"admin-minimal", "admin-minimal/poi", "admin-minimal/poi/names-en"});
 
     REQUIRE(t.mismatches.empty());
     // Bridge, Dome and Eiffel kept, Fort in, Castle out: by admin-minimal's
-    // core (full/'s decoy would keep Bridge at 6, which names Bridge no more).
+    // core (full/'s decoy would keep Bridge at 1, which names Alpine now).
     RoundTrip landmarks;
     landmarks.log = t.logs.at("admin-minimal/poi");
     CHECK_EQ(merge_records(landmarks, "poi_records.bin"), std::string("m/i/d/r=3/1/1/0"));
@@ -1717,14 +1718,14 @@ TEST(patch_diff_refuses_string_fixups_past_the_sections_limit) {
     CHECK(!std::filesystem::exists(patch));
 }
 
-// Street ways named 2 and 4, the first a node longer on the new day: the
+// Street ways named 1 and 2, the first a node longer on the new day: the
 // node fixup moves the second way's node_offset from 1 to 2, a run of one
 // record, 3 bytes of offset fixups.
 TEST(patch_diff_refuses_offset_fixups_past_the_sections_limit) {
     BuildDir old_d = with_pool(OLD_POOL), new_d = with_pool(OLD_POOL);
     const NodeCoord x{10.0f, 20.0f}, y{11.0f, 21.0f}, z{12.0f, 22.0f};
-    old_d["street_ways.bin"] = bytes_of(std::vector<WayHeader>{{0, 1, 0, NAME_2}, {1, 1, 0, NAME_4}});
-    new_d["street_ways.bin"] = bytes_of(std::vector<WayHeader>{{0, 2, 0, NAME_2}, {2, 1, 0, NAME_4}});
+    old_d["street_ways.bin"] = bytes_of(std::vector<WayHeader>{{0, 1, 0, NAME_1}, {1, 1, 0, NAME_2}});
+    new_d["street_ways.bin"] = bytes_of(std::vector<WayHeader>{{0, 2, 0, NAME_1}, {2, 1, 0, NAME_2}});
     old_d["street_nodes.bin"] = bytes_of(std::vector<NodeCoord>{x, y});
     new_d["street_nodes.bin"] = bytes_of(std::vector<NodeCoord>{x, z, y});
     // Under a limit of 3 (--offset-fixup-bytes-max, lower for tests) they
@@ -1767,11 +1768,11 @@ TEST(patch_diff_refuses_offset_fixups_past_the_sections_limit) {
 TEST(patch_diff_refuses_a_record_file_past_the_limit) {
     const NodeCoord x{10.0f, 20.0f}, y{11.0f, 21.0f}, z{12.0f, 22.0f}, w{13.0f, 23.0f};
     BuildDir two = with_pool(OLD_POOL), three = with_pool(OLD_POOL), four_nodes = with_pool(OLD_POOL);
-    two["street_ways.bin"] = bytes_of(std::vector<WayHeader>{{0, 1, 0, NAME_2}, {1, 1, 0, NAME_4}});
+    two["street_ways.bin"] = bytes_of(std::vector<WayHeader>{{0, 1, 0, NAME_1}, {1, 1, 0, NAME_2}});
     two["street_nodes.bin"] = bytes_of(std::vector<NodeCoord>{x, y});
-    three["street_ways.bin"] = bytes_of(std::vector<WayHeader>{{0, 1, 0, NAME_2}, {1, 1, 0, NAME_4}, {2, 1, 0, NAME_4}});
+    three["street_ways.bin"] = bytes_of(std::vector<WayHeader>{{0, 1, 0, NAME_1}, {1, 1, 0, NAME_2}, {2, 1, 0, NAME_2}});
     three["street_nodes.bin"] = bytes_of(std::vector<NodeCoord>{x, y, z});
-    four_nodes["street_ways.bin"] = bytes_of(std::vector<WayHeader>{{0, 1, 0, NAME_2}, {1, 3, 0, NAME_4}});
+    four_nodes["street_ways.bin"] = bytes_of(std::vector<WayHeader>{{0, 1, 0, NAME_1}, {1, 3, 0, NAME_2}});
     four_nodes["street_nodes.bin"] = bytes_of(std::vector<NodeCoord>{x, y, z, w});
     const RoundTrip at_limit = round_trip(two, three, {}, {"--file-records-max", "3"});
     CHECK(at_limit.mismatches.empty());
@@ -1799,10 +1800,10 @@ TEST(patch_diff_refuses_a_record_file_past_the_limit) {
     // and so 9 of the units its merge counts, round-trips under 9 and is
     // refused under 8.
     BuildDir three_addrs = with_pool(OLD_POOL), two_addrs = with_pool(OLD_POOL), footprint = with_pool(OLD_POOL);
-    const AddrPoint a = addr_point(NAME_2, NO_DATA), b = addr_point(NAME_4, NO_DATA);
+    const AddrPoint a = addr_point(NAME_1, NO_DATA), b = addr_point(NAME_2, NO_DATA);
     three_addrs["addr_points.bin"] = bytes_of(std::vector<AddrPoint>{a, b, a});
     two_addrs["addr_points.bin"] = bytes_of(std::vector<AddrPoint>{a, b});
-    footprint["addr_points.bin"] = bytes_of(std::vector<AddrPoint>{a, {48.0f, 11.0f, NAME_4, NAME_4, NO_DATA, 0, 2}});
+    footprint["addr_points.bin"] = bytes_of(std::vector<AddrPoint>{a, {48.0f, 11.0f, NAME_2, NAME_2, NO_DATA, 0, 2}});
     footprint["addr_vertices.bin"] = footprints_of({{1, 2}});
     REQUIRE(footprint.at("addr_vertices.bin").size() == 18 && gctest::as_written(footprint).at("addr_vertices.bin").size() != 18);
     CHECK(round_trip(three_addrs, two_addrs, {}, {"--file-records-max", "3"}).mismatches.empty());
@@ -1821,7 +1822,7 @@ TEST(patch_diff_refuses_a_record_file_past_the_limit) {
 // encoder writes, and is not what the diff refuses), and no patch is written.
 TEST(patch_diff_refuses_address_files_whose_footer_gives_a_footprint_stream_past_the_limit) {
     BuildDir day = with_pool(OLD_POOL);
-    day["addr_points.bin"] = bytes_of(std::vector<AddrPoint>{{48.0f, 11.0f, NAME_2, NAME_2, NO_DATA, 0, 2}});
+    day["addr_points.bin"] = bytes_of(std::vector<AddrPoint>{{48.0f, 11.0f, NAME_1, NAME_1, NO_DATA, 0, 2}});
     day["addr_vertices.bin"] = footprints_of({{1, 2}});
     ScratchDir dir("patch-diff-footprint-limit");
     for (const std::string past : {"old", "new"}) {
@@ -1857,10 +1858,10 @@ TEST(patch_diff_refuses_address_files_whose_footer_gives_a_footprint_stream_past
 // applies.
 TEST(patch_sends_the_footprints_in_two_byte_units) {
     BuildDir old_d = with_pool(OLD_POOL), new_d = with_pool(OLD_POOL);
-    const std::vector<AddrPoint> three = {{48.0f, 11.0f, NAME_2, NAME_2, NO_DATA, 0, 2},
-                                          {48.1f, 11.1f, NAME_2, NAME_2, NO_DATA, 9, 3},
-                                          {48.2f, 11.2f, NAME_2, NAME_2, NO_DATA, 20, 2}};
-    const AddrPoint appended = {48.3f, 11.3f, NAME_4, NAME_4, NO_DATA, 29, 4};
+    const std::vector<AddrPoint> three = {{48.0f, 11.0f, NAME_1, NAME_1, NO_DATA, 0, 2},
+                                          {48.1f, 11.1f, NAME_1, NAME_1, NO_DATA, 9, 3},
+                                          {48.2f, 11.2f, NAME_1, NAME_1, NO_DATA, 20, 2}};
+    const AddrPoint appended = {48.3f, 11.3f, NAME_2, NAME_2, NO_DATA, 29, 4};
     std::vector<AddrPoint> four = three;
     four.push_back(appended);
     old_d["addr_points.bin"] = bytes_of(three);
@@ -2123,9 +2124,9 @@ TEST(patch_round_trip_of_a_full_dir_with_no_addresses) {
 // addr_vertices.bin of no blob, its footer alone, on one side.
 TEST(patch_round_trip_of_address_points_that_gain_their_first_footprint_or_lose_their_last) {
     BuildDir points = with_pool(OLD_POOL), footprints = with_pool(OLD_POOL);
-    const AddrPoint a = addr_point(NAME_2, NO_DATA), b = addr_point(NAME_4, NO_DATA);
+    const AddrPoint a = addr_point(NAME_1, NO_DATA), b = addr_point(NAME_2, NO_DATA);
     points["addr_points.bin"] = bytes_of(std::vector<AddrPoint>{a, b, a});
-    footprints["addr_points.bin"] = bytes_of(std::vector<AddrPoint>{a, {48.0f, 11.0f, NAME_4, NAME_4, NO_DATA, 0, 3}, a});
+    footprints["addr_points.bin"] = bytes_of(std::vector<AddrPoint>{a, {48.0f, 11.0f, NAME_2, NAME_2, NO_DATA, 0, 3}, a});
     footprints["addr_vertices.bin"] = footprints_of({{1, 2, 1}});
     REQUIRE(gctest::as_written(points).at("addr_vertices.bin").size() == addr_files::VERTICES_FOOTER_BYTES);
     REQUIRE(gctest::as_written(footprints).at("addr_vertices.bin").size() > addr_files::VERTICES_FOOTER_BYTES);
@@ -2230,13 +2231,13 @@ TEST(patch_diff_takes_no_streets_from_a_sibling) {
     std::vector<WayHeader> ways;
     std::vector<int> nodes;
     for (uint32_t w = 0; w < 40; w++) {
-        ways.push_back({w, 1, 0, NAME_2});
+        ways.push_back({w, 1, 0, NAME_1});
         nodes.push_back(static_cast<int>(w));
     }
     full["street_ways.bin"] = bytes_of(ways);
     full["street_nodes.bin"] = nodes_of(nodes);
-    old_d["poi_records.bin"] = bytes_of(std::vector<PoiRecord>{poi(NAME_2), poi(NAME_4)});
-    new_d["poi_records.bin"] = bytes_of(std::vector<PoiRecord>{poi(NAME_2), poi(NAME_4), poi(NAME_2)});
+    old_d["poi_records.bin"] = bytes_of(std::vector<PoiRecord>{poi(NAME_1), poi(NAME_2)});
+    new_d["poi_records.bin"] = bytes_of(std::vector<PoiRecord>{poi(NAME_1), poi(NAME_2), poi(NAME_1)});
     REQUIRE(write_dir(root + "/old/full", full) && write_dir(root + "/new/full", full));
     REQUIRE(write_dir(old_dir, old_d) && write_dir(new_dir, new_d));
 
@@ -2630,7 +2631,7 @@ TEST(patch_diff_refuses_a_dir_of_more_client_files_than_a_patch_may_list) {
 TEST(patch_diff_refuses_a_cell_index_the_writer_wouldnt_write) {
     const std::pair<std::string, BuildDir> indexes[] = {
         {"admin", {}},
-        {"poi", {{"poi_records.bin", bytes_of(std::vector<PoiRecord>{poi(NAME_2), poi(NAME_4)})}}},
+        {"poi", {{"poi_records.bin", bytes_of(std::vector<PoiRecord>{poi(NAME_1), poi(NAME_2)})}}},
     };
     for (const auto& [prefix, records] : indexes) {
         ScratchDir dir("patch-diff-cell-layout");

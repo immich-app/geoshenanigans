@@ -1413,19 +1413,19 @@ struct PoiRecord {
     float lng;
     uint32_t vertex_offset;     // into poi_vertices.bin (NO_DATA for point POIs)
     uint32_t vertex_count;      // 0 for points, >0 for polygons
-    uint32_t name_id;           // offset into strings.bin
+    uint32_t name_id;           // string id (strings_layout.json)
     uint8_t category;           // PoiCategory
     uint8_t tier;               // 1=major, 2=notable, 3=everything
     uint8_t flags;              // POI_FLAG_WIKIPEDIA, POI_FLAG_WIKIDATA
     uint8_t importance = 0;     // 0-255, computed at build time
-    // Name offset of the nearest named street to this POI, pre-
+    // String id of the nearest named street to this POI, pre-
     // computed at build time. Used by the server's query_geo to
     // populate the `road` field when the POI wins primary-feature
     // selection. Mirrors Nominatim's parent_place_id chain from a
     // rank-30 POI back to its rank-26 road. NO_DATA
     // if no named street was found in the POI's search radius.
     uint32_t parent_street_id = NO_DATA;
-    // String offset of the POI's calculated postcode, inherited
+    // String id of the POI's calculated postcode, inherited
     // from the smallest containing boundary=postal_code polygon
     // at build time. Mirrors Nominatim's placex.postcode chain
     // for rank-30 POI rows whose postcode comes via their

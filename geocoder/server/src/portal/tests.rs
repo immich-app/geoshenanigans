@@ -39,10 +39,10 @@ const THIRD: &str = "2026-01-03";
 const FOURTH: &str = "2026-01-04";
 
 fn string(pool: &mut Vec<u8>, s: &str) -> u32 {
-    let at = pool.len() as u32;
+    let rank = strings::count_of(pool);
     pool.extend_from_slice(s.as_bytes());
     pool.push(0);
-    at
+    rank
 }
 
 /// Writes into `dir` a dataset Index::load reads: a country named
@@ -64,7 +64,7 @@ fn write_dataset(dir: &Path, country: &str) {
     };
     let (places, _) = place_files::encode(&[node], DEFAULT_ADMIN_CELL_LEVEL);
     let tiers: Vec<String> = (0..STR_TIER_COUNT)
-        .map(|t| format!("{{\"start\": {}, \"end\": {}}}", if t == 0 { 0 } else { pool.len() }, pool.len()))
+        .map(|t| format!("{{\"start\": {}, \"end\": {}}}", if t == 0 { 0 } else { strings::count_of(&pool) }, strings::count_of(&pool)))
         .collect();
     let mut files: Vec<(&str, Vec<u8>)> = arcs.files().into();
     files.extend([

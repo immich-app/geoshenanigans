@@ -51,9 +51,9 @@
 #include <memory>
 
 // Write strings_layout.json — records each tier's [start, end) in the
-// global string-offset space so the server can route a global offset to
-// the right tier file. Same content in every dir of the shared strings,
-// whichever of the tier files it holds.
+// string id space (each tier its strings' count wide) so the server can
+// route a string id to the right tier file. Same content in every dir of
+// the shared strings, whichever of the tier files it holds.
 void write_strings_layout(const std::string& dir, const std::array<uint32_t, STR_TIER_COUNT + 1>& bases, size_t count) {
     std::ofstream f(dir + "/strings_layout.json");
     f << "{\n  \"tiers\": [\n";
@@ -70,12 +70,12 @@ void write_strings_layout(const std::string& dir, const std::array<uint32_t, STR
     if (!f) throw std::runtime_error("failed to write " + dir + "/strings_layout.json");
 }
 
-// The layout of a dir whose strings are a core of its own: every other tier
-// empty at the core's end, so no offset into another dir's strings resolves
-// against it.
-static std::array<uint32_t, STR_TIER_COUNT + 1> core_only_strings_layout(size_t core_size) {
+// The layout of a dir whose strings are a core of its own, of core_strings
+// strings: every other tier empty at the core's end, so no id of another
+// dir's strings resolves against it.
+static std::array<uint32_t, STR_TIER_COUNT + 1> core_only_strings_layout(uint32_t core_strings) {
     std::array<uint32_t, STR_TIER_COUNT + 1> bases;
-    bases.fill(static_cast<uint32_t>(core_size));
+    bases.fill(core_strings);
     bases[0] = 0;
     return bases;
 }
@@ -193,8 +193,8 @@ static std::vector<uint32_t> apply_strategy2_streets(ParsedData& data, const std
     // Apply remap to every reference site that points into ways[].
     remap_cell_pairs(data.sorted_way_cells, [&](uint32_t& v) { remap_index(v, remap); });
     // NOTE: PoiRecord::parent_street_id is NOT a way index — it holds the
-    // string offset of the nearest street's name (w.name_id, set at
-    // build_index.cpp's POI parent-street linking). String offsets are
+    // string id of the nearest street's name (w.name_id, set at
+    // build_index.cpp's POI parent-street linking). String ids are
     // assigned by the deterministic-ordering/string-partition pass that
     // runs BEFORE strategy-2, and are not perturbed by the way reorder
     // here. Remapping it through the way-index `remap[]` (as this code
@@ -770,10 +770,10 @@ void collect_postcode_centroids(ParsedData& data) {
     keys.reserve(data.postcode_accum.size());
     for (const auto& [key, acc] : data.postcode_accum) keys.push_back(key);
     std::vector<uint8_t> takes(keys.size());
-    const char* pool = data.string_pool.data().data();
     parallel_for_dynamic(keys.size(), 1 << 8, [&](size_t begin, size_t end, unsigned) {
         for (size_t k = begin; k < end; k++)
-            takes[k] = match_postcode(postcode_key_cc(keys[k]), pool + postcode_key_pc(keys[k]), PostcodeDefault::Any)
+            takes[k] = match_postcode(postcode_key_cc(keys[k]), data.get_string(postcode_key_pc(keys[k])),
+                                      PostcodeDefault::Any)
                            .has_value();
     });
     size_t external = 0, rejected = 0;
@@ -1022,7 +1022,7 @@ void write_index(const ParsedData& data, const std::string& output_dir, IndexMod
             }
         }
     }
-    // Per-tier strings files, FCC2 (string_files.h). Each mode writes the tiers its records can
+    // Per-tier strings files, FCC4 (string_files.h). Each mode writes the tiers its records can
     // reference (see string_home_tier): admin → CORE+POSTCODE, no-addresses
     // → +STREET, full → +ADDR. The postcode tier also holds house numbers
     // and street names that double as postcodes, so it ships even in a
@@ -1039,9 +1039,9 @@ void write_index(const ParsedData& data, const std::string& output_dir, IndexMod
     if (write_streets) write_tier(1);   // street
     if (write_addresses) write_tier(2); // addr
 
-    // strings_layout.json records each tier's start/end offset in the
-    // global string-offset space so the server can translate a record's
-    // name_id into the correct tier file. Written unconditionally into
+    // strings_layout.json records each tier's start/end in the global
+    // string-id space so the server can translate a record's name_id into
+    // the correct tier file and the rank in it. Written unconditionally into
     // every directory that contains a strings_*.bin so the server can
     // load from any mode/opt-in dir without cross-dir discovery.
     write_strings_layout(output_dir, layout ? *layout : data.strings_tier_bases);
@@ -1493,7 +1493,7 @@ struct AdminMinimalStrings {
     std::array<uint32_t, STR_TIER_COUNT + 1> bases;
     const StringSubset& subset;
 
-    uint32_t name(uint32_t shared) const { return subset.offset_of(shared); }
+    uint32_t name(uint32_t shared) const { return subset.rank_of(shared); }
 };
 
 // The core strings admin-minimal's records name: its polygons' (their own
@@ -1501,13 +1501,14 @@ struct AdminMinimalStrings {
 // records) of the shared core, in the order of the shared core.
 static StringSubset admin_minimal_names(const ParsedData& data, const std::vector<uint32_t>& kept,
                                         const std::vector<uint32_t>& landmarks) {
-    const std::vector<char>& core = data.strings_tiers[0];
-    std::vector<std::atomic<uint64_t>> used(core.size() / 64 + 1);
+    const std::vector<char>& core = data.strings_tiers[STR_TIER_CORE];
+    const std::vector<uint32_t>& starts = data.strings_tier_starts[STR_TIER_CORE];
+    std::vector<std::atomic<uint64_t>> used(starts.size() / 64 + 1);
     auto use = [&](uint32_t name) {
         if (name == NO_DATA) return;
-        if (name >= core.size())
+        if (name >= starts.size())
             throw std::logic_error("admin-minimal names string " + std::to_string(name) + " outside the core strings (" +
-                                   std::to_string(core.size()) + " bytes)");
+                                   std::to_string(starts.size()) + " strings)");
         mark_bit(used, name);
     };
     parallel_for(kept.size(), [&](size_t b, size_t e, unsigned) {
@@ -1523,10 +1524,10 @@ static StringSubset admin_minimal_names(const ParsedData& data, const std::vecto
     parallel_for(landmarks.size(), [&](size_t b, size_t e, unsigned) {
         for (size_t k = b; k < e; k++) {
             const uint32_t name = data.poi_records[landmarks[k]].name_id;
-            if (name != NO_DATA && name < core.size()) use(name);
+            if (name != NO_DATA && name < starts.size()) use(name);
         }
     });
-    return StringSubset(core, used);
+    return StringSubset(starts.size(), used, [&](uint32_t rank) { return core.data() + starts[rank]; });
 }
 
 // Holds the nodes' keys and order and the three files until they are written:
@@ -1602,7 +1603,7 @@ size_t minimal_tier() {
 // their ring blocks and its arcs, the place nodes it keeps with parents in
 // those slots, the admin cell index over them, and its core strings. Its
 // layout is `strings.bases` with its tag tiers after them, the POI one
-// `poi_tags` bytes long (its landmarks', admin-minimal/poi/): returned.
+// `poi_tags` strings long (its landmarks', admin-minimal/poi/): returned.
 std::array<uint32_t, STR_TIER_COUNT + 1> write_admin_minimal_dir(const ParsedData& data, const std::string& dir,
                                                                  const AdminMinimalSlots& slots,
                                                                  const AdminMinimalStrings& strings, size_t poi_tags) {
@@ -1651,7 +1652,7 @@ std::array<uint32_t, STR_TIER_COUNT + 1> write_admin_minimal_dir(const ParsedDat
     const auto tags = search_files::core(data, places.size(), place, slots.count, admin);
     const auto en = search_files::core<tag_bundles::Use::CoreEn>(data, places.size(), place, slots.count, admin);
     auto bases = strings.bases;
-    bases[STR_TIER_TAGS_POI] = search_files::tier_end(bases[STR_TIER_TAGS_CORE], tags.bytes.size());
+    bases[STR_TIER_TAGS_POI] = search_files::tier_end(bases[STR_TIER_TAGS_CORE], tags.count());
     bases[STR_TIER_POI_EVERYTHING] = bases.back() = search_files::tier_end(bases[STR_TIER_TAGS_POI], poi_tags);
     search_files::write_core(search_files::names_dir(dir, ALL_NAMES_DIR), tags, places.size());
     search_files::write_core(search_files::names_dir(dir, EN_NAMES_DIR), en, places.size());
@@ -1690,13 +1691,13 @@ void write_admin_minimal(const ParsedData& data, const std::string& region_dir, 
     // write alike: a client holds both dirs' files in one dataset.
     const CitiesLandmarks landmarks = cities_landmarks(data);
     const StringSubset names = admin_minimal_names(data, kept, landmarks.rows);
-    auto layout = core_only_strings_layout(names.bytes().size());
+    auto layout = core_only_strings_layout(names.count());
     for (size_t t = STR_TIER_POI + 1; t <= STR_TIER_COUNT; t++)
-        layout[t] = search_files::tier_end(layout[STR_TIER_POI], landmarks.poi_names.bytes().size());
+        layout[t] = search_files::tier_end(layout[STR_TIER_POI], landmarks.poi_names.count());
     const AdminMinimalSlots slots = own_admin_minimal_slots(data, kept, region_prev, own_dir);
-    layout = write_admin_minimal_dir(data, own_dir, slots, {names.bytes(), layout, names}, landmarks.tags.bytes.size());
+    layout = write_admin_minimal_dir(data, own_dir, slots, {names.bytes(), layout, names}, landmarks.tags.count());
     std::cerr << write_cities_landmarks_dir(data, own_dir + "/poi", landmarks, slots.slot_of,
-                                            [&](uint32_t name) { return names.offset_of(name); }, layout)
+                                            [&](uint32_t name) { return names.rank_of(name); }, layout)
               << std::endl;
     gc::id_alloc::IdAllocator::write_sidecar(arc_sidecar_path(region_dir, ArcSet::Minimal),
                                              data.admin_arcs.set(ArcSet::Minimal).sidecar);

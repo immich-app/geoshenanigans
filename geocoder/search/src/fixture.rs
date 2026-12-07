@@ -126,7 +126,7 @@ pub struct Geo {
 
 impl Geo {
     fn string(&mut self, s: &str) -> u32 {
-        let id = self.strings.len() as u32;
+        let id = strings::count_of(&self.strings);
         self.strings.extend_from_slice(s.as_bytes());
         self.strings.push(0);
         id
@@ -159,7 +159,7 @@ impl Geo {
         id
     }
 
-    /// Another outer ring of the same boundary shares its record fields and string offset.
+    /// Another outer ring of the same boundary shares its record fields and string id.
     pub fn boundary_part(&mut self, boundary: u32, rect: [f32; 4]) -> u32 {
         let original = self.polygons[boundary as usize].0;
         let part = self.boundary("", original.admin_level, rect);
@@ -332,7 +332,7 @@ impl Geo {
     fn bundle(&mut self, side: Side, record: u32, tags: &[(&str, &str)]) {
         let bundle = tags::encode(tags.iter().copied()).expect("tags a bundle holds");
         let pool = &mut self.tag_strings[usize::from(side == Side::PoiTags)];
-        let bundle_id = pool.len() as u32;
+        let bundle_id = strings::count_of(pool);
         pool.extend_from_slice(bundle.as_bytes());
         pool.push(0);
         self.side(side, record, bundle_id);
@@ -374,14 +374,14 @@ impl Geo {
         admin.dedup();
         let (admin_cells, admin_entries) = cell_pairs::write_pairs(admin, cell_pairs::ADMIN);
         let (places, place_rows) = place_files::encode(&self.nodes, DEFAULT_ADMIN_CELL_LEVEL);
-        let end = self.strings.len();
+        let end = strings::count_of(&self.strings);
         let mut tiers: Vec<String> = (0..STR_TIER_COUNT)
             .map(|t| format!("{{\"start\": {}, \"end\": {end}}}", if t == 0 { 0 } else { end }))
             .collect();
         let mut base = end;
         for (name, pool) in TAG_TIERS.iter().zip(&self.tag_strings) {
             let start = base;
-            base += pool.len();
+            base += strings::count_of(pool);
             tiers.push(format!(r#"{{"file":"{name}","start":{start},"end":{base}}}"#));
         }
         let mut own_names = self.own_names.clone();

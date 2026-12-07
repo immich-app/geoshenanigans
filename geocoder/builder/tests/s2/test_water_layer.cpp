@@ -25,6 +25,7 @@
 #include "fixed_index.h"
 #include "scratch_dir.h"
 #include "string_files.h"
+#include "pool_strings.h"
 #include "test_framework.h"
 #include "water_names_s2.h"
 #include "water_split.h"
@@ -167,11 +168,12 @@ std::vector<std::string> slot_names(const std::map<std::string, std::vector<char
     string_files::Decoder d(reinterpret_cast<const uint8_t*>(core.data()), core.size());
     std::vector<char> pool;
     while (d.next()) pool.insert(pool.end(), d.data(), d.data() + d.size());
+    const std::vector<std::string> names = gctest::pool_strings(pool);
     std::vector<std::string> out;
     for (size_t at = 0; at + sizeof(AdminPolygonRecord) <= records.size(); at += sizeof(AdminPolygonRecord)) {
         AdminPolygonRecord r;
         std::memcpy(&r, records.data() + at, sizeof r);
-        out.push_back(r.name_id == NO_DATA ? "" : r.name_id < pool.size() ? pool.data() + r.name_id : "(out of the pool)");
+        out.push_back(r.name_id == NO_DATA ? "" : r.name_id < names.size() ? names[r.name_id] : "(out of the pool)");
     }
     return out;
 }

@@ -1298,8 +1298,8 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
         const auto poi_tags = search_files::poi(d);
         const auto poi_en = search_files::poi<tag_bundles::Use::PoiEn>(d);
         auto layout = d.strings_tier_bases;
-        layout[STR_TIER_TAGS_POI] = search_files::tier_end(layout[STR_TIER_TAGS_CORE], core_tags.bytes.size());
-        layout[STR_TIER_POI_EVERYTHING] = layout.back() = search_files::tier_end(layout[STR_TIER_TAGS_POI], poi_tags.bytes.size());
+        layout[STR_TIER_TAGS_POI] = search_files::tier_end(layout[STR_TIER_TAGS_CORE], core_tags.count());
+        layout[STR_TIER_POI_EVERYTHING] = layout.back() = search_files::tier_end(layout[STR_TIER_TAGS_POI], poi_tags.count());
         if (run == RegionRun::Planet && cfg.everything)
             cfg.everything->write_records(base_dir + "/poi/everything", layout, d.admin_osm_ids);
         auto mode_files = [&](const std::string& dir, IndexMode selected) {
@@ -1543,9 +1543,9 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
                     // POI tier strings — only clients opting in to POI get
                     // these names, and each dir only the head of the tier
                     // that holds its POIs' names (order_poi_strings_by_record).
-                    // The layout stays the build's, so global offsets resolve
-                    // without the mode dir; the tier is the last, so the
-                    // shorter file moves no offset.
+                    // The layout stays the build's, so string ids resolve
+                    // without the mode dir; the tier's strings are its head,
+                    // so the shorter file moves no id.
                     {
                         const std::string_view names = poi_dir_strings(d, tier_var.max_tier);
                         string_files::write_file(poi_dir + "/" + STR_TIER_FILENAMES[STR_TIER_POI], names.data(),

@@ -116,20 +116,21 @@ namespace {
 
 StringSubset poi_names_of(const ParsedData& data, const std::vector<uint32_t>& rows) {
     const std::vector<char>& tier = data.strings_tiers[STR_TIER_POI];
+    const std::vector<uint32_t>& starts = data.strings_tier_starts[STR_TIER_POI];
     const uint32_t base = data.strings_tier_bases[STR_TIER_POI];
-    const size_t core = data.strings_tiers[STR_TIER_CORE].size();
-    std::vector<std::atomic<uint64_t>> used(tier.size() / 64 + 1);
+    const uint32_t core = data.strings_tier_bases[STR_TIER_CORE + 1];
+    std::vector<std::atomic<uint64_t>> used(starts.size() / 64 + 1);
     parallel_for(rows.size(), [&](size_t b, size_t e, unsigned) {
         for (size_t k = b; k < e; k++) {
             const uint32_t name = data.poi_records[rows[k]].name_id;
             if (name == NO_DATA || name < core) continue;
-            if (name < base || name - base >= tier.size())
+            if (name < base || name - base >= starts.size())
                 throw std::logic_error("Cities landmark " + std::to_string(rows[k]) + " names string " +
                                        std::to_string(name) + " outside the core and POI strings");
             mark_bit(used, name - base);
         }
     });
-    return StringSubset(tier, used);
+    return StringSubset(starts.size(), used, [&](uint32_t rank) { return tier.data() + starts[rank]; });
 }
 
 template <tag_bundles::Use UseOfNames>
@@ -173,7 +174,7 @@ std::string write_cities_landmarks_dir(const ParsedData& data, const std::string
     ensure_dir(dir);
     const std::vector<uint32_t>& rows = landmarks.rows;
     const size_t n = rows.size();
-    const size_t core = data.strings_tiers[STR_TIER_CORE].size();
+    const uint32_t core = data.strings_tier_bases[STR_TIER_CORE + 1];
     const uint32_t poi_base = data.strings_tier_bases[STR_TIER_POI];
 
     // Each row as the major tier writes it, at its point: the pole of its
@@ -208,7 +209,7 @@ std::string write_cities_landmarks_dir(const ParsedData& data, const std::string
             pr.parent_poly_id = kept_parent(data, pr.parent_poly_id, admin_slot_of);
             if (pr.name_id != NO_DATA)
                 pr.name_id = pr.name_id < core ? core_name(pr.name_id)
-                                               : bases[STR_TIER_POI] + landmarks.poi_names.offset_of(pr.name_id - poi_base);
+                                               : bases[STR_TIER_POI] + landmarks.poi_names.rank_of(pr.name_id - poi_base);
             records[k] = pr;
             radius[k] = byte;
             cells[k] = byte >= lc::kFirstCircle ? lc::circle_cells(pr.lat, pr.lng, lc::radius_of(byte), level)

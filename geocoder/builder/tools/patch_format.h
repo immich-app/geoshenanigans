@@ -77,8 +77,8 @@ static constexpr const char* ADDR_SIDE_FILES[] = {"addr_index.bin"};
 static constexpr size_t WAY_HEADER_NAME_ID_OFF = 8;
 
 // Byte offsets within an AddrPoint record (used by the patch tool's per-record
-// remap/fixup passes). housenumber_id/street_id are string-pool offsets;
-// parent_way_id is a WAY id (street id-space), NOT a string offset;
+// remap/fixup passes). housenumber_id/street_id are string ids;
+// parent_way_id is a WAY id (street id-space), NOT a string id;
 // vertex_offset points at the polygon footprint.
 static constexpr size_t ADDR_POINT_HOUSENUMBER_ID_OFF = 8;
 static constexpr size_t ADDR_POINT_STREET_ID_OFF = 12;
@@ -99,13 +99,13 @@ inline uint32_t record_node_count(const char* rec) {
     return n;
 }
 
-// name_id byte offset within an AdminPolygonRecord (string-pool offset).
+// name_id byte offset within an AdminPolygonRecord (string id).
 static constexpr size_t ADMIN_POLYGON_NAME_ID_OFF = 4;
 
 // Byte offsets within a PoiRecord (lat, lng, vertex_offset, vertex_count,
 // name_id, 4×u8, parent_street_id, parent_postcode_id, parent_poly_id).
 // vertex_offset is the fixup target. name_id / parent_street_id /
-// parent_postcode_id are string-pool offsets; parent_poly_id is an admin
+// parent_postcode_id are string ids; parent_poly_id is an admin
 // slot, which a polygon keeps.
 static constexpr size_t POI_RECORD_VERTEX_OFFSET_OFF = 8;
 static constexpr size_t POI_RECORD_NAME_ID_OFF = 16;
@@ -113,12 +113,12 @@ static constexpr size_t POI_RECORD_PARENT_STREET_ID_OFF = 24;
 static constexpr size_t POI_RECORD_PARENT_POSTCODE_ID_OFF = 28;
 static constexpr size_t POI_RECORD_PARENT_POLY_ID_OFF = 32;
 
-// PlaceNode byte offsets. name_id is a string-pool offset (parent_poly_id, at
+// PlaceNode byte offsets. name_id is a string id (parent_poly_id, at
 // 16, is an admin slot).
 static constexpr size_t PLACE_NODE_NAME_ID_OFF = 8;
 
 // An admin_own_names.bin record (types.h AdminOwnName): a polygon's slot,
-// which it keeps, and its own name, a string-pool offset.
+// which it keeps, and its own name, a string id.
 static constexpr size_t ADMIN_OWN_NAME_STRIDE = 8;
 static constexpr size_t ADMIN_OWN_NAME_NAME_ID_OFF = 4;
 
@@ -256,7 +256,7 @@ static constexpr char GCPATCH_MAGIC[8] = {'G','C','P','A','T','C','H','\0'};
 // (HASHED_OLD_FILES).
 // v22: addr_cities.bin, an address point's addr:city as a core string
 // offset, follows addr_points.bin under file id 38 as a parallel delta of
-// string offsets after the other side files; id 37 names no file.
+// string ids after the other side files; id 37 names no file.
 // v23: the postal cities (postal_cities.h) merge as one logical stream of
 // 64-byte rows in (country, code) order under file id 37,
 // postal_cities.bin, which the patcher encodes again; a section of it right
@@ -281,7 +281,9 @@ static constexpr char GCPATCH_MAGIC[8] = {'G','C','P','A','T','C','H','\0'};
 // v33: file id 54 names poi_radius.bin, a Cities landmark's radius byte
 // (admin-minimal/poi), which follows poi_records.bin's merge as a parallel
 // delta of raw words; admin-minimal/poi names admin-minimal's strings.
-static constexpr uint32_t GCPATCH_VERSION = 33;
+// v34: string ids are ranks (string_files.h FCC4): the strings section's
+// tier sizes, gaps, runs, pairs and tier hashes count strings, not bytes.
+static constexpr uint32_t GCPATCH_VERSION = 34;
 // The zstd window a patch is compressed with (8 MiB, level 19's own): a decoder that runs the zstd
 // command holds the window, so the diff pins it and the patcher refuses a larger one.
 static constexpr int PATCH_ZSTD_WINDOW_LOG = 23;
@@ -333,7 +335,7 @@ enum class PatchFileId : uint32_t {
     STRINGS_ADDR = 31,
     STRINGS_POSTCODE = 32,
     STRINGS_POI = 33,
-    // Per-segment TIGER ZIP sidecar (u32 string offset per interp way,
+    // Per-segment TIGER ZIP sidecar (u32 string id per interp way,
     // NO_DATA for OSM interpolations; absent on builds without TIGER).
     INTERP_POSTCODES = 34,
     // The geo index's blocks, beside its top file (GEO_CELLS).
@@ -342,7 +344,7 @@ enum class PatchFileId : uint32_t {
     POSTCODE_GRID = 36,
     // The postal cities' logical rows (v23; no file in v22).
     POSTAL_CITIES = 37,
-    // Per address point: its addr:city, a core string offset (NO_DATA for
+    // Per address point: its addr:city, a core string id (NO_DATA for
     // none), along addr_points (v22).
     ADDR_CITIES = 38,
     // A water dir's cut arcs: a bit per arc slot, in u32 words (v24).
@@ -393,9 +395,9 @@ static const char* patch_file_names[] = {
     "poi_radius.bin"
 };
 
-// The string offset fields of a record file the patch merges, as byte
+// The string id fields of a record file the patch merges, as byte
 // offsets in its record; empty for files without any.
-// AddrPoint byte 16 is parent_way_id, a way id, not a string offset.
+// AddrPoint byte 16 is parent_way_id, a way id, not a string id.
 inline std::vector<size_t> string_field_offsets(PatchFileId fid) {
     switch (fid) {
     case PatchFileId::ADDR_POINTS: return {ADDR_POINT_HOUSENUMBER_ID_OFF, ADDR_POINT_STREET_ID_OFF};
@@ -413,7 +415,7 @@ inline std::vector<size_t> string_field_offsets(PatchFileId fid) {
 
 // The files sent as SPARSE_DELTA_STRIDE sections, in emission order, with
 // the value each position holds:
-//   remap_kind 0 = raw, 2 = string offset.
+//   remap_kind 0 = raw, 2 = string id.
 // Admin parents are admin slots, which polygons keep, so they go raw, as do
 // a water dir's cut arcs, whose words follow the arc slots; kind 1 (an admin
 // id the patch remapped) and kind 3 (a 16-byte postcode centroid, to v18)
@@ -718,8 +720,8 @@ inline uint64_t lane_hash(const char* data, size_t n) {
 // Sparse position-keyed delta. Stride sentinel that signals the section
 // payload is a list of (position, value) pairs for the positions where
 // new differs from old. Used for files where strategy-2 keeps the index
-// stable and the values are slots or string offsets (e.g. postcode
-// string offsets shift with the string tiers; the diff applies the string
+// stable and the values are slots or string ids (e.g. postcode
+// string ids shift with the string tiers; the diff applies the string
 // remap to the loaded old array before computing the delta, and the
 // patcher applies the same remap before overwriting the changed
 // positions). Daily delta drops from a full replace (hundreds of MiB per
@@ -730,7 +732,7 @@ inline uint64_t lane_hash(const char* data, size_t n) {
 //   stride = SPARSE_DELTA_STRIDE (u32),
 //   old_size(u64), new_size(u64),
 //   value_stride(u32) — bytes per record (4: every file's a u32 array),
-//   remap_kind(u32)  — 0=none, 2=string offset (SPARSE_DELTA_FILES),
+//   remap_kind(u32)  — 0=none, 2=string id (SPARSE_DELTA_FILES),
 //   n_changes(u32),
 //   [(pos:u32, value:value_stride bytes)] × n_changes.
 constexpr uint32_t SPARSE_DELTA_STRIDE = 0xFC;
@@ -985,7 +987,7 @@ public:
         }
         malformed();
     }
-    // One encodable FCC2 string. Keep its extent in the patch.
+    // One encodable FCC4 string. Keep its extent in the patch.
     size_t cstring() {
         const size_t limit = std::min(left(), string_files::MAX_STRING + 1);
         const size_t n = (data_ + pos_).string_length(limit);
@@ -1551,7 +1553,7 @@ private:
     SortedTable<Rec> table_;
 };
 
-// An old id or string offset and its new one, as the patch carries remap
+// An old id or string id and its new one, as the patch carries remap
 // pairs: (old u32, new u32).
 struct RemapPair {
     uint32_t from, to;
@@ -2289,11 +2291,11 @@ private:
     SortedTable<RemapPair> pairs_;
 };
 
-// --- String offset remap (patcher) ---
+// --- String id remap (patcher) ---
 
-// The string tier files, in global offset order: tier t's strings sit at
-// [sum of the sizes of tiers < t, + its own size). Same as the builder's
-// STR_TIER_FILENAMES.
+// The string tier files, in string id order: tier t's strings take the ids
+// [its base, + its strings), its base the strings (and gaps) of the tiers
+// before it. Same as the builder's STR_TIER_FILENAMES.
 static constexpr int STRING_TIER_COUNT = 8;
 static constexpr const char* STRING_TIER_FILES[STRING_TIER_COUNT] = {
     "strings_core.bin", "strings_street.bin", "strings_addr.bin",
@@ -2304,7 +2306,7 @@ static constexpr const char* STRING_TIER_FILES[STRING_TIER_COUNT] = {
 // their relative order are kept, a longest such sequence (every common string
 // of a sorted tier). Every other old string is deleted and every other new
 // one added at its new index, so a string the POI tier's record order moves
-// (order_poi_strings_by_record) goes as both, and its offset as a pair.
+// (order_poi_strings_by_record) goes as both, and its id as a pair.
 
 // The longest strictly increasing subsequence of v, as ascending indices into
 // v (patience sorting). Increasing input takes no search.
@@ -2327,8 +2329,8 @@ inline std::vector<uint32_t> longest_increasing_subsequence(const std::vector<ui
     return out;
 }
 
-// A tier's kept strings as (old, new) starts local to its pools, ascending in
-// both, out of `common`: those of every string both pools hold, by old start.
+// A tier's kept strings as (old, new) ranks local to its pools, ascending in
+// both, out of `common`: those of every string both pools hold, by old rank.
 inline std::vector<std::pair<uint32_t, uint32_t>> kept_strings(const std::vector<std::pair<uint32_t, uint32_t>>& common) {
     std::vector<uint32_t> news(common.size());
     for (size_t k = 0; k < common.size(); k++) news[k] = common[k].second;
@@ -2337,11 +2339,11 @@ inline std::vector<std::pair<uint32_t, uint32_t>> kept_strings(const std::vector
     return kept;
 }
 
-// Joins kept strings, fed in old order as (old start, old end, new start) in
-// global offsets, into maximal runs of one shift: on_run(start, end, shift),
-// shift = new - old (mod 2^32). A string that doesn't move ends a run without
-// opening one, and so does a gap in the old pool (a deleted string), so a run
-// covers only bytes of kept strings.
+// Joins kept strings, fed in old order as (old id, old id + 1, new id), into
+// maximal runs of one shift: on_run(start, end, shift), shift = new - old
+// (mod 2^32). A string that doesn't move ends a run without opening one, and
+// so does a gap in the old ids (a deleted string), so a run covers only ids
+// of kept strings.
 template <typename OnRun>
 class StringRunJoiner {
 public:
@@ -2379,7 +2381,7 @@ struct StringTierRuns {
     std::vector<char> bytes;
 };
 
-inline StringTierRuns encode_string_tier_runs(const char* old_pool, size_t old_size, uint32_t old_base, uint32_t new_base,
+inline StringTierRuns encode_string_tier_runs(uint32_t old_base, uint32_t new_base,
                                               const std::vector<std::pair<uint32_t, uint32_t>>& kept) {
     StringTierRuns out;
     uint32_t prev_end = old_base, prev_shift = 0;
@@ -2391,10 +2393,7 @@ inline StringTierRuns encode_string_tier_runs(const char* old_pool, size_t old_s
         prev_end = end;
         prev_shift = shift;
     });
-    for (const auto& [o, n] : kept) {
-        const uint32_t len = static_cast<uint32_t>(strnlen(old_pool + o, old_size - o)) + 1;
-        joiner.kept(old_base + o, old_base + o + len, new_base + n);
-    }
+    for (const auto& [o, n] : kept) joiner.kept(old_base + o, old_base + o + 1, new_base + n);
     joiner.finish();
     return out;
 }
@@ -2441,13 +2440,13 @@ inline StringTierDiff string_tier_diff(const char* old_pool, size_t old_size, co
     size_t k = 0;
     uint32_t i = 0;
     for (size_t o = 0; o < old_size; o += strnlen(old_pool + o, old_size - o) + 1, i++) {
-        if (k < kept.size() && kept[k].first == o) k++;
+        if (k < kept.size() && kept[k].first == i) k++;
         else d.deleted.push_back(i);
     }
     k = 0;
     i = 0;
     for (size_t n = 0; n < new_size; n += strnlen(new_pool + n, new_size - n) + 1, i++) {
-        if (k < kept.size() && kept[k].second == n) {
+        if (k < kept.size() && kept[k].second == i) {
             k++;
         } else {
             d.added.push_back(new_pool + n);
@@ -2530,23 +2529,23 @@ inline StringTierEdit parse_string_tier_edit(PatchBytes data, size_t size, size_
 }
 
 // A string tier file's hash, as the strings section carries it (old_hash,
-// new_hash): lane_hash, seeded with the pool's size, of each bucket's coded
-// bytes then its table entry, bucket by bucket, then the footer. They are the
-// file's bytes in the order a walk passes them, so the patcher hashes the old
-// file and the new one as it passes their buckets once, copied or decoded,
-// and reads no table entry twice.
+// new_hash): lane_hash, seeded with the pool's strings, of each bucket's coded
+// bytes then its table entry, bucket by bucket, then the footer (which holds
+// the pool's bytes). They are the file's bytes in the order a walk passes
+// them, so the patcher hashes the old file and the new one as it passes their
+// buckets once, copied or decoded, and reads no table entry twice.
 class StringTierHasher {
 public:
-    explicit StringTierHasher(uint32_t raw_size) : h_(raw_size) {}
-    void bucket(const uint8_t* coded, size_t size, uint32_t span) {
+    explicit StringTierHasher(uint32_t strings) : h_(strings) {}
+    void bucket(const uint8_t* coded, size_t size, uint32_t count) {
         h_.update(reinterpret_cast<const char*>(coded), size);
         uint8_t e[string_files::ENTRY_BYTES];
-        string_files::put_entry(e, size, span);
+        string_files::put_entry(e, size, count);
         h_.update(reinterpret_cast<const char*>(e), sizeof e);
     }
-    uint64_t finish(uint32_t buckets, uint32_t raw_size) {
+    uint64_t finish(uint32_t buckets, uint32_t strings, uint32_t raw_size) {
         uint8_t f[string_files::FOOTER_BYTES];
-        string_files::put_footer(f, buckets, raw_size);
+        string_files::put_footer(f, buckets, strings, raw_size);
         h_.update(reinterpret_cast<const char*>(f), sizeof f);
         return h_.hash();
     }
@@ -2555,16 +2554,16 @@ private:
     LaneHasher h_;
 };
 
-// The hash of a tier's FCC2 file (StringTierHasher), read through its table.
+// The hash of a tier's FCC4 file (StringTierHasher), read through its table.
 inline uint64_t string_tier_file_hash(const uint8_t* file, size_t size, const std::string& name = "string tier") {
     string_files::Decoder d(file, size, name);
-    StringTierHasher h(d.raw_size());
+    StringTierHasher h(d.strings());
     string_files::Decoder::Entry e;
     while (d.peek(e)) {
-        h.bucket(e.coded, e.size, e.span);
+        h.bucket(e.coded, e.size, e.count);
         d.skip(e);
     }
-    return h.finish(d.buckets(), d.raw_size());
+    return h.finish(d.buckets(), d.strings(), d.raw_size());
 }
 
 // a's alen bytes against b's blen as strcmp orders them, with no NUL among
@@ -2574,34 +2573,32 @@ inline int compare_strings(const char* a, size_t alen, const char* b, size_t ble
     return c ? c : (alen < blen ? -1 : alen > blen ? 1 : 0);
 }
 
-// The patcher's old → new string offset map. Between two edits every
-// surviving string of a tier moves by one amount, so the map is held as runs
-// over old offsets: a few thousand on a planet day instead of one pair per
-// moved string (20.6M pairs, 157 MiB on every client). A run shifts every
-// offset in [start, end), whether the patcher derived it from a tier the
-// client holds or the diff sent it for one it doesn't. Only string starts
-// are looked up: every stored reference is a string start or NO_DATA, which
-// partition_strings_into_tiers guarantees and CI's byte identity check proves
-// daily. Surviving strings the edits don't keep (they changed tier, or the
-// POI tier's order moved them) are explicit pairs, read where the patch holds
-// them. The runs spill to a ScratchTable as they are made, tier by tier in
-// offset order. Lookups use bounded windows over both the runs and pairs.
+// The patcher's old → new string id map. Between two edits every surviving
+// string of a tier moves by one amount, so the map is held as runs over old
+// ids: a few thousand on a planet day instead of one pair per moved string
+// (20.6M pairs, 157 MiB on every client). A run shifts every id in
+// [start, end), whether the patcher derived it from a tier the client holds
+// or the diff sent it for one it doesn't. Surviving strings the edits don't
+// keep (they changed tier, or the POI tier's order moved them) are explicit
+// pairs, read where the patch holds them. The runs spill to a ScratchTable as
+// they are made, tier by tier in id order. Lookups use bounded windows over
+// both the runs and pairs.
 //
-// Pairs are looked up first, but the order doesn't matter: a pair's old
-// offset starts a string its old tier's edit doesn't keep, runs cover only
-// kept strings, and a tier's runs lie inside its own old range, so no run
-// covers a pair's offset.
+// Pairs are looked up first, but the order doesn't matter: a pair's old id is
+// a string its old tier's edit doesn't keep, runs cover only kept strings,
+// and a tier's runs lie inside its own old range, so no run covers a pair's
+// id.
 class StringRemap {
 public:
-    StringRemap() = default;  // maps every offset to itself
+    StringRemap() = default;  // maps every id to itself
     explicit StringRemap(const std::string& scratch_dir, TableCache* cache = nullptr) : runs_(scratch_dir, "string runs", cache) {}
 
     // Adds a run of a shipped tier's kept strings that moved, as its rebuild
     // (rebuild_string_tier) derives them. Lookups don't read the old pool.
     void add_run(uint32_t start, uint32_t end, uint32_t shift) { runs_.append({start, end, shift}); }
     // Decodes the runs encode_string_tier_runs wrote for the tier at old
-    // offsets [tier_start, tier_end). Tiers are added in offset order: the
-    // table refuses a run that steps back.
+    // ids [tier_start, tier_end). Tiers are added in id order: the table
+    // refuses a run that steps back.
     void add_sent_tier(PatchBytes data, size_t size, uint32_t n_runs, uint32_t tier_start, uint32_t tier_end) {
         size_t pos = 0;
         SectionReader in(data, size, pos, "string runs", PastEnd::MALFORMED);
@@ -2680,9 +2677,9 @@ private:
 };
 
 // The string tiers that the given fields of a record file reference, as a
-// bit per tier. tier_ends holds each tier's end offset (the cumulative
-// sizes); NO_DATA references nothing, and any other value past the last tier
-// can't be a string start, so it throws.
+// bit per tier. tier_ends holds each tier's end id; NO_DATA references
+// nothing, and any other value past the last tier names no string, so it
+// throws.
 inline uint32_t referenced_string_tiers(const char* data, size_t size, size_t stride,
                                         const std::vector<size_t>& fields,
                                         const uint32_t (&tier_ends)[STRING_TIER_COUNT], const std::string& name) {
@@ -2694,8 +2691,8 @@ inline uint32_t referenced_string_tiers(const char* data, size_t size, size_t st
             if (v == 0xFFFFFFFFu) continue;
             int t = static_cast<int>(std::upper_bound(tier_ends, tier_ends + STRING_TIER_COUNT, v) - tier_ends);
             if (t == STRING_TIER_COUNT)
-                throw std::runtime_error(name + " references string offset " + std::to_string(v) +
-                                         " past the old pool (" + std::to_string(tier_ends[STRING_TIER_COUNT - 1]) + " bytes)");
+                throw std::runtime_error(name + " references string " + std::to_string(v) + " past the old pool (" +
+                                         std::to_string(tier_ends[STRING_TIER_COUNT - 1]) + " strings)");
             mask |= 1u << t;
         }
     }
@@ -2731,15 +2728,17 @@ constexpr PatchFileId string_tier_file_id(int t) {
 }
 
 // One tier's old and new pool as the diff loaded them (the dir's own, or
-// borrowed from ../full), and the hashes of the files it decoded them from
-// (string_tier_file_hash); null and 0 for a tier found nowhere.
+// borrowed from ../full), their strings, and the hashes of the files it
+// decoded them from (string_tier_file_hash); null and 0 for a tier found
+// nowhere.
 struct StringTierPools {
     const char* old_data = nullptr;
     size_t old_size = 0;
     const char* new_data = nullptr;
     size_t new_size = 0;
     uint64_t old_hash = 0, new_hash = 0;
-    uint32_t old_gap = 0, new_gap = 0;  // the unshipped tail before the next tier
+    uint32_t old_strings = 0, new_strings = 0;
+    uint32_t old_gap = 0, new_gap = 0;  // the ids past its strings before the next tier
 };
 
 // What append_strings_section wrote, for the diff's log, and the moved
@@ -2757,14 +2756,14 @@ struct StringsSectionStats {
 inline uint32_t unshipped_string_tiers(const std::array<StringTierPools, STRING_TIER_COUNT>& tiers, uint32_t shipped) {
     uint32_t mask = 0;
     for (int t = 0; t < STRING_TIER_COUNT; t++)
-        if (!(shipped >> t & 1) && tiers[t].old_size > 0) mask |= 1u << t;
+        if (!(shipped >> t & 1) && tiers[t].old_strings > 0) mask |= 1u << t;
     return mask;
 }
 
 // Appends the strings section of a dir that ships the tiers in `shipped` and
 // whose own old files reference the tiers in `referenced`. moved holds the
-// (old, new) global start of every surviving string (any iterable of pairs,
-// such as the diff's per-string remap); the tiers' edits are made from it, so
+// (old, new) id of every surviving string (any iterable of pairs, such as the
+// diff's per-string remap); the tiers' edits are made from it, so
 // a survivor it misses is deleted and added. Each tier the dir looks up keeps
 // what its edit can (kept_strings); the other survivors out of it, which
 // changed tier or order, are sent as pairs, unless there are more than
@@ -2777,14 +2776,14 @@ StringsSectionStats append_strings_section(std::vector<char>& out,
     auto put = [&](const void* p, size_t n) { out.insert(out.end(), (const char*)p, (const char*)p + n); };
     std::array<uint32_t, STRING_TIER_COUNT + 1> old_base{}, new_base{};
     for (int t = 0; t < STRING_TIER_COUNT; t++) {
-        old_base[t + 1] = old_base[t] + static_cast<uint32_t>(tiers[t].old_size) + tiers[t].old_gap;
-        new_base[t + 1] = new_base[t] + static_cast<uint32_t>(tiers[t].new_size) + tiers[t].new_gap;
+        old_base[t + 1] = old_base[t] + tiers[t].old_strings + tiers[t].old_gap;
+        new_base[t + 1] = new_base[t] + tiers[t].new_strings + tiers[t].new_gap;
     }
     StringsSectionStats stats;
     stats.sent = referenced & unshipped_string_tiers(tiers, shipped);
     const uint32_t looked_up = shipped | referenced;
 
-    // The survivors of each looked-up tier, as local (old, new) starts when
+    // The survivors of each looked-up tier, as local (old, new) ranks when
     // they stay in it; the ones that leave it are pairs.
     auto tier_of = [](uint32_t global, const std::array<uint32_t, STRING_TIER_COUNT + 1>& base) {
         for (int t = 0; t < STRING_TIER_COUNT; t++)
@@ -2803,9 +2802,7 @@ StringsSectionStats append_strings_section(std::vector<char>& out,
     uint32_t marker = STRINGS_TIERED_MARKER;
     put(&marker, 4);
     for (int t = 0; t < STRING_TIER_COUNT; t++) {
-        uint32_t old_size = static_cast<uint32_t>(tiers[t].old_size);
-        uint32_t new_size = static_cast<uint32_t>(tiers[t].new_size);
-        put(&old_size, 4); put(&new_size, 4);
+        put(&tiers[t].old_strings, 4); put(&tiers[t].new_strings, 4);
         put(&tiers[t].old_gap, 4); put(&tiers[t].new_gap, 4);
     }
     put(&shipped, 4); put(&stats.sent, 4);
@@ -2821,7 +2818,7 @@ StringsSectionStats append_strings_section(std::vector<char>& out,
         common[t] = {};
         const StringTierPools& p = tiers[t];
         if (stats.sent >> t & 1) {
-            auto runs = encode_string_tier_runs(p.old_data, p.old_size, old_base[t], new_base[t], kept);
+            auto runs = encode_string_tier_runs(old_base[t], new_base[t], kept);
             uint32_t runs_size = static_cast<uint32_t>(runs.bytes.size());
             put(&runs.n_runs, 4); put(&runs_size, 4);
             out.insert(out.end(), runs.bytes.begin(), runs.bytes.end());
@@ -2856,13 +2853,13 @@ struct SentStringRuns {
 };
 
 // Where a shipped tier's walk (rebuild_string_tier) puts its strings: the
-// tier's old and new global offsets, and the size of its new pool.
+// tier's old and new bases, and its new pool's strings.
 struct StringTierPlace {
-    uint32_t old_base = 0, new_base = 0, new_size = 0;
+    uint32_t old_base = 0, new_base = 0, new_strings = 0;
 };
 
-// Tag column offsets are local to their own pool. The string edit works in
-// global space, including when a tag-only dir ships one tier on its own.
+// Tag column ids are local to their own pool. The string edit works in the
+// one id space, including when a tag-only dir ships one tier on its own.
 constexpr int string_tier_index(PatchFileId id) {
     for (int t = 0; t < STRING_TIER_COUNT; ++t)
         if (string_tier_file_id(t) == id) return t;
@@ -2886,20 +2883,21 @@ uint32_t remap_side_value(PatchFileId id, uint32_t value, uint32_t kind,
     const auto& tier = tiers[tag];
     if (value >= missing - tier.old_base) return missing;
     const auto local = map(value + tier.old_base) - tier.new_base;
-    return local < tier.new_size ? local : missing;
+    return local < tier.new_strings ? local : missing;
 }
 
 struct StringsSection {
-    // Tier t sits at old offsets [old_base[t], old_base[t + 1]); new likewise.
+    // Tier t holds the old ids [old_base[t], old_base[t + 1]); new likewise.
     std::array<uint32_t, STRING_TIER_COUNT + 1> old_base{}, new_base{};
-    std::array<uint32_t, STRING_TIER_COUNT> old_sizes{}, new_sizes{};
+    std::array<uint32_t, STRING_TIER_COUNT> old_counts{}, new_counts{};
     uint32_t shipped = 0, sent = 0;
     std::array<StringTierEdit, STRING_TIER_COUNT> edits;  // shipped tiers
     std::array<SentStringRuns, STRING_TIER_COUNT> runs;   // sent tiers
-    SortedTable<RemapPair> pairs;                         // moved strings, by old offset
-    uint32_t old_size(int t) const { return old_sizes[t]; }
-    uint32_t new_size(int t) const { return new_sizes[t]; }
-    StringTierPlace place(int t) const { return {old_base[t], new_base[t], new_size(t)}; }
+    SortedTable<RemapPair> pairs;                         // moved strings, by old id
+    // Tier t's old and new pool's strings.
+    uint32_t old_strings(int t) const { return old_counts[t]; }
+    uint32_t new_strings(int t) const { return new_counts[t]; }
+    StringTierPlace place(int t) const { return {old_base[t], new_base[t], new_strings(t)}; }
 };
 
 // Parses the section at data[pos, size) and advances pos past it.
@@ -2908,14 +2906,15 @@ inline StringsSection parse_strings_section(PatchBytes data, size_t size, size_t
     if (in.u32() != STRINGS_TIERED_MARKER) throw std::runtime_error("Patch has no strings section");
     StringsSection s;
     for (int t = 0; t < STRING_TIER_COUNT; t++) {
-        const uint32_t old_size = in.u32(), new_size = in.u32();
-        s.old_sizes[t] = old_size;
-        s.new_sizes[t] = new_size;
+        const uint32_t old_strings = in.u32(), new_strings = in.u32();
+        s.old_counts[t] = old_strings;
+        s.new_counts[t] = new_strings;
         const auto old_gap = in.u32(), new_gap = in.u32();
-        if ((uint64_t)s.old_base[t] + old_size + old_gap > UINT32_MAX || (uint64_t)s.new_base[t] + new_size + new_gap > UINT32_MAX)
+        if ((uint64_t)s.old_base[t] + old_strings + old_gap > UINT32_MAX ||
+            (uint64_t)s.new_base[t] + new_strings + new_gap > UINT32_MAX)
             in.malformed();
-        s.old_base[t + 1] = s.old_base[t] + old_size + old_gap;
-        s.new_base[t + 1] = s.new_base[t] + new_size + new_gap;
+        s.old_base[t + 1] = s.old_base[t] + old_strings + old_gap;
+        s.new_base[t + 1] = s.new_base[t] + new_strings + new_gap;
     }
     s.shipped = in.u32();
     s.sent = in.u32();
@@ -2947,12 +2946,12 @@ inline void require_shipped_tiers_listed(uint32_t shipped, const std::unordered_
 }
 
 // What a shipped tier's walk (rebuild_string_tier) read and wrote: the old
-// file's hash (StringTierHasher), the new pool's size and whether the old pool
-// placed every index of the edit; the new file's hash, which its writer's
+// file's hash (StringTierHasher), the new pool's strings and whether the old
+// pool placed every index of the edit; the new file's hash, which its writer's
 // buckets give (StringTierHasher), is the caller's to fill. And the old
 // buckets the walk copied as they are and those it decoded.
 struct StringTierRebuild {
-    uint64_t old_hash = 0, new_hash = 0, new_size = 0;
+    uint64_t old_hash = 0, new_hash = 0, new_strings = 0;
     bool placed = false;
     uint64_t copied = 0, decoded = 0;
 };
@@ -2978,9 +2977,9 @@ template <typename OnPassed>
 StringTierRebuild rebuild_string_tier(string_files::Decoder& old, const StringTierEdit& edit, const StringTierPlace& at,
                                       StringRemap& remap, string_files::Encoder& out, OnPassed on_passed) {
     StringTierRebuild r;
-    StringTierHasher old_hash(old.raw_size());
+    StringTierHasher old_hash(old.strings());
     StringRunJoiner joiner([&](uint32_t start, uint32_t end, uint32_t shift) { remap.add_run(start, end, shift); });
-    uint32_t new_start = at.new_base;
+    uint32_t new_id = at.new_base;
     // The old and new string index the walk is at, the next deleted and
     // added string, and the added one's bytes.
     uint64_t oi = 0, ni = 0;
@@ -3002,8 +3001,8 @@ StringTierRebuild rebuild_string_tier(string_files::Decoder& old, const StringTi
     uint64_t added_index = edit.sorted ? NONE : next_added_at();
     auto put_added = [&] {
         out.put(added.data(), added.size());
-        r.new_size += added.size() + 1;
-        new_start += static_cast<uint32_t>(added.size() + 1);
+        r.new_strings++;
+        new_id++;
         ni++;
         if (++a < edit.n_added) read_added();
         if (!edit.sorted) added_index = next_added_at();
@@ -3025,10 +3024,8 @@ StringTierRebuild rebuild_string_tier(string_files::Decoder& old, const StringTi
 
     string_files::Decoder::Entry e, after;
     while (old.peek(e)) {
-        old_hash.bucket(e.coded, e.size, e.span);
-        // Its strings count only while an edit's index lies ahead.
-        const bool counting = deleted_index != NONE || (!edit.sorted && a < edit.n_added);
-        const uint64_t n = counting ? old.count_of(e) : 0;
+        old_hash.bucket(e.coded, e.size, e.count);
+        const uint64_t n = e.count;
         if (deleted_index != oi) {
             const char* first;
             size_t first_len;
@@ -3051,14 +3048,16 @@ StringTierRebuild rebuild_string_tier(string_files::Decoder& old, const StringTi
                 }
             }
             if (whole && out.cut_before(first, first_len)) {
-                out.put_bucket(e.coded, e.size, e.span);
-                const uint32_t start = at.old_base + static_cast<uint32_t>(e.raw_at);
-                joiner.kept(start, start + e.span, new_start);
-                new_start += e.span;
-                r.new_size += e.span;
+                // Skipping reads no more of the file: e's bytes stay where
+                // they are until the next peek.
+                const uint32_t span = old.skip(e);
+                out.put_bucket(e.coded, e.size, e.count, span);
+                const uint32_t start = at.old_base + static_cast<uint32_t>(oi);
+                joiner.kept(start, start + e.count, new_id);
+                new_id += e.count;
+                r.new_strings += n;
                 oi += n;
                 ni += n;
-                old.skip(e);
                 r.copied++;
                 passed_bucket();
                 continue;
@@ -3075,10 +3074,10 @@ StringTierRebuild rebuild_string_tier(string_files::Decoder& old, const StringTi
             } else {
                 put_added_before(p + o, len);
                 out.put(p + o, len);
-                const uint32_t start = at.old_base + static_cast<uint32_t>(old.raw_start() + o);
-                joiner.kept(start, start + static_cast<uint32_t>(len + 1), new_start);
-                new_start += static_cast<uint32_t>(len + 1);
-                r.new_size += len + 1;
+                const uint32_t id = at.old_base + static_cast<uint32_t>(oi);
+                joiner.kept(id, id + 1, new_id);
+                new_id++;
+                r.new_strings++;
                 ni++;
             }
             oi++;
@@ -3093,7 +3092,7 @@ StringTierRebuild rebuild_string_tier(string_files::Decoder& old, const StringTi
         while (added_index == ni) put_added();
     joiner.finish();
     r.placed = a == edit.n_added && d == edit.n_deleted;
-    r.old_hash = old_hash.finish(old.buckets(), old.raw_size());
+    r.old_hash = old_hash.finish(old.buckets(), old.strings(), old.raw_size());
     return r;
 }
 
@@ -3104,11 +3103,11 @@ inline void require_string_tier_rebuilt(const StringTierRebuild& r, const String
                                         const std::string& name) {
     if (r.old_hash != edit.old_hash) throw std::runtime_error("Old " + name + " is not the one the patch was made from");
     if (!r.placed) throw std::runtime_error("Malformed strings section");
-    if (r.new_size != at.new_size || r.new_hash != edit.new_hash)
+    if (r.new_strings != at.new_strings || r.new_hash != edit.new_hash)
         throw std::runtime_error("Rebuilt " + name + " does not match the new build");
 }
 
-// Fills remap from the section, tier by tier in offset order: a sent tier
+// Fills remap from the section, tier by tier in id order: a sent tier
 // from its runs, a shipped tier through on_shipped(t), which rebuilds it
 // (rebuild_string_tier, which adds its runs). Then it finishes the remap with
 // the moved strings.

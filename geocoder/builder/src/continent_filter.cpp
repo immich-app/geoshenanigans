@@ -402,7 +402,7 @@ ParsedData filter_by_bbox_masked(ParsedData& full, const ContinentBBox& bbox,
     parallel_each(out.addr_points, [&](AddrPoint& ap) { project(ap.parent_way_id, way_remap); });
 
     // --- Project postcode-id parallel arrays ---
-    // Values are string offsets in full.string_pool — remapped during string
+    // Values are string ids of the planet's tiers — remapped during string
     // compaction below.
     if (!full.way_postcode_ids.empty()) {
         out.way_postcode_ids.assign(out.ways.size(), NO_DATA);
@@ -614,13 +614,13 @@ ParsedData filter_by_bbox_masked(ParsedData& full, const ContinentBBox& bbox,
     log_phase(("      " + std::string(bbox.name) + " filter: cell map remap (masked)").c_str(), _ft, _fc);
 
     // --- String pool compaction ---
-    // Collect every surviving offset from ways, addrs, interps, admin polygons,
+    // Collect every surviving id from ways, addrs, interps, admin polygons,
     // place nodes, POI records, way/addr postcode arrays, and postcode_accum keys,
-    // as bits over the planet pool: ascending set bits are the kept strings.
-    const auto& old_sp = full.string_pool.data();
-    std::vector<std::atomic<uint64_t>> used_bits(old_sp.size() / 64 + 1);
-    auto add_used = [&](uint32_t off) {
-        if (off < old_sp.size()) mark_bit(used_bits, off);
+    // as bits over the planet's ids: ascending set bits are the kept strings.
+    const uint32_t planet_ids = full.strings_tier_bases[STR_TIER_COUNT];
+    std::vector<std::atomic<uint64_t>> used_bits(planet_ids / 64 + 1);
+    auto add_used = [&](uint32_t id) {
+        if (id < planet_ids) mark_bit(used_bits, id);
     };
     parallel_each(out.ways, [&](WayHeader& w) { add_used(w.name_id); });
     parallel_each(out.addr_points, [&](AddrPoint& a) { add_used(a.housenumber_id); add_used(a.street_id); });
@@ -642,8 +642,9 @@ ParsedData filter_by_bbox_masked(ParsedData& full, const ContinentBBox& bbox,
     // An addr:city keeps a string only another record of the region keeps,
     // which the partition below then holds to a place's or a boundary's.
 
-    // The kept strings, ascending by planet offset, back to back.
-    StringSubset kept(old_sp, used_bits);
+    // The kept strings, ascending by planet id, back to back: a flat pool
+    // whose ids are their offsets, as the partition below takes it.
+    StringSubset kept(planet_ids, used_bits, [&](uint32_t id) { return full.get_string(id); });
     std::vector<std::atomic<uint64_t>>().swap(used_bits);
     out.string_pool.mutable_data() = kept.take_bytes();
     auto remap_or_sentinel = [&](uint32_t off) { return kept.offset_of(off); };
@@ -683,6 +684,7 @@ ParsedData filter_by_bbox_masked(ParsedData& full, const ContinentBBox& bbox,
 
     drop(full.string_pool.mutable_data());
     for (auto& tier : full.strings_tiers) drop(tier);
+    for (auto& starts : full.strings_tier_starts) drop(starts);
     log_phase(("      " + std::string(bbox.name) + " filter: string pool rebuild (masked)").c_str(), _ft, _fc);
 
     // Partition the continent's flat pool into the same 5 tier files

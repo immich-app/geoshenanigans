@@ -6,7 +6,7 @@
 
 namespace string_files {
 
-// Writes a pool given in pieces as FCC2 to out, holding one bucket: the
+// Writes a pool given in pieces as FCC4 to out, holding one bucket: the
 // table goes to a scratch file at spill_path until finish appends it (the
 // patcher's constant memory). on_bucket, if given, sees each bucket as it
 // goes out.
@@ -14,14 +14,14 @@ class SpillWriter {
 public:
     SpillWriter(FILE* out, std::string spill_path, Encoder::OnBucket on_bucket = nullptr)
         : out_(out), fd_(fileno(out)), table_(spill_path), on_bucket_(std::move(on_bucket)),
-          enc_([this](const uint8_t* c, size_t n, uint32_t span) {
+          enc_([this](const uint8_t* c, size_t n, uint32_t count) {
               ok_ &= fwrite(c, 1, n, out_) == n;
               body_written_ += n;
               writeback_.through(fd_, body_written_);
               uint8_t t[ENTRY_BYTES];
-              put_entry(t, n, span);
+              put_entry(t, n, count);
               table_.put(t, ENTRY_BYTES);
-              if (on_bucket_) on_bucket_(c, n, span);
+              if (on_bucket_) on_bucket_(c, n, count);
           }) {}
     SpillWriter(const SpillWriter&) = delete;
     SpillWriter& operator=(const SpillWriter&) = delete;
@@ -41,11 +41,12 @@ public:
         if (!input.is_open()) throw std::runtime_error("Cannot read " + table_.path);
         append_old_range(input, out_, 0, input.size(), table_.path.c_str());
         uint8_t ft[FOOTER_BYTES];
-        put_footer(ft, enc_.buckets(), enc_.raw_size());
+        put_footer(ft, enc_.buckets(), enc_.strings(), enc_.raw_size());
         ok_ &= fwrite(ft, 1, FOOTER_BYTES, out_) == FOOTER_BYTES;
         if (!ok_ || ferror(out_)) throw std::runtime_error("Cannot write a string tier through " + table_.path);
     }
     uint32_t raw_size() const { return enc_.raw_size(); }
+    uint32_t strings() const { return enc_.strings(); }
     uint32_t buckets() const { return enc_.buckets(); }
     // Strings and whole buckets (Encoder::cut_before, put_bucket).
     Encoder& encoder() { return enc_; }

@@ -1,5 +1,5 @@
 //! The dataset an index belongs to. Postings point into the geocoder files by record index and
-//! string offset, so an index answers right only beside the exact files it was built from. Its
+//! string id, so an index answers right only beside the exact files it was built from. Its
 //! META_FILE records the sha256 of each of them, and `open` uses an index only while the files
 //! beside it still hash the same: a shipped index for another day, region or tier, or one left
 //! from before a patch, is built again from the files instead of being read. The files hashed
