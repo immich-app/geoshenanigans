@@ -164,6 +164,51 @@ fn open_refuses_parent_dictionaries_with_group_varint_gaps() {
     }
 }
 
+#[test]
+fn a_malformed_parent_dictionary_has_no_rows() {
+    let lists = [(cell(5), vec![100, 107])];
+    let (cells, entries) = write(&lists, ADMIN_DICT);
+    assert_eq!(&entries[..6], &[2, 100, 67, 2, 0xe0, 3]);
+    assert_eq!(open((cells.clone(), entries), ADMIN).unwrap().ids(cell(5)), [100, 107]);
+
+    let cases: &[(&str, &[u8])] = &[
+        ("n past the parent's lists", &[0x80, 0x80, 4, 100, 0, 0]),
+        ("bits past the payload", &[2, 100, 67, 1, 0xe0]),
+        ("first width sum is nonzero", &[2, 100, 67, 2, 0xe8, 3]),
+        ("width sums decrease", &[9, 100, 100, 5, 128, 152, 162, 177, 62]),
+        ("width greater than 31", &[2, 100, 0xc3, 1, 6, 0, 0x40, 0, 0, 0, 0]),
+        ("minimum past bare ids", &[2, 0x80, 0x80, 0x80, 0x80, 8, 67, 2, 0xe0, 3]),
+        ("minimum varint past 64 bits", &[2, 0xe4, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 2, 67, 2, 0xe0, 3]),
+        ("entry past bare ids", &[2, 0xff, 0xff, 0xff, 0xff, 7, 33, 1, 12]),
+        ("first entry differs from the minimum", &[2, 100, 67, 2, 0xe1, 3]),
+        ("entries do not increase", &[2, 100, 67, 2, 0x60, 0]),
+        ("chunk span is narrower than its width", &[2, 100, 67, 2, 0xc0, 3]),
+        ("first-entry offsets use an extra bit", &[2, 100, 68, 2, 0xc0, 7]),
+        ("sum widths use an extra bit", &[2, 100, 99, 2, 0xc0, 14]),
+        ("nonzero padding", &[2, 100, 67, 2, 0xe0, 7]),
+        ("whole padding byte", &[2, 100, 67, 3, 0xe0, 3, 0]),
+    ];
+    let mut listed = Vec::new();
+    for &(case, dictionary) in cases {
+        let entries = [dictionary, &[0, 0, 4, 0, 0, 0]].concat();
+        let index = open((cells.clone(), entries), ADMIN).unwrap();
+        for _ in 0..2 {
+            let row = index.ids(cell(5));
+            if !row.is_empty() {
+                listed.push((case, row));
+            }
+        }
+    }
+    assert!(listed.is_empty(), "malformed dictionaries listed {listed:?}");
+
+    let later = cell(1 << (2 * LEAF_LEVELS));
+    let (cells, mut entries) = write(&[(cell(5), vec![100, 107]), (later, vec![200])], ADMIN_DICT);
+    entries[4] ^= 1 << 5;
+    let index = open((cells, entries), ADMIN).unwrap();
+    assert!(index.ids(cell(5)).is_empty());
+    assert_eq!(index.ids(later), [200]);
+}
+
 /// The index of two parents, as `write` gives it, and where its tail starts.
 fn two_parents(format: Format) -> ((Vec<u8>, Vec<u8>), usize) {
     let lists = vec![(cell(3), vec![1, 2]), (cell(4), vec![1, 2]), (cell(70 << 10), vec![5 | FLAG])];
