@@ -5,6 +5,7 @@ import csv
 from datetime import date, timedelta
 import json
 import math
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -22,6 +23,21 @@ BUNDLE_LIMIT = 10_000_000
 # One of Cities' landmarks on this extract (a point; Alcatraz Island is the other, a circle), which its format 2
 # index finds by name.
 LANDMARK = {"query": "Gamla stan", "latitude": "59.3249512", "longitude": "18.0706425", "country_code": "SE", "rank": "1"}
+# Opens the dataset in argv[-2] through the node binding at argv[-3] and opens place search into the index dir
+# argv[-1] with each build policy in turn, as Immich does for its seed: prints what each open resolved to or its error.
+OPEN_PLACE_SEARCH = """
+const [binding, dataset, indexDir] = process.argv.slice(-3);
+const addon = { exports: {} };
+process.dlopen(addon, binding);
+const api = addon.exports.geocoder ?? addon.exports;
+const handle = await api.open(dataset);
+const opened = [];
+for (const build of ['never', 'ifStale', 'never']) {
+  opened.push(await handle.openPlaceSearch({ build, indexDir }).catch((e) => e.message));
+}
+await handle.close();
+console.log(JSON.stringify(opened));
+"""
 
 
 def rows(name):
@@ -133,7 +149,7 @@ class Fixture(unittest.TestCase):
         self.assertEqual(stamp["build"], manifest["build"])
         self.assertEqual(stamp["selection"], presets(manifest)["cities"])
         self.assertEqual(stamp["manifest_sha256"], sha256(config))
-        self.assertEqual(stamp["search_format"], 2)
+        self.assertNotIn("search_format", stamp)
         files = {str(p.relative_to(seed)): p for p in seed.rglob("*") if p.is_file()}
         self.assertEqual(set(files) - {"seed-manifest.json", ".generation.json"}, set(stamp["files"]))
         generation = read_json(seed / ".generation.json")
@@ -150,17 +166,19 @@ class Fixture(unittest.TestCase):
         for name, info in stamp["files"].items():
             file = files[name]
             self.assertEqual(info, {"size": file.stat().st_size, "sha256": sha256(file)}, name)
-        search_meta = read_json(seed / "search/search_meta.json")
-        self.assertEqual(search_meta["format"], stamp["search_format"])
-        self.assertNotIn("places", search_meta)
-        self.assertNotIn("poi", search_meta)
-        for name, digest in search_meta["dataset"].items():
-            self.assertEqual(sha256(seed / name), digest, name)
+        self.assertFalse((seed / "search").exists())
 
+        # The stamped seed holds no index and takes none: the binding builds it outside, once.
         with TemporaryDirectory(dir=self.scratch) as work:
-            relocated = Path(work) / "relocated"
+            relocated, index = Path(work) / "relocated", Path(work) / "seed-search"
             shutil.copytree(seed, relocated)
-            self.check_search(relocated, relocated / "search", rows("cities.tsv") + [LANDMARK])
+            opened = command("node", "--input-type=module", "-e", OPEN_PLACE_SEARCH, "--",
+                             os.environ["GEOCODER_NODE"], relocated, index)
+            never, built, current = json.loads(opened)
+            self.assertIn("missing search index", never)
+            self.assertEqual((built, current), ("built", "current"))
+            self.assertFalse((relocated / "search").exists())
+            self.check_search(relocated, index, rows("cities.tsv") + [LANDMARK])
             self.check_reverse(relocated, "cities", True)
 
     def check_search(self, dataset, index, cases, *options):

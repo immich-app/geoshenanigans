@@ -15,13 +15,16 @@ consumer before extracting it. The archive has two top-level directories.
   `builds/latest.json` points to December 3. Both build dates remain available
   for full installs. The December 3 build has patches from December 2.
 - Copy `seed/cities/` to `/build/geocoder/cities/` for offline startup.
-  It contains December 2's flat Cities selection with `names=en`, the
-  `islands/` and `antarctic-land/` layers, and a prebuilt format-2 index
-  in `search/`. Its read-only file and directory modes are in the archive.
+  It contains December 2's flat Cities selection with `names=en` and the
+  `islands/` and `antarctic-land/` layers, and no place index. Its
+  read-only file and directory modes are in the archive.
   `seed-manifest.json` records the selection, versions, date, source
-  manifest digest, credits, and hashes for the seed and index files.
+  manifest digest, credits, and hashes for the seed files.
   The binding reads `.generation.json` to identify the seed and recover
   each file’s publisher path for patching after the first date expires.
+  It never writes into the stamped seed: Immich builds the seed's format-2
+  index on first start into a directory outside it, with
+  `openPlaceSearch({build: 'ifStale', indexDir})`.
 
 Use `(39, -108)` to check that an update actually swapped generations.
 The December 2 answer is **Fixture Crossing, Colorado, United States**.
@@ -35,7 +38,8 @@ a preset-switch case. Streets gives **Fixture Lane** and Addresses gives
 Cities holds its landmarks tier: with no sitelinks on this extract, every
 landmark of its region, Gamla stan (a point) and Alcatraz Island (a circle
 of 96 m). At Gamla stan Cities answers **Gamla stan, Stockholm, Sweden**, and
-the seed's format-2 index holds the POI sub-index, which finds it by name.
+the format-2 index built from the seed holds the POI sub-index, which
+finds it by name.
 The Serpentine is a named water case with an explicit `water=all` selection.
 The four presets use the template's `water=none`. The open-ocean point
 `(0, 0)` gives an empty address with those presets.
@@ -50,15 +54,17 @@ alternate names with Standard and Streets, which use `names=all`.
 Use the geocoder revision under test. Put the nightly's release
 `build-index`, `pbf-apply`, `geocoder-diff`, `geocoder-patch`,
 `geocoder-transport`, `place-search`, and zstd 1.5.7 on `PATH`.
-For verification also build the server's `grid_query` example. The fixture
-workflow has the build commands and pins for S2, zstd, and Rust. The build
-is offline once the tools and this directory are available.
+For verification also build the server's `grid_query` example and the
+node binding, and put `node` on `PATH`: the check builds the seed's index
+through the binding (`GEOCODER_NODE`), as Immich does. The fixture
+workflow has the build commands and pins for S2, zstd, Rust and Node. The
+build is offline once the tools and this directory are available.
 
 ```sh
 fixture=geocoder/testdata/immich-e2e
 scratch=/path/to/existing/scratch
 python3 -I "$fixture/build.py" "$scratch/fixture" "$scratch"
-python3 -I "$fixture/check.py" "$scratch/fixture" "$scratch"
+GEOCODER_NODE=/path/to/libgeocoder_node.so python3 -I "$fixture/check.py" "$scratch/fixture" "$scratch"
 ```
 
 Each run needs a new output directory. The generator checks the input pins,

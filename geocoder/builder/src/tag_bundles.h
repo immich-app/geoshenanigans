@@ -436,17 +436,33 @@ inline std::string without_stored_english(std::string_view bundle, std::string_v
 
 inline bool poi_name_key(std::string_view k) { return k == "brand" || k == "iata" || k == "icao" || k == "faa"; }
 
+// Whether `ref` is the subdivision part of the code `iso` (an ISO3166-2 value: AZ of US-AZ, the
+// whole value when it has no '-'), in ASCII case.
+inline bool is_subdivision_ref(std::string_view ref, std::string_view iso) {
+    const size_t dash = iso.find('-');
+    if (dash != iso.npos) iso.remove_prefix(dash + 1);
+    if (iso.empty() || ref.size() != iso.size()) return false;
+    auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? char(c - 'A' + 'a') : c; };
+    for (size_t i = 0; i < ref.size(); ++i)
+        if (lower(ref[i]) != lower(iso[i])) return false;
+    return true;
+}
+
 template <class Each>
 std::string select(Use use, Each each, bool road_member = false, std::string_view members = {}) {
-    std::vector<Pair> pairs;
+    std::vector<Pair> pairs, refs;
     each([&](std::string_view k, std::string_view v) {
         if (use == Use::Wiki) {
             if ((k == "capital" && v == "yes") || k == "wikidata" || k == "wikipedia" ||
                 detail::starts_with(k, "wikipedia:")) pairs.emplace_back(k, v);
             return;
         }
+        // The English tier: name:en, the subdivision code, and a ref only where it is that
+        // code's subdivision part (AZ beside US-AZ, the one whole-word key for it), so no other
+        // ref (admin codes, numbers) is a search name in it.
         if (use == Use::CoreEn || use == Use::PoiEn) {
-            if (k == "name:en" || k == "ISO3166-2" || k == "ref") pairs.emplace_back(k, v);
+            if (k == "name:en" || k == "ISO3166-2") pairs.emplace_back(k, v);
+            if (k == "ref") refs.emplace_back(k, v);
             return;
         }
         const auto cls = key_class(k);
@@ -459,6 +475,16 @@ std::string select(Use use, Each each, bool road_member = false, std::string_vie
         if (use == Use::Interpolation) keep = k == "addr:interpolation" || k == "addr:street" || k == "addr:place";
         if (keep) pairs.emplace_back(k, v);
     });
+    if (!refs.empty()) {
+        // The code encode keeps: the least value of the key.
+        std::string_view iso;
+        bool has_iso = false;
+        for (const auto& [k, v] : pairs)
+            if (k == "ISO3166-2" && (!has_iso || v < iso)) iso = v, has_iso = true;
+        if (has_iso)
+            for (const auto& ref : refs)
+                if (is_subdivision_ref(ref.second, iso)) pairs.push_back(ref);
+    }
     if (!members.empty()) pairs.emplace_back("_road_members", members);
     if (road_member) pairs.emplace_back("_road_member", "yes");
     return encode(pairs);

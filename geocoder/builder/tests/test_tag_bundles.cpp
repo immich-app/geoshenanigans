@@ -234,7 +234,7 @@ TEST(address_bundles_can_be_read_after_their_scratch_block_fills) {
     CHECK(store.find(count) == payload);
 }
 
-TEST(english_name_bundles_keep_only_english_names_and_references) {
+TEST(english_name_bundles_keep_only_english_names_and_subdivision_codes) {
     using tag_bundles::Use;
     const Tags tags = {{"ISO3166-2", "DE-BY"}, {"alt_name", "Bavaria"}, {"name", "Bayern"},
                        {"name:de", "Bayern"}, {"name:en", "Bavaria"}, {"ref", "BY"}, {"brand", "Brand"}};
@@ -244,4 +244,30 @@ TEST(english_name_bundles_keep_only_english_names_and_references) {
     CHECK_EQ(tag_bundles::without_stored_english(selected, "Bavaria"), bundle({{"ISO3166-2", "DE-BY"}, {"ref", "BY"}}));
     CHECK_EQ(tag_bundles::without_stored_english(selected, "Bayern"), selected);
     CHECK(tag_bundles::without_stored_english(bundle({{"name:en", "Bavaria"}}), "Bavaria").empty());
+}
+
+TEST(english_name_bundles_keep_a_ref_only_as_the_subdivision_part_of_the_code) {
+    using tag_bundles::Use;
+    for (Use use : {Use::CoreEn, Use::PoiEn}) {
+        // In ASCII case: Arizona's "az" stays a whole-word key.
+        CHECK_EQ(tag_bundles::select(use, each_of(Tags{{"ISO3166-2", "US-AZ"}, {"name", "Arizona"}, {"ref", "az"}})),
+                 bundle({{"ISO3166-2", "US-AZ"}, {"ref", "az"}}));
+        // Admin codes and numbers are not search names in the English tier.
+        CHECK_EQ(tag_bundles::select(use, each_of(Tags{{"ISO3166-2", "CZ-20"}, {"name", "Středočeský kraj"}, {"ref", "CZ020"}})),
+                 bundle({{"ISO3166-2", "CZ-20"}}));
+        CHECK_EQ(tag_bundles::select(use, each_of(Tags{{"name", "Brno"}, {"name:en", "Brno"}, {"ref", "CZ0642"}})),
+                 bundle({{"name:en", "Brno"}}));
+        CHECK(tag_bundles::select(use, each_of(Tags{{"name", "Route 66"}, {"ref", "66"}})).empty());
+        // A part of the code, or the code with its country, is not its subdivision part.
+        CHECK_EQ(tag_bundles::select(use, each_of(Tags{{"ISO3166-2", "CH-AG"}, {"ref", "A"}})), bundle({{"ISO3166-2", "CH-AG"}}));
+        CHECK_EQ(tag_bundles::select(use, each_of(Tags{{"ISO3166-2", "CA-AB"}, {"ref", "CA-AB"}})), bundle({{"ISO3166-2", "CA-AB"}}));
+        CHECK_EQ(tag_bundles::select(use, each_of(Tags{{"ISO3166-2", "BR-"}, {"ref", "BR"}})), bundle({{"ISO3166-2", "BR-"}}));
+    }
+    // The other tiers keep every ref as before.
+    CHECK_EQ(tag_bundles::select(Use::Core, each_of(Tags{{"name", "Brno"}, {"ref", "CZ0642"}})),
+             bundle({{"name", "Brno"}, {"ref", "CZ0642"}}));
+    CHECK(tag_bundles::is_subdivision_ref("ag", "CH-AG"));
+    CHECK(tag_bundles::is_subdivision_ref("AZ", "AZ"));
+    CHECK(!tag_bundles::is_subdivision_ref("", "US-"));
+    CHECK(!tag_bundles::is_subdivision_ref("AZ", "US-AZX"));
 }

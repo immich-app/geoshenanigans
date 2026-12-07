@@ -371,6 +371,36 @@ impl Default for BuildOnDevice<'_> {
     }
 }
 
+/// Whether the index dir `index` is the dataset dir `dir` or lies inside it, compared as absolute
+/// paths with symlinks resolved: `dir` as it is, `index` through its nearest existing ancestor (the
+/// rest of it, which does not exist yet, taken as written). A stamped dataset (an immutable
+/// generation) is never written inside, but an index built from its verified files may go anywhere
+/// else. A dir that does not resolve counts as inside.
+fn index_inside(dir: &Path, index: &Path) -> bool {
+    let Ok(dir) = std::fs::canonicalize(dir) else { return true };
+    let Ok(index) = std::path::absolute(index) else { return true };
+    let mut rest = Vec::new();
+    let mut at = index.as_path();
+    let resolved = loop {
+        if let Ok(found) = std::fs::canonicalize(at) {
+            break found;
+        }
+        match (at.parent(), at.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_owned());
+                at = parent;
+            }
+            // `..` or the root that did not resolve.
+            _ => return true,
+        }
+    };
+    let mut path = resolved;
+    for name in rest.into_iter().rev() {
+        path.push(name);
+    }
+    path.starts_with(&dir)
+}
+
 /// Whether `index` holds every file `SearchIndex::open` maps for `geo`: a `place-search build
 /// --sub` into an empty directory records the whole dataset, but holds only what it built.
 fn is_complete(geo: &Index, index: &Path) -> bool {
@@ -383,13 +413,17 @@ fn is_complete(geo: &Index, index: &Path) -> bool {
 /// it was left unfinished and it was built from these files in this build's format
 /// (PLACES_INDEX_FORMAT) without extra names (it has no extra-names file to read them with), else one
 /// built from them first by `build_held` with the default options (staged in `index`, every file
-/// moved in only once all are complete). Fails when the files are no longer the ones loaded. The
+/// moved in only once all are complete). Builds none when `never_build`, or when the dataset is
+/// stamped (verified files, an immutable generation) and `index` lies inside it (`index_inside`):
+/// a stamped dataset's index is built only into a dir outside it, from the stamp's hashes.
+/// Fails when the files are no longer the ones loaded. The
 /// open holds `index` (`HeldIndexDir`, which every build takes) until the index is mapped,
 /// waiting while another open or a build has it: a second open finds the first's index current,
-/// and no build moves files in while one is read, or has its stage cleared.
+/// and no build moves files in while one is read, or has its stage cleared. An open that builds
+/// none fails at once instead (INDEX_BEING_BUILT): a reader never waits for a build.
 pub fn open<'g>(geo: &'g Index, loaded: &Stamps, dir: &Path, index: &Path, on_device: &BuildOnDevice) -> Result<(SearchIndex<'g>, Origin), String> {
     let verified = on_device.verified_files(dir)?;
-    let read_only = on_device.never_build || verified.is_some();
+    let read_only = on_device.never_build || (verified.is_some() && index_inside(dir, index));
     let held = if read_only {
         HeldIndexDir::open_existing(index)?
     } else {
@@ -506,7 +540,7 @@ pub fn open_core(
 ) -> Result<(crate::index::CoreIndex, Origin), String> {
     use crate::index::CoreIndex;
     let verified = on_device.verified_files(dir)?;
-    let read_only = on_device.never_build || verified.is_some();
+    let read_only = on_device.never_build || (verified.is_some() && index_inside(dir, index));
     let held = if read_only {
         HeldIndexDir::open_existing(index)?
     } else {
@@ -884,6 +918,32 @@ mod tests {
     }
 
     #[test]
+    fn the_english_tier_finds_a_subdivision_by_its_code_and_nothing_by_a_ref_it_leaves_out() {
+        // Bundles as the builder writes them (tag_bundles.h select): the all-names tier keeps every
+        // ref; the English tier (Cities' names=en) keeps one only as its ISO3166-2 code's
+        // subdivision part, and a place's stored name is in its record, not its bundle.
+        for english in [false, true] {
+            let mut g = Geo::default();
+            g.boundary("Testland", 2, [10.0, 20.0, 11.0, 21.0]);
+            let state = g.boundary("Arizona", 4, [10.0, 20.0, 10.5, 20.5]);
+            let paris = g.place("Paris", 1, 10.2, 20.2);
+            g.area_tags(state, &[("ISO3166-2", "US-AZ"), ("ref", "AZ")]);
+            if !english {
+                g.place_tags(paris, &[("name", "Paris"), ("ref", "75056")]);
+            }
+            let ds = TempDir::new("english-tier");
+            g.write(&ds.0);
+            let (geo, stamps) = load_dataset(&ds.0);
+
+            let (idx, _) = open(&geo, &stamps, &ds.0, &ds.0.join("search"), &BuildOnDevice::default()).unwrap();
+
+            assert_eq!(names(&idx, "Paris"), vec!["Paris"], "english {english}");
+            assert!(names(&idx, "AZ").contains(&"Arizona".to_string()), "english {english}");
+            assert_eq!(names(&idx, "75056").is_empty(), english, "english {english}");
+        }
+    }
+
+    #[test]
     fn a_device_build_is_the_shipped_index() {
         let (ci, ds) = (TempDir::new("ci-same"), TempDir::new("device"));
         dataset(["Testville", "Otherton"]).write(&ci.0);
@@ -1197,6 +1257,28 @@ mod tests {
                 assert_eq!(opening.join().unwrap(), Ok(origin), "{case}");
             });
         }
+    }
+
+    #[test]
+    fn a_read_only_open_while_a_build_holds_the_index_fails_at_once() {
+        let ds = TempDir::new("being-built");
+        dataset(["Testville", "Otherton"]).write(&ds.0);
+        let (geo, stamps) = load_dataset(&ds.0);
+        let index = ds.0.join("search");
+        drop(open(&geo, &stamps, &ds.0, &index, &BuildOnDevice::default()).unwrap());
+        let never = BuildOnDevice { never_build: true, ..BuildOnDevice::default() };
+        // A build (or an open that may build) holds the directory.
+        let build = HeldIndexDir::take(&index, Contended::Fail).unwrap();
+
+        let started = std::time::Instant::now();
+        let refused = open(&geo, &stamps, &ds.0, &index, &never).err().unwrap();
+        let core_refused = open_core(&geo, &stamps, &ds.0, &index, Profile::Immich, &never).err().unwrap();
+
+        assert!(started.elapsed() < std::time::Duration::from_millis(50), "{:?}", started.elapsed());
+        assert!(refused.starts_with(crate::build::INDEX_BEING_BUILT), "{refused}");
+        assert!(core_refused.starts_with(crate::build::INDEX_BEING_BUILT), "{core_refused}");
+        drop(build);
+        assert_eq!(open(&geo, &stamps, &ds.0, &index, &never).unwrap().1, Origin::Current);
     }
 
     #[test]

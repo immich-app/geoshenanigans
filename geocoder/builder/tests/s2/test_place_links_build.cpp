@@ -1352,8 +1352,8 @@ TEST(a_build_of_two_extracts_sharing_a_boundary_and_its_place_node_links_the_nod
 TEST(search_tags_follow_the_pbf_records_and_host_data_is_optional) {
     Fixture f;
     f.country(29, -99, 31, -97, "United States", "US");
-    f.boundary(29.5, -98.9, 30.9, -97.1, 4, "Texas", {{"ISO3166-2", "US-TX"}});
-    f.node(30, -98, {{"place", "city"}, {"name", "München"}, {"name:en", "Munich"}});
+    f.boundary(29.5, -98.9, 30.9, -97.1, 4, "Texas", {{"ISO3166-2", "US-TX"}, {"ref", "TX"}});
+    f.node(30, -98, {{"place", "city"}, {"name", "München"}, {"name:en", "Munich"}, {"ref", "48-453"}});
     f.node(30.1, -98, {{"place", "suburb"}, {"name", "West"}, {"alt_name", "Westside"}});
     f.node(30.2, -98, {{"tourism", "museum"}, {"name", "Museum"}, {"brand", "Foundation"}, {"ref", "MU42"}});
     f.line({{30, -98}, {30.1, -98}}, {{"highway", "residential"}, {"name", "Hauptstraße"}, {"name:en", "Main Street"}});
@@ -1419,6 +1419,10 @@ TEST(search_tags_follow_the_pbf_records_and_host_data_is_optional) {
             string_files::decode(reinterpret_cast<const uint8_t*>(english.data()), english.size(),
                                  [&](const char* p, size_t n) { en_pool.append(p, n); });
             CHECK(en_pool.find("ISO3166-2\x1fUS-TX") != en_pool.npos);
+            // The English tier keeps a ref only as its code's subdivision part.
+            CHECK(en_pool.find("ref\x1fTX") != en_pool.npos);
+            CHECK(en_pool.find("48-453") == en_pool.npos);
+            CHECK(pool.find("ref\x1f" "48-453") != pool.npos);
             CHECK(en_pool.find("München") == en_pool.npos);
             CHECK(en_pool.find("Munich") == en_pool.npos);
             CHECK(en_pool.find("Westside") == en_pool.npos);
@@ -1461,7 +1465,8 @@ TEST(search_tags_follow_the_pbf_records_and_host_data_is_optional) {
             std::string pool;
             string_files::decode(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(),
                                  [&](const char* p, size_t n) { pool.append(p, n); });
-            CHECK(pool.find("ref\x1fMU42") != pool.npos);
+            // A POI's ref is no English name.
+            CHECK((pool.find("ref\x1fMU42") != pool.npos) == (std::string_view(names) == "names-all"));
             CHECK((pool.find("brand\x1f" "Foundation") != pool.npos) == (std::string_view(names) == "names-all"));
         }
         CHECK(contains(full + "addr_tags.host", "name\x1f" "FUTO") == host);

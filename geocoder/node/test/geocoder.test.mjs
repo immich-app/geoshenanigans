@@ -12,8 +12,9 @@
 // GEOCODER_NODE overrides the addon path (default: this crate's release build). The transport
 // cases compress their units with the zstd command.
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { once } from 'node:events';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -822,6 +823,111 @@ test('immutable v2 and v3 opens use the verified digest and check the file lengt
   }
 });
 
+test('a stamped dataset builds its index only into an indexDir outside it', async () => {
+  for (const core of [false, true]) {
+    const dir = dataset(['Testville', 'Otherton']);
+    if (core) writeChains(dir);
+    const files = Object.fromEntries(readdirSync(dir, {withFileTypes:true}).filter(f => f.isFile()).map(f => {
+      const bytes = readFileSync(join(dir, f.name));
+      return [f.name, {size:bytes.length,sha256:sha256(bytes)}];
+    }));
+    writeFileSync(join(dir, '.generation.json'), JSON.stringify({buildDate:'2026-12-03',buildVersion:3,patchVersion:4,preset:'cities',
+      selection:{region:'test',mode:'admin',quality:'exact',poi_tier:'none',water:'none',names:'en'},sources:{},files}));
+    const tree = () => readdirSync(dir, { recursive: true }).sort();
+    const before = tree();
+    const handle = await api.open(dir);
+    // Its own search dir, by default or named: nothing is written into the immutable generation.
+    for (const options of [{}, { indexDir: join(dir, 'search') }, { indexDir: join(dir, 'a', 'b') }]) {
+      await assert.rejects(handle.openPlaceSearch({ build: 'ifStale', ...options }), /missing search index/);
+    }
+    assert.deepEqual(tree(), before);
+    const indexDir = join(mkdtempSync(join(root, 'stamped-index-')), 'search');
+    assert.equal(await handle.openPlaceSearch({ build: 'ifStale', indexDir }), 'built');
+    assert.match(await handle.searchPlaces('Testville'), /Testville/);
+    await handle.close();
+    const again = await api.open(dir);
+    assert.equal(await again.openPlaceSearch({ build: 'ifStale', indexDir }), 'current');
+    assert.equal(await again.openPlaceSearch({ build: 'never', indexDir }), 'current');
+    await again.close();
+    assert.deepEqual(tree(), before);
+  }
+});
+
+// Holds `dir` exclusively as a build does (flock(1), the lock on flock's own descriptor), until release() ends it.
+async function holdLike(dir) {
+  const holder = spawn('flock', ['-o', '-x', dir, 'cat'], { stdio: ['pipe', 'ignore', 'ignore'] });
+  while (spawnSync('flock', ['-n', '-s', dir, 'true']).status === 0) await new Promise((r) => setTimeout(r, 10));
+  return { release: async () => { holder.stdin.end(); await once(holder, 'exit'); } };
+}
+
+// holdLike needs util-linux flock, so the test runs on Linux only. The open races a 5 s timer, so
+// a read-only open that waits on the held dir fails the test instead of hanging it, and the lock
+// is released whatever the outcome.
+test('a never open while a build holds the index dir rejects at once', { skip: process.platform !== 'linux' }, async () => {
+  for (const core of [false, true]) {
+    const dir = dataset(['Testville', 'Otherton']);
+    if (core) writeChains(dir);
+    const handle = await api.open(dir);
+    assert.equal(await handle.openPlaceSearch(), 'built');
+    const build = await holdLike(join(dir, 'search'));
+    let timer;
+    try {
+      const started = performance.now();
+      const waited = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('the open waited on the build')), 5000);
+      });
+      await assert.rejects(Promise.race([handle.openPlaceSearch({ build: 'never' }), waited]), /search index is being built/);
+      assert.ok(performance.now() - started < 1000, `${performance.now() - started} ms`);
+    } finally {
+      clearTimeout(timer);
+      await build.release();
+    }
+    assert.equal(await handle.openPlaceSearch({ build: 'never' }), 'current');
+    await handle.close();
+  }
+});
+
+test('a background place search build runs at idle priority and builds the same index', { skip: process.platform !== 'linux' }, async () => {
+  // Field 19 of /proc's stat (after the parenthesised name) is the nice value. A process already at nice 19 shows
+  // no change, so only the index is compared there.
+  const nice = (stat) => Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[16]);
+  const observable = nice(readFileSync('/proc/self/stat', 'utf8')) !== 19;
+  const idle = () => readdirSync('/proc/self/task').filter((tid) => {
+    try {
+      return nice(readFileSync(`/proc/self/task/${tid}/stat`, 'utf8')) === 19;
+    } catch {
+      return false;
+    }
+  }).length;
+  const indexes = [];
+  for (const background of [false, true]) {
+    const dir = dataset(['Testville', 'Otherton']);
+    const indexDir = join(dir, 'search');
+    mkdirSync(indexDir);
+    // The open waits on its own thread, its priority already set, while the dir is held.
+    const lock = await holdLike(indexDir);
+    const handle = await api.open(dir);
+    const opening = handle.openPlaceSearch({ background });
+    // Released before any assert: a build left waiting on the held dir would keep the test process alive.
+    let seen = 0;
+    try {
+      for (let i = 0; observable && i < 50 && seen === 0; i++) {
+        await new Promise((r) => setTimeout(r, 10));
+        seen = idle();
+      }
+    } finally {
+      await lock.release();
+    }
+    assert.equal(await opening, 'built');
+    assert.match(await handle.searchPlaces('Testville'), /Testville/);
+    await handle.close();
+    if (observable) assert.equal(seen, background ? 1 : 0);
+    indexes.push(Object.fromEntries(readdirSync(indexDir, { withFileTypes: true }).filter((f) => f.isFile())
+      .map((f) => [f.name, sha256(readFileSync(join(indexDir, f.name)))])));
+  }
+  assert.deepEqual(indexes[1], indexes[0]);
+});
+
 test('cancelling an outstanding transport write drains the decoder and discards the unit', async () => {
   const { members, stream } = goldenUnits()[0];
   const dir = mkdtempSync(join(root, 'cancel-'));
@@ -1169,7 +1275,11 @@ test(
     const current = await api.open(seed);
     const local = current.info();
     assert.equal(local.buildDate, latest.previous);
-    assert.equal(await current.openPlaceSearch({ build: 'never' }), 'current');
+    // The seed ships no place index; Immich builds it on first start outside the read-only seed.
+    await assert.rejects(current.openPlaceSearch({ build: 'never' }), /missing search index/);
+    const indexDir = join(mkdtempSync(join(root, 'seed-search-')), 'seed-search');
+    assert.equal(await current.openPlaceSearch({ build: 'ifStale', indexDir, background: true }), 'built');
+    assert.match(await current.searchPlaces('Gamla stan', 1), /Gamla stan/);
     const bundled = manifest.presets.find((p) => p.default);
     assert.equal(bundled.id, 'cities');
     const wanted = api.resolveSelection(manifest, bundled.id, {}, 'immich');

@@ -1,7 +1,13 @@
 export interface PlaceSearchOptions {
-  /** API workers open the existing index with never. Defaults to ifStale. */
+  /**
+   * API workers open the existing index with never. Defaults to ifStale. A never open rejects at once with
+   * "search index is being built" while a build holds the index directory.
+   */
   build?: 'never' | 'ifStale';
-  /** Overrides the search directory beside each dataset. Regional indexes go in subdirectories. */
+  /**
+   * Overrides the search directory beside each dataset. Regional indexes go in subdirectories. A stamped dataset
+   * (an installed generation) is never written: its index is built only into an indexDir outside it.
+   */
   indexDir?: string;
   /** Sort memory in MiB when building the index. Defaults to 16. */
   buildMemoryMb?: number;
@@ -12,6 +18,8 @@ export interface PlaceSearchOptions {
    * full-search directory (or `indexDir`), opened as it is and never built on the device.
    */
   profile?: 'immich' | 'full';
+  /** Open and build at background priority (nice 19 on Linux) so a build yields the CPU to lookups. */
+  background?: boolean;
 }
 
 /**
