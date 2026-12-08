@@ -33,7 +33,7 @@ impl ImportanceBuilder {
         let mut rows = BufReader::new(self.file);
         rows.rewind()?;
         let mut used = [false; 256];
-        let (mut index, mut end) = (0, 0);
+        let (mut index, mut end) = (0u32, 0u32);
         read_rows(&mut rows, self.entities, |value| {
             index += 1;
             if value != 0 {
