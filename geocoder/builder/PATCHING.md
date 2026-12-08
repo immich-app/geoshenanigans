@@ -1402,7 +1402,7 @@ Cell Index Delta: marker 0xFFFFFFF7 (u32) + file_id (u32, the entries file)
   Corrections (marker 0xFFFFFFF8, whole lists for such an index) are gone.
   The runs' ranks and the cells' ids don't depend on how the files lay the
   lists out, so the delta is the same whatever the layout. Cities' admin
-  index (`admin-minimal/`, build 36) has parent dictionaries, a GCP1 header
+  index (`admin-minimal/`, build 37) has parent dictionaries, a GCP1 header
   flag: the patcher writes the new index in the old one's format, as its
   header says (an index of none with dictionaries is that header alone),
   holding a parent's rows and dictionary while it writes them (at most the
@@ -1456,7 +1456,7 @@ own names beside the admin polygons.
 | 7 | `admin_rings.bin` | child stream of admin_polygons, at stride 1 (v14; v13: `admin_vertices.bin`) |
 | 8 | `geo_cells.bin` | geo cell changes (0xFFFFFFFB), rebuilt with `geo_entries.bin` (35) beside the geo entry deltas |
 | 9-11 | the geo index's street, address and interpolation lists (no files of their own since GXT2: a file section naming one is refused) | geo entry deltas (0xFFFFFFF0) |
-| 12, 13 | `admin_cells.bin`, `admin_entries.bin` | admin cell changes (0xFFFFFFFA) and a cell index delta (0xFFFFFFF7), over the old index's ids as they are (v14); rebuilt in the old index's format, with parent dictionaries in `admin-minimal/` (build 36) |
+| 12, 13 | `admin_cells.bin`, `admin_entries.bin` | admin cell changes (0xFFFFFFFA) and a cell index delta (0xFFFFFFF7), over the old index's ids as they are (v14); rebuilt in the old index's format, with parent dictionaries in `admin-minimal/` (build 37) |
 | 14 | `poi_records.bin` | merge of the logical records (R2 decoded) at stride 36, string fields `name_id`, `parent_street_id` and `parent_postcode_id`; the client list gives the R2 file's size |
 | 15 | `poi_vertices.bin` | child stream of poi_records, V2 decoded. In v31 both days use stride 2 when either logical stream reaches 4 GiB, otherwise stride 1 |
 | 16, 17 | `poi_cells.bin`, `poi_entries.bin` | POI cell changes (0xFFFFFFF5) and a cell index delta |
