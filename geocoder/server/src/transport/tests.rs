@@ -336,7 +336,7 @@ fn unused_names_follow_the_row_references_on_the_wire() {
 #[test]
 fn a_name_reference_must_reach_an_earlier_first_use() {
     let pool = crate::strings::encode(b"a\0b\0");
-    for (rows, bad_distance) in [(vec![0, 0], 1u32), (vec![0, 1, 0], 2)] {
+    for (rows, bad_distance) in [(vec![0, 0], 1u32), (vec![0, 1, 0], 2), (vec![0, 0, 1], 1)] {
         let mut stream = Vec::new();
         super::names::encode(&mut stream, &pool, &rows).unwrap();
         let pool_bytes = u32::from_le_bytes(stream[8..12].try_into().unwrap()) as usize;
@@ -347,6 +347,28 @@ fn a_name_reference_must_reach_an_earlier_first_use() {
             .err().unwrap().to_string().contains("back-reference"));
         assert_eq!(std::fs::read_dir(scratch.path()).unwrap().count(), 0);
     }
+}
+
+#[test]
+fn the_last_distance_plane_must_be_complete() {
+    let mut stream = Vec::new();
+    names::encode(&mut stream, &test_pool(1), &[0, 0, 0]).unwrap();
+    // Drop the empty unused-pool length and one of the last plane's two distances.
+    stream.truncate(stream.len() - size_of::<u32>() - 1);
+    let dir = ScratchDir::new();
+    let e = names::decode(&mut Input::new(&stream[..]), dir.path(), &mut io::sink(), 3).err().unwrap();
+    assert!(e.to_string().contains("ends early"), "{e}");
+}
+
+#[test]
+fn a_readable_pool_must_reencode_with_the_same_footer_bytes() {
+    let mut pool = crate::strings::encode(b"alpha\0alpine\0");
+    let raw_bytes = pool.len() - 8;
+    pool[raw_bytes] += 1;
+    let tier = crate::strings::Tier::open(FileBytes::Owned(pool.clone())).unwrap();
+    assert_eq!(tier.get(0), "alpha");
+    assert_eq!(tier.get(1), "alpine");
+    assert!(names::encode(&mut io::sink(), &pool, &[1, 0]).is_err());
 }
 
 #[test]

@@ -173,3 +173,32 @@ impl PartialEq for Cursor {
     }
 }
 impl Eq for Cursor {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{scratch_dir::ScratchDir, strings::MAX_STRING};
+
+    #[test]
+    fn long_keys_merge_in_order_across_intermediate_runs() {
+        const KEYS: u8 = 64;
+        let dir = ScratchDir::new();
+        let mut sort = Sort::new(dir.path(), u64::from(KEYS) * (MAX_STRING + 2) as u64, KEYS.into());
+        let mut key = vec![b'a'; MAX_STRING];
+        for i in (0..KEYS).rev() {
+            key[MAX_STRING - 1] = b'!' + i;
+            sort.add(&key, u32::from(KEYS - i)).unwrap();
+        }
+        let fan_in = MERGE_BYTES / (READ_BYTES + MAX_STRING + size_of::<Cursor>());
+        assert!(sort.count > fan_in);
+        let mut i = 0;
+        sort.sorted(|got, value| {
+            key[MAX_STRING - 1] = b'!' + i;
+            assert_eq!(got, key);
+            assert_eq!(value, u32::from(KEYS - i));
+            i += 1;
+            Ok(())
+        }).unwrap();
+        assert_eq!(i, KEYS);
+    }
+}
