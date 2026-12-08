@@ -165,10 +165,14 @@ fn plan_from(
     let stage = sum([raw(&target_data)?, input.search_bytes])?;
     let fresh = |reason| {
         let files = target.resolve(&input.wanted, true)?;
+        let mut transport = 0;
+        for o in &files.objects {
+            transport = transport.max(sum([o.bytes, o.decode_scratch.unwrap_or(0)])?);
+        }
         let disk = Disk::needed(
             stage.max(raw(&files)?),
             0,
-            files.objects.iter().map(|o| o.bytes).max().unwrap_or(0),
+            transport,
             input.search_scratch,
             input.available_bytes,
         )?;

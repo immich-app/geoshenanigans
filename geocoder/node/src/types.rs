@@ -107,7 +107,7 @@ interface! { Manifest {
     pub components: Value,
     #[napi(ts_type = "Record<string, { size_raw: number; size_zst?: number; sha256: string; unit?: string }>")]
     pub files: Value,
-    #[napi(ts_type = "Record<string, { transport_version: number; size: number; files: string[] }>")]
+    #[napi(ts_type = "Record<string, { transport_version: number; size: number; decode_scratch?: number; files: string[] }>")]
     pub units: Option<Value>,
     #[napi(ts_type = "Array<{ id: string; message: string; when?: Partial<Selection>; requires?: Partial<Selection> }>")]
     pub constraints: Option<Value>,
@@ -118,7 +118,7 @@ interface! { Manifest {
 interface! { SelectionFiles {
     #[napi(ts_type = "Record<string, { source: string; size: number; sha256: string }>")]
     pub files: Value,
-    #[napi(ts_type = "Array<{path: string; bytes: number; files: string[]; unit: boolean}>")]
+    #[napi(ts_type = "Array<{path: string; bytes: number; files: string[]; unit: boolean; decodeScratch?: number}>")]
     pub objects: Value,
 } }
 

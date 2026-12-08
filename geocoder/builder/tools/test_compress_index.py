@@ -83,7 +83,7 @@ sys.exit(sut.main())
 # verify leaves a scratch file in its temp dir too, as a places unit's decoder does until it ends.
 FAKE_TRANSPORT = r'''#!{python}
 import json, os, subprocess, sys, tempfile
-MEMBERS = {{"places": ["place_cells.bin", "place_nodes.bin", "place_hidden.bin"],
+MEMBERS = {{"places": ["place_cells.bin", "place_nodes.bin", "place_hidden.bin", "strings_core.bin"],
            "pois": ["poi_records.bin", "poi_vertices.bin"], "arcs": ["arc_index.bin", "arc_vertices.bin", "admin_rings.bin"],
            "polygons": ["admin_polygons.bin", "admin_ring_index.bin"]}}
 with open(os.environ["FAKE_TRANSPORT_LOG"], "a") as f:
@@ -114,7 +114,7 @@ for name, size in head["members"]:
         if f.read() != body[:size]:
             sys.exit(f"geocoder-transport: {{name}} differs")
     body = body[size:]
-print("verified " + head["kind"] + " unit")
+print(os.environ.get("FAKE_SCRATCH", "131072") if "--scratch-bytes" in sys.argv else "verified " + head["kind"] + " unit")
 '''
 
 
@@ -178,7 +178,7 @@ class OutputTest(unittest.TestCase):
         self.env = mock.patch.dict(os.environ, {"FAKE_TRANSPORT_LOG": self.log, "FAKE_VERIFY_FAILS": ""})
         self.env.start()
         self.addCleanup(self.env.stop)
-        places = {"place_cells.bin": content(10, 3000), "place_nodes.bin": content(11), "place_hidden.bin": content(12, 500)}
+        places = {"place_cells.bin": content(10, 3000), "place_nodes.bin": content(11), "place_hidden.bin": content(12, 500), "strings_core.bin": content(23)}
         self.files = {
             "planet/full/geo_cells.bin": content(1),
             "planet/no-addresses/geo_cells.bin": content(1),
@@ -266,7 +266,8 @@ class CompressIndexTest(OutputTest):
 
         self.assertEqual(sorted(cfg["units"]), sorted(self.units))
         for unit, (kind, members) in self.units.items():
-            self.assertEqual(cfg["units"][unit], {"kind": kind, "transport_version": load_template()["transport"]["version"],
+            self.assertEqual(cfg["units"][unit], {**({"decode_scratch": 131072} if kind == "places" else {}),
+                                                  "kind": kind, "transport_version": load_template()["transport"]["version"],
                                                   "size": os.path.getsize(self.path(unit)), "files": members}, unit)
             self.assertEqual(unit_members(self.path(unit)), {os.path.basename(m): self.files[m] for m in members}, unit)
             for m in members:
@@ -288,7 +289,8 @@ class CompressIndexTest(OutputTest):
         # A unit alike to one of a dir before it, in path order, is that one's.
         linked = {"planet/full/places.tt.zst", "planet/quality/simplified/polygons.tt.zst"}
         self.assertEqual(sorted(self.transport_calls("verify")),
-                         sorted([self.path(u), os.path.dirname(self.path(u))] for u in self.units if u not in linked))
+                         sorted([self.path(u), os.path.dirname(self.path(u))] + (["--scratch-bytes"] if self.units[u][0] == "places" else [])
+                                for u in self.units if u not in linked))
 
     def test_a_unit_of_files_another_dir_sent_alike_is_linked_to_its_unit(self):
         self.run_main()
@@ -328,6 +330,28 @@ class CompressIndexTest(OutputTest):
         self.assertEqual(os.stat(self.path("planet/admin/place_nodes.bin.zst")).st_ino,
                          os.stat(self.path("planet/full/place_nodes.bin.zst")).st_ino)
         self.assertTrue(os.path.exists(self.path("planet/quality/exact/arcs.tt.zst")))
+
+    def test_an_invalid_scratch_size_prevents_places_publication(self):
+        with mock.patch.dict(os.environ, {"FAKE_SCRATCH": "missing"}):
+            cfg = self.run_main()
+        self.assertEqual(self.status, sut.UNIT_FAILED)
+        self.assertNotIn("planet/full/places.tt.zst", cfg["units"])
+        self.assertIn("size_zst", cfg["files"]["planet/full/strings_core.bin"])
+
+    def test_core_pools_are_standalone_without_places_and_part_of_the_unit_key_with_places(self):
+        standalone = "planet/water/major/simplified/strings_core.bin"
+        write(self.path(standalone), self.files["planet/admin/strings_core.bin"])
+        different = content(42)
+        write(self.path("planet/full/strings_core.bin"), different)
+        cfg = self.run_main()
+        self.assertEqual(unzstd(self.path(standalone + ".zst")), self.files["planet/admin/strings_core.bin"])
+        self.assertNotIn("unit", cfg["files"][standalone])
+        for mode in ("admin", "full"):
+            member = f"planet/{mode}/strings_core.bin"
+            self.assertEqual(cfg["files"][member]["unit"], f"planet/{mode}/places.tt.zst")
+            self.assertFalse(os.path.exists(self.path(member + ".zst")))
+        self.assertNotEqual(os.stat(self.path("planet/admin/places.tt.zst")).st_ino,
+                            os.stat(self.path("planet/full/places.tt.zst")).st_ino)
 
     def test_without_its_transport_cli_every_unit_falls_back_to_zst_and_fails_the_run(self):
         cfg = self.run_main(transport=os.path.join(self.tmp.name, "missing", "geocoder-transport"))
@@ -843,7 +867,7 @@ class ComponentSizesTest(OutputTest):
 
     COMPONENTS = {
         "mode.full": {"files": ["{region}/full/geo_cells.bin", "{region}/full/street_ways.bin", "{region}/full/place_cells.bin",
-                                "{region}/full/place_nodes.bin", "{region}/full/place_hidden.bin",
+                                "{region}/full/place_nodes.bin", "{region}/full/place_hidden.bin", "{region}/full/strings_core.bin",
                                 "{region}/full/strings_layout.json"],
                       "optional_files": ["{region}/full/interp_postcodes.bin", "{region}/full/addr_postcodes.bin"]},
         "quality.simplified": {"files": ["{region}/quality/simplified/admin_polygons.bin",
@@ -873,7 +897,7 @@ class ComponentSizesTest(OutputTest):
         files, units = cfg["files"], cfg["units"]
 
         full = [f"planet/full/{n}" for n in ("geo_cells.bin", "street_ways.bin", "place_cells.bin", "place_nodes.bin",
-                                             "place_hidden.bin", "strings_layout.json", "interp_postcodes.bin")]
+                                             "place_hidden.bin", "strings_core.bin", "strings_layout.json", "interp_postcodes.bin")]
         self.assertNotIn("planet/full/addr_postcodes.bin", files)
         self.assertEqual(sizes["mode.full"], {
             "raw": sum(files[f]["size_raw"] for f in full),

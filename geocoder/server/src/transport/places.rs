@@ -1,33 +1,27 @@
-//! The places unit: place_cells.bin's cells as rows (key, first row) and its visible rows after
-//! them, place_nodes.bin's blocks unpacked, place_hidden.bin's widths and then its nodes as rows
-//! (place_files.rs lays the files out). Decode writes place_cells.bin's keys as they come and its
-//! directory, counts and samples to scratch files, appended after the last cell; it packs each
-//! block's mask and rows at its entry's widths, puts the entry, its offset where the blocks
-//! before it end, in a scratch file as it goes, and appends the table and the footer after the
-//! last block; it packs each hidden row at the widths the stream gave, its name (where it names
-//! itself) to a scratch file, appended with the footer after the last row.
+//! The places unit rebuilds its FCC4 pool, then writes the cells, visible blocks
+//! and hidden rows. Their names come from the rank table on disk.
 
+use super::names;
 use super::cols::{encode_rows, Layout};
 use super::container::{bits_at, col, invalid, read_tail, Chunk, ColSpec, Input, Out, Pack, Packed, ScratchTable, Section, Source, B, D, R, S};
 use crate::place_files::{
     decode_cells, decode_hidden, field_of_rank, rank_of_field, rank_width, refused_promotion, CellOuts, CellsEncoder, HiddenEncoder, HiddenRow,
-    BLOCK_ROWS, CELLS_FILE, FOOTER_BYTES, GRID_K, HIDDEN_FILE, MAGIC, MASK_BYTES, NODES_FILE, TABLE_ENTRY_BYTES,
+    BLOCK_ROWS, CELLS_FILE, FOOTER_BYTES, GRID_K, HIDDEN_FILE, HIDDEN_FOOTER_BYTES, HIDDEN_POINT_BYTES, MAGIC, MASK_BYTES, NODES_FILE, TABLE_ENTRY_BYTES,
 };
 use std::io::{self, Read, Write};
 use std::path::Path;
 
-pub(super) const MEMBERS: [&str; 3] = [CELLS_FILE, NODES_FILE, HIDDEN_FILE];
+pub(super) const MEMBERS: [&str; 4] = [CELLS_FILE, NODES_FILE, HIDDEN_FILE, "strings_core.bin"];
 
 /// A cell's key and first row.
 const CELLS: [ColSpec; 2] = [col(4, S), col(4, D)];
 const CELL_ROW_BYTES: usize = 8;
-/// A hidden node's lat and lng (f32 bits), parent + 1 (0 for a node that labels none), type and
-/// name (NO_DATA for a label of its polygon's name).
-const HIDDEN: [ColSpec; 5] = [col(4, D), col(4, B), col(4, D), col(1, R), col(4, S)];
-const HIDDEN_ROW_COLS: usize = 4 + 4 + 4 + 1 + 4;
+/// Hidden coordinates (f32 bits), parent + 1 and type.
+const HIDDEN: [ColSpec; 4] = [col(4, D), col(4, B), col(4, D), col(1, R)];
+const HIDDEN_ROW_COLS: usize = 4 + 4 + 4 + 1;
 /// A block's entry (lat base, lng base, wl, wg, wn, k), then its rows' fields (lat and lng less
-/// the bases, type field, name); the block's mask is its rows' type fields'.
-const NODES: [ColSpec; 10] = [col(4, D), col(4, D), col(1, D), col(1, D), col(1, R), col(1, R), col(4, D), col(4, D), col(1, R), col(4, S)];
+/// the bases and type field); the block's mask is its rows' type fields'.
+const NODES: [ColSpec; 9] = [col(4, D), col(4, D), col(1, D), col(1, D), col(1, R), col(1, R), col(4, D), col(4, D), col(1, R)];
 const LAT_BASE: usize = 0;
 const LNG_BASE: usize = 1;
 const WL: usize = 2;
@@ -37,10 +31,9 @@ const K: usize = 5;
 const DL: usize = 6;
 const DG: usize = 7;
 const TYPE: usize = 8;
-const NAME: usize = 9;
 /// The bytes of columns a block's entry and a row take.
 const ENTRY_COLS: usize = 4 + 4 + 1 + 1 + 1 + 1;
-const ROW_COLS: usize = 4 + 4 + 1 + 4;
+const ROW_COLS: usize = 4 + 4 + 1;
 
 fn u32_at(b: &[u8], at: usize) -> u32 {
     u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
@@ -48,11 +41,11 @@ fn u32_at(b: &[u8], at: usize) -> u32 {
 
 /// A block's mask, then its rows at widths wl, wg and wn and the mask's rank width, `row` giving
 /// each row's lat and lng less the bases, type field (one of the mask's) and name.
-fn pack_block(p: &mut impl Pack, rows: usize, (wl, wg, wn): (u32, u32, u32), mask: u32, mut row: impl FnMut() -> [u64; 4]) -> io::Result<()> {
+fn pack_block(p: &mut impl Pack, rows: usize, (wl, wg, wn): (u32, u32, u32), mask: u32, mut row: impl FnMut() -> io::Result<[u64; 4]>) -> io::Result<()> {
     p.bytes(&mask.to_le_bytes())?;
     let wt = rank_width(mask);
     for _ in 0..rows {
-        let [dl, dg, field, name] = row();
+        let [dl, dg, field, name] = row()?;
         p.bits(dl, wl)?;
         p.bits(dg, wg)?;
         p.bits(u64::from(rank_of_field(mask, field as u32)), wt)?;
@@ -61,29 +54,33 @@ fn pack_block(p: &mut impl Pack, rows: usize, (wl, wg, wn): (u32, u32, u32), mas
     p.pad()
 }
 
-pub(super) fn encode(w: &mut impl Write, cells: &Source, nodes: &Source, hidden: &Source) -> io::Result<()> {
+pub(super) fn encode(w: &mut impl Write, cells: &Source, nodes: &Source, hidden: &Source, core: &Source) -> io::Result<()> {
+    let mut geometry = Vec::new();
+    let mut ranks = Vec::new();
     let (list, visible) = decode_cells(cells.bytes()).map_err(|e| cells.refuse(e))?;
     let mut rows = Vec::with_capacity(list.len() * CELL_ROW_BYTES);
     for (key, first) in &list {
         rows.extend_from_slice(&key.to_le_bytes());
         rows.extend_from_slice(&first.to_le_bytes());
     }
-    encode_rows(w, &rows, list.len(), &Layout::of(&CELLS), &visible.to_le_bytes())?;
-    encode_nodes(w, nodes)?;
+    encode_rows(&mut geometry, &rows, list.len(), &Layout::of(&CELLS), &visible.to_le_bytes())?;
+    encode_nodes(&mut geometry, nodes, &mut ranks)?;
     let (hid, wp, wt) = decode_hidden(hidden.bytes()).map_err(|e| hidden.refuse(e))?;
-    w.write_all(&[wp as u8, wt as u8])?;
+    geometry.extend_from_slice(&[wp as u8, wt as u8]);
     let mut rows = Vec::with_capacity(hid.len() * HIDDEN_ROW_COLS);
     for r in &hid {
         for v in [r.lat, r.lng, r.parent] {
             rows.extend_from_slice(&v.to_le_bytes());
         }
         rows.push(r.place_type as u8);
-        rows.extend_from_slice(&r.name.to_le_bytes());
+        ranks.push(r.name);
     }
-    encode_rows(w, &rows, hid.len(), &Layout::of(&HIDDEN), &[])
+    encode_rows(&mut geometry, &rows, hid.len(), &Layout::of(&HIDDEN), &[])?;
+    names::encode(w, core.bytes(), &ranks)?;
+    w.write_all(&geometry)
 }
 
-fn encode_nodes(w: &mut impl Write, nodes: &Source) -> io::Result<()> {
+fn encode_nodes(w: &mut impl Write, nodes: &Source, ranks: &mut Vec<u32>) -> io::Result<()> {
     let n = nodes.bytes();
     if n.len() < FOOTER_BYTES || &n[n.len() - 4..] != MAGIC {
         return Err(nodes.refuse("no PNL6 footer"));
@@ -137,7 +134,7 @@ fn encode_nodes(w: &mut impl Write, nodes: &Source) -> io::Result<()> {
         }
         packed.clear();
         let mut next = fields.iter();
-        pack_block(&mut packed, rows_b, (wl, wg, wn), mask, || *next.next().unwrap_or(&[0; 4]))?;
+        pack_block(&mut packed, rows_b, (wl, wg, wn), mask, || Ok(*next.next().unwrap()))?;
         if packed.bytes != block {
             return Err(nodes.refuse(format!("block {b} has bits set past its last row")));
         }
@@ -146,7 +143,8 @@ fn encode_nodes(w: &mut impl Write, nodes: &Source) -> io::Result<()> {
             sec.push(c, u64::from(v));
         }
         for f in &fields {
-            for (c, &v) in [DL, DG, TYPE, NAME].into_iter().zip(f) {
+            ranks.push(f[3] as u32);
+            for (c, &v) in [DL, DG, TYPE].into_iter().zip(f) {
                 sec.push(c, v);
             }
         }
@@ -159,15 +157,20 @@ fn encode_nodes(w: &mut impl Write, nodes: &Source) -> io::Result<()> {
 }
 
 pub(super) fn decode<R: Read, W: Write>(r: &mut Input<R>, chunk: &mut Chunk, outs: &mut [Out<W>], scratch: &Path) -> io::Result<()> {
-    let [cells, nodes, hidden] = outs else { return Err(invalid("a places unit without its three members")) };
+    let [cells, nodes, hidden, core] = outs else { return Err(invalid("a places unit without its four members")) };
+    let blocks = nodes.size().saturating_sub(FOOTER_BYTES as u64) / (MASK_BYTES + TABLE_ENTRY_BYTES) as u64;
+    let hidden_rows = hidden.size().saturating_sub(HIDDEN_FOOTER_BYTES as u64) / HIDDEN_POINT_BYTES as u64;
+    let max_rows = blocks.saturating_mul(BLOCK_ROWS as u64).saturating_add(hidden_rows);
+    let mut ranks = names::decode(r, scratch, core, max_rows)?;
     decode_cells_rows(r, chunk, cells, scratch)?;
-    decode_nodes(r, chunk, nodes, scratch)?;
-    decode_hidden_rows(r, chunk, hidden, scratch)
+    decode_nodes(r, chunk, nodes, scratch, &mut ranks)?;
+    decode_hidden_rows(r, chunk, hidden, scratch, &mut ranks)?;
+    ranks.end()
 }
 
 /// place_hidden.bin from its widths and rows: each row into `out` as it comes, the names into a
 /// scratch file until the last row, then them and the footer.
-fn decode_hidden_rows<R: Read, W: Write>(r: &mut Input<R>, chunk: &mut Chunk, out: &mut Out<W>, scratch: &Path) -> io::Result<()> {
+fn decode_hidden_rows<R: Read, W: Write>(r: &mut Input<R>, chunk: &mut Chunk, out: &mut Out<W>, scratch: &Path, ranks: &mut names::Rows) -> io::Result<()> {
     let mut widths = [0u8; 2];
     r.exact(&mut widths)?;
     let mut enc = HiddenEncoder::new(u32::from(widths[0]), u32::from(widths[1]))?;
@@ -177,10 +180,10 @@ fn decode_hidden_rows<R: Read, W: Write>(r: &mut Input<R>, chunk: &mut Chunk, ou
             chunk.expect(c, u64::from(units), "a hidden place node's field")?;
         }
         let buf = &chunk.buf;
-        let mut c: [_; 5] = std::array::from_fn(|i| chunk.col(i));
+        let mut c: [_; 4] = std::array::from_fn(|i| chunk.col(i));
         for _ in 0..units {
-            let [lat, lng, parent, place_type, name] = std::array::from_fn(|i| c[i].next(buf) as u32);
-            enc.add(&mut *out, &mut names, HiddenRow { lat, lng, parent, place_type, name })?;
+            let [lat, lng, parent, place_type] = std::array::from_fn(|i| c[i].next(buf) as u32);
+            enc.add(&mut *out, &mut names, HiddenRow { lat, lng, parent, place_type, name: ranks.next()? })?;
         }
     }
     if r.u32()? != 0 {
@@ -219,7 +222,7 @@ fn decode_cells_rows<R: Read, W: Write>(r: &mut Input<R>, chunk: &mut Chunk, out
     samples.copy_into(out, &mut chunk.buf)
 }
 
-fn decode_nodes<R: Read, W: Write>(r: &mut Input<R>, chunk: &mut Chunk, out: &mut Out<W>, scratch: &Path) -> io::Result<()> {
+fn decode_nodes<R: Read, W: Write>(r: &mut Input<R>, chunk: &mut Chunk, out: &mut Out<W>, scratch: &Path, ranks: &mut names::Rows) -> io::Result<()> {
     let mut table = ScratchTable::create(scratch, NODES_FILE)?;
     let mut ended = false;
     while let Some(units) = chunk.read(r, &NODES)? {
@@ -231,7 +234,7 @@ fn decode_nodes<R: Read, W: Write>(r: &mut Input<R>, chunk: &mut Chunk, out: &mu
             chunk.expect(c, blocks, "a place block's entry")?;
         }
         let rows = chunk.col(DL).len() as u64;
-        for c in [DL, DG, TYPE, NAME] {
+        for c in [DL, DG, TYPE] {
             chunk.expect(c, rows, "a place row's field")?;
         }
         let full = BLOCK_ROWS as u64;
@@ -240,7 +243,7 @@ fn decode_nodes<R: Read, W: Write>(r: &mut Input<R>, chunk: &mut Chunk, out: &mu
         }
         ended = rows < blocks * full;
         let buf = &chunk.buf;
-        let mut c: [_; 10] = std::array::from_fn(|i| chunk.col(i));
+        let mut c: [_; 9] = std::array::from_fn(|i| chunk.col(i));
         for b in 0..blocks {
             let rows_b = if b + 1 < blocks { full } else { rows - b * full };
             let (lat_base, lng_base) = (c[LAT_BASE].next(buf), c[LNG_BASE].next(buf));
@@ -267,12 +270,12 @@ fn decode_nodes<R: Read, W: Write>(r: &mut Input<R>, chunk: &mut Chunk, out: &mu
             entry[8..12].copy_from_slice(&offset.to_le_bytes());
             entry[12..16].copy_from_slice(&[wl as u8, wg as u8, wn as u8, k as u8]);
             table.put(&entry)?;
-            let [dl, dg, t, name] = c.get_disjoint_mut([DL, DG, TYPE, NAME]).map_err(|_| invalid("place row columns"))?;
+            let [dl, dg, t] = c.get_disjoint_mut([DL, DG, TYPE]).map_err(|_| invalid("place row columns"))?;
             let mut refused = None;
             pack_block(out, rows_b as usize, (wl as u32, wg as u32, wn as u32), mask, || {
                 let field = t.next(buf);
                 refused = refused.or_else(|| refused_promotion(u32::try_from(field).unwrap_or(0)));
-                [dl.next(buf), dg.next(buf), field, name.next(buf)]
+                Ok([dl.next(buf), dg.next(buf), field, u64::from(ranks.next()?)])
             })?;
             if let Some(rank) = refused {
                 return Err(invalid(format!("a place block promotes a node of rank {rank}")));

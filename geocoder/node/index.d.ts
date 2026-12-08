@@ -134,13 +134,13 @@ export interface Manifest {
     variants?: Array<{ when?: Partial<Selection>; component: string }>;
   }>;
   files: Record<string, { size_raw: number; size_zst?: number; sha256: string; unit?: string }>;
-  units?: Record<string, { transport_version: number; size: number; files: string[] }>;
+  units?: Record<string, { transport_version: number; size: number; decode_scratch?: number; files: string[] }>;
   constraints?: Array<{ id: string; message: string; when?: Partial<Selection>; requires?: Partial<Selection> }>;
   search_index?: { dir: string; files: string[]; optional_files?: string[]; shipped?: Array<Partial<Selection>> };
 }
 export interface SelectionFiles {
   files: Record<string, { source: string; size: number; sha256: string }>;
-  objects: Array<{path: string; bytes: number; files: string[]; unit: boolean}>;
+  objects: Array<{path: string; bytes: number; files: string[]; unit: boolean; decodeScratch?: number}>;
 }
 export interface PlanRequest {
   latest: { latest: string; oldest_patches: string; build_version: number; patch_version: number };

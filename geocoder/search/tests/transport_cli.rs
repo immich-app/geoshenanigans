@@ -93,6 +93,7 @@ fn fixture_dir() -> TempDir {
     // The records of those rings and their ring index (an arcs unit's encoder reads its offsets).
     let (polygons, ring_index) = fx.polygon_files();
     for (name, bytes) in [
+        ("strings_core.bin", query_server::strings::encode(&(0..1000).flat_map(|i| format!("{i:03}\0").into_bytes()).collect::<Vec<_>>())),
         ("place_cells.bin", places.cells),
         ("place_nodes.bin", places.nodes),
         ("place_hidden.bin", places.hidden),
@@ -159,6 +160,15 @@ fn a_unit_decodes_from_a_file_and_from_stdin_to_its_members_and_verifies() {
         let out = Command::new(env!("CARGO_BIN_EXE_geocoder-transport")).args(["verify", path.to_str().unwrap(), dir.0.to_str().unwrap()]).env("TMPDIR", &scratch.0).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         assert!(String::from_utf8_lossy(&out.stdout).starts_with(&format!("verified {} unit: ", kind.name())));
+        if kind == Kind::Places {
+            let out = Command::new(env!("CARGO_BIN_EXE_geocoder-transport"))
+                .args(["verify", path.to_str().unwrap(), dir.0.to_str().unwrap(), "--scratch-bytes"])
+                .env("TMPDIR", &scratch.0)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            assert!(std::str::from_utf8(&out.stdout).unwrap().trim().parse::<u64>().unwrap() > 0);
+        }
         assert_eq!(listing(&dir.0), before);
         assert!(listing(&scratch.0).is_empty());
     }

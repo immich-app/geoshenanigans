@@ -243,13 +243,17 @@ has the format). Every dir holding all of a unit's files publishes the unit as
 
 | Unit | Files | Dirs |
 |------|-------|------|
-| `places.tt.zst` | `place_cells.bin`, `place_nodes.bin`, `place_hidden.bin` | `full/`, `no-addresses/`, `admin/`, `admin-minimal/` |
+| `places.tt.zst` | `place_cells.bin`, `place_nodes.bin`, `place_hidden.bin`, `strings_core.bin` | `full/`, `no-addresses/`, `admin/`, `admin-minimal/` |
 | `pois.tt.zst` | `poi_records.bin`, `poi_vertices.bin` | `poi/*/`, `admin-minimal/poi/` |
 | `arcs.tt.zst` | `arc_index.bin`, `arc_vertices.bin`, `admin_rings.bin` | `quality/*/`, `admin-minimal/`, `water/*/*/`, `islands/*/`, `antarctic-land/*/` |
 | `polygons.tt.zst` | `admin_polygons.bin`, `admin_ring_index.bin` | `quality/*/`, `admin-minimal/`, `water/*/*/`, `islands/*/`, `antarctic-land/*/` |
 | `street_ways.tt.zst` | `street_ways.bin` | `full/`, `no-addresses/` |
 | `interp_ways.tt.zst` | `interp_ways.bin` | `full/` |
 | `addr_index.tt.zst` | `addr_index.bin` | `full/` |
+
+The places stream starts with the core names in first-use order, references from
+visible and hidden rows, and the sorted unused names. The client rebuilds
+`strings_core.bin` and uses its ranks when it writes the place rows.
 
 A unit decodes into exactly the files it holds, byte for byte, each checked
 against its `sha256` in `files`; the client then holds what a plain download
@@ -389,7 +393,7 @@ build's transport units:
   "components":  { "mode.full": { "files": ["{region}/full/...", ... ] }, ... },
   "constraints": [ { "when": { "mode": "admin-minimal" }, "requires": { "quality": "simplified" } } ],
   "presets":     [ { "id": "cities", "selections": { ... } }, ... ],
-  "transport":   { "version": 1, "units": [ { "unit": "places.tt.zst", "kind": "places", "files": [ ... ] }, ... ] },
+  "transport":   { "version": 7, "units": [ { "unit": "places.tt.zst", "kind": "places", "files": [ ... ] }, ... ] },
   "files": {
     "planet/full/admin_cells.bin": { "size_zst": 6393328, "size_raw": 24807168, "sha256": "..." },
     "planet/full/place_nodes.bin": { "size_raw": 30573231, "sha256": "...", "unit": "planet/full/places.tt.zst" },
@@ -397,8 +401,8 @@ build's transport units:
   },
   "units": {
     "planet/full/places.tt.zst": {
-      "kind": "places", "transport_version": 1, "size": 30427178,
-      "files": ["planet/full/place_cells.bin", "planet/full/place_nodes.bin", "planet/full/place_hidden.bin"]
+      "kind": "places", "transport_version": 7, "size": 30427178, "decode_scratch": 67108864,
+      "files": ["planet/full/place_cells.bin", "planet/full/place_nodes.bin", "planet/full/place_hidden.bin", "planet/full/strings_core.bin"]
     },
     "...": "..."
   }
@@ -414,7 +418,9 @@ none): a rerun of the same date takes that table again, whatever
 `latest.json` names by then. `transport` lists the units a dir publishes when
 it holds all of their files; `units` the ones this build has, each with its
 kind, the transport version it was written in, its bytes on the wire and its
-files. A client refuses a unit of a `transport_version` it doesn't read.
+files. For places, `decode_scratch` gives an upper bound in bytes for the temporary
+tables beside the staged members. A fresh install reserves the largest sum of
+a selected object's download and its decode scratch. A client refuses a unit of a `transport_version` it doesn't read.
 
 Each preset names one selection (`selections`) and its intended `audience`,
 either a string or a list. Cities serves both `host` and `immich`. It ships

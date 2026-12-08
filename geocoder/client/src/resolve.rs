@@ -200,6 +200,8 @@ pub struct FileEntry {
 #[derive(Deserialize, Debug, Clone)]
 pub struct UnitEntry {
     pub transport_version: u32,
+    /// Peak space for temporary decode tables, bounded by the publisher.
+    pub decode_scratch: Option<u64>,
     /// Its bytes on the wire.
     pub size: u64,
     /// The paths of its files.
@@ -514,6 +516,7 @@ pub enum Fetch<'a> {
     Unit {
         path: &'a str,
         size: u64,
+        decode_scratch: Option<u64>,
         dir: Option<&'a str>,
         files: Vec<Placed<'a>>,
     },
@@ -623,9 +626,13 @@ pub fn fetches<'a>(
                 u
             )));
         }
+        if unit.decode_scratch.is_none() && unit.files.iter().any(|f| basename(f) == "place_nodes.bin") {
+            return Err(DownloadError::Transport(format!("{u}: missing decode scratch bound")));
+        }
         out.push(Fetch::Unit {
             path: u,
             size: unit.size,
+            decode_scratch: unit.decode_scratch,
             dir,
             files,
         });
@@ -686,6 +693,8 @@ pub struct Object {
     pub bytes: u64,
     pub files: Vec<String>,
     pub unit: bool,
+    #[serde(default, rename = "decodeScratch", skip_serializing_if = "Option::is_none")]
+    pub decode_scratch: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Default)]
@@ -779,6 +788,10 @@ impl Manifest {
             result.objects.push(Object {
                 path,
                 bytes: object.size(),
+                decode_scratch: match &object {
+                    Fetch::Unit { decode_scratch, .. } => *decode_scratch,
+                    Fetch::File { .. } => None,
+                },
                 files,
                 unit,
             });

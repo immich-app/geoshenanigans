@@ -254,7 +254,7 @@ fn dataset(dir: &str) -> BTreeMap<&'static str, Vec<u8>> {
     let mut rng = Rng::of(dir);
     let nodes: Vec<PlaceNode> = (0..100u32)
         .map(|i| {
-            let (lat, lng, name_id) = (rng.range(-60.0, 60.0), rng.range(-170.0, 170.0), rng.below(1 << 20) as u32);
+            let (lat, lng, name_id) = (rng.range(-60.0, 60.0), rng.range(-170.0, 170.0), rng.below(100) as u32);
             let place_type = rng.below(7) as u8;
             let hidden = i % 9 == 4;
             PlaceNode {
@@ -317,6 +317,7 @@ fn dataset(dir: &str) -> BTreeMap<&'static str, Vec<u8>> {
         arcs.polygon(crate::arc_fixture::record(p as u32, 8, 1.0), &[ring]);
     }
     BTreeMap::from([
+        ("strings_core.bin", query_server::strings::encode(&(0..100).flat_map(|i| format!("{dir}-{i:02}\0").into_bytes()).collect::<Vec<_>>())),
         ("place_cells.bin", places.cells),
         ("place_nodes.bin", places.nodes),
         ("place_hidden.bin", places.hidden),
@@ -435,8 +436,13 @@ async fn serve_with(
                 in_unit.insert(format!("{dir}/{f}"));
             }
             let held: Vec<String> = held.iter().map(|f| format!("{dir}/{f}")).collect();
-            units.insert(path.clone(), serde_json::json!({ "kind": kind.name(), "transport_version": template["transport"]["version"],
-                                                           "size": size, "files": held }));
+            let mut entry = serde_json::json!({ "kind": kind.name(), "transport_version": template["transport"]["version"],
+                                              "size": size, "files": held });
+            if kind == Kind::Places {
+                let (_, bound) = transport::decode_with_scratch_bound(true_stream.as_slice(), scratch.path(), |_| Ok(std::io::sink())).unwrap();
+                entry["decode_scratch"] = bound.into();
+            }
+            units.insert(path.clone(), entry);
             objects.insert(path, body);
         }
         for (name, b) in &bytes {

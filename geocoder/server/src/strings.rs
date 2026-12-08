@@ -242,69 +242,141 @@ fn copy(buf: &mut [u8; MAX_SPAN + CHUNK], to: usize, f: &[u8], from: usize, n: u
     }
 }
 
-/// A pool's FCC4 file, as the builder writes it (string_files.h's Encoder), for fixtures. Panics on
-/// a pool the format can't hold.
+pub(crate) const MAX_STRING: usize = u16::MAX as usize - 4;
+
+fn fnv1a(s: &[u8]) -> u64 {
+    s.iter().fold(1469598103934665603u64, |h, &b| (h ^ b as u64).wrapping_mul(1099511628211))
+}
+fn put_header(out: &mut [u8; 7], lcp: usize, slen: usize) -> usize {
+    out[0] = (lcp.min(15) << 4 | slen.min(15)) as u8;
+    let mut n = 1;
+    for len in [lcp, slen] {
+        if len >= 15 {
+            let mut v = len - 15;
+            while v >= 0x80 {
+                out[n] = v as u8 | 0x80;
+                n += 1;
+                v >>= 7;
+            }
+            out[n] = v as u8;
+            n += 1;
+        }
+    }
+    n
+}
+
+/// Appends complete FCC4 buckets to the body and their entries to a separate writer.
+#[derive(Default)]
+pub(crate) struct Encoder {
+    prev: Vec<u8>,
+    span: usize,
+    count: u16,
+    size: u16,
+    buckets: u32,
+    raw: u32,
+    strings: u32,
+}
+
+impl Encoder {
+    pub(crate) fn previous(&self) -> Option<&[u8]> {
+        (self.strings > 0).then_some(&self.prev)
+    }
+
+    fn flush(&mut self, table: &mut impl std::io::Write) -> std::io::Result<()> {
+        if self.count > 0 {
+            table.write_all(&self.count.to_le_bytes())?;
+            table.write_all(&self.size.to_le_bytes())?;
+            self.buckets += 1;
+            self.span = 0;
+            self.size = 0;
+            self.count = 0;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn add(&mut self, name: &[u8], body: &mut impl std::io::Write, table: &mut impl std::io::Write) -> std::io::Result<()> {
+        use std::io::{Error, ErrorKind};
+        if name.len() > MAX_STRING || name.contains(&0) {
+            return Err(Error::new(ErrorKind::InvalidData, "invalid FCC4 string"));
+        }
+        self.raw = self.raw.checked_add(name.len() as u32 + 1).ok_or_else(|| Error::new(ErrorKind::InvalidData, "FCC4 pool exceeds 4 GiB"))?;
+        if self.span + name.len() + 1 > MAX_SPAN || (self.span >= 128 && (fnv1a(name) >> 32) % 8 == 0) {
+            self.flush(table)?;
+        }
+        let lcp = if self.count == 0 { 0 } else { self.prev.iter().zip(name).take_while(|(a,b)| a == b).count() };
+        let mut header = [0; 7];
+        let n = put_header(&mut header, lcp, name.len() - lcp);
+        body.write_all(&header[..n])?;
+        body.write_all(&name[lcp..])?;
+        self.size += (n + name.len() - lcp) as u16;
+        self.span += name.len() + 1;
+        self.count += 1;
+        self.strings += 1;
+        self.prev.clear();
+        self.prev.reserve_exact(name.len());
+        self.prev.extend_from_slice(name);
+        Ok(())
+    }
+
+    pub(crate) fn finish(mut self, table: &mut impl std::io::Write) -> std::io::Result<()> {
+        self.flush(table)?;
+        for v in [self.buckets, self.strings, self.raw] { table.write_all(&v.to_le_bytes())?; }
+        table.write_all(MAGIC)
+    }
+}
+
+/// Reads the pool as bytes. Place names can contain any non-NUL byte.
+pub(crate) fn sorted_pool(f: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let footer = f.get(f.len().checked_sub(FOOTER)?..)?;
+    if &footer[12..] != MAGIC { return None; }
+    let table = f.len().checked_sub(FOOTER)?.checked_sub((u32_at(footer, 0) as usize).checked_mul(ENTRY)?)?;
+    let mut names: Vec<Vec<u8>> = Vec::new();
+    let mut pos = 0usize;
+    let mut check = Encoder::default();
+    let mut body = &f[..table];
+    let mut entries = &f[table..];
+    for entry in f[table..f.len()-FOOTER].chunks_exact(ENTRY) {
+        let size = u16_at(entry, 2);
+        let bucket = f.get(pos..pos.checked_add(size)?)?;
+        let mut at = 0;
+        for i in 0..u16_at(entry, 0) {
+            let (prefix, suffix) = header(bucket, &mut at)?;
+            if (i == 0 && prefix != 0) || prefix + suffix > MAX_STRING { return None; }
+            let prev = names.last().map_or(&[][..], Vec::as_slice);
+            let mut name = prev.get(..prefix)?.to_vec();
+            name.extend_from_slice(bucket.get(at..at + suffix)?);
+            if !names.is_empty() && prev >= name.as_slice() { return None; }
+            check.add(&name, &mut Compare(&mut body), &mut Compare(&mut entries)).ok()?;
+            at += suffix;
+            names.push(name);
+        }
+        if at != size { return None; }
+        pos += size;
+    }
+    check.finish(&mut Compare(&mut entries)).ok()?;
+    (body.is_empty() && entries.is_empty()).then_some(names)
+}
+
+struct Compare<'a, 'b>(&'a mut &'b [u8]);
+impl std::io::Write for Compare<'_, '_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        *self.0 = self.0.strip_prefix(bytes).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "noncanonical FCC4 pool"))?;
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+}
+
+/// A pool's FCC4 file for fixtures.
 #[cfg(any(test, feature = "fixtures"))]
 pub fn encode(pool: &[u8]) -> Vec<u8> {
-    fn fnv1a(s: &[u8]) -> u64 {
-        s.iter().fold(1469598103934665603u64, |h, &b| (h ^ b as u64).wrapping_mul(1099511628211))
-    }
-    fn put_varint(o: &mut Vec<u8>, mut v: usize) {
-        while v >= 0x80 {
-            o.push(v as u8 | 0x80);
-            v >>= 7;
-        }
-        o.push(v as u8);
-    }
-    fn put_header(o: &mut Vec<u8>, lcp: usize, slen: usize) {
-        o.push((lcp.min(15) << 4 | slen.min(15)) as u8);
-        if lcp >= 15 {
-            put_varint(o, lcp - 15);
-        }
-        if slen >= 15 {
-            put_varint(o, slen - 15);
-        }
-    }
-    assert!(pool.is_empty() || pool.last() == Some(&0), "a pool whose last string has no NUL");
+    assert!(pool.is_empty() || pool.last() == Some(&0));
+    let mut enc = Encoder::default();
     let (mut body, mut table) = (Vec::new(), Vec::new());
-    let (mut bucket, mut span, mut count, mut buckets) = (Vec::new(), 0usize, 0u16, 0u32);
-    let mut prev: &[u8] = &[];
-    let mut flush = |bucket: &mut Vec<u8>, span: &mut usize, count: &mut u16, body: &mut Vec<u8>, table: &mut Vec<u8>| {
-        if *span == 0 {
-            return;
-        }
-        table.extend_from_slice(&count.to_le_bytes());
-        table.extend_from_slice(&(bucket.len() as u16).to_le_bytes());
-        body.append(bucket);
-        *span = 0;
-        *count = 0;
-        buckets += 1;
-    };
-    let strings = pool.iter().filter(|&&b| b == 0).count();
-    for s in pool.split(|&b| b == 0).take(strings) {
-        assert!(s.len() <= 65531, "a string of {} bytes", s.len());
-        let cut = span + s.len() + 1 > MAX_SPAN || (span >= 128 && (fnv1a(s) >> 32) % 8 == 0);
-        if span > 0 && cut {
-            flush(&mut bucket, &mut span, &mut count, &mut body, &mut table);
-        }
-        let mut lcp = 0;
-        if span > 0 {
-            while lcp < s.len().min(prev.len()) && s[lcp] == prev[lcp] {
-                lcp += 1;
-            }
-        }
-        put_header(&mut bucket, lcp, s.len() - lcp);
-        bucket.extend_from_slice(&s[lcp..]);
-        prev = s;
-        span += s.len() + 1;
-        count += 1;
+    for string in pool.split_inclusive(|&b| b == 0) {
+        enc.add(&string[..string.len()-1], &mut body, &mut table).unwrap();
     }
-    flush(&mut bucket, &mut span, &mut count, &mut body, &mut table);
+    enc.finish(&mut table).unwrap();
     body.extend_from_slice(&table);
-    body.extend_from_slice(&buckets.to_le_bytes());
-    body.extend_from_slice(&(strings as u32).to_le_bytes());
-    body.extend_from_slice(&(pool.len() as u32).to_le_bytes());
-    body.extend_from_slice(MAGIC);
     body
 }
 

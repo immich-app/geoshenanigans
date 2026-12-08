@@ -12,7 +12,8 @@
 //! geocoder-transport verify <unit.tt.zst | -> <dir>
 //!   decodes a unit and compares each member with the file of its name in <dir>, writing nothing
 //!   there (a places unit's block table goes to a scratch file in the temp dir while it runs).
-//! Each prints the unit's kind and members on success. Exit status: 0 done; 1 a unit or file
+//!   With --scratch-bytes, prints the conservative scratch bound in bytes after verification.
+//! By default each prints the unit's kind and members on success. Exit status: 0 done; 1 a unit or file
 //! refused, a member that differs, a file it can't read or write; 2 usage.
 use query_server::transport::{self, Kind, Member};
 use std::fs::File;
@@ -20,7 +21,7 @@ use std::io::{self, BufReader, Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: geocoder-transport encode <kind> <dir> [<file>] | decode <unit.tt.zst|-> <dir> | verify <unit.tt.zst|-> <dir>";
+const USAGE: &str = "usage: geocoder-transport encode <kind> <dir> [<file>] | decode <unit.tt.zst|-> <dir> | verify <unit.tt.zst|-> <dir> [--scratch-bytes]";
 
 /// The unit at `path` (- for stdin), as published.
 fn published(path: &str) -> io::Result<Box<dyn Read>> {
@@ -88,9 +89,9 @@ impl Write for Compare {
     }
 }
 
-fn verify(unit: &str, dir: &str) -> io::Result<String> {
+fn verify(unit: &str, dir: &str, scratch_bytes: bool) -> io::Result<String> {
     let dir = Path::new(dir);
-    let decoded = transport::decode(unit_reader(unit)?, &std::env::temp_dir(), |m| {
+    let member = |m: &Member| {
         let path = dir.join(&m.name);
         let file = File::open(&path).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
         let len = file.metadata()?.len();
@@ -98,7 +99,14 @@ fn verify(unit: &str, dir: &str) -> io::Result<String> {
             return Err(io::Error::other(format!("{} is {len} bytes, the unit's {}", m.name, m.size)));
         }
         Ok(Compare { name: m.name.clone(), file: BufReader::new(file), at: 0, buf: Vec::new() })
-    })?;
+    };
+    let input = unit_reader(unit)?;
+    let scratch = std::env::temp_dir();
+    if scratch_bytes {
+        let (_, bound) = transport::decode_with_scratch_bound(input, &scratch, member)?;
+        return Ok(bound.to_string());
+    }
+    let decoded = transport::decode(input, &scratch, member)?;
     Ok(summary("verified", decoded.kind, &decoded.members.into_iter().map(|(m, _)| m).collect::<Vec<_>>()))
 }
 
@@ -109,7 +117,8 @@ fn main() -> ExitCode {
         ["encode", kind, dir] => encode(kind, dir, None),
         ["encode", kind, dir, file] => encode(kind, dir, Some(file)),
         ["decode", unit, dir] => decode(unit, dir),
-        ["verify", unit, dir] => verify(unit, dir),
+        ["verify", unit, dir] => verify(unit, dir, false),
+        ["verify", unit, dir, "--scratch-bytes"] => verify(unit, dir, true),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);

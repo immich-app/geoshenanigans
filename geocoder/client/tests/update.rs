@@ -83,6 +83,32 @@ fn a_daily_cities_patch_needs_less_free_space_than_a_fresh_install() {
     assert!(patch["disk"]["total"].as_u64().unwrap() < fresh["disk"]["total"].as_u64().unwrap());
 }
 #[test]
+fn fresh_staging_covers_the_transfer_and_decode_scratch_of_the_same_object() {
+    let mut request = input();
+    request["local"] = Value::Null;
+    let manifest = &mut request["builds"]["2026-12-03"]["manifest"];
+    let file = "oceania/admin/place_nodes.bin";
+    let unit = "oceania/admin/places.tt.zst";
+    manifest["components"]["mode.admin"]["files"] = json!(["{region}/admin/a", "{region}/admin/place_nodes.bin"]);
+    manifest["files"][file] = json!({"size_raw":19_656_389, "sha256":"a".repeat(64), "unit":unit});
+    manifest["units"] = json!({unit: {"kind":"places", "transport_version":geocoder_client::constants::TRANSPORT_VERSION,
+        "size":6700, "decode_scratch":39_321_600, "files":[file]}});
+    manifest["files"]["oceania/admin/a"]["size_zst"] = json!(20_000_000);
+    request["availableBytes"] = json!(50_000_000);
+    let disk = result(request.clone())["disk"].clone();
+    assert_eq!(disk["transport"], 39_328_300);
+    assert_eq!(disk["total"], 19_656_389 + 100 + 12 + 39_328_300 + 15);
+    assert_eq!(disk["shortfall"], disk["total"].as_u64().unwrap() - 50_000_000);
+    let path = &mut request["builds"]["2026-12-03"]["manifest"]["units"][unit];
+    path.as_object_mut().unwrap().remove("decode_scratch");
+    let parsed: Request = serde_json::from_value(request.clone()).unwrap();
+    assert!(plan(&parsed).err().unwrap().contains("missing decode scratch"));
+    request["builds"]["2026-12-03"]["manifest"]["units"][unit]["decode_scratch"] = u64::MAX.into();
+    let parsed: Request = serde_json::from_value(request).unwrap();
+    assert!(plan(&parsed).err().unwrap().contains("size exceeds u64"));
+}
+
+#[test]
 fn current_generation_needs_no_disk_or_chain() {
     let mut i = input();
     i["local"]["buildDate"] = i["latest"]["latest"].clone();

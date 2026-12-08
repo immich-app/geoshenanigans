@@ -9,7 +9,7 @@
 //!
 //! The kinds and their members, in order:
 //! - places: place_cells.bin (its cells as rows, its PCL1 sections computed), place_nodes.bin
-//!   (its PNL6 blocks unpacked), place_hidden.bin (its PHD1 rows unpacked);
+//!   (its PNL6 blocks unpacked), place_hidden.bin (its PHD1 rows unpacked), strings_core.bin (FCC4);
 //! - pois: poi_records.bin (R2's rows), poi_vertices.bin (its V2 blocks unpacked);
 //! - arcs: arc_index.bin, arc_vertices.bin (the arc blocks unpacked, the index computed: a fixed
 //!   index of each slot's offset and the end, its directory in a scratch file until the last block
@@ -26,6 +26,14 @@
 //!   (u64), in the kind's order;
 //! - cols only: the row's fields, their count (u16), then each one's width in bytes (u8: 1, 2, 4
 //!   or 8) and its column (u16): a column an earlier field of its width has, or the next one;
+//! - places only: three u32s give the number of first uses, the total row count and the raw
+//!   byte length of the first-use pool. Its NUL-terminated strings come in first-use order.
+//!   Groups of up to 8,192 rows follow, with first-use flags (one bit per
+//!   row, least significant first), and the other rows' u32 back-reference distances in byte
+//!   planes. Zero repeats the newest first use; all ones denotes NO_DATA. Visible rows precede
+//!   hidden rows. The unused strings follow as a u32 byte length and NUL-terminated names in
+//!   lexical order. Decode sorts strings into FCC4 order, then sorts their ranks into first-use
+//!   order on disk, so sequential reads and positional lookups recover the row names.
 //! - the kind's sections, in order. A section is its chunks, a zero u32, then its tail: the bytes
 //!   its member ends with that no column holds, a u32 length and the bytes.
 //!
@@ -52,12 +60,12 @@
 //!   block a unit: lat base D, lng base D, wl D, wg D, wn R, k R (0, or GRID_K for a block on the
 //!   place grid), then the blocks' rows (BLOCK_ROWS a block, the file's last block fewer): lat
 //!   less the base D, lng less the base D, type R (the type field: the place type in its low four
-//!   bits, bit 4 set for a node promoted inside a relation of its rank), name S; decode computes
+//!   bits, bit 4 set for a node promoted inside a relation of its rank); decode computes
 //!   each block's mask from its rows' type fields and writes each row's rank among it, writes each
 //!   block's table entry to a scratch file as it goes, and the table after the blocks, then the
 //!   tail (the PNL6 footer). hidden: its widths wp and wt (two bytes) ahead of its chunks, then a
 //!   row a unit: lat D, lng B (f32 bits), parent + 1 D (0 for a node that labels no polygon),
-//!   type R, name S (NO_DATA for a label of its polygon's name); decode packs each row at the
+//!   type R; decode packs each row at the
 //!   widths, writes each name to a scratch file and those and the footer after the last row,
 //!   refusing widths that are not the rows' largest. Its tail is empty.
 //! - pois: records, an R2 row a unit: lat D, lng B, voff S, name S, street R, the three bytes of
@@ -98,6 +106,10 @@
 mod arcs;
 mod cols;
 mod container;
+mod scratch_space;
+mod name_ranks;
+mod name_sort;
+mod names;
 mod places;
 mod pois;
 mod polygons;
@@ -181,6 +193,11 @@ pub struct Decoded<W> {
     pub members: Vec<(Member, W)>,
 }
 
+/// Verify a stream while measuring a conservative disk bound for its temporary tables.
+pub fn decode_with_scratch_bound<W: Write>(input: impl Read, scratch: &Path, member: impl FnMut(&Member) -> io::Result<W>) -> io::Result<(Decoded<W>, u64)> {
+    scratch_space::measure(|| decode(input, scratch, member))
+}
+
 /// Writes the unit of `kind` for the member files in `dir` to `out`: the stream before zstd. A
 /// cols unit is of `file` (one of COLS_FILES); the other kinds take none. An arcs unit reads where
 /// the ring blocks start from the dir's admin_ring_index.bin too, when admin_rings.bin holds any.
@@ -198,7 +215,7 @@ pub fn encode(kind: Kind, dir: &Path, file: Option<&str>, out: impl Write) -> io
     match kind {
         Kind::Places => {
             container::write_head(&mut w, kind, &members, None)?;
-            places::encode(&mut w, &files[0], &files[1], &files[2])?
+            places::encode(&mut w, &files[0], &files[1], &files[2], &files[3])?
         }
         Kind::Pois => {
             container::write_head(&mut w, kind, &members, None)?;
@@ -337,7 +354,7 @@ pub struct Expected {
 /// or failing it. Such a dir is to be decoded into from one machine at a time.
 ///
 /// A unit's members lie in `dir` beside the files they replace for a while: it needs their size
-/// free there.
+/// free there, plus its temporary decode tables.
 pub fn decode_into_dir(unit: impl Read, dir: &Path, expect: Option<&[Expected]>) -> io::Result<(Kind, Vec<Member>)> {
     let mut staging = Staging::new_in(dir)?;
     let scratch = staging.path.clone();
