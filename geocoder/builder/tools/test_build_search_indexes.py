@@ -192,6 +192,15 @@ class BuildSearchIndexesTest(unittest.TestCase):
     def full_index_dir(self, sel):
         return os.path.join(self.out, sut.substitute(self.cfg["search_index"]["dir"], sel))
 
+    def test_index_sizes_exclude_build_workspace_directories(self):
+        self.write_output(["planet"])
+        with open(self.binary, "a") as f:
+            f.write('\nfor name in (".scratch", ".stage", ".core-rebuild"):\n    os.mkdir(os.path.join(out, name))\n')
+        with mock.patch.object(sut.os.path, "getsize", wraps=os.path.getsize) as getsize:
+            self.assertEqual(self.run_main(), 0)
+        self.assertTrue(getsize.call_args_list)
+        self.assertTrue(all(os.path.isfile(call.args[0]) for call in getsize.call_args_list))
+
     def test_with_full_it_builds_the_full_index_of_the_everything_selection_from_its_files_and_host_files(self):
         self.write_output(["planet", "europe"])
 
@@ -308,15 +317,6 @@ class PlaceSearchJobTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("Building place-search failed", out)
         self.assertFalse(os.path.exists(os.path.join(self.out, "planet", "search")))
-
-    def test_index_sizes_exclude_build_workspace_directories(self):
-        self.write_output(["planet"])
-        with open(self.binary, "a") as f:
-            f.write('\nfor name in (".scratch", ".stage", ".core-rebuild"):\n    os.mkdir(os.path.join(out, name))\n')
-        with mock.patch.object(sut.os.path, "getsize", wraps=os.path.getsize) as getsize:
-            self.assertEqual(self.run_main(), 0)
-        self.assertTrue(getsize.call_args_list)
-        self.assertTrue(all(os.path.isfile(call.args[0]) for call in getsize.call_args_list))
 
     def test_a_failed_index_fails_it_and_leaves_the_others(self):
         self.write_output(["planet", "europe"])
