@@ -12,7 +12,6 @@ import json
 import os
 import re
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
@@ -173,7 +172,8 @@ class Task:
 
 
 class Child:
-    """A running measure-device process in a session of its own, with its private dataset links and index."""
+    """A running measure-device process with its private dataset links and index. It stays in this process's group,
+    which the nightly's timeout ends (place_search_indexes.sh)."""
 
     def __init__(self, out, binary, task):
         self.task = task
@@ -185,7 +185,7 @@ class Child:
             cmd = [binary, "measure-device", self.directory / "dataset", self.directory / "index"]
             if task.memory_cap is not None:
                 cmd += ["--memory-cap", str(task.memory_cap)]
-            self.proc = subprocess.Popen(cmd, stdout=self.stdout, stderr=self.stderr, start_new_session=True)
+            self.proc = subprocess.Popen(cmd, stdout=self.stdout, stderr=self.stderr)
         except BaseException:
             self.close()
             raise
@@ -217,10 +217,7 @@ class Child:
             raise self.fail(error) from error
 
     def kill(self):
-        try:
-            os.killpg(self.proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        self.proc.kill()
         self.proc.wait()
 
     def close(self):

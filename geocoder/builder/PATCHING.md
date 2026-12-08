@@ -756,9 +756,10 @@ never throttled, so the device builds take only the CPU time that compression,
 the place search and the patches leave, and add none of theirs to it.
 
 Each build has a deadline: the compressor's child deadline for the bytes the
-search reads. A build past it is killed with its process group and reaped. The
-first failure kills and reaps the running builds and leaves the queued ones
-unstarted, so the job's status comes at once. A build is admitted by its
+search reads. A build past it is killed and reaped. The first failure kills and
+reaps the running builds and leaves the queued ones unstarted, so the job's
+status comes at once. The builds stay in the job's process group, which its
+timeout ends. A build is admitted by its
 installed index plus peak scratch: the previous night's published figure for
 its selection with a quarter added, or 6 GiB without one (planet Max measured
 5.28 GB). The device builds share the scratch volume with the patch jobs

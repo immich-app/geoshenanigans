@@ -161,6 +161,7 @@ FAKE_PLACE_SEARCH = """#!/bin/sh
 # spills 200 runs of a 64 fan-in at a 32 MiB cap and peaks at a 48 MiB one.
 name=$(ls "$2")
 echo "start $$ $name $(date +%s.%N) ${5:-none}" >> "$FAKE_LOG"
+echo "group $$ $(ps -o pgid= -p $$ | tr -d ' ')" >> "$FAKE_LOG"
 case "$name" in
   stall*) exec sleep 60 ;;
   fail*) exit 1 ;;
@@ -234,6 +235,12 @@ class DeviceRunnerTest(unittest.TestCase):
         (_, pid, name, _, _), = self.lines("start")
         self.assertEqual(name, "stall.bin")
         self.assertFalse(os.path.exists(f"/proc/{pid}"))
+
+    # The nightly's timeout ends the measurements' process group (place_search_indexes.sh): a build must be in it.
+    def test_builds_stay_in_the_publishers_process_group(self):
+        self.assertIsNone(self.publish(["ok1"], jobs=2))
+        for _, pid, group in self.lines("group"):
+            self.assertEqual(int(group), os.getpgid(0), pid)
 
     def test_a_failed_build_leaves_the_queued_builds_unstarted(self):
         error = self.publish(["fail", "ok1", "ok2"], jobs=1, seconds=30, delay="1")
