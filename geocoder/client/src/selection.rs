@@ -57,7 +57,12 @@ struct BudgetEntry(Option<SearchBudget>);
 impl<'de> Deserialize<'de> for BudgetEntry {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         const JS_INTEGER_LIMIT: u64 = 1 << 53;
-        let row: Option<SearchBudget> = display_field(d)?;
+        // Serde also reads a struct from a sequence: [0, 0] would be a budget of nothing.
+        let value = serde_json::Value::deserialize(d)?;
+        if !value.is_object() {
+            return Ok(Self(None));
+        }
+        let row: Option<SearchBudget> = serde_json::from_value(value).ok();
         Ok(Self(row.filter(|r| {
             r.search_bytes <= JS_INTEGER_LIMIT && r.search_scratch <= JS_INTEGER_LIMIT
         })))

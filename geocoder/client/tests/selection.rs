@@ -226,3 +226,26 @@ fn search_budget_uses_the_effective_region_and_accepts_legacy_or_damaged_manifes
         );
     }
 }
+
+#[test]
+fn a_search_budget_row_must_be_an_object_with_named_fields() {
+    use geocoder_client::selection::{SearchBudget, SearchBudgets};
+    let catalog: Catalog = serde_json::from_value(template()).unwrap();
+    let europe = catalog
+        .resolve("cities", &overrides("region", "europe"), Audience::Immich)
+        .unwrap();
+    let planet = catalog.resolve("cities", &BTreeMap::new(), Audience::Immich).unwrap();
+    let budgets: SearchBudgets = serde_json::from_value(json!({"search_budgets":{
+        "europe/admin-minimal/simplified/landmarks/en":[0, 0],
+        "planet/admin-minimal/simplified/landmarks/en":{"search_bytes":99,"search_scratch":101}
+    }}))
+    .unwrap();
+    assert_eq!(budgets.for_selection(&europe), None);
+    assert_eq!(
+        budgets.for_selection(&planet),
+        Some(SearchBudget {
+            search_bytes: 99,
+            search_scratch: 101
+        })
+    );
+}
