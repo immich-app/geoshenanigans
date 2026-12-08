@@ -6,7 +6,7 @@ use super::cols::{encode_rows, Layout};
 use super::container::{bits_at, col, invalid, read_tail, Chunk, ColSpec, Input, Out, Pack, Packed, ScratchTable, Section, Source, B, D, R, S};
 use crate::place_files::{
     decode_cells, decode_hidden, field_of_rank, rank_of_field, rank_width, refused_promotion, CellOuts, CellsEncoder, HiddenEncoder, HiddenRow,
-    BLOCK_ROWS, CELLS_FILE, FOOTER_BYTES, GRID_K, HIDDEN_FILE, MAGIC, MASK_BYTES, NODES_FILE, TABLE_ENTRY_BYTES,
+    BLOCK_ROWS, CELLS_FILE, FOOTER_BYTES, GRID_K, HIDDEN_FILE, HIDDEN_FOOTER_BYTES, HIDDEN_POINT_BYTES, MAGIC, MASK_BYTES, NODES_FILE, TABLE_ENTRY_BYTES,
 };
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -158,7 +158,10 @@ fn encode_nodes(w: &mut impl Write, nodes: &Source, ranks: &mut Vec<u32>) -> io:
 
 pub(super) fn decode<R: Read, W: Write>(r: &mut Input<R>, chunk: &mut Chunk, outs: &mut [Out<W>], scratch: &Path) -> io::Result<()> {
     let [cells, nodes, hidden, core] = outs else { return Err(invalid("a places unit without its four members")) };
-    let mut ranks = names::decode(r, scratch, core)?;
+    let blocks = nodes.size().saturating_sub(FOOTER_BYTES as u64) / (MASK_BYTES + TABLE_ENTRY_BYTES) as u64;
+    let hidden_rows = hidden.size().saturating_sub(HIDDEN_FOOTER_BYTES as u64) / HIDDEN_POINT_BYTES as u64;
+    let max_rows = blocks.saturating_mul(BLOCK_ROWS as u64).saturating_add(hidden_rows);
+    let mut ranks = names::decode(r, scratch, core, max_rows)?;
     decode_cells_rows(r, chunk, cells, scratch)?;
     decode_nodes(r, chunk, nodes, scratch, &mut ranks)?;
     decode_hidden_rows(r, chunk, hidden, scratch, &mut ranks)?;

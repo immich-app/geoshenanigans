@@ -606,6 +606,10 @@ impl<W: Write> Out<W> {
         self.written + self.buf.len() as u64
     }
 
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
     /// The member's writer, once the member is its size.
     pub fn finish(mut self) -> io::Result<W> {
         self.flush_buf()?;

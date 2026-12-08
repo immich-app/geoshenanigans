@@ -34,10 +34,10 @@ pub(super) fn encode(w: &mut impl Write, core: &[u8], rows: &[u32]) -> io::Resul
             order.push(rank as usize);
         }
     }
-    w.write_all(&(order.len() as u32).to_le_bytes())?;
-    write_pool(w, &names, order.iter().copied())?;
     let count = u32::try_from(rows.len()).map_err(|_| invalid("more than 2^32-1 place rows"))?;
+    w.write_all(&(order.len() as u32).to_le_bytes())?;
     w.write_all(&count.to_le_bytes())?;
+    write_pool(w, &names, order.iter().copied())?;
     let mut seen = 0;
     for group in rows.chunks(GROUP_ROWS) {
         let mut flags = [0; GROUP_ROWS / 8];
@@ -196,8 +196,7 @@ impl Group {
     }
 }
 
-fn read_indices<R: Read>(r: &mut Input<R>, used: u32, rows: &mut ScratchTable) -> io::Result<u32> {
-    let count = r.u32()?;
+fn read_indices<R: Read>(r: &mut Input<R>, used: u32, count: u32, rows: &mut ScratchTable) -> io::Result<()> {
     let mut seen = 0;
     let mut group = Group::default();
     for start in (0..count as usize).step_by(GROUP_ROWS) {
@@ -212,11 +211,18 @@ fn read_indices<R: Read>(r: &mut Input<R>, used: u32, rows: &mut ScratchTable) -
     if seen != used {
         return Err(invalid("unconsumed first-use names"));
     }
-    Ok(count)
+    Ok(())
 }
 
-pub(super) fn decode<R: Read>(r: &mut Input<R>, dir: &Path, core: &mut impl Write) -> io::Result<Rows> {
+pub(super) fn decode<R: Read>(r: &mut Input<R>, dir: &Path, core: &mut impl Write, max_rows: u64) -> io::Result<Rows> {
     let used = r.u32()?;
+    let count = r.u32()?;
+    if u64::from(count) > max_rows {
+        return Err(invalid("more place name rows than the declared members can hold"));
+    }
+    if used > count {
+        return Err(invalid("more first-use names than rows"));
+    }
     let mut names = Names::new(dir)?;
     let mut index = 0u32;
     read_pool(r, |name| {
@@ -231,7 +237,7 @@ pub(super) fn decode<R: Read>(r: &mut Input<R>, dir: &Path, core: &mut impl Writ
         return Err(invalid("fewer names than first uses"));
     }
     let mut rows = ScratchTable::create(dir, "places.row-indices")?;
-    let count = read_indices(r, used, &mut rows)?;
+    read_indices(r, used, count, &mut rows)?;
     let mut previous = None::<Vec<u8>>;
     read_pool(r, |name| {
         if previous.as_deref().is_some_and(|p| p >= name) {
