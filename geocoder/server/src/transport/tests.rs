@@ -353,11 +353,12 @@ fn a_name_reference_must_reach_an_earlier_first_use() {
 fn the_last_distance_plane_must_be_complete() {
     let mut stream = Vec::new();
     names::encode(&mut stream, &test_pool(1), &[0, 0, 0]).unwrap();
+    let plane_start = stream.len() - size_of::<u32>() - 2 * size_of::<u32>();
     // Drop the empty unused-pool length and one of the last plane's two distances.
     stream.truncate(stream.len() - size_of::<u32>() - 1);
     let dir = ScratchDir::new();
     let e = names::decode(&mut Input::new(&stream[..]), dir.path(), &mut io::sink(), 3).err().unwrap();
-    assert!(e.to_string().contains("ends early"), "{e}");
+    assert_eq!(e.to_string(), format!("transport: the unit ends early, past byte {plane_start}"));
 }
 
 #[test]

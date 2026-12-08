@@ -26,9 +26,9 @@
 //!   (u64), in the kind's order;
 //! - cols only: the row's fields, their count (u16), then each one's width in bytes (u8: 1, 2, 4
 //!   or 8) and its column (u16): a column an earlier field of its width has, or the next one;
-//! - places only: the number of first uses and their raw byte length (both u32), then their
-//!   NUL-terminated strings in first-use order.
-//!   The row count (u32) follows, then groups of up to 8,192 rows: first-use flags (one bit per
+//! - places only: three u32s give the number of first uses, the total row count and the raw
+//!   byte length of the first-use pool. Its NUL-terminated strings come in first-use order.
+//!   Groups of up to 8,192 rows follow, with first-use flags (one bit per
 //!   row, least significant first), and the other rows' u32 back-reference distances in byte
 //!   planes. Zero repeats the newest first use; all ones denotes NO_DATA. Visible rows precede
 //!   hidden rows. The unused strings follow as a u32 byte length and NUL-terminated names in
