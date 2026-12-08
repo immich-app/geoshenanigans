@@ -784,7 +784,8 @@ places and POIs in shared entity, dictionary, posting and membership tables.
 The publisher measures Custom combinations with the same engine as the device.
 
 For regions with distinct inputs, the publisher scales each aggregate figure
-by the largest regional share of the place rows, admin polygons, polygon names
+by the largest regional share of the place rows, hidden place rows, admin
+polygons, polygon names
 retained alongside their English labels, POI rows, primary-name pools and
 localized name bundles. For a regional input of length
 `r` and its aggregate length `p`, the contribution is

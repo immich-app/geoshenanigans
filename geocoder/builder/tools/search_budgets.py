@@ -36,8 +36,8 @@ REVERSE_ONLY = {"geo_cells.bin", "geo_entries.bin", "street_ways.bin", "street_n
                 "interp_nodes.bin", "interp_ways.bin", "interp_postcodes.bin", "postcode_centroids.bin",
                 "postcode_centroid_cells.bin", "postcode_grid.bin", "postal_cities.bin"}
 # Features, primary names and alternate-name bundles can have very different geographic densities.
-REGIONAL_INPUTS = {"place_nodes.bin", "admin_polygons.bin", "admin_own_names.bin", "poi_records.bin", "strings_core.bin",
-                   "strings_poi.bin", "strings_tags_core.bin", "strings_tags_poi.bin"}
+REGIONAL_INPUTS = {"place_nodes.bin", "place_hidden.bin", "admin_polygons.bin", "admin_own_names.bin", "poi_records.bin",
+                   "strings_core.bin", "strings_poi.bin", "strings_tags_core.bin", "strings_tags_poi.bin"}
 REGIONAL_FIXED_BYTES = 1 << 20
 # Damp shared headers while preserving the geographic signal in sparse polygon name tables.
 REGIONAL_SHARE_OFFSET = 256 << 10

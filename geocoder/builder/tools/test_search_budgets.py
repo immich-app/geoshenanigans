@@ -268,6 +268,15 @@ class DeviceRunnerTest(unittest.TestCase):
 
 
 class RegionalEstimateTest(unittest.TestCase):
+    def test_hidden_place_rows_count_toward_a_regions_share(self):
+        files = {f"{r}/full/{n}": {"size_raw": size, "sha256": r + n}
+                 for r, n, size in [("planet", "place_nodes.bin", 100 << 20), ("planet", "place_hidden.bin", 100 << 20),
+                                    ("europe", "place_nodes.bin", 10 << 20), ("europe", "place_hidden.bin", 90 << 20)]}
+        planet = sut.weights([p for p in files if p.startswith("planet/")], files)
+        europe = sut.weights([p for p in files if p.startswith("europe/")], files)
+        self.assertGreater(sut.project(1 << 30, planet, europe),
+                           sut.project(1 << 30, {"place_nodes.bin": 100 << 20}, {"place_nodes.bin": 10 << 20}))
+
     def test_a_shipped_core_built_from_other_files_keeps_the_projection(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
