@@ -374,9 +374,13 @@ fn main() {
         Some("measure-device") => {
             let memory_cap = match &args[2.min(args.len())..] {
                 [_, _] => None,
-                [_, _, flag, bytes] if flag == "--memory-cap" && bytes.parse::<u64>().is_ok() => bytes.parse().ok(),
+                [_, _, flag, bytes] if flag == "--memory-cap" && bytes.parse::<u64>().is_ok() => {
+                    bytes.parse().ok()
+                }
                 _ => {
-                    eprintln!("usage: place-search measure-device SET NEW_INDEX [--memory-cap BYTES]");
+                    eprintln!(
+                        "usage: place-search measure-device SET NEW_INDEX [--memory-cap BYTES]"
+                    );
                     std::process::exit(2);
                 }
             };

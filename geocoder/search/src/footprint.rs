@@ -58,7 +58,9 @@ pub(crate) fn merged(tag: &str, runs: usize, fan_in: usize, passes: usize, rewri
 
 /// The merge plans of the measured build's sorts, in the order they merged.
 pub fn merge_plans() -> Vec<String> {
-    MEASUREMENT.get().map_or_else(Vec::new, |m| m.merges.lock().unwrap().clone())
+    MEASUREMENT
+        .get()
+        .map_or_else(Vec::new, |m| m.merges.lock().unwrap().clone())
 }
 
 /// Scratch files grow between releases. Observe just before releasing runs, temporary columns,

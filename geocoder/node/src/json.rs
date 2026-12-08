@@ -29,13 +29,22 @@ fn ok(status: sys::napi_status) -> Result<()> {
     if status == sys::Status::napi_ok {
         Ok(())
     } else {
-        Err(Error::from_reason(format!("reading a JSON value failed (N-API status {status})")))
+        Err(Error::from_reason(format!(
+            "reading a JSON value failed (N-API status {status})"
+        )))
     }
 }
 
 /// napi-rs's conversion to a JSON value, with each non-finite number kept as NON_FINITE.
-unsafe fn from_js(env: sys::napi_env, raw: sys::napi_value, depth: u32, nodes: &mut usize) -> Result<Value> {
-    *nodes = nodes.checked_sub(1).ok_or_else(|| Error::from_reason("Exceeded maximum JSON value count"))?;
+unsafe fn from_js(
+    env: sys::napi_env,
+    raw: sys::napi_value,
+    depth: u32,
+    nodes: &mut usize,
+) -> Result<Value> {
+    *nodes = nodes
+        .checked_sub(1)
+        .ok_or_else(|| Error::from_reason("Exceeded maximum JSON value count"))?;
     let mut kind = 0;
     ok(unsafe { sys::napi_typeof(env, raw, &mut kind) })?;
     match kind {
@@ -46,7 +55,9 @@ unsafe fn from_js(env: sys::napi_env, raw: sys::napi_value, depth: u32, nodes: &
             unsafe { Number::from_napi_value(env, raw) }.map(Value::Number)
         }
         sys::ValueType::napi_object => {
-            let depth = depth.checked_sub(1).ok_or_else(|| Error::from_reason("Exceeded maximum JSON nesting depth"))?;
+            let depth = depth
+                .checked_sub(1)
+                .ok_or_else(|| Error::from_reason("Exceeded maximum JSON nesting depth"))?;
             let mut array = false;
             ok(unsafe { sys::napi_is_array(env, raw, &mut array) })?;
             if array {
@@ -65,7 +76,14 @@ unsafe fn from_js(env: sys::napi_env, raw: sys::napi_value, depth: u32, nodes: &
             let mut fields = Map::new();
             for key in Object::keys(&object)? {
                 let (mut name, mut field, mut field_kind) = (ptr::null_mut(), ptr::null_mut(), 0);
-                ok(unsafe { sys::napi_create_string_utf8(env, key.as_ptr().cast(), key.len() as isize, &mut name) })?;
+                ok(unsafe {
+                    sys::napi_create_string_utf8(
+                        env,
+                        key.as_ptr().cast(),
+                        key.len() as isize,
+                        &mut name,
+                    )
+                })?;
                 ok(unsafe { sys::napi_get_property(env, raw, name, &mut field) })?;
                 ok(unsafe { sys::napi_typeof(env, field, &mut field_kind) })?;
                 // As JSON.stringify and napi-rs leave an undefined property out.
@@ -121,7 +139,10 @@ fn discard_invalid_display(manifest: &mut Value) {
         }
     }
     if let Some(axes) = manifest.get_mut("axes").and_then(Value::as_object_mut) {
-        for values in axes.values_mut().filter_map(|axis| axis.get_mut("values")?.as_object_mut()) {
+        for values in axes
+            .values_mut()
+            .filter_map(|axis| axis.get_mut("values")?.as_object_mut())
+        {
             for value in values.values_mut().filter_map(Value::as_object_mut) {
                 for name in ["count", "count_by_region"] {
                     if let Some(field) = value.get_mut(name) {
@@ -203,15 +224,24 @@ mod tests {
     fn an_overflowing_display_figure_is_discarded_alone_in_every_manifest() {
         for bad in [Value::from(1_u64 << 54), Value::from(NON_FINITE)] {
             let top = Input(manifest(bad.clone())).normalized().unwrap();
-            let request = Input(serde_json::json!({"builds": {"2026-12-03": {"manifest": manifest(bad)}}})).normalized().unwrap();
+            let request =
+                Input(serde_json::json!({"builds": {"2026-12-03": {"manifest": manifest(bad)}}}))
+                    .normalized()
+                    .unwrap();
             for m in [&top, &request["builds"]["2026-12-03"]["manifest"]] {
                 assert_eq!(m["search_budgets"]["x/a"], Value::Null);
                 assert_eq!(m["search_budgets"]["x/b"]["search_scratch"], 3);
                 assert_eq!(m["presets"][0]["update_estimates"], Value::Null);
                 assert_eq!(m["presets"][0]["recommended_memory_bytes"], Value::Null);
                 assert_eq!(m["presets"][1]["recommended_memory_bytes"], 5);
-                assert_eq!(m["axes"]["poi_tier"]["values"]["major"]["count"], Value::Null);
-                assert_eq!(m["axes"]["poi_tier"]["values"]["major"]["count_by_region"], Value::Null);
+                assert_eq!(
+                    m["axes"]["poi_tier"]["values"]["major"]["count"],
+                    Value::Null
+                );
+                assert_eq!(
+                    m["axes"]["poi_tier"]["values"]["major"]["count_by_region"],
+                    Value::Null
+                );
                 assert_eq!(m["axes"]["poi_tier"]["values"]["all"]["count"], 6);
                 assert_eq!(m["files"]["a.bin"]["size_raw"], 4);
             }
@@ -220,7 +250,10 @@ mod tests {
 
     #[test]
     fn an_overflowing_planner_figure_still_refuses_the_manifest() {
-        for (bad, error) in [(Value::from(1_u64 << 54), "2^53"), (Value::from(NON_FINITE), "finite")] {
+        for (bad, error) in [
+            (Value::from(1_u64 << 54), "2^53"),
+            (Value::from(NON_FINITE), "finite"),
+        ] {
             let mut m = manifest(Value::from(1));
             m["files"]["a.bin"]["size_raw"] = bad.clone();
             assert!(Input(m).normalized().unwrap_err().reason.contains(error));

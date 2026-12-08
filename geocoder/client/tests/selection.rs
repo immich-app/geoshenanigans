@@ -234,7 +234,9 @@ fn a_search_budget_row_must_be_an_object_with_named_fields() {
     let europe = catalog
         .resolve("cities", &overrides("region", "europe"), Audience::Immich)
         .unwrap();
-    let planet = catalog.resolve("cities", &BTreeMap::new(), Audience::Immich).unwrap();
+    let planet = catalog
+        .resolve("cities", &BTreeMap::new(), Audience::Immich)
+        .unwrap();
     let budgets: SearchBudgets = serde_json::from_value(json!({"search_budgets":{
         "europe/admin-minimal/simplified/landmarks/en":[0, 0],
         "planet/admin-minimal/simplified/landmarks/en":{"search_bytes":99,"search_scratch":101}
