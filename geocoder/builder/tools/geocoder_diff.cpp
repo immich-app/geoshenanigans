@@ -1767,6 +1767,7 @@ static int run(int argc, char* argv[]) {
     if (identity_slots) std::cerr << "Identity keys: each record's slot" << std::endl;
     patch.insert(patch.end(), GCPATCH_MAGIC, GCPATCH_MAGIC + 8);
     const bool cities_place_grid = uses_cities_place_grid(new_dir);
+    const bool same_place_grid = cities_place_grid == uses_cities_place_grid(old_dir);
     const uint32_t ver = GCPATCH_VERSION, flags = cities_place_grid ? GCPATCH_CITIES_PLACE_GRID : 0;
     wval(patch, &ver, 4); wval(patch, &flags, 4);
     {
@@ -2338,7 +2339,7 @@ static int run(int argc, char* argv[]) {
             log_time("  group:place (empty)", gs);
             return;
         }
-        const bool unchanged = sent_unchanged(old_data.data, old_data.size, new_data.data, new_data.size);
+        const bool unchanged = same_place_grid && sent_unchanged(old_data.data, old_data.size, new_data.data, new_data.size);
         // String remap on name_id field (offset 8); parent_poly_id (byte 16)
         // is an admin slot, which a polygon keeps.
         if (old_data.size > 0)
@@ -2598,8 +2599,7 @@ static int run(int argc, char* argv[]) {
     serialize_merge(patch, res_poi_r, old_dir, new_dir, patcher_strings, offset_fixup_limits);
     serialize_merge(patch, res_poi_v, old_dir, new_dir, patcher_strings, offset_fixup_limits);
     { std::vector<char>().swap(res_poi_v.seq.data); }
-    serialize_merge(patch, res_place_n, old_dir, new_dir, patcher_strings, offset_fixup_limits,
-                    cities_place_grid == uses_cities_place_grid(old_dir));
+    serialize_merge(patch, res_place_n, old_dir, new_dir, patcher_strings, offset_fixup_limits, same_place_grid);
     serialize_merge(patch, res_postcodes, old_dir, new_dir, patcher_strings, offset_fixup_limits);
     // The hash of the old postcode_grid.bin, before its section: a day that
     // changes no run sends the grid unchanged, and the patcher copies the old

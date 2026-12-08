@@ -802,10 +802,18 @@ TEST(patch_round_trip_keeps_the_place_files) {
 }
 
 TEST(patch_round_trip_changes_a_place_blocks_grid_with_identical_logical_rows) {
-    BuildDir fine = with_pool(OLD_POOL), cities = with_pool(OLD_POOL);
-    const std::vector<PlaceNode> nodes = {test_place(52.0f, 4.5f, NAME_1), test_place(-90.0f, 180.0f, NAME_2)};
-    put_places(fine, nodes, 3);
-    put_places(cities, nodes, 3, place_files::CITIES_GRID_K);
+    BuildDir fine = with_pool(OLD_POOL), cities = with_pool(NEW_POOL);
+    const auto put_nodes = [](BuildDir& dir, uint32_t first, uint32_t second, uint8_t grid) {
+        put_places(dir, {test_place(52.0f, 4.5f, first), test_place(-90.0f, 180.0f, second)}, 3, grid);
+    };
+    put_nodes(fine, OLD_B, OLD_C, place_files::GRID_K);
+    put_nodes(cities, NEW_B, NEW_C, place_files::CITIES_GRID_K);
+    CHECK(round_trip(fine, cities).mismatches.empty());
+    CHECK(round_trip(cities, fine).mismatches.empty());
+
+    // The same stored IDs now name different strings. A MATCH remaps those
+    // IDs during replay, so identical stored rows cannot use match-all.
+    put_nodes(cities, NEW_C, NEW_D, place_files::CITIES_GRID_K);
     CHECK(fine.at(place_files::NODES_FILE) != cities.at(place_files::NODES_FILE));
     CHECK(round_trip(fine, cities).mismatches.empty());
     CHECK(round_trip(cities, fine).mismatches.empty());
