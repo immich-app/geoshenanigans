@@ -775,6 +775,7 @@ pub fn sort_keys(geo: &Index, name: &str, out: &Path, opts: &BuildOpts) -> Resul
                     let lo = (n as u64 * t as u64 / threads as u64) as u32;
                     let hi = (n as u64 * (t as u64 + 1) / threads as u64) as u32;
                     let mut sort = ExternalSort::new(budget, tmp, tag).map_err(|x| x.to_string())?;
+                    let mut importance = importance.worker();
                     let mut e = EntityBuf::default();
                     let mut keys = Vec::new();
                     let (mut ents, mut entries) = (0u64, 0u64);
@@ -787,7 +788,7 @@ pub fn sort_keys(geo: &Index, name: &str, out: &Path, opts: &BuildOpts) -> Resul
                         }
                         ents += 1;
                         let imp_q = quantize(e.imp);
-                        importance.record(e.id, imp_q);
+                        importance.record(e.id, imp_q).map_err(|e| format!("write importance rows: {e}"))?;
                         for (k, ord, partial, class) in &keys {
                             sort.push(k.as_bytes(), Posting { entity: e.id, imp_q, partial: *partial, class: *class, ord: *ord })
                                 .map_err(|x| format!("entity {}: {x}", e.id))?;
@@ -795,6 +796,7 @@ pub fn sort_keys(geo: &Index, name: &str, out: &Path, opts: &BuildOpts) -> Resul
                         }
                         Ok(())
                     })?;
+                    importance.finish().map_err(|e| format!("write importance rows: {e}"))?;
                     // Hands the run memory back before the merge.
                     let runs = sort.finish().map_err(|x| x.to_string())?;
                     Ok((runs, ents, entries))

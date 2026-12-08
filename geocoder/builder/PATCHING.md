@@ -793,7 +793,7 @@ Each sub-index (`places`, `poi`) maps folded names to key ordinals in its fst.
 In `<sub>.post`, a ranked bitmap separates plain single postings from lists.
 The single postings pack the entity id and trailing-word flag. The lists
 preserve ranking and name metadata, with an offset sample every eight lists.
-The builder stages one importance value per entity in a temporary mapped file
+The builder stages one importance value per entity with positioned writes to scratch
 and packs the values in entity order into `<sub>.imp`. With a cgroup limit of
 64 MiB or less it also reduces the name batch size and limits the sort runs
 to a quarter of the cap, subject to the minimum budget per worker. Short prefixes

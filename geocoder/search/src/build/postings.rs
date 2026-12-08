@@ -4,44 +4,44 @@ use crate::{bitmap::BitmapStream, constants::WRITE_BUFFER, model::Posting};
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Seek, Write};
 use std::path::Path;
-use std::sync::atomic::{AtomicU16, Ordering};
+#[cfg(unix)]
+use std::os::unix::fs::FileExt;
+
+const IMPORTANCE_ROW_BYTES: usize = size_of::<u16>();
+const IMPORTANCE_BATCH_ROWS: usize = 16 * 1024;
 
 pub(super) struct ImportanceBuilder {
-    raw: memmap2::MmapRaw,
-    entities: usize,
+    file: File,
+    entities: u32,
 }
 
 impl ImportanceBuilder {
     pub fn create(tmp: &Path, entities: u32) -> io::Result<Self> {
-        let layout = std::alloc::Layout::array::<AtomicU16>(entities as usize).map_err(|_| io::Error::other("importance rows too large"))?;
+        let len = (entities as usize).checked_mul(IMPORTANCE_ROW_BYTES)
+            .ok_or_else(|| io::Error::other("importance rows too large"))?;
         let file = tempfile::tempfile_in(tmp)?;
-        reserve_importance_rows(&file, layout.size().max(size_of::<AtomicU16>()))
+        reserve_importance_rows(&file, len.max(IMPORTANCE_ROW_BYTES))
             .map_err(|e| io::Error::new(e.kind(), format!("reserve importance rows in {}: {e}", tmp.display())))?;
-        Ok(Self { raw: memmap2::MmapRaw::map_raw(&file)?, entities: entities as usize })
+        Ok(Self { file, entities })
     }
 
-    fn rows(&self) -> &[AtomicU16] {
-        // The unlinked scratch file is zero-filled, page-aligned and accessed only as atomic rows.
-        unsafe { std::slice::from_raw_parts(self.raw.as_mut_ptr().cast::<AtomicU16>(), self.entities) }
-    }
-
-    pub fn record(&self, entity: u32, value: u8) {
-        let code = u16::from(value) + 1;
-        let old = self.rows()[entity as usize].swap(code, Ordering::Relaxed);
-        assert!(old == 0 || old == code, "two importances for one entity");
+    pub fn worker(&self) -> ImportanceRows<'_> {
+        ImportanceRows::new(self, IMPORTANCE_BATCH_ROWS)
     }
 
     pub fn finish(self, path: &Path, min_width: u8) -> io::Result<u32> {
-        let rows = self.rows();
+        let mut rows = BufReader::new(self.file);
+        rows.rewind()?;
         let mut used = [false; 256];
-        let mut end = 0;
-        for (i, row) in rows.iter().enumerate() {
-            let v = row.load(Ordering::Relaxed);
-            if v != 0 {
-                used[usize::from(v - 1)] = true;
-                end = i + 1;
+        let (mut index, mut end) = (0, 0);
+        read_rows(&mut rows, self.entities, |value| {
+            index += 1;
+            if value != 0 {
+                used[usize::from(value - 1)] = true;
+                end = index;
             }
-        }
+            Ok(())
+        })?;
         let values: Vec<u8> = (0..=u8::MAX).filter(|&v| used[v as usize]).collect();
         let width = min_width.max(varint::width(values.len() as u32));
         let mut codes = [0; 257];
@@ -49,27 +49,152 @@ impl ImportanceBuilder {
             codes[usize::from(v) + 1] = (i + 1) as u16;
         }
         let mut out = BufWriter::new(File::create(path)?);
-        out.write_all(&(end as u32).to_le_bytes())?;
+        out.write_all(&end.to_le_bytes())?;
         out.write_all(&[width])?;
         out.write_all(&(values.len() as u16).to_le_bytes())?;
         out.write_all(&values)?;
         let (mut acc, mut held) = (0u16, 0);
-        for row in &rows[..end] {
-            acc |= codes[usize::from(row.load(Ordering::Relaxed))] << held;
+        rows.rewind()?;
+        read_rows(&mut rows, end, |value| {
+            acc |= codes[usize::from(value)] << held;
             held += width;
             while held >= 8 {
                 out.write_all(&[acc as u8])?;
                 acc >>= 8;
                 held -= 8;
             }
-        }
+            Ok(())
+        })?;
         if held != 0 {
             out.write_all(&[acc as u8])?;
         }
         out.write_all(&[0])?;
         out.flush()?;
-        Ok(end as u32)
+        Ok(end)
     }
+}
+
+fn read_rows(reader: &mut impl Read, mut count: u32, mut visit: impl FnMut(u16) -> io::Result<()>) -> io::Result<()> {
+    let mut buffer = [0; WRITE_BUFFER];
+    while count != 0 {
+        let rows = (count as usize).min(buffer.len() / IMPORTANCE_ROW_BYTES);
+        let bytes = &mut buffer[..rows * IMPORTANCE_ROW_BYTES];
+        reader.read_exact(bytes)?;
+        for row in bytes.chunks_exact(IMPORTANCE_ROW_BYTES) {
+            visit(u16::from_le_bytes(row.try_into().unwrap()))?;
+        }
+        count -= rows as u32;
+    }
+    Ok(())
+}
+
+/// Each sort worker writes only its own entities. Positioned writes can report ENOSPC even
+/// when breaking preallocated extents shared by a snapshot.
+pub(super) struct ImportanceRows<'a> {
+    table: &'a ImportanceBuilder,
+    limit: usize,
+    rows: Vec<(u32, u16)>,
+    bytes: Vec<u8>,
+    previous: Vec<u8>,
+    written: Option<(u32, u32)>,
+}
+
+impl<'a> ImportanceRows<'a> {
+    fn new(table: &'a ImportanceBuilder, limit: usize) -> Self {
+        Self { table, limit, rows: Vec::new(), bytes: Vec::new(), previous: Vec::new(), written: None }
+    }
+
+    pub fn record(&mut self, entity: u32, value: u8) -> io::Result<()> {
+        assert!(entity < self.table.entities);
+        self.rows.push((entity, u16::from(value) + 1));
+        if self.rows.len() == self.limit {
+            self.flush()?;
+        }
+        Ok(())
+    }
+
+    pub fn finish(mut self) -> io::Result<()> {
+        self.flush()
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        if self.rows.is_empty() {
+            return Ok(());
+        }
+        self.rows.sort_unstable_by_key(|&(entity, _)| entity);
+        self.rows.dedup_by(|next, prev| {
+            if next.0 != prev.0 {
+                return false;
+            }
+            assert_eq!(next.1, prev.1, "two importances for one entity");
+            true
+        });
+        for run in self.rows.chunk_by(|prev, next| next.0 - prev.0 == 1) {
+            let first = run[0].0;
+            let last = run[run.len() - 1].0;
+            let offset = u64::from(first) * IMPORTANCE_ROW_BYTES as u64;
+            self.bytes.clear();
+            self.bytes.extend(run.iter().flat_map(|&(_, code)| code.to_le_bytes()));
+            if self.written.is_some_and(|(lo, hi)| first <= hi && last >= lo) {
+                self.previous.resize(self.bytes.len(), 0);
+                read_at(&self.table.file, &mut self.previous, offset)?;
+                for (old, &(_, new)) in self.previous.chunks_exact(IMPORTANCE_ROW_BYTES).zip(run) {
+                    let old = u16::from_le_bytes(old.try_into().unwrap());
+                    assert!(old == 0 || old == new, "two importances for one entity");
+                }
+            }
+            write_at(&self.table.file, &self.bytes, offset)?;
+        }
+        let first = self.rows[0].0;
+        let last = self.rows[self.rows.len() - 1].0;
+        self.written = Some(self.written.map_or((first, last), |(lo, hi)| (lo.min(first), hi.max(last))));
+        self.rows.clear();
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+fn read_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
+    file.read_exact_at(buf, offset)
+}
+
+#[cfg(unix)]
+fn write_at(file: &File, buf: &[u8], offset: u64) -> io::Result<()> {
+    file.write_all_at(buf, offset)
+}
+
+#[cfg(windows)]
+fn read_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> io::Result<()> {
+    use std::os::windows::fs::FileExt;
+    while !buf.is_empty() {
+        match file.seek_read(buf, offset) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) => {
+                offset += n as u64;
+                buf = &mut buf[n..];
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn write_at(file: &File, mut buf: &[u8], mut offset: u64) -> io::Result<()> {
+    use std::os::windows::fs::FileExt;
+    while !buf.is_empty() {
+        match file.seek_write(buf, offset) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => {
+                offset += n as u64;
+                buf = &buf[n..];
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 
 fn write_samples(mut samples: impl Read, n: usize, last: u64, out: &mut impl Write) -> io::Result<u8> {
@@ -104,7 +229,7 @@ pub(super) struct PostingWriter {
 fn reserve_importance_rows(file: &File, len: usize) -> io::Result<()> {
     use std::os::fd::AsRawFd;
     let len = libc::off_t::try_from(len).map_err(|_| io::Error::other("importance rows too large"))?;
-    // A sparse mapping can SIGBUS on a later store if the scratch volume fills.
+    // Reserve the rows before spending time building the sort runs.
     let rc = unsafe { libc::posix_fallocate(file.as_raw_fd(), 0, len) };
     if rc != 0 {
         return Err(io::Error::from_raw_os_error(rc));
@@ -221,9 +346,13 @@ mod tests {
     fn a_second_importance_for_an_entity_is_refused() {
         let dir = crate::fixture::TempDir::new("inconsistent-importance");
         let imp = ImportanceBuilder::create(&dir.0, 3).unwrap();
-        imp.record(2, 26);
-        imp.record(2, 26);
-        imp.record(2, 70);
+        let mut rows = ImportanceRows::new(&imp, 2);
+        rows.record(2, 26).unwrap();
+        rows.record(0, 40).unwrap();
+        rows.record(2, 26).unwrap();
+        rows.record(1, 40).unwrap();
+        rows.record(2, 70).unwrap();
+        rows.finish().unwrap();
     }
 
     #[cfg(target_os = "linux")]
@@ -242,15 +371,70 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "two importances for one entity")]
+    fn inconsistent_importances_in_one_buffer_are_refused() {
+        let dir = crate::fixture::TempDir::new("duplicate-importance");
+        let imp = ImportanceBuilder::create(&dir.0, 2).unwrap();
+        let mut rows = imp.worker();
+        rows.record(1, 26).unwrap();
+        rows.record(1, 70).unwrap();
+        rows.finish().unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_full_volume_during_a_positioned_write_is_a_build_error() {
+        // /dev/full mimics a write that runs out of space after the reservation succeeded.
+        let imp = ImportanceBuilder {
+            file: File::options().read(true).write(true).open("/dev/full").unwrap(),
+            entities: 1,
+        };
+        let mut rows = ImportanceRows::new(&imp, 1);
+        let err = rows.record(0, 26).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::ENOSPC));
+    }
+
+    #[test]
+    fn workers_keep_their_sparse_rows_when_buffers_overlap_in_entity_order() {
+        let dir = crate::fixture::TempDir::new("disjoint-importance");
+        let path = dir.0.join("places.imp");
+        let imp = ImportanceBuilder::create(&dir.0, 20).unwrap();
+        std::thread::scope(|scope| {
+            for pairs in [[(18, 255), (16, 0), (17, 70)], [(3, 26), (1, 80), (4, 72)]] {
+                let imp = &imp;
+                scope.spawn(move || {
+                    let mut rows = ImportanceRows::new(imp, 2);
+                    for (id, value) in pairs {
+                        rows.record(id, value).unwrap();
+                    }
+                    rows.finish().unwrap();
+                });
+            }
+        });
+        assert_eq!(imp.finish(&path, POI_CODE_BITS).unwrap(), 19);
+        let table = crate::postings::Importance::open(std::fs::read(path).unwrap()).unwrap();
+        for (id, value) in [(1, 80), (3, 26), (4, 72), (16, 0), (17, 70), (18, 255)] {
+            assert_eq!(table.get(id), Some(value));
+        }
+        for id in [0, 2, 5, 15, 19] {
+            assert_eq!(table.get(id), None);
+        }
+    }
+
+    #[test]
     fn rebuilding_the_importance_file_clears_untouched_entities() {
         let dir = crate::fixture::TempDir::new("importance-rebuild");
         let path = dir.0.join("poi.imp");
         let scratch = &dir.0;
         let first = ImportanceBuilder::create(scratch, 10).unwrap();
-        first.record(9, 26);
+        let mut rows = first.worker();
+        rows.record(9, 26).unwrap();
+        rows.finish().unwrap();
         assert_eq!(first.finish(&path, POI_CODE_BITS).unwrap(), 10);
         let next = ImportanceBuilder::create(scratch, 10).unwrap();
-        next.record(3, 26);
+        let mut rows = next.worker();
+        rows.record(3, 26).unwrap();
+        rows.finish().unwrap();
         assert_eq!(next.finish(&path, POI_CODE_BITS).unwrap(), 4);
         let table = crate::postings::Importance::open(std::fs::read(path).unwrap()).unwrap();
         assert_eq!(table.get(9), None);
@@ -313,13 +497,15 @@ mod tests {
                 _ => vec![post(i, i % 2 == 1, 0, 0)],
             })
             .collect();
+        let mut rows = imp.worker();
         for list in &lists {
             for p in list {
-                imp.record(p.entity, p.imp_q);
+                rows.record(p.entity, p.imp_q).unwrap();
             }
             writer.add(list).unwrap();
         }
         writer.finish().unwrap();
+        rows.finish().unwrap();
         imp.finish(&ipath, POI_CODE_BITS).unwrap();
         let map = |p| unsafe { Mmap::map(&File::open(p).unwrap()).unwrap() };
         let file = crate::postings::PostingFile::open(map(path)).unwrap();
@@ -336,9 +522,11 @@ mod tests {
         let path = dir.0.join("poi.imp");
         for values in [(26..=70).collect::<Vec<_>>(), (0..=255).collect()] {
             let imp = ImportanceBuilder::create(&dir.0, values.len() as u32).unwrap();
+            let mut rows = imp.worker();
             for (entity, &v) in values.iter().enumerate() {
-                imp.record(entity as u32, v);
+                rows.record(entity as u32, v).unwrap();
             }
+            rows.finish().unwrap();
             imp.finish(&path, POI_CODE_BITS).unwrap();
             let table = crate::postings::Importance::open(std::fs::read(&path).unwrap()).unwrap();
             for (i, &v) in values.iter().enumerate() {
