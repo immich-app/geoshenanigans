@@ -645,7 +645,7 @@ fn a_number_spanning_restart_blocks_returns_each_target_on_its_way() {
     assert_eq!(full.addr.terms.exact(TermKind::HouseNumber, "12")[0].count, 0);
     for workers in [1, 4, 16] {
         let other = tmp.0.join(format!("threads-{workers}"));
-        let opts = crate::build::BuildOpts { threads: workers, ..crate::build::BuildOpts::new(other.join("tmp")) };
+        let opts = crate::build::BuildOpts { threads: workers, ..crate::build::BuildOpts::for_index(&other) };
         crate::build::build_full(&geo, &stamps, &set, &other, &opts).unwrap();
         for &file in crate::constants::ADDR_FILES {
             assert_eq!(fs::read(out.join(file)).unwrap(), fs::read(other.join(file)).unwrap(), "{file} at {workers}");
