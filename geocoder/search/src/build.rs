@@ -2073,7 +2073,7 @@ mod tests {
         let before = entries(&out);
         let opts = BuildOpts {
             portable: false,
-            threads: 1, mem_mb: DEFAULT_RUN_BUDGET_MB, tmp: dir.0.join("tmp"), extras: None, name_bundles: None,
+            threads: 1, mem_mb: DEFAULT_RUN_BUDGET_MB, tmp: out.join("tmp"), extras: None, name_bundles: None,
             imp_dir: None, area_proxy: false, poi_max_tier: 3,
         };
         let mut read_meta = false;
