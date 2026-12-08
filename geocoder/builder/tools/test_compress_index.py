@@ -789,9 +789,15 @@ sut.compress = compress
         self.assertEqual(code, 0)
         self.assertIn("files", cfg)
 
-    def test_missing_failed_or_unreadable_budget_results_leave_the_manifest_untouched(self):
+    # The nightly holds such a build but uploads it whole, tomorrow's patch base: its catalog is written, with no
+    # search budget the measurements did not give.
+    def test_missing_failed_or_unreadable_budget_results_write_the_catalog_without_budgets(self):
+        with open(self.path("configurations.json")) as f:
+            given = json.load(f)
+        given["search_budgets"] = {"planet/admin/simplified/major/all": {"search_bytes": 1, "search_scratch": 2}}
         for status, data in ((None, None), ("124", b"{}"), ("1", None), ("0", b"{"), ("0", None)):
             with self.subTest(status=status, data=data):
+                write(self.path("configurations.json"), json.dumps(given).encode())
                 prefix = os.path.join(self.tmp.name, "device-" + str(status) + str(len(data or b"")))
                 if status is not None:
                     write(prefix + ".status", status.encode())
@@ -800,7 +806,8 @@ sut.compress = compress
                 child = self.start_late_run("--late-budgets", prefix, "--late-search-timeout", "0")
                 code, cfg, _ = self.late_run_result(child)
                 self.assertEqual(code, 4)
-                self.assertNotIn("files", cfg)
+                self.assertIn("planet/full/geo_cells.bin", cfg["files"])
+                self.assertNotIn("search_budgets", cfg)
 
     # The nightly starts compression when build-index exits, beside the place search: everything else is
     # compressed while it runs, its files once its status is written, and the tables and bytes are those of a

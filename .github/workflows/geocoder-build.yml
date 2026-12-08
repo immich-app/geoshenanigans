@@ -1362,7 +1362,7 @@ jobs:
               --late-search "$WORKDIR/place-search.status" --late-search-taken "$WORKDIR/place-search.taken" \
               --upload "s3://$S3_BUCKET/$S3_PREFIX/builds/$NEW_DATE" --upload-after "$WORKDIR/prefix.cleared" \
               --upload-cmd "s5cmd --endpoint-url $S3_ENDPOINT --retry-count 10 --numworkers 16 run" || COMPRESS_RC=$?
-            if [ "$COMPRESS_RC" = 0 ] || [ "$COMPRESS_RC" = 3 ]; then
+            if [ "$COMPRESS_RC" = 0 ] || [ "$COMPRESS_RC" = 3 ] || [ "$COMPRESS_RC" = 4 ]; then
               nice -n 10 "$GITHUB_WORKSPACE/geocoder/builder/tools/checksums.sh" zst "$WORKDIR/output" > "$WORKDIR/zst.sha256.part" \
                 && mv "$WORKDIR/zst.sha256.part" "$WORKDIR/zst.sha256"
             fi
@@ -1470,11 +1470,13 @@ jobs:
             || echo "::error::generate_patches.sh exited $?"
           echo "Patch generation + verification completed in $(($(date +%s) - START))s"
           # Exit status 3: done, but a transport unit failed and its files
-          # went as .zst; the run fails at its end.
+          # went as .zst; 4: done, but the device search measurements failed
+          # and the catalog has no search budgets (Compress index files holds
+          # the build). The run fails at its end.
           COMPRESS_RC=0
           wait $COMPRESS_PID || COMPRESS_RC=$?
           if [ "$COMPRESS_RC" = 4 ]; then touch "$WORKDIR/device-budgets.failed"; fi
-          if [ "$COMPRESS_RC" = 0 ] || [ "$COMPRESS_RC" = 3 ]; then
+          if [ "$COMPRESS_RC" = 0 ] || [ "$COMPRESS_RC" = 3 ] || [ "$COMPRESS_RC" = 4 ]; then
             touch "$WORKDIR/compress.done"
             echo "Compression finished $(($(date +%s) - START))s after patch generation started"
           else
@@ -1557,6 +1559,11 @@ jobs:
           # (or a failed background run) compresses here, streaming the
           # upload the same way: on a fresh night from build-index's exit
           # too, beside the place search (this step follows it at once).
+          # Failed device search measurements (the compressor's status 4)
+          # leave a catalog with no search budgets: Finalize uploads the dated
+          # build whole, so tomorrow's patches start from it, but leaves
+          # latest.json, the cleanup keeps every build, and the run fails at
+          # its end (Fail run on device search measurement failure).
           budget_failure() {
             cat "$WORKDIR/device-budgets.log" 2>/dev/null || true
             # A missing status can leave a whole session behind, including timeout's process group.
@@ -1566,10 +1573,8 @@ jobs:
               WAIT_START=$(date +%s)
               while ps -o stat= -s "$SESSION" | grep -q '^[^Z]' && [ $(( $(date +%s) - WAIT_START )) -lt 60 ]; do sleep 1; done
             fi
-            echo "::error::Device search measurements failed; withholding this catalog"
+            echo "::error::Device search measurements failed; this build is uploaded without search budgets and latest.json keeps the build before it"
             echo "DEVICE_BUDGET_FAILED=1" >> "$GITHUB_ENV"
-            echo "SEARCH_INDEX_FAILED=1" >> "$GITHUB_ENV"
-            exit 0
           }
           if [ -f "$WORKDIR/device-budgets.failed" ]; then budget_failure; fi
           if [ -f "$WORKDIR/compress.done" ]; then
@@ -1682,7 +1687,6 @@ jobs:
       # against the build before it (admin_gate.py --own-losses). This step
       # itself never fails the run.
       - name: Check admin boundaries
-        if: env.DEVICE_BUDGET_FAILED != '1'
         env:
           WORKDIR: ${{ steps.setup.outputs.workdir }}
           NEW_DATE: ${{ steps.setup.outputs.today }}
@@ -1760,7 +1764,6 @@ jobs:
           fi
 
       - name: Finalize upload and configurations.json
-        if: env.DEVICE_BUDGET_FAILED != '1'
         env:
           WORKDIR: ${{ steps.setup.outputs.workdir }}
           NEW_DATE: ${{ steps.setup.outputs.today }}
@@ -1906,13 +1909,14 @@ jobs:
 
           # ── Update latest.json ──
           # Skip latest.json update on patch verify failure, when the admin
-          # boundary gate holds the build (Check admin boundaries), or when a
+          # boundary gate holds the build (Check admin boundaries), when a
           # transport unit failed and its files went as .zst, which a client
           # that fetches those files only as the unit (the test portal)
-          # can't download — we still want the dated-build artifacts
-          # uploaded for local debugging, but consumers of latest.json
-          # shouldn't switch to a broken build.
-          if [ -z "${PATCH_VERIFY_FAILED:-}" ] && [ -z "${TRANSPORT_UNIT_FAILED:-}" ] && [ -z "${ADMIN_GATE_FAILED:-}" ]; then
+          # can't download, or when the device search measurements failed and
+          # the catalog has no search budgets — we still want the dated-build
+          # artifacts uploaded (tomorrow's patches start from them), but
+          # consumers of latest.json shouldn't switch to a broken build.
+          if [ -z "${PATCH_VERIFY_FAILED:-}" ] && [ -z "${TRANSPORT_UNIT_FAILED:-}" ] && [ -z "${ADMIN_GATE_FAILED:-}" ] && [ -z "${DEVICE_BUDGET_FAILED:-}" ]; then
             PREV_VAL="$( [ "$HAS_PREVIOUS" = "true" ] && echo "$OLD_DATE" || echo "null" )"
             BUILD_V=$(jq -r .build.version "$GITHUB_WORKSPACE/geocoder/builder/configurations.template.json")
             PATCH_V=$(jq -r .build.patch_version "$GITHUB_WORKSPACE/geocoder/builder/configurations.template.json")
@@ -1967,7 +1971,7 @@ jobs:
               '{build_version: $build_version, patch_version: $patch_version, latest: $latest, previous: (if $previous == "null" then null else $previous end), oldest_indexes: $oldest_indexes, oldest_patches: $oldest_patches, updated_at: $updated_at}' \
               | $S5 pipe "s3://$S3_BUCKET/$S3_PREFIX/builds/latest.json"
           else
-            echo "::warning::Skipping latest.json update — patch verify or a transport unit failed, or an admin boundary is lost (Check admin boundaries)"
+            echo "::warning::Skipping latest.json update — patch verify, a transport unit or the device search measurements failed, or an admin boundary is lost (Check admin boundaries)"
           fi
 
           echo "Upload complete."
@@ -2229,7 +2233,7 @@ jobs:
       - name: Fail run on place search index failure
         if: env.SEARCH_INDEX_FAILED == '1'
         run: |
-          echo "::error::Place search indexes or device measurements failed — see place-search.log and device-budgets.log"
+          echo "::error::Place search indexes failed — see place-search.log in Compress index files"
           exit 1
 
       - name: Fail run on patch verify failure
@@ -2249,6 +2253,15 @@ jobs:
         run: |
           cat "$WORKDIR/admin-gate.log" 2> /dev/null || true
           echo "::error::A level 2-4 boundary of the last published build is lost, or the gate couldn't establish what to compare with — see Check admin boundaries; latest.json was not updated"
+          exit 1
+
+      # The device search measurements failed (Compress index files): the
+      # build is uploaded without search budgets, latest.json still names
+      # the build before it, and no build was pruned. A rerun may measure.
+      - name: Fail run on device search measurement failure
+        if: env.DEVICE_BUDGET_FAILED == '1'
+        run: |
+          echo "::error::Device search measurements failed — see device-budgets.log in Compress index files; latest.json was not updated"
           exit 1
 
       # A unit that failed its encode or verify was published as its files'

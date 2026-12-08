@@ -92,7 +92,7 @@ CLEANUP = "Cleanup old Tigris builds"
 # compress_index.py for a step run: one line in its log as a failed unit's, the status it is given.
 # What it took the place search's files on is the job's status, or none (none written, as past
 # its wait); a status in $LATE_SEARCH_STATUS is then written as the job's, too late. Its .zst,
-# one, is there once it is done (status 0 or 3).
+# one, is there once it is done (status 0, 3 or 4).
 FAKE_COMPRESS = """\
 import os, sys
 print("planet/full/places.tt.zst: verify: place_nodes.bin differs; its files go as .zst")
@@ -105,7 +105,7 @@ if os.environ.get("LATE_SEARCH_STATUS"):
     with open(status, "w") as f:
         f.write(os.environ["LATE_SEARCH_STATUS"])
 code = int(os.environ["COMPRESS_STATUS"])
-if code in (0, 3):
+if code in (0, 3, 4):
     open(os.path.join(args[0], "planet/full/geo_cells.bin.zst"), "w").close()
 sys.exit(code)
 """
@@ -318,6 +318,25 @@ class NightlyTransportTest(unittest.TestCase):
         self.assertEqual(runs("Fail run on place search index failure", env), True)
         self.assertFalse(job["running"])
         self.assertEqual(job["search"], [])
+
+    # Failed device measurements hold the night as a failed unit does: compression is done, the dated build is
+    # finalized whole (tomorrow's patches start from it), latest.json and the older builds stay, and the run fails at
+    # its end in a step the watchdog retries, not the place search's.
+    def test_failed_device_measurements_finalize_the_dated_build_but_hold_latest_json(self):
+        for name in ((PATCH_STEP, COMPRESS_STEP), COMPRESS_STEP):
+            for status, failed in ((0, False), (4, True)):
+                with self.subTest(name=name, status=status):
+                    left = {}
+                    env = env_after(name, status, left=left)
+
+                    self.assertEqual(env.get("DEVICE_BUDGET_FAILED") == "1", failed, env)
+                    self.assertNotIn("SEARCH_INDEX_FAILED", env)
+                    self.assertTrue(runs("Check admin boundaries", env))
+                    self.assertTrue(runs(FINALIZE, env))
+                    self.assertEqual(left, {"zst.sha256": ZST_LINE + "\n", "part": False})
+                    self.assertEqual(advances_latest_json(env), not failed)
+                    self.assertEqual(runs(CLEANUP, env), not failed)
+                    self.assertEqual(runs("Fail run on device search measurement failure", env), failed)
 
     def test_latest_json_and_the_cleanup_wait_for_a_night_of_no_failed_patch_or_unit(self):
         self.assertIsNotNone(latest_json_guard())

@@ -910,32 +910,40 @@ class PostBuildTest(unittest.TestCase):
                 range(int(part.split("-")[0]), int(part.split("-")[-1]) + 1))]
             self.assertEqual(cpus, expected, kind)
 
-    def test_failed_measurements_hold_the_catalog_and_fail_the_existing_search_gate(self):
+    # Failed measurements leave compression done, on a patch night and a fresh one alike: the catalog is written
+    # without search budgets, for a held build that Finalize uploads whole.
+    def test_failed_measurements_write_the_catalog_without_budgets_and_hold_the_build(self):
         done, work = self.run_patch_step(fetch_status="0\n", budget_status="124\n")
         self.assertIsNotNone(done)
         self.assertEqual(done.returncode, 0, done.stderr)
-        failed = os.path.join(work, "device-budgets.failed")
+        failed, compressed = (os.path.join(work, name) for name in ("device-budgets.failed", "compress.done"))
         self.assertTrue(os.path.exists(failed))
+        self.assertTrue(os.path.exists(compressed))
         root = os.path.dirname(work)
         env = {**os.environ, "WORKDIR": work, "RUNNER_TEMP": root, "GITHUB_WORKSPACE": os.path.join(root, "ws"),
                "PATH": os.path.join(root, "bin") + ":" + os.environ["PATH"], "FAKE_CLOCK": os.path.join(work, "clock"),
                "S3_ENDPOINT": "https://s3.invalid", "S3_BUCKET": "bucket", "S3_PREFIX": "geocoder",
-               "NEW_DATE": "2026-11-21"}
+               "NEW_DATE": "2026-11-21", "TMPDIR": root}
         for fresh in (False, True):
             with self.subTest(fresh=fresh):
                 if fresh:
+                    # The night's raw files and catalog as build-index left them.
                     os.remove(failed)
+                    os.remove(compressed)
+                    for name, text in (("configurations.json", '{"version": 1}\n'),
+                                       ("planet/full/geo_cells.bin", "cells " * 1000)):
+                        with open(os.path.join(work, "output", name), "w") as f:
+                            f.write(text)
                 env_file = os.path.join(root, f"env-{fresh}")
                 done = subprocess.run(["bash", "-e", "-c", step_script("Compress index files")],
                                       env={**env, "GITHUB_ENV": env_file}, capture_output=True, text=True, timeout=30)
                 self.assertEqual(done.returncode, 0, done.stderr)
-                self.assertIn("SEARCH_INDEX_FAILED=1", written(env_file))
                 self.assertIn("DEVICE_BUDGET_FAILED=1", written(env_file))
+                self.assertNotIn("SEARCH_INDEX_FAILED", written(env_file))
                 with open(os.path.join(work, "output", "configurations.json")) as f:
-                    self.assertNotIn("files", json.load(f))
-        for name in ("Check admin boundaries", "Finalize upload and configurations.json", "Cleanup old Tigris builds"):
-            self.assertIn("env.DEVICE_BUDGET_FAILED != '1'", step(name))
-        self.assertIn("env.SEARCH_INDEX_FAILED == '1'", step("Fail run on place search index failure"))
+                    cfg = json.load(f)
+                self.assertIn("planet/full/geo_cells.bin", cfg["files"])
+                self.assertNotIn("search_budgets", cfg)
 
     def wait_for(self, script, status, env=None):
         """Runs `script` with a sleep that returns at once, and writes `status` (a file under the run's dir) "0" at
@@ -1218,7 +1226,7 @@ class AdminGateStepTest(unittest.TestCase):
         finalize = step_script("Finalize upload and configurations.json")
         latest = finalize[finalize.index("# ── Update latest.json ──"):]
         self.assertIn('if [ -z "${PATCH_VERIFY_FAILED:-}" ] && [ -z "${TRANSPORT_UNIT_FAILED:-}" ] && '
-                      '[ -z "${ADMIN_GATE_FAILED:-}" ]; then', latest)
+                      '[ -z "${ADMIN_GATE_FAILED:-}" ] && [ -z "${DEVICE_BUDGET_FAILED:-}" ]; then', latest)
         self.assertIn("env.ADMIN_GATE_FAILED != '1'", step("Cleanup old Tigris builds"))
         fail = step("Fail run on admin boundary loss")
         self.assertIn("if: env.ADMIN_GATE_FAILED == '1'", fail)
@@ -1750,6 +1758,7 @@ class WatchdogTest(unittest.TestCase):
             (passed[:2] + [("Fail run on patch verify failure", "failure")], False),
             (passed[:2] + [("Fail run on place search index failure", "failure")], False),
             (passed[:2] + [("Fail run on admin boundary loss", "failure")], False),
+            (passed[:2] + [("Fail run on device search measurement failure", "failure")], True),
             (passed[:2] + [("Check the Rust toolchain", "failure")], True),
             ([], True),
         ]:

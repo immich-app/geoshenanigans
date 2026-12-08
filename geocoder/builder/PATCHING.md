@@ -744,9 +744,12 @@ shipped search job. It atomically writes a private result keyed by the SHA-256
 signature of each distinct aggregate input. The compressor reads the result
 after the job reports success and checks its complete key set against the raw
 file hashes it is publishing. It then projects the regional figures using the
-shipped files it actually took. A failed or timed-out device job holds the
-catalog and trips the nightly's final place-search failure step. Standalone
-compression can measure synchronously.
+shipped files it actually took. After a failed or timed-out device job the
+compressor writes the catalog without `search_budgets` and exits 4: the
+nightly uploads the dated build whole, so the next night patches from it, but
+holds it as the admin boundary gate does (`latest.json` keeps the build
+before, the cleanup keeps every build) and fails the run at its end, which the
+watchdog retries. Standalone compression can measure synchronously.
 
 The device job runs at idle priority (`SCHED_IDLE`) on the budget's CPUs
 (`cpu_budget.sh --cpus`: the first in the job's affinity, as many as its CPU

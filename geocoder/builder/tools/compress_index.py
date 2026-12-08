@@ -70,8 +70,9 @@ and the other *.osm_ids (the strategy-2 sidecars the next build reads) never
 are.
 
 --late-budgets takes PREFIX.json only after PREFIX.status reports success. It uses the
-same deadline as --late-search. Failure, timeout, a malformed result or a mismatch
-with the compressed inputs returns status 4 before the catalog is written.
+same deadline as --late-search. On failure, timeout, a malformed result or a mismatch
+with the compressed inputs the catalog is written without search_budgets and the
+status is 4 (ahead of 3): the nightly then publishes the build but holds it.
 
 --late-search: the place search indexes (every file under a region's
 search/ dir) are still being built beside this run. Everything else is
@@ -795,19 +796,21 @@ def main():
     cfg["files"] = dict(sorted(files.items()))
     cfg["units"] = dict(sorted(table.items()))
     measured = None
+    budgets_failed = False
     if opts.late_budgets:
         if device_status != "0":
             print(f"::error::Device search measurements failed (status {device_status})")
-            return DEVICE_BUDGET_FAILED
-        try:
-            with open(opts.late_budgets + ".json") as f:
-                measured = json.load(f)
-            if not isinstance(measured, dict):
-                raise ValueError("expected a mapping of measured inputs")
-        except (OSError, ValueError) as error:
-            print(f"::error::Could not read device search measurements: {error}")
-            return DEVICE_BUDGET_FAILED
-    if "search_index" in cfg:
+            budgets_failed = True
+        else:
+            try:
+                with open(opts.late_budgets + ".json") as f:
+                    measured = json.load(f)
+                if not isinstance(measured, dict):
+                    raise ValueError("expected a mapping of measured inputs")
+            except (OSError, ValueError) as error:
+                print(f"::error::Could not read device search measurements: {error}")
+                budgets_failed = True
+    if "search_index" in cfg and not budgets_failed:
         # Standalone publishers run Python in isolated mode; import this sibling from the tools directory.
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         from search_budgets import publish, validate
@@ -822,7 +825,9 @@ def main():
             if not opts.late_budgets:
                 raise
             print(f"::error::Invalid background device measurements: {error}")
-            return DEVICE_BUDGET_FAILED
+            budgets_failed = True
+    if budgets_failed:
+        cfg.pop("search_budgets", None)
     cfg["component_sizes"] = component_sizes(cfg, cfg["files"], cfg["units"])
     if "presets" in cfg:
         published = published_presets(cfg, cfg["files"])
@@ -839,8 +844,9 @@ def main():
         print(f"Total: {total_raw / 1e9:.2f} GB raw -> {total_zst / 1e9:.2f} GB compressed ({100 * total_zst / total_raw:.0f}%)")
     if failed:
         print(f"{len(failed)} transport unit(s) failed; their files went as .zst", flush=True)
-        return UNIT_FAILED
-    return 0
+    if budgets_failed:
+        return DEVICE_BUDGET_FAILED
+    return UNIT_FAILED if failed else 0
 
 
 if __name__ == "__main__":
