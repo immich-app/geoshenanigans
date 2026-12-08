@@ -401,7 +401,7 @@ build's transport units:
   },
   "units": {
     "planet/full/places.tt.zst": {
-      "kind": "places", "transport_version": 7, "size": 30427178,
+      "kind": "places", "transport_version": 7, "size": 30427178, "decode_scratch": 67108864,
       "files": ["planet/full/place_cells.bin", "planet/full/place_nodes.bin", "planet/full/place_hidden.bin", "planet/full/strings_core.bin"]
     },
     "...": "..."
@@ -418,7 +418,9 @@ none): a rerun of the same date takes that table again, whatever
 `latest.json` names by then. `transport` lists the units a dir publishes when
 it holds all of their files; `units` the ones this build has, each with its
 kind, the transport version it was written in, its bytes on the wire and its
-files. A client refuses a unit of a `transport_version` it doesn't read.
+files. For places, `decode_scratch` gives an upper bound in bytes for the temporary
+tables beside the staged members. A fresh install reserves the largest sum of
+a selected object's download and its decode scratch. A client refuses a unit of a `transport_version` it doesn't read.
 
 Each preset names one selection (`selections`) and its intended `audience`,
 either a string or a list. Cities serves both `host` and `immich`. It ships

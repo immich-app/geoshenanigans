@@ -436,8 +436,13 @@ async fn serve_with(
                 in_unit.insert(format!("{dir}/{f}"));
             }
             let held: Vec<String> = held.iter().map(|f| format!("{dir}/{f}")).collect();
-            units.insert(path.clone(), serde_json::json!({ "kind": kind.name(), "transport_version": template["transport"]["version"],
-                                                           "size": size, "files": held }));
+            let mut entry = serde_json::json!({ "kind": kind.name(), "transport_version": template["transport"]["version"],
+                                              "size": size, "files": held });
+            if kind == Kind::Places {
+                let (_, bound) = transport::decode_with_scratch_bound(true_stream.as_slice(), scratch.path(), |_| Ok(std::io::sink())).unwrap();
+                entry["decode_scratch"] = bound.into();
+            }
+            units.insert(path.clone(), entry);
             objects.insert(path, body);
         }
         for (name, b) in &bytes {
