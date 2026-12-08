@@ -1333,6 +1333,7 @@ jobs:
             COMPRESS_RC=0
             nice -n 10 python3 "$GITHUB_WORKSPACE/geocoder/builder/tools/compress_index.py" "$WORKDIR/output" \
               --transport-bin "$GITHUB_WORKSPACE/geocoder/search/target/release/geocoder-transport" \
+              --search-budget-bin "$GITHUB_WORKSPACE/geocoder/search/target/release/place-search" \
               --late-search "$WORKDIR/place-search.status" --late-search-taken "$WORKDIR/place-search.taken" \
               --upload "s3://$S3_BUCKET/$S3_PREFIX/builds/$NEW_DATE" --upload-after "$WORKDIR/prefix.cleared" \
               --upload-cmd "s5cmd --endpoint-url $S3_ENDPOINT --retry-count 10 --numworkers 16 run" || COMPRESS_RC=$?
@@ -1569,6 +1570,7 @@ jobs:
             COMPRESS_RC=0
             nice -n 10 python3 "$GITHUB_WORKSPACE/geocoder/builder/tools/compress_index.py" "$WORKDIR/output" \
               --transport-bin "$GITHUB_WORKSPACE/geocoder/search/target/release/geocoder-transport" \
+              --search-budget-bin "$GITHUB_WORKSPACE/geocoder/search/target/release/place-search" \
               --late-search "$WORKDIR/place-search.status" --late-search-taken "$WORKDIR/place-search.taken" \
               --upload "s3://$S3_BUCKET/$S3_PREFIX/builds/$NEW_DATE" \
               --upload-cmd "s5cmd --endpoint-url $S3_ENDPOINT --retry-count 10 --numworkers 16 run" || COMPRESS_RC=$?

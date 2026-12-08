@@ -725,6 +725,48 @@ streets) builds the format 3 index described below on the device and takes no
 chain files. The binding (`openPlaceSearch`) searches a dataset holding
 `search_chains.bin` with the core, and any other with the format 3 index.
 
+### Device disk figures
+
+`configurations.json.search_budgets` keys each pair of byte counts by
+`region/mode/quality/poi_tier/names`. Water uses a separate reverse-geocoding
+directory and never enters the device index or its fingerprint. The binding's
+`searchBudget(manifest, selection)` returns the planner's `searchBytes` and
+`searchScratch`, or `null` when the mirror lacks a usable row.
+
+`search_bytes` counts the logical file lengths of the installed portable index,
+including its metadata. `search_scratch` counts the maximum simultaneous logical
+length of its temporary files, including unlinked open files. Staged output
+files become the installed index and count toward `search_bytes` only.
+Filesystem allocation units and directory overhead depend on the device.
+
+The publisher runs `place-search measure-device SET NEW_INDEX` on Linux. It
+opens a fresh index through the binding's regional engine choice with portable
+metadata, one thread and the default 16 MiB sort. It measures every distinct
+search input in the aggregate region, comparing file names and SHA-256 hashes
+for the complete flat dataset of a core. Its string-directory footprint affects
+the available sort memory even for an address tier whose strings are never
+searched. Format 3 can omit reverse-only street and address data from this
+comparison. It stores separate
+places and POI output groups with one shared metadata file. Their installed
+payload lengths add. Their scratch lifetimes overlap because `build::build`
+retains both groups' sort runs before merging either. Format 14 interleaves
+places and POIs in shared entity, dictionary, posting and membership tables.
+The publisher measures Custom combinations with the same engine as the device.
+
+For regions with distinct inputs, the publisher scales each aggregate figure
+by the largest regional share of the place rows, admin polygons, POI rows,
+primary-name pools and localized name bundles. For a regional input of length
+`r` and its aggregate length `p`, the contribution is
+`ceil(aggregate_bytes * 5 * r / (4 * (p + 1 MiB)))`. It takes the largest
+contribution and adds 1 MiB. The denominator offset keeps a shared empty
+dictionary from assigning a whole-planet budget to every region. The margin
+and fixed allowance cover the measured differences in name density, fixed
+tables and sort runs. This is an empirical regional bound. Recheck it against
+fresh device builds across all regions when changing the formats or datasets.
+Where inputs match an aggregate measurement, use it directly. A shipped
+regional core provides its exact installed size from the payload files and the
+portable form of `search_meta.json`. Its scratch still uses the device rule.
+
 On planet-b, the eleven format 14 files for Addresses (full mode, all
 POIs) total 680.20 MiB to download with zstd 1.5.7 at level 18 and
 1,477.81 MiB on disk. The two polygon membership files account for

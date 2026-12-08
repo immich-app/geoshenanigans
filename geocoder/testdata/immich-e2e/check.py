@@ -184,6 +184,9 @@ class Fixture(unittest.TestCase):
             self.assertIn("missing search index", never)
             self.assertEqual((built, current), ("built", "current"))
             self.assertFalse((relocated / "search").exists())
+            selection = stamp["selection"]
+            key = "/".join(selection[a] for a in ("region", "mode", "quality", "poi_tier", "names"))
+            self.assertEqual(sum(p.stat().st_size for p in index.iterdir()), manifest["search_budgets"][key]["search_bytes"])
             self.check_search(relocated, index, rows("cities.tsv") + [LANDMARK])
             self.check_reverse(relocated, "cities", True)
 

@@ -1,0 +1,166 @@
+"""Device search footprints in logical bytes, keyed by region/mode/quality/poi_tier/names.
+
+Only the aggregate extract gets extra index builds. Water lives outside either search engine's
+inputs. Format 3 writes places and POI outputs separately, but holds both sets of sort runs during
+the places merge. A core shares its entity, dictionary, postings and membership tables. Therefore
+measure the combination for Custom as well. Identical effective search files share one measurement.
+"""
+import itertools
+import json
+import os
+import subprocess
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import build_search_indexes as indexes
+
+FIELDS = ("search_bytes", "search_scratch")
+JS_INTEGER_LIMIT = 1 << 53
+CORE_CHAINS = "search_chains.bin"
+
+# Format 3 reads place/admin/POI records. These reverse-only files never enter its sources or
+# its dataset fingerprint. Keep unknown files in the identity.
+REVERSE_ONLY = {"geo_cells.bin", "geo_entries.bin", "street_ways.bin", "street_nodes.bin", "way_parents.bin",
+                "way_postcodes.bin", "strings_street.bin", "strings_addr.bin", "strings_postcode.bin", "attribution.json",
+                "addr_points.bin", "addr_vertices.bin", "addr_index.bin", "addr_postcodes.bin", "addr_cities.bin",
+                "interp_nodes.bin", "interp_ways.bin", "interp_postcodes.bin", "postcode_centroids.bin",
+                "postcode_centroid_cells.bin", "postcode_grid.bin", "postal_cities.bin"}
+# Features, primary names and alternate-name bundles can have very different geographic densities.
+REGIONAL_INPUTS = {"place_nodes.bin", "admin_polygons.bin", "poi_records.bin", "strings_core.bin",
+                   "strings_poi.bin", "strings_tags_core.bin", "strings_tags_poi.bin"}
+REGIONAL_FIXED_BYTES = 1 << 20
+REGIONAL_MARGIN_NUMERATOR = 5
+REGIONAL_MARGIN_DENOMINATOR = 4
+PORTABLE_CORE_FIELDS = ("entities", "terms", "postings", "bytes", "dataset")
+
+
+def checked(value):
+    if not isinstance(value, dict) or set(value) != set(FIELDS) or any(
+            type(value[k]) != int or not 0 <= value[k] <= JS_INTEGER_LIMIT for k in FIELDS):
+        raise ValueError(f"Invalid device search budget: {value!r}")
+    return value
+
+
+def validate(table):
+    if not isinstance(table, dict):
+        raise ValueError("Invalid search_budgets")
+    for key, budget in table.items():
+        axes = key.split("/")
+        if len(axes) != len(indexes.AXES) + 1 or not all(axes):
+            raise ValueError(f"Invalid search budget key: {key}")
+        checked(budget)
+
+
+def project(whole_bytes, whole_inputs, regional_inputs):
+    scaled = 0
+    for name, size in regional_inputs.items():
+        if size:
+            total = whole_inputs.get(name, 0)
+            if not total:
+                raise ValueError(f"Missing aggregate search input {name}")
+            numerator = whole_bytes * size * REGIONAL_MARGIN_NUMERATOR
+            denominator = (total + REGIONAL_FIXED_BYTES) * REGIONAL_MARGIN_DENOMINATOR
+            scaled = max(scaled, (numerator + denominator - 1) // denominator)
+    return scaled + REGIONAL_FIXED_BYTES
+
+
+def portable_bytes(directory, files):
+    meta = json.loads((directory / "search_meta.json").read_bytes())
+    core = meta["core"]
+    meta["core"] = {k: core[k] for k in PORTABLE_CORE_FIELDS}
+    sizes = {f: (directory / f).stat().st_size for f in files if f != "search_meta.json"}
+    if sizes != core["bytes"]:
+        raise ValueError(f"Shipped core size mismatch in {directory}")
+    return sum(sizes.values()) + len(json.dumps(meta, indent=2, sort_keys=True, ensure_ascii=False).encode())
+
+
+def identity(paths, files):
+    named = [(os.path.basename(p), files[p]["sha256"]) for p in paths]
+    # CoreRecords::string_directory_bytes includes the reverse string tiers in the device sort
+    # budget. Match the complete flat set for a core, even when two finished indexes are identical.
+    if any(name == CORE_CHAINS for name, _ in named):
+        return tuple(sorted(named))
+    return tuple(sorted(pair for pair in named if pair[0] not in REVERSE_ONLY))
+
+
+def selections(cfg, region, files):
+    for values in itertools.product(*(cfg["axes"][axis]["values"] for axis in indexes.AXES)):
+        sel = dict(zip(indexes.AXES, values), region=region, water="none")
+
+        def matches(when):
+            return all(sel[k] == v for k, v in when.items())
+
+        if any(matches(c["when"]) and not matches(c["requires"]) for c in cfg.get("constraints", [])):
+            continue
+        paths, optional = indexes.resolve(cfg, sel)
+        if not paths or any(p not in files for p in paths if p not in optional):
+            continue  # Regional extracts need not contain every component.
+        yield sel, [p for p in paths if p in files]
+
+
+def measure(out, binary, paths):
+    with tempfile.TemporaryDirectory(prefix="device-search-") as directory:
+        root = Path(directory)
+        indexes.link_set(out, paths, (), root / "dataset")
+        result = subprocess.run([binary, "measure-device", root / "dataset", root / "index"],
+                                check=True, stdout=subprocess.PIPE, text=True)
+        return checked(json.loads(result.stdout))
+
+
+def publish(cfg, out, aggregate, binary, jobs):
+    files = cfg["files"]
+
+    def weights(paths):
+        return {os.path.basename(p): files[p]["size_raw"] for p in paths if os.path.basename(p) in REGIONAL_INPUTS}
+
+    aggregate_rows = list(selections(cfg, aggregate, files))
+    unique = {identity(paths, files): (sel, paths) for sel, paths in aggregate_rows}
+    start = time.monotonic()
+
+    def build(job):
+        sel, paths = job
+        label = "/".join(sel[a] for a in ("region",) + indexes.AXES)
+        try:
+            return measure(out, binary, paths)
+        except (ValueError, OSError, subprocess.CalledProcessError) as error:
+            raise ValueError(f"Could not measure device search for {label}: {error}") from error
+
+    # Start long single-threaded cores first so they do not form a tail behind short format 3 builds.
+    def build_cost(signature):
+        uses_core = any(name == CORE_CHAINS for name, _ in signature)
+        return uses_core, sum(weights(unique[signature][1]).values())
+
+    order = sorted(unique, key=build_cost, reverse=True)
+    print(f"Measuring {len(unique)} device search indexes for {aggregate}", flush=True)
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        measured = dict(zip(order, pool.map(build, (unique[key] for key in order))))
+    sources = {}
+    table = {}
+    for sel, paths in aggregate_rows:
+        key = "/".join(sel[a] for a in indexes.AXES)
+        budget = measured[identity(paths, files)]
+        sources[key] = (budget, weights(paths))
+        table[f"{aggregate}/{key}"] = budget
+
+    search = cfg["search_index"]
+    for region in cfg["axes"]["region"]["values"]:
+        if region == aggregate:
+            continue
+        for sel, paths in selections(cfg, region, files):
+            key = "/".join(sel[a] for a in indexes.AXES)
+            exact = measured.get(identity(paths, files))
+            if exact is not None:
+                table[f"{region}/{key}"] = exact
+                continue
+            base, inputs = sources[key]
+            regional = weights(paths)
+            budget = {field: project(base[field], inputs, regional) for field in FIELDS}
+            if any(all(sel[k] == v for k, v in spec.items()) for spec in search["shipped"]):
+                directory = indexes.substitute(search["dir"], sel)
+                if all(f"{directory}/{name}" in files for name in search["files"]):
+                    budget["search_bytes"] = portable_bytes(Path(out) / directory, search["files"])
+            table[f"{region}/{key}"] = checked(budget)
+    print(f"Published {len(table)} device search budgets in {time.monotonic() - start:.1f}s", flush=True)
+    return dict(sorted(table.items()))

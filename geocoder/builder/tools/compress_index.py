@@ -114,6 +114,7 @@ import json
 import math
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -125,6 +126,7 @@ from itertools import count
 LEVEL = "-18"
 BYTES_PER_THREAD = 32 << 20
 MAX_THREADS_PER_FILE = 8
+CPUS_PER_DEVICE_BUILD = 4
 
 # A child (a file's zstd, a unit's encode and its zstd, its verify) still running past CHILD_SECONDS and a second
 # per CHILD_BYTES_PER_SECOND of its item has stalled: it is killed and waited for, and its item fails. Far past a
@@ -602,6 +604,7 @@ def seconds(text):
 def main():
     args = argparse.ArgumentParser()
     args.add_argument("out")
+    args.add_argument("--search-budget-bin", help="place-search executable (default: beside geocoder-transport)")
     args.add_argument("--aggregate-region", default="planet", help="published directory of the whole input extract")
     args.add_argument("--transport-bin", required=True, help="geocoder-transport, which encodes and verifies the units")
     args.add_argument("--upload", default="")
@@ -773,6 +776,15 @@ def main():
     # Stable ordering for deterministic diffs.
     cfg["files"] = dict(sorted(files.items()))
     cfg["units"] = dict(sorted(table.items()))
+    if "search_index" in cfg:
+        # Standalone publishers run Python in isolated mode; import this sibling from the tools directory.
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from search_budgets import publish, validate
+        if "search_budgets" in cfg:
+            validate(cfg["search_budgets"])
+        transport = shutil.which(opts.transport_bin) or opts.transport_bin
+        binary = opts.search_budget_bin or os.path.join(os.path.dirname(transport), "place-search")
+        cfg["search_budgets"] = publish(cfg, out, opts.aggregate_region, binary, max(1, budget // CPUS_PER_DEVICE_BUILD))
     cfg["component_sizes"] = component_sizes(cfg, cfg["files"], cfg["units"])
     if "presets" in cfg:
         published = published_presets(cfg, cfg["files"])
