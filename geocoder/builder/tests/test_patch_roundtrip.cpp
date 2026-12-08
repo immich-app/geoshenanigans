@@ -1436,6 +1436,37 @@ TEST(patch_round_trip_keeps_centroids_when_a_string_changes_tier_in_the_same_cel
     CHECK_EQ(merge_records(trip, postcode_files::CENTROIDS_FILE), std::string("m/i/d/r=50/1/1/0"));
 }
 
+TEST(patch_round_trip_keeps_centroids_when_removed_postcode_ids_are_reused) {
+    constexpr uint32_t kept = 64, removed = 32, added_strings = 64, first_code = 10000;
+    auto postcode_pool = [](uint32_t first, uint32_t count) {
+        std::string pool;
+        for (uint32_t i = 0; i < count; ++i) pool += std::to_string(first + i) + '\0';
+        return std::vector<char>(pool.begin(), pool.end());
+    };
+    BuildDir old_d, new_d;
+    old_d["strings_postcode.bin"] = postcode_pool(first_code + added_strings, kept + removed);
+    new_d["strings_postcode.bin"] = postcode_pool(first_code, added_strings + kept);
+
+    std::vector<postcode_files::LogicalCentroid> old_rows, new_rows;
+    for (uint32_t i = 0; i < kept; ++i) {
+        auto row = test_centroid(52.f + float(i) * 0.001f, 13.f, i, DE, 7);
+        old_rows.push_back(row);
+        row.postcode_id += added_strings;
+        new_rows.push_back(row);
+    }
+    // Each removed row has the point and the new numeric id of a survivor.
+    for (uint32_t i = 0; i < removed; ++i) {
+        auto row = old_rows[i];
+        row.postcode_id = kept + i;
+        old_rows.push_back(row);
+    }
+    put_centroids(old_d, old_rows);
+    put_centroids(new_d, new_rows);
+    const RoundTrip trip = round_trip(old_d, new_d);
+    CHECK(trip.mismatches.empty());
+    CHECK_EQ(merge_records(trip, postcode_files::CENTROIDS_FILE), std::string("m/i/d/r=64/0/32/0"));
+}
+
 // The own names of the polygons named by their place nodes (admin_own_names.bin, types.h
 // AdminOwnName), a slot and a core string each, ascending by slot, merge as records of a string
 // field. The old pool is A Bonn Hafen Mitte, the new one Bonn Hafen Kai Kiel Mitte, so every name

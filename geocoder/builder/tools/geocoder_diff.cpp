@@ -624,19 +624,23 @@ static MergeSequence merge_postcode_centroids(const MappedFileRW& old_data, cons
     const size_t old_count = old_data.size / sizeof(Row), new_count = new_data.size / sizeof(Row);
     auto key = [](const Row& r) { return std::tie(r.cell_key, r.postcode_id, r.country_code); };
 
-    // Remapping a postcode to a different string tier can move its old row
-    // across its whole cell. Look up each candidate in the sorted new rows
-    // without a lookahead bound, then copy the longest in-order subsequence
-    // of the byte-identical matches.
-    std::vector<uint32_t> old_of_new(new_count, NO_DATA);
+    // Remapping a postcode to another tier can move its row across its whole
+    // cell, so look it up in the sorted new rows. A removed postcode can
+    // retain a survivor's new numeric id. Keep both old candidates until
+    // the strictly increasing subsequence selects which one to copy.
+    std::vector<uint32_t> new_of_old(old_count, NO_DATA);
     for (size_t i = 0; i < old_count && new_count != 0; ++i) {
         const Row* found = std::lower_bound(new_rows, new_rows + new_count, key(old_rows[i]),
                                             [&](const Row& r, const auto& k) { return key(r) < k; });
         if (found != new_rows + new_count && std::memcmp(found, &old_rows[i], sizeof(Row)) == 0)
-            old_of_new[found - new_rows] = static_cast<uint32_t>(i);
+            new_of_old[i] = static_cast<uint32_t>(found - new_rows);
     }
+    const auto kept = identity_in_order(new_of_old);
+    std::vector<uint32_t> old_of_new(new_count, NO_DATA);
+    for (size_t i = 0; i < old_count; ++i)
+        if (kept[i]) old_of_new[new_of_old[i]] = static_cast<uint32_t>(i);
     return build_identity_merge_seq(old_data.data, old_data.size, new_data.data, new_data.size, sizeof(Row),
-                                    old_of_new, identity_in_order(old_of_new)).seq;
+                                    old_of_new, std::vector<uint8_t>(new_count, 1)).seq;
 }
 
 // --- Per-file merge result (computed in parallel, serialized sequentially) ---
