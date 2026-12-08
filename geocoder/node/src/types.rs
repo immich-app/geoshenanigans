@@ -99,7 +99,7 @@ interface! { UpdateEstimates {
 } }
 
 interface! { Manifest {
-    #[napi(ts_type = "Array<{ id: string; label?: string; description?: string; audience?: string | string[]; default?: boolean; update_estimates?: UpdateEstimates; selections: Selection }>")]
+    #[napi(ts_type = "Array<{ id: string; label?: string; description?: string; audience?: string | string[]; default?: boolean; update_estimates?: UpdateEstimates; recommended_memory_bytes?: number; selections: Selection }>")]
     pub presets: Value,
     #[napi(ts_type = "Record<keyof Selection, { values: Record<string, { [key: string]: unknown; count?: number }> }> & Record<'poi_tier' | 'water', { values: Record<string, { count: number }> }>")]
     pub axes: Value,

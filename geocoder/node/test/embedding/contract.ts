@@ -28,6 +28,9 @@ async function useGeocoder(dir: string, req: geocoder.PlanRequest, probe: geocod
   const manifest = req.builds[req.latest.latest].manifest;
   typed<typeof manifest.presets[number]['selections']['poi_tier']>(true);
   typed<typeof manifest.presets[number]['audience']>(true);
+  const memory: number | undefined = manifest.presets[0].recommended_memory_bytes;
+  // @ts-expect-error Cities omits the free-memory recommendation.
+  const requiredMemory: number = manifest.presets[0].recommended_memory_bytes;
   const estimates = manifest.presets[0].update_estimates;
   if (estimates) {
     const ssd: [number, number] = estimates.ssd_seconds;

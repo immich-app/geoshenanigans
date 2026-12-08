@@ -30,6 +30,17 @@ fn exposes_the_published_update_ranges_and_tier_counts() {
 }
 
 #[test]
+fn exposes_optional_free_memory_in_bytes() {
+    let catalog: Catalog = serde_json::from_value(template()).unwrap();
+    let memory = |id: &str| {
+        let preset = catalog.presets.iter().find(|p| p.id == id).unwrap();
+        preset.recommended_memory_bytes
+    };
+    assert_eq!(memory("cities"), None);
+    assert_eq!(memory("max"), Some(2 * 1024_u64.pow(3)));
+}
+
+#[test]
 fn resolves_only_published_audiences_and_axis_values() {
     let mut manifest = template();
     manifest["presets"][2]

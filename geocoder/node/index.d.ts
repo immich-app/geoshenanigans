@@ -128,7 +128,7 @@ export interface UpdateEstimates {
   hdd_seconds: [number, number];
 }
 export interface Manifest {
-  presets: Array<{ id: string; label?: string; description?: string; audience?: string | string[]; default?: boolean; update_estimates?: UpdateEstimates; selections: Selection }>;
+  presets: Array<{ id: string; label?: string; description?: string; audience?: string | string[]; default?: boolean; update_estimates?: UpdateEstimates; recommended_memory_bytes?: number; selections: Selection }>;
   axes: Record<keyof Selection, { values: Record<string, { [key: string]: unknown; count?: number }> }> & Record<'poi_tier' | 'water', { values: Record<string, { count: number }> }>;
   patch_raw_sizes?: Record<string, number>;
   /** Peak additional bytes during a verified apply, including its raw patch. */

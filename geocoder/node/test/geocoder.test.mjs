@@ -1399,6 +1399,14 @@ test('resolveSelection reads update ranges and numeric tier counts from the mirr
   assert.throws(() => api.resolveSelection(manifest, 'streets', {}, 'immich'), /integer|u64/);
 });
 
+test('resolveSelection accepts optional free memory in bytes', () => {
+  const manifest = catalogManifest();
+  const max = manifest.presets.find((p) => p.id === 'max');
+  assert.deepEqual(api.resolveSelection(manifest, 'max', {}, 'immich'), max.selections);
+  max.recommended_memory_bytes = '2 GiB';
+  assert.throws(() => api.resolveSelection(manifest, 'max', {}, 'immich'), /integer|u64/);
+});
+
 test('stampMatches detects preset redefinitions and can match a bundled generation offline', () => {
   const manifest = catalogManifest();
   const preset = manifest.presets.find((p) => p.id === 'cities');

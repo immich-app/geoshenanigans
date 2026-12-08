@@ -25,6 +25,7 @@ pub struct Preset {
     pub description: Option<String>,
     pub audience: Option<Audiences>,
     pub update_estimates: Option<UpdateEstimates>,
+    pub recommended_memory_bytes: Option<u64>,
     pub selections: BTreeMap<String, String>,
 }
 

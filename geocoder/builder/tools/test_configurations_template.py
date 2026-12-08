@@ -40,6 +40,19 @@ class UpdateEstimatesTest(unittest.TestCase):
         })
 
 
+class RecommendedMemoryTest(unittest.TestCase):
+    def test_free_memory_recommendations_in_bytes(self):
+        mib = 1024 ** 2
+        gib = 1024 ** 3
+        recommended = {p["id"]: p["recommended_memory_bytes"] for p in load_template()["presets"]
+                       if "recommended_memory_bytes" in p}
+        self.assertEqual(recommended, {
+            "standard": 512 * mib, "streets": 512 * mib, "addresses": 2 * gib, "max": 2 * gib,
+        })
+        for value in recommended.values():
+            self.assertIs(type(value), int)
+
+
 class NamesAxisTest(unittest.TestCase):
     def test_presets_choose_a_name_tier(self):
         cfg = load_template()
