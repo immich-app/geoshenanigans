@@ -2852,6 +2852,21 @@ impl Index {
         self.find_admin_in(&mut AdminScan::new(self, lat, lng), PlaceFeature::Point(lat, lng))
     }
 
+    /// The country code that a point's address would display.
+    pub fn country_code_at(&self, lat: f64, lng: f64) -> Option<[u8; 2]> {
+        let mut scan = AdminScan::new(self, lat, lng);
+        let mut codes = scan.rings.iter().map(|(_, poly)| poly.country_code).filter(|&code| code != 0);
+        let code = codes.next()?;
+        // A containing level-2 polygon supplies the fallback country. When every coded
+        // row agrees, neither address ranking nor any other polygon's geometry can change it.
+        if codes.all(|other| other == code) && scan.rings.iter().any(|&(id, poly)| {
+            poly.admin_level == 2 && poly.area > 0.0 && poly.country_code == code && scan.pip.holds(self, id, &poly)
+        }) {
+            return country_code_bytes(code);
+        }
+        self.find_admin_in(&mut scan, PlaceFeature::Point(lat, lng)).country_code
+    }
+
     /// `find_admin` over a scan the caller may share with the other admin lookups of the point,
     /// the rows of the address hanging from `feature` (area_rows) of a result at the point.
     pub fn find_admin_in(&self, scan: &mut AdminScan, feature: PlaceFeature<'_>) -> AdminResult<'_> {
@@ -13885,6 +13900,28 @@ mod admin_scan_tests {
     // Egypt north of 22°N; Sudan south of it.
     const EGYPT: (f64, f64, f64, f64) = (22.0, 25.0, 31.6, 36.9);
     const SUDAN: (f64, f64, f64, f64) = (8.7, 21.8, 22.0, 38.6);
+
+    #[test]
+    fn country_lookup_agrees_with_address_rows_and_boundary_fallback() {
+        let country = |interior| ring("Egypt", 2, 97.0, EGYPT, &[(0, interior)]);
+        let neighbour = || Ring { country: b"sd", ..ring("Sudan", 2, 190.0, SUDAN, &[(0, false)]) };
+        let cases = [
+            (vec![], None),
+            (vec![Ring { country: &[0; 2], ..country(true) }], None),
+            (vec![country(true), ring("State", 4, 38.0, EGYPT, &[(0, false)])], Some(*b"eg")),
+            (vec![country(false)], Some(*b"eg")),
+            (vec![neighbour(), country(false)], Some(*b"eg")),
+            (vec![country(true), Ring { area: 10.0, country: b"sd", ..country(true) }], Some(*b"sd")),
+            (vec![neighbour()], None),
+            (vec![Ring { area: 0.0, ..country(true) }], None),
+            (vec![Ring { verts: Vec::new(), ..country(true) }], None),
+        ];
+        for (rings, expected) in cases {
+            let index = admin_index(&rings);
+            assert_eq!(index.find_admin(Q.0, Q.1).country_code, expected);
+            assert_eq!(index.country_code_at(Q.0, Q.1), expected);
+        }
+    }
 
     #[test]
     fn find_admin_reads_only_the_points_own_cell() {

@@ -98,7 +98,7 @@ pub fn parent_cc(geo: &Index, parent: u32, point: Option<(f32, f32)>) -> [u8; 2]
         }
     }
     point
-        .and_then(|(lat, lng)| geo.find_admin(f64::from(lat), f64::from(lng)).country_code)
+        .and_then(|(lat, lng)| geo.country_code_at(f64::from(lat), f64::from(lng)))
         .map_or([0, 0], |cc| cc.map(|b| b.to_ascii_uppercase()))
 }
 
