@@ -850,7 +850,9 @@ class PostBuildTest(unittest.TestCase):
         self.addCleanup(end_job)
         shutil.copy(os.path.join(HERE, "cpu_budget.sh"), tools)
         with open(os.path.join(tools, "place_search_indexes.sh"), "w") as f:
-            f.write(f'#!/bin/sh\ncase "$*" in *--device-budgets*) kind=device;; *) kind=place;; esac\necho "$@" > {root}/$kind.args\nuntil [ -e {release} ]; do /usr/bin/sleep 0.05; done\nexit 3\n')
+            f.write(f'#!/bin/sh\ncase "$*" in *--device-budgets*) kind=device;; *) kind=place;; esac\n'
+                    f'chrt -p $$ > {root}/$kind.policy\ntaskset -pc $$ > {root}/$kind.cpus\n'
+                    f'echo "$@" > {root}/$kind.args\nuntil [ -e {release} ]; do /usr/bin/sleep 0.05; done\nexit 3\n')
         os.chmod(os.path.join(tools, "place_search_indexes.sh"), 0o755)
         env = {"PATH": os.path.dirname(sys.executable) + ":" + os.environ["PATH"], "WORKDIR": work, "RUNNER_TEMP": root,
                "GITHUB_WORKSPACE": os.path.join(root, "ws")}
@@ -886,7 +888,23 @@ class PostBuildTest(unittest.TestCase):
         while time.time() < deadline and not written(device_status):
             time.sleep(0.05)
         self.assertEqual(written(device_status), "3\n")
-        self.assertIn("--device-budgets " + os.path.join(work, "device-budgets.json"), written(os.path.join(root, "device.args")))
+        device_args = written(os.path.join(root, "device.args")).split()
+        self.assertEqual(device_args[:4], [os.path.join(work, "output"),
+                                           os.path.join(root, "ws", "geocoder/search/target/release/place-search"),
+                                           os.path.join(root, "search.status"), "1800"])
+        options = dict(zip(device_args[4::2], device_args[5::2]))
+        self.assertEqual(options, {"--device-budgets": os.path.join(work, "device-budgets.json")})
+        # The measurements run at idle priority, the place search does not, and both run on the budget's CPUs, as
+        # does the step's own shell and so every step that starts while the measurements run.
+        self.assertIn("SCHED_IDLE", written(os.path.join(root, "device.policy")))
+        self.assertIn("SCHED_OTHER", written(os.path.join(root, "place.policy")))
+        budget_cpus = written(os.path.join(work, "budget.cpus")).strip()
+        expected = budget_cpus.split(",")
+        for kind in ("device", "place"):
+            listed = written(os.path.join(root, f"{kind}.cpus")).rsplit(":", 1)[1].strip()
+            cpus = [str(c) for part in listed.split(",") for c in (
+                range(int(part.split("-")[0]), int(part.split("-")[-1]) + 1))]
+            self.assertEqual(cpus, expected, kind)
 
     def test_failed_measurements_hold_the_catalog_and_fail_the_existing_search_gate(self):
         done, work = self.run_patch_step(fetch_status="0\n", budget_status="124\n")

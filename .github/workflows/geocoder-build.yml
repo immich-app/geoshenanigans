@@ -1279,6 +1279,10 @@ jobs:
       # the build is stopped. A failed one is left out (its clients build
       # theirs on the device) and fails the run once the data is up: Compress
       # index files reads the status.
+      # The device search measurements (search_budgets.py) start beside it, at
+      # idle priority, on the budget's CPUs (cpu_budget.sh --cpus), as does all
+      # of the night's work from here while they run: no more CPUs than the
+      # quota, so they take only the CPU time the rest leaves.
       - name: Build place search indexes
         env:
           WORKDIR: ${{ steps.setup.outputs.workdir }}
@@ -1286,17 +1290,16 @@ jobs:
         run: |
           TOOLS="$GITHUB_WORKSPACE/geocoder/builder/tools"
           rm -f "$WORKDIR"/device-budgets.{json,json.part,status,failed,pid}
-          read -r FOREGROUND DEVICE < <("$TOOLS/cpu_budget.sh" --search-masks)
-          echo "$FOREGROUND" > "$WORKDIR/foreground.cpus"
+          CPUS=$("$TOOLS/cpu_budget.sh" --cpus)
+          echo "$CPUS" > "$WORKDIR/budget.cpus"
+          taskset -pc "$CPUS" $$ > /dev/null
           # Each job has its own session, timeout, scratch and exit status.
           # shellcheck disable=SC2016
           setsid nohup bash -c '"$@"; echo $? > "$0"' "$WORKDIR/device-budgets.status" \
-            taskset -c "$DEVICE" nice -n 19 "$TOOLS/place_search_indexes.sh" "$WORKDIR/output" \
+            chrt --idle 0 "$TOOLS/place_search_indexes.sh" "$WORKDIR/output" \
             "$GITHUB_WORKSPACE/geocoder/search/target/release/place-search" "$RUNNER_TEMP/search.status" 1800 \
             --device-budgets "$WORKDIR/device-budgets.json" > "$WORKDIR/device-budgets.log" 2>&1 < /dev/null &
           echo "$!" > "$WORKDIR/device-budgets.pid"
-          echo "$DEVICE" > "$WORKDIR/device.cpus"
-          taskset -pc "$FOREGROUND" $$ > /dev/null
           # The inner script expands its own arguments ($0 is the status file).
           # shellcheck disable=SC2016
           setsid nohup bash -c '"$@"; echo $? > "$0"' "$WORKDIR/place-search.status" \
@@ -1317,8 +1320,8 @@ jobs:
           NEW_DATE: ${{ steps.setup.outputs.today }}
           RUNNER_TEMP: ${{ runner.temp }}
         run: |
-          if [ -s "$WORKDIR/foreground.cpus" ] && ! [ -s "$WORKDIR/device-budgets.status" ]; then
-            taskset -pc "$(cat "$WORKDIR/foreground.cpus")" $$ > /dev/null
+          if [ -s "$WORKDIR/budget.cpus" ] && ! [ -s "$WORKDIR/device-budgets.status" ]; then
+            taskset -pc "$(cat "$WORKDIR/budget.cpus")" $$ > /dev/null
           fi
           S5="s5cmd --endpoint-url $S3_ENDPOINT --retry-count 5 --numworkers 32"
 
@@ -1437,9 +1440,12 @@ jobs:
             SEARCH_RESERVE_KIB=$((16 * 1024 * 1024))
             MEM_RESERVE_KIB=$((6 * 1024 * 1024))
           fi
-          if [ -s "$WORKDIR/device.cpus" ] && ! [ -s "$WORKDIR/device-budgets.status" ]; then
-            # Per device build, leave room for its staged index, sort files and private memory.
-            DEVICE_JOBS=$(awk -F, '{print NF}' "$WORKDIR/device.cpus")
+          if [ -s "$WORKDIR/budget.cpus" ] && ! [ -s "$WORKDIR/device-budgets.status" ]; then
+            # Per device build (a quarter of the budget's CPUs, search_budgets.py
+            # DEVICE_JOB_DIVISOR), leave room for its staged index, sort files
+            # and private memory.
+            DEVICE_JOBS=$(( $(awk -F, '{print NF}' "$WORKDIR/budget.cpus") / 4 ))
+            [ "$DEVICE_JOBS" -ge 1 ] || DEVICE_JOBS=1
             SEARCH_RESERVE_KIB=$((SEARCH_RESERVE_KIB + DEVICE_JOBS * 6 * 1024 * 1024))
             MEM_RESERVE_KIB=$((MEM_RESERVE_KIB + DEVICE_JOBS * 512 * 1024))
           fi
@@ -1551,8 +1557,8 @@ jobs:
           NEW_DATE: ${{ steps.setup.outputs.today }}
           RUNNER_TEMP: ${{ runner.temp }}
         run: |
-          if [ -s "$WORKDIR/foreground.cpus" ] && ! [ -s "$WORKDIR/device-budgets.status" ]; then
-            taskset -pc "$(cat "$WORKDIR/foreground.cpus")" $$ > /dev/null
+          if [ -s "$WORKDIR/budget.cpus" ] && ! [ -s "$WORKDIR/device-budgets.status" ]; then
+            taskset -pc "$(cat "$WORKDIR/budget.cpus")" $$ > /dev/null
           fi
           # Patch generation compresses alongside its diffs; a fresh build
           # (or a failed background run) compresses here, streaming the

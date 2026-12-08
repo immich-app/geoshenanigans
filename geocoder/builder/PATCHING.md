@@ -748,10 +748,12 @@ shipped files it actually took. A failed or timed-out device job holds the
 catalog and trips the nightly's final place-search failure step. Standalone
 compression can measure synchronously.
 
-The device job uses up to a quarter of the quota-aware CPU budget at nice 19.
-Foreground work starting while it runs shares the other CPUs. On small hosts
-the foreground keeps the eight CPU slots needed to preserve zstd's thread
-settings, sharing one CPU with the device worker when necessary.
+The device job runs at idle priority (`SCHED_IDLE`) on the budget's CPUs
+(`cpu_budget.sh --cpus`: the first in the job's affinity, as many as its CPU
+quota allows), one build per four of them at once. Each step that starts while
+it runs is pinned to the same CPUs. With no more CPUs than its quota the job is
+never throttled, so the device builds take only the CPU time that compression,
+the place search and the patches leave, and add none of theirs to it.
 
 The publisher runs `place-search measure-device SET NEW_INDEX` on Linux. It
 opens a fresh index through the binding's regional engine choice with portable

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: cpu_budget.sh [--search-masks]
+# Usage: cpu_budget.sh [--cpus]
 #
 # The CPUs the nightly's tools size their threads and jobs by: those this
 # process may run on (nproc), or fewer under a CPU quota, the tightest from
@@ -47,17 +47,10 @@ while IFS=: read -r _ controllers at; do
     at=${at%/*}
   done
 done < <(cat "$root/proc/self/cgroup" 2> /dev/null)
-if [ "${1:-}" = --search-masks ]; then
-  # taskset needs CPU IDs inside our affinity. Cap their count by the same quota as every job.
-  exec python3 -I -c '
-import os, sys
-cpus = sorted(os.sched_getaffinity(0))[:int(sys.argv[1])]
-# Keep the compressor thread setting, up to eight workers per file, so its bytes stay identical.
-max_zstd_threads = 8
-device_divisor = 4
-count = max(1, min(len(cpus) // device_divisor, len(cpus) - max_zstd_threads))
-foreground = cpus[:-count] if len(cpus) > max_zstd_threads else cpus
-print(",".join(map(str, foreground)), ",".join(map(str, cpus[-count:])))
-' "$budget"
+if [ "${1:-}" = --cpus ]; then
+  # The budget's CPUs, the first in this process's affinity, for taskset: a job
+  # pinned to no more CPUs than its quota is never throttled, so work it runs at
+  # idle priority takes only the CPU time its other work leaves.
+  exec python3 -I -c 'import os, sys; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:int(sys.argv[1])])))' "$budget"
 fi
 echo "$budget"

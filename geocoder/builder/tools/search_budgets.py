@@ -41,6 +41,9 @@ REGIONAL_SHARE_OFFSET = 256 << 10
 REGIONAL_MARGIN_NUMERATOR = 5
 REGIONAL_MARGIN_DENOMINATOR = 4
 PORTABLE_CORE_FIELDS = ("entities", "terms", "postings", "bytes", "dataset")
+# Background measurements take the CPU time the night's other work leaves (idle priority on the job's
+# CPUs), one build per DEVICE_JOB_DIVISOR CPUs of its budget at once.
+DEVICE_JOB_DIVISOR = 4
 
 
 def checked(value):
@@ -210,9 +213,9 @@ if __name__ == "__main__":
     parser.add_argument("--aggregate-region", default="planet")
     args = parser.parse_args()
     cfg = json.loads((args.out / "configurations.json").read_bytes())
-    jobs = indexes.cpu_budget()
-    cfg["files"] = aggregate_files(cfg, args.out, args.aggregate_region, jobs)
-    result = measure_aggregate(cfg, args.out, args.aggregate_region, args.binary, jobs)
+    cpus = indexes.cpu_budget()
+    cfg["files"] = aggregate_files(cfg, args.out, args.aggregate_region, cpus)
+    result = measure_aggregate(cfg, args.out, args.aggregate_region, args.binary, max(1, cpus // DEVICE_JOB_DIVISOR))
     partial = Path(str(args.result) + ".part")
     partial.write_text(json.dumps(result))
     partial.replace(args.result)
