@@ -354,6 +354,20 @@ TEST(an_island_at_the_antimeridian_keeps_its_rings) {
     CHECK(counts.at_edge == 1u);
 }
 
+TEST(cities_keeps_both_sides_of_a_shared_island_outline_on_the_fine_grid) {
+    const auto islands = store_of({{box(20, 20, 20.3, 20.3)}, {box(20.1, 20.3045, 20.101, 20.305)}});
+    land::OutlineCounts fine_counts, counts;
+    std::vector<uint8_t> keep = {1, 1};
+    const auto fine = outlines_of(islands, {0, 1}, {1, 0}, keep, 1, fine_counts);
+    keep = {1, 1};
+    const land::IslandShapes shapes(islands);
+    const auto cities = land::outward_outlines(islands, shapes, {0, 1}, {1, 0}, keep, 2, counts,
+                                               land::kOutlineMinimalGridExponent);
+    REQUIRE(fine_counts.clipped > 0);
+    CHECK(cities.polygons == fine);
+    CHECK(cities.keep_fine == std::vector<bool>({true, true}));
+}
+
 TEST(cities_island_outlines_snap_to_the_grid_and_keep_original_rings_fine) {
     const std::vector<std::vector<Ring>> polygons = {
         {box(10.10001, 20.10001, 10.20001, 20.20001)},

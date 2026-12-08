@@ -12,6 +12,7 @@
 #include <s2/s2cell.h>
 #include <s2/s2cell_id.h>
 #include <s2/s2cell_union.h>
+#include <s2/s2closest_edge_query.h>
 #include <s2/s2convex_hull_query.h>
 #include <s2/s2edge_distances.h>
 #include <s2/s2builder.h>
@@ -554,7 +555,6 @@ OutlinePolygons outward_outlines(const AdminExactRings& islands, const IslandSha
     const bool snap_output = output_grid_exponent != kOutlineGridExponent;
     const s2builderutil::IntLatLngSnapFunction grid(kOutlineGridExponent);
     const s2builderutil::IntLatLngSnapFunction output_grid(output_grid_exponent);
-    // Include outlines that can meet only after both move to the output grid.
     std::vector<S2LatLngRect> reach_of(n, S2LatLngRect::Empty());
     Buckets buckets;
     Buckets outlines;
@@ -562,10 +562,6 @@ OutlinePolygons outward_outlines(const AdminExactRings& islands, const IslandSha
         if (!islands.polygons[p].ring_count) continue;
         const Plan* plan = plan_of[p] != UINT32_MAX ? &plans[plan_of[p]] : nullptr;
         reach_of[p] = plan && plan->outline ? plan->outline->GetRectBound() : box(p);
-        if (snap_output && plan && plan->outline) {
-            const auto island_bounds = shapes.island(p)->GetRectBound();
-            reach_of[p] = reach_of[p].Union(island_bounds).ExpandedByDistance(grid.snap_radius() + output_grid.snap_radius());
-        }
         buckets.add(p, reach_of[p]);
         if (plan && plan->outline) outlines.add(p, reach_of[p]);
     }
@@ -687,42 +683,6 @@ OutlinePolygons outward_outlines(const AdminExactRings& islands, const IslandSha
             return;
         }
         auto kept_outline = outline_shape(rings);
-        if (snap_output) {
-            Rings snapped = snap_outline(rings, output_grid);
-            auto candidate = kept_outline && !snapped.empty() && covers_island(snapped, islands, p)
-                                 ? outline_shape(snapped) : nullptr;
-            if (candidate) {
-                // Fine clipping can leave pre-existing overlaps where islands meet. Check only the
-                // area that snapping would gain against the nearby land and published outlines.
-                bool reclaims = false;
-                std::unique_ptr<S2Polygon> added;
-                auto check = [&](const S2Polygon& other) {
-                    if (reclaims || !candidate->Intersects(other)) return;
-                    if (!added) {
-                        added = std::make_unique<S2Polygon>();
-                        added->set_s2debug_override(S2Debug::DISABLE);
-                        S2Error error;
-                        if (!added->InitToDifference(*candidate, *kept_outline, s2builderutil::IdentitySnapFunction(), &error)) {
-                            reclaims = true;
-                            return;
-                        }
-                    }
-                    reclaims = added->Intersects(other);
-                };
-                const auto& bounds = candidate->GetRectBound();
-                buckets.near(bounds, scratch, [&](uint32_t q) {
-                    if (reclaims || object_of[q] == object_of[p]) return;
-                    if (box(q).Intersects(bounds)) parts_near(*shapes.cover(q), shapes.pieces(q), bounds, check);
-                    if (reads(p, q)) parts_near(*final_of[q], no_pieces, bounds, check);
-                });
-                if (reclaims) candidate.reset();
-            }
-            d.snap_fallback = !candidate;
-            if (candidate) {
-                rings = std::move(snapped);
-                kept_outline = std::move(candidate);
-            }
-        }
         if (kept_outline) d.added_m2 = square_metres(*kept_outline) - plan.island_m2;
         final_outline[p] = kept_outline ? std::move(kept_outline) : std::move(outline);
         final_of[p] = final_outline[p].get();
@@ -733,6 +693,52 @@ OutlinePolygons outward_outlines(const AdminExactRings& islands, const IslandSha
             std::vector<uint32_t> scratch;
             for (size_t i = begin; i < end; i++) outline_one(wave[i], scratch);
         }, threads);
+    if (snap_output) {
+        // Clip on the fine grid first. Feeding a rounded outline back into a later difference
+        // can detach an entire peninsula when the cut crosses a narrow neck.
+        Buckets neighbours;
+        auto published = [&](uint32_t p) {
+            return keep[p] == kOutlined ? final_of[p] : shapes.cover(p);
+        };
+        for (uint32_t p = 0; p < n; ++p) {
+            if (!islands.polygons[p].ring_count) continue;
+            auto bounds = box(p);
+            if (keep[p] == kOutlined) bounds = bounds.Union(final_of[p]->GetRectBound());
+            neighbours.add(p, bounds);
+        }
+        neighbours.seal();
+        // Two independently rounded edges can each move by the snap radius. Leave the
+        // protected shoreline band between them even at their closest approach.
+        constexpr double kShoreClearanceM = 12;
+        const auto clearance = metres(kShoreClearanceM) + 2 * output_grid.snap_radius();
+        parallel_for_dynamic(kept.size(), 16, [&](size_t first, size_t last, unsigned) {
+            std::vector<uint32_t> scratch;
+            for (size_t i = first; i < last; ++i) {
+                const uint32_t p = kept[i];
+                if (done[p].kept_rings) continue;
+                done[p].snap_fallback = true;
+                auto snapped = snap_outline(out[p], output_grid);
+                if (snapped.empty() || !covers_island(snapped, islands, p) || !outline_shape(snapped)) continue;
+                S2ClosestEdgeQuery edge(&final_of[p]->index());
+                edge.mutable_options()->set_include_interiors(false);
+                const auto bounds = final_of[p]->GetRectBound().ExpandedByDistance(clearance);
+                bool near = false;
+                auto check = [&](const S2Polygon& other) {
+                    if (near || !other.GetRectBound().Intersects(bounds)) return;
+                    S2ClosestEdgeQuery::ShapeIndexTarget target(&other.index());
+                    near = edge.IsDistanceLessOrEqual(&target, S1ChordAngle(clearance));
+                };
+                neighbours.near(bounds, scratch, [&](uint32_t q) {
+                    if (p == q || near) return;
+                    check(*published(q));
+                    if (keep[q] == kOutlined && !near) check(*shapes.cover(q));
+                });
+                if (near) continue;
+                out[p] = std::move(snapped);
+                done[p].snap_fallback = false;
+            }
+        }, threads);
+    }
     for (uint32_t p : kept) {
         const Done& d = done[p];
         for (uint32_t r = 0; r < islands.polygons[p].ring_count; r++) counts.vertices_in += islands.rings_of(p)[r].count;
