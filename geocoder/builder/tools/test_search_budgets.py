@@ -1,6 +1,9 @@
 import json
+import os
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -83,12 +86,16 @@ class SearchBudgetsTest(unittest.TestCase):
                 digest = name if "place_tags" in name else Path(name).name
                 cfg["files"][f"{region}/{name}"] = {"size_raw": 20 if region == "europe" else 100,
                                                           "sha256": ("planet" if region == "copy" else region) + digest}
-        def fake(out, binary, files):
-            self.assertTrue(all(p.startswith("planet/") for p in files))
-            return {"search_bytes": 21 if "planet/en/place_tags.bin" in files else 56, "search_scratch": 64}
-        with mock.patch.object(sut, "measure", side_effect=fake) as measure:
+        built = []
+
+        def fake(out, binary, tasks, slots, ledger):
+            built.extend(tasks)
+            self.assertTrue(all(p.startswith("planet/") for t in tasks for p in t.paths))
+            return {t.key: {"search_bytes": 21 if "planet/en/place_tags.bin" in t.paths else 56, "search_scratch": 64}
+                    for t in tasks}
+        with mock.patch.object(sut, "measure_all", side_effect=fake):
             got = sut.publish(cfg, ".", "planet", "place-search", 1)
-        self.assertEqual(measure.call_count, 2)
+        self.assertEqual(len(built), 2)
         self.assertEqual(len(got), 12)
         self.assertEqual(got["copy/admin/exact/major/en"], got["planet/admin/exact/major/en"])
         for axis in ("admin", "full"):
@@ -110,7 +117,8 @@ class SearchBudgetsTest(unittest.TestCase):
             files = sut.aggregate_files(cfg, out, "planet", 1)
             cfg["files"] = files
             budget = {"search_bytes": 200, "search_scratch": 400}
-            with mock.patch.object(sut, "measure", return_value=budget) as build:
+            with mock.patch.object(sut, "measure_all", side_effect=lambda o, b, tasks, *_: {
+                    t.key: budget for t in tasks}) as build:
                 measured = sut.measure_aggregate(cfg, out, "planet", "binary", 1)
                 table = sut.publish(cfg, out, "planet", None, 1, measured=measured)
                 self.assertEqual(build.call_count, 1)
@@ -122,3 +130,138 @@ class SearchBudgetsTest(unittest.TestCase):
             cfg["files"] = sut.aggregate_files(cfg, out, "planet", 1)
             with self.assertRaises(ValueError):
                 sut.publish(cfg, out, "planet", None, 1, measured=measured)
+
+
+FAKE_PLACE_SEARCH = """#!/bin/sh
+# measure-device DATASET INDEX: the dataset's one file names the behaviour.
+name=$(ls "$2")
+echo "start $$ $name $(date +%s.%N)" >> "$FAKE_LOG"
+case "$name" in
+  stall*) exec sleep 60 ;;
+  fail*) exit 1 ;;
+esac
+sleep "${FAKE_DELAY:-0}"
+echo "end $$ $name $(date +%s.%N)" >> "$FAKE_LOG"
+echo '{"search_bytes": 1, "search_scratch": 2}'
+"""
+
+
+class DeviceRunnerTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, self.root)
+        self.binary = self.root / "place-search"
+        self.binary.write_text(FAKE_PLACE_SEARCH)
+        self.binary.chmod(0o755)
+        self.log = self.root / "log"
+        self.log.touch()
+
+    def catalog(self, names):
+        out = self.root / "out"
+        axes = {"mode": names, "quality": ["exact"], "poi_tier": ["none"], "names": ["en"], "region": ["planet"]}
+        cfg = {"axes": {a: {"values": dict.fromkeys(v, {})} for a, v in axes.items()},
+               "components": {f"mode.{n}": {"files": [f"{{region}}/{n}/{n}.bin"]} for n in names},
+               "constraints": [], "search_index": {"shipped": []}, "files": {}}
+        for n in names:
+            path = out / "planet" / n / f"{n}.bin"
+            path.parent.mkdir(parents=True)
+            path.write_bytes(n.encode())
+            cfg["files"][f"planet/{n}/{n}.bin"] = {"size_raw": len(n), "sha256": n}
+        return cfg, out
+
+    def lines(self, kind):
+        return [line.split() for line in self.log.read_text().splitlines() if line.startswith(kind)]
+
+    def publish(self, names, jobs, seconds=60, delay="0", **measure):
+        """Publishes in a thread; the exception it raised, None, or the thread if it is still running after `seconds`."""
+        import threading
+        from unittest import mock
+        cfg, out = self.catalog(names)
+        outcome = []
+
+        def run():
+            try:
+                sut.measure_aggregate(cfg, out, "planet", str(self.binary), jobs, **measure)
+                outcome.append(None)
+            except Exception as error:
+                outcome.append(error)
+        with mock.patch.dict(os.environ, FAKE_LOG=str(self.log), FAKE_DELAY=delay):
+            thread = threading.Thread(target=run, daemon=True)
+            thread.start()
+            thread.join(seconds)
+        return outcome[0] if outcome else thread
+
+    def test_a_stalled_build_is_killed_at_its_deadline_and_fails_publication_by_name(self):
+        from unittest import mock
+        with mock.patch.object(sut, "deadline_seconds", create=True, return_value=0.5):
+            start = time.monotonic()
+            error = self.publish(["stall", "ok1"], jobs=1, seconds=20)
+        self.assertIsInstance(error, ValueError)
+        self.assertLess(time.monotonic() - start, 15)
+        self.assertIn("planet/stall/exact/none/en", str(error))
+        self.assertIn("killed", str(error))
+        (_, pid, name, _), = self.lines("start")
+        self.assertEqual(name, "stall.bin")
+        self.assertFalse(os.path.exists(f"/proc/{pid}"))
+
+    def test_a_failed_build_leaves_the_queued_builds_unstarted(self):
+        error = self.publish(["fail", "ok1", "ok2"], jobs=1, seconds=30, delay="1")
+        self.assertIsInstance(error, ValueError)
+        self.assertIn("planet/fail/exact/none/en", str(error))
+        self.assertEqual([line[2] for line in self.lines("start")], ["fail.bin"])
+
+    def test_a_failed_build_kills_and_reaps_the_running_ones(self):
+        start = time.monotonic()
+        error = self.publish(["stall", "fail", "ok1"], jobs=2, seconds=30)
+        self.assertIsInstance(error, ValueError)
+        self.assertLess(time.monotonic() - start, 15)
+        self.assertIn("planet/fail/exact/none/en", str(error))
+        started = self.lines("start")
+        self.assertEqual(sorted(line[2] for line in started), ["fail.bin", "stall.bin"])
+        for _, pid, _, _ in started:
+            self.assertFalse(os.path.exists(f"/proc/{pid}"))
+
+    def test_builds_whose_scratch_does_not_fit_together_run_one_after_the_other(self):
+        from scratch_ledger import Ledger
+        previous = {f"planet/{n}/exact/none/en": {"search_bytes": 4 << 20, "search_scratch": 0} for n in ("ok1", "ok2")}
+        need = sut.previous_need_kib(previous, "planet/ok1/exact/none/en")
+        self.assertEqual(need, 5 << 10)
+        ledger = Ledger(None, "device", str(self.root), free=lambda _: 2 * need - 1)
+        self.assertIsNone(self.publish(["ok1", "ok2"], jobs=2, delay="0.3", ledger=ledger, previous=previous))
+        starts, ends = self.lines("start"), self.lines("end")
+        self.assertEqual(len(starts), 2)
+        for (_, _, _, started), (_, _, _, ended) in zip(starts[1:], ends):
+            self.assertGreaterEqual(float(started), float(ended))
+        self.assertEqual(ledger.held_kib, 0)
+
+    def test_a_build_waits_for_the_patch_jobs_claim_and_fails_by_name_without_room(self):
+        from scratch_ledger import Ledger
+        claims = self.root / "claims"
+        claims.mkdir()
+        patches = claims / "patches.claim"
+        patches.write_text(f"{os.getpid()} {1 << 20}\n")
+        ledger = Ledger(str(claims), "device", str(self.root), free=lambda _: sut.DEVICE_BUILD_BOUND_KIB + (1 << 20) - 1)
+        import threading
+        timer = threading.Timer(1.0, patches.unlink)
+        timer.start()
+        self.addCleanup(timer.cancel)
+        start = time.time()
+        self.assertIsNone(self.publish(["ok1"], jobs=1, ledger=ledger))
+        self.assertGreaterEqual(min(float(line[3]) for line in self.lines("start")), start + 1.0)
+        self.assertFalse((claims / "device.claim").exists() and (claims / "device.claim").read_text().split()[1] != "0")
+
+        tight = Ledger(str(claims), "device", str(self.root), free=lambda _: sut.DEVICE_BUILD_BOUND_KIB - 1)
+        error = self.publish(["ok2"], jobs=1, seconds=10, ledger=tight)
+        self.assertIsInstance(error, ValueError)
+        self.assertIn("planet/ok2/exact/none/en", str(error))
+        self.assertEqual(len(self.lines("start")), 1)
+
+    def test_a_dead_holders_claim_leaves_its_room_free(self):
+        from scratch_ledger import Admission, Ledger
+        claims = self.root / "claims"
+        claims.mkdir()
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        (claims / "patches.claim").write_text(f"{dead.pid} 100\n")
+        ledger = Ledger(str(claims), "device", str(self.root), free=lambda _: 100)
+        self.assertIs(ledger.claim(100), Admission.FITS)

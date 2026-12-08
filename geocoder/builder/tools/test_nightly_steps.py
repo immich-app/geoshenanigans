@@ -848,7 +848,8 @@ class PostBuildTest(unittest.TestCase):
                 with open(os.path.join(work, "place-search.pid")) as f:
                     subprocess.run(["pkill", "-KILL", "-s", f.read().strip()])
         self.addCleanup(end_job)
-        shutil.copy(os.path.join(HERE, "cpu_budget.sh"), tools)
+        for helper in ("cpu_budget.sh", "scratch_reserve.sh"):
+            shutil.copy(os.path.join(HERE, helper), tools)
         with open(os.path.join(tools, "place_search_indexes.sh"), "w") as f:
             f.write(f'#!/bin/sh\ncase "$*" in *--device-budgets*) kind=device;; *) kind=place;; esac\n'
                     f'chrt -p $$ > {root}/$kind.policy\ntaskset -pc $$ > {root}/$kind.cpus\n'
@@ -893,7 +894,10 @@ class PostBuildTest(unittest.TestCase):
                                            os.path.join(root, "ws", "geocoder/search/target/release/place-search"),
                                            os.path.join(root, "search.status"), "1800"])
         options = dict(zip(device_args[4::2], device_args[5::2]))
-        self.assertEqual(options, {"--device-budgets": os.path.join(work, "device-budgets.json")})
+        self.assertEqual(options, {"--device-budgets": os.path.join(work, "device-budgets.json"),
+                                   "--scratch-ledger": os.path.join(work, "scratch.claims"),
+                                   "--scratch-reserve-kib": str(16 << 20),
+                                   "--previous-catalog": os.path.join(work, "prev-state", "configurations.json")})
         # The measurements run at idle priority, the place search does not, and both run on the budget's CPUs, as
         # does the step's own shell and so every step that starts while the measurements run.
         self.assertIn("SCHED_IDLE", written(os.path.join(root, "device.policy")))
@@ -1032,6 +1036,7 @@ class PostBuildTest(unittest.TestCase):
                  os.path.join(root, "search.status"): "0\n"}
         if fetch_log is not None:
             fakes[os.path.join(work, "old-output.log")] = fetch_log
+        shutil.copy(os.path.join(HERE, "scratch_reserve.sh"), tools)
         if compress is None:
             for name in ("compress_index.py", "cpu_budget.sh"):
                 shutil.copy(os.path.join(HERE, name), tools)

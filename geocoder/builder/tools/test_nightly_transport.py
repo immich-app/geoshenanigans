@@ -9,6 +9,7 @@ import contextlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -154,6 +155,7 @@ def env_after(name, compress_status, search_status="0\n", late_status="", job=No
                  os.path.join(tmp, "search.status"): "0\n"}
         if search_status is not None:
             fakes[os.path.join(work, "place-search.status")] = search_status
+        shutil.copy(os.path.join(HERE, "scratch_reserve.sh"), tools)
         for path, text in fakes.items():
             with open(path, "w") as f:
                 f.write(text)

@@ -755,6 +755,20 @@ it runs is pinned to the same CPUs. With no more CPUs than its quota the job is
 never throttled, so the device builds take only the CPU time that compression,
 the place search and the patches leave, and add none of theirs to it.
 
+Each build has a deadline: the compressor's child deadline for the bytes the
+search reads. A build past it is killed with its process group and reaped. The
+first failure kills and reaps the running builds and leaves the queued ones
+unstarted, so the job's status comes at once. A build is admitted by its
+installed index plus peak scratch: the previous night's published figure for
+its selection with a quarter added, or 6 GiB without one (planet Max measured
+5.28 GB). The device builds share the scratch volume with the patch jobs
+through a ledger of claims (`scratch_ledger.py`, `generate_patches.sh`
+`GEOCODER_SCRATCH_LEDGER`): each scheduler records what its running jobs
+hold, and a job starts while the volume's free space, less what compression and
+the place search may still write (`scratch_reserve.sh`), covers every live
+claim and its own need. A job that fits once the other scheduler's jobs end
+waits for them; one that cannot fit even then fails.
+
 The publisher runs `place-search measure-device SET NEW_INDEX` on Linux. It
 opens a fresh index through the binding's regional engine choice with portable
 metadata, one thread and the default 16 MiB sort. It measures every distinct

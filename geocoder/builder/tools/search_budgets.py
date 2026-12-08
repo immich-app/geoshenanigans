@@ -10,6 +10,8 @@ import hashlib
 import itertools
 import json
 import os
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -19,7 +21,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build_search_indexes as indexes
-from compress_index import index_files, sha256
+from compress_index import child_seconds, index_files, sha256
+from scratch_ledger import Admission, Ledger
 
 FIELDS = ("search_bytes", "search_scratch")
 JS_INTEGER_LIMIT = 1 << 53
@@ -41,9 +44,19 @@ REGIONAL_SHARE_OFFSET = 256 << 10
 REGIONAL_MARGIN_NUMERATOR = 5
 REGIONAL_MARGIN_DENOMINATOR = 4
 PORTABLE_CORE_FIELDS = ("entities", "terms", "postings", "bytes", "dataset")
+
 # Background measurements take the CPU time the night's other work leaves (idle priority on the job's
 # CPUs), one build per DEVICE_JOB_DIVISOR CPUs of its budget at once.
 DEVICE_JOB_DIVISOR = 4
+# A build holds its staged index and its sort files until it ends. A selection without a figure in the
+# previous catalog is admitted at the largest planet build's, with headroom: planet Max measured
+# 1,544,153,827 index and 3,739,899,399 scratch bytes on 2026-10-19.
+DEVICE_BUILD_BOUND_KIB = 6 << 20
+# A previous night's figure, grown by a quarter for data added since.
+PREVIOUS_MARGIN_NUMERATOR = 5
+PREVIOUS_MARGIN_DENOMINATOR = 4
+POLL_SECONDS = 0.2
+LEDGER_HOLDER = "device"
 
 
 def checked(value):
@@ -110,15 +123,6 @@ def selections(cfg, region, files):
         yield sel, [p for p in paths if p in files]
 
 
-def measure(out, binary, paths):
-    with tempfile.TemporaryDirectory(prefix="device-search-") as directory:
-        root = Path(directory)
-        indexes.link_set(out, paths, (), root / "dataset")
-        result = subprocess.run([binary, "measure-device", root / "dataset", root / "index"],
-                                check=True, stdout=subprocess.PIPE, text=True)
-        return checked(json.loads(result.stdout))
-
-
 def weights(paths, files):
     return {os.path.basename(p): files[p]["size_raw"] for p in paths if os.path.basename(p) in REGIONAL_INPUTS}
 
@@ -140,17 +144,141 @@ def aggregate_files(cfg, out, aggregate, jobs):
         return dict(zip(needed, pool.map(describe, needed)))
 
 
-def measure_aggregate(cfg, out, aggregate, binary, jobs):
+class Task:
+    """One device build of a selection's flat input set."""
+
+    def __init__(self, key, label, paths, need_kib, limit):
+        self.key = key
+        self.label = label
+        self.paths = paths
+        self.need_kib = need_kib
+        self.limit = limit
+
+
+class Child:
+    """A running measure-device process in a session of its own, with its private dataset links and index."""
+
+    def __init__(self, out, binary, task):
+        self.task = task
+        self.directory = Path(tempfile.mkdtemp(prefix="device-search-"))
+        self.stdout = tempfile.TemporaryFile()
+        try:
+            indexes.link_set(out, task.paths, (), self.directory / "dataset")
+            cmd = [binary, "measure-device", self.directory / "dataset", self.directory / "index"]
+            self.proc = subprocess.Popen(cmd, stdout=self.stdout, start_new_session=True)
+        except BaseException:
+            self.close()
+            raise
+        self.deadline = time.monotonic() + task.limit
+
+    def fail(self, why):
+        return ValueError(f"Could not measure device search for {self.task.label}: {why}")
+
+    def poll(self):
+        """The measurement once the build ends, None while it runs. A failed build, or one past its deadline (killed
+        and reaped), raises ValueError."""
+        status = self.proc.poll()
+        if status is None:
+            if time.monotonic() < self.deadline:
+                return None
+            self.kill()
+            raise self.fail(f"still running after {self.task.limit:.0f}s, killed")
+        if status != 0:
+            raise self.fail(f"exit status {status}")
+        self.stdout.seek(0)
+        try:
+            return checked(json.loads(self.stdout.read()))
+        except ValueError as error:
+            raise self.fail(error) from error
+
+    def kill(self):
+        try:
+            os.killpg(self.proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        self.proc.wait()
+
+    def close(self):
+        self.stdout.close()
+        shutil.rmtree(self.directory, ignore_errors=True)
+
+
+def measure_all(out, binary, tasks, slots, ledger, poll=POLL_SECONDS):
+    """Each task's measurement, keyed by task.key. Up to `slots` builds run at once, each only while the ledger
+    admits its scratch. The first failure kills and reaps the running builds and leaves the queued ones unstarted."""
+    queued = list(tasks)
+    running = []
+    results = {}
+    try:
+        while queued or running:
+            while queued and len(running) < slots:
+                task = queued[0]
+                verdict = ledger.claim(task.need_kib)
+                if verdict is Admission.NEVER:
+                    raise ValueError(f"Could not measure device search for {task.label}: it needs {task.need_kib} KiB "
+                                     f"of scratch, more than the volume has free less a reserve of {ledger.reserve_kib} KiB")
+                if verdict is Admission.WAIT:
+                    break
+                queued.pop(0)
+                try:
+                    running.append(Child(out, binary, task))
+                except BaseException:
+                    ledger.release(task.need_kib)
+                    raise
+            for child in list(running):
+                result = child.poll()
+                if result is None:
+                    continue
+                running.remove(child)
+                child.close()
+                ledger.release(child.task.need_kib)
+                results[child.task.key] = result
+            if queued or running:
+                time.sleep(poll)
+    finally:
+        for child in running:
+            child.kill()
+            child.close()
+            ledger.release(child.task.need_kib)
+    return results
+
+
+def deadline_seconds(paths, files):
+    """How long a build of these inputs runs before it counts as stalled: the compressor's child deadline for the
+    bytes the search reads."""
+    return child_seconds(sum(files[p]["size_raw"] for p in paths if os.path.basename(p) not in REVERSE_ONLY))
+
+
+def previous_need_kib(previous, key):
+    """KiB a build holds at its peak, from the previous catalog's figure for the selection or the planet bound."""
+    try:
+        budget = checked(previous[key])
+    except (KeyError, TypeError, ValueError):
+        return DEVICE_BUILD_BOUND_KIB
+    total = (budget["search_bytes"] + budget["search_scratch"]) * PREVIOUS_MARGIN_NUMERATOR
+    return -(-total // (PREVIOUS_MARGIN_DENOMINATOR * 1024))
+
+
+def previous_budgets(path):
+    """The search_budgets table of the previous night's catalog, or none."""
+    try:
+        table = json.loads(Path(path).read_bytes()).get("search_budgets")
+        validate(table)
+        return table
+    except (OSError, AttributeError, ValueError):
+        return {}
+
+
+def measure_aggregate(cfg, out, aggregate, binary, jobs, ledger=None, previous=None):
     files = cfg["files"]
+    previous = previous or {}
+    ledger = ledger or Ledger(None, LEDGER_HOLDER, tempfile.gettempdir())
     unique = {signature(paths, files): (sel, paths) for sel, paths in selections(cfg, aggregate, files)}
 
-    def build(job):
-        sel, paths = job
+    def task(key):
+        sel, paths = unique[key]
         label = "/".join(sel[a] for a in ("region",) + indexes.AXES)
-        try:
-            return measure(out, binary, paths)
-        except (ValueError, OSError, subprocess.CalledProcessError) as error:
-            raise ValueError(f"Could not measure device search for {label}: {error}") from error
+        return Task(key, label, paths, previous_need_kib(previous, label), deadline_seconds(paths, files))
 
     # Start long single-threaded cores first so they do not form a tail behind short format 3 builds.
     def build_cost(key):
@@ -160,8 +288,8 @@ def measure_aggregate(cfg, out, aggregate, binary, jobs):
 
     order = sorted(unique, key=build_cost, reverse=True)
     print(f"Measuring {len(unique)} device search indexes for {aggregate}", flush=True)
-    with ThreadPoolExecutor(max_workers=jobs) as pool:
-        return dict(zip(order, pool.map(build, (unique[key] for key in order))))
+    measured = measure_all(out, binary, [task(key) for key in order], jobs, ledger)
+    return {key: measured[key] for key in order}
 
 
 def publish(cfg, out, aggregate, binary, jobs, *, measured=None):
@@ -211,11 +339,19 @@ if __name__ == "__main__":
     parser.add_argument("binary")
     parser.add_argument("result", type=Path)
     parser.add_argument("--aggregate-region", default="planet")
+    parser.add_argument("--scratch-ledger", default="", help="claims shared with the patch scheduler")
+    parser.add_argument("--scratch-reserve-kib", type=int, default=0, help="room other writers may still take")
+    parser.add_argument("--previous-catalog", default="", help="the previous night's configurations.json")
     args = parser.parse_args()
     cfg = json.loads((args.out / "configurations.json").read_bytes())
     cpus = indexes.cpu_budget()
     cfg["files"] = aggregate_files(cfg, args.out, args.aggregate_region, cpus)
-    result = measure_aggregate(cfg, args.out, args.aggregate_region, args.binary, max(1, cpus // DEVICE_JOB_DIVISOR))
+    ledger = Ledger(args.scratch_ledger, LEDGER_HOLDER, tempfile.gettempdir(), args.scratch_reserve_kib)
+    try:
+        result = measure_aggregate(cfg, args.out, args.aggregate_region, args.binary,
+                                   max(1, cpus // DEVICE_JOB_DIVISOR), ledger, previous_budgets(args.previous_catalog))
+    finally:
+        ledger.close()
     partial = Path(str(args.result) + ".part")
     partial.write_text(json.dumps(result))
     partial.replace(args.result)

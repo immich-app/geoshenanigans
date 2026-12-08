@@ -1282,7 +1282,9 @@ jobs:
       # The device search measurements (search_budgets.py) start beside it, at
       # idle priority, on the budget's CPUs (cpu_budget.sh --cpus), as does all
       # of the night's work from here while they run: no more CPUs than the
-      # quota, so they take only the CPU time the rest leaves.
+      # quota, so they take only the CPU time the rest leaves. Their scratch
+      # leaves compression's and the place search's (scratch_reserve.sh) and
+      # shares the rest with the patch jobs (scratch_ledger.py).
       - name: Build place search indexes
         env:
           WORKDIR: ${{ steps.setup.outputs.workdir }}
@@ -1298,7 +1300,11 @@ jobs:
           setsid nohup bash -c '"$@"; echo $? > "$0"' "$WORKDIR/device-budgets.status" \
             chrt --idle 0 "$TOOLS/place_search_indexes.sh" "$WORKDIR/output" \
             "$GITHUB_WORKSPACE/geocoder/search/target/release/place-search" "$RUNNER_TEMP/search.status" 1800 \
-            --device-budgets "$WORKDIR/device-budgets.json" > "$WORKDIR/device-budgets.log" 2>&1 < /dev/null &
+            --device-budgets "$WORKDIR/device-budgets.json" --scratch-ledger "$WORKDIR/scratch.claims" \
+            --scratch-reserve-kib "$("$TOOLS/scratch_reserve.sh" --place-search "$WORKDIR/place-search.status" \
+              --compression "$WORKDIR/output")" \
+            --previous-catalog "$WORKDIR/prev-state/configurations.json" \
+            > "$WORKDIR/device-budgets.log" 2>&1 < /dev/null &
           echo "$!" > "$WORKDIR/device-budgets.pid"
           # The inner script expands its own arguments ($0 is the status file).
           # shellcheck disable=SC2016
@@ -1428,41 +1434,27 @@ jobs:
           VARIANTS=$(cd "$WORKDIR/output" && find . -name "*.bin" -exec dirname {} \; | sort -u | sed 's|^\./||')
 
           # Until its status is written the place search runs beside the patch
-          # jobs: its indexes, their scratch and (through the compressor) their
-          # .zst may still land on the volume, ~16 GB of writes on a planet
-          # night scratch included, and its builds hold a few GiB of memory
-          # (72 GiB of diff estimates then admit 66). The status is read before
-          # the files below are counted: one written during the count would
-          # leave files it missed.
-          SEARCH_RESERVE_KIB=0
+          # jobs, and its builds hold a few GiB of memory (72 GiB of diff
+          # estimates then admit 66).
           MEM_RESERVE_KIB=0
           if ! [ -s "$WORKDIR/place-search.status" ]; then
-            SEARCH_RESERVE_KIB=$((16 * 1024 * 1024))
             MEM_RESERVE_KIB=$((6 * 1024 * 1024))
           fi
           if [ -s "$WORKDIR/budget.cpus" ] && ! [ -s "$WORKDIR/device-budgets.status" ]; then
             # Per device build (a quarter of the budget's CPUs, search_budgets.py
-            # DEVICE_JOB_DIVISOR), leave room for its staged index, sort files
-            # and private memory.
+            # DEVICE_JOB_DIVISOR), leave room for its private memory. Their
+            # scratch is in the ledger.
             DEVICE_JOBS=$(( $(awk -F, '{print NF}' "$WORKDIR/budget.cpus") / 4 ))
             [ "$DEVICE_JOBS" -ge 1 ] || DEVICE_JOBS=1
-            SEARCH_RESERVE_KIB=$((SEARCH_RESERVE_KIB + DEVICE_JOBS * 6 * 1024 * 1024))
             MEM_RESERVE_KIB=$((MEM_RESERVE_KIB + DEVICE_JOBS * 512 * 1024))
           fi
-          # The compressor writes into the volume the diffs and verifies use
-          # for scratch: at most the bytes of the files it compresses (every
-          # .bin, the JSON files, the search indexes), none once it has
+          # The compressor and the place search write into the volume the
+          # diffs and verifies use for scratch, the compressor none once it has
           # ended (what it wrote has left the free space then). The patch jobs
-          # leave that much of the free space alone, with what the place search
-          # may still write.
-          RESERVE_KIB=0
-          if compressing; then
-            RESERVE_KIB=$(find "$WORKDIR/output" -type f \
-              \( -name '*.bin' -o -name strings_layout.json -o -name poi_meta.json -o -name water_meta.json \
-              -o -name attribution.json -o -name poi_attribution.json -o -path '*/search/*' \) \
-              ! -name '*.zst' -printf '%s\n' | awk '{s += $1} END {printf "%d", (s + 1023) / 1024}')
-          fi
-          RESERVE_KIB=$((RESERVE_KIB + SEARCH_RESERVE_KIB))
+          # leave what they may still write alone (scratch_reserve.sh).
+          WRITERS=(--place-search "$WORKDIR/place-search.status")
+          if compressing; then WRITERS+=(--compression "$WORKDIR/output"); fi
+          RESERVE_KIB=$("$GITHUB_WORKSPACE/geocoder/builder/tools/scratch_reserve.sh" "${WRITERS[@]}")
 
           # Per variant: diff, apply to a scratch copy, verify the whole client
           # file set (JSON included, no extra files). Jobs are admitted by
@@ -1472,6 +1464,7 @@ jobs:
           # counts those as CRASH, so patches are dropped but data still uploads.
           GEOCODER_PATCH_SCRATCH_RESERVE_KIB="$RESERVE_KIB" \
           GEOCODER_PATCH_MEM_RESERVE_KIB="$MEM_RESERVE_KIB" \
+          GEOCODER_SCRATCH_LEDGER="$WORKDIR/scratch.claims" \
             "$GITHUB_WORKSPACE/geocoder/builder/tools/generate_patches.sh" \
             "$WORKDIR/old-output" "$WORKDIR/output" "$RESULTS_DIR" "$WORKDIR/diff-logs" \
             || echo "::error::generate_patches.sh exited $?"
