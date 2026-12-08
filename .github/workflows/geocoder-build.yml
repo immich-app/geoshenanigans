@@ -1286,7 +1286,7 @@ jobs:
         run: |
           TOOLS="$GITHUB_WORKSPACE/geocoder/builder/tools"
           rm -f "$WORKDIR"/device-budgets.{json,json.part,status,failed,pid}
-          read -r FOREGROUND DEVICE < <(python3 -I "$TOOLS/search_cpus.py")
+          read -r FOREGROUND DEVICE < <("$TOOLS/cpu_budget.sh" --search-masks)
           echo "$FOREGROUND" > "$WORKDIR/foreground.cpus"
           # Each job has its own session, timeout, scratch and exit status.
           # shellcheck disable=SC2016

@@ -131,6 +131,22 @@ class CpuBudgetTest(unittest.TestCase):
         self.assertEqual(budget(fake_v1_cpus(self, 88, "5:cpuset:/job\n6:cpuacct:/job\n", {"/job": ("200000", "100000")},
                                              controllers="cpuset")), 88)
 
+    def test_device_and_foreground_masks_partition_the_quota_inside_the_real_affinity(self):
+        allowed = os.sched_getaffinity(0)
+        for quota in (1, 4, 8, 9, 36, 64):
+            with self.subTest(quota=quota):
+                env = fake_cpus(self, 88, "/job", {"/job": f"{quota}00000 100000"})
+                result = subprocess.check_output([BUDGET, "--search-masks"], env={**os.environ, **env}, text=True)
+                foreground, device = (set(map(int, mask.split(","))) for mask in result.split())
+                size = min(len(allowed), quota)
+                self.assertTrue(device and foreground)
+                self.assertLessEqual(foreground | device, allowed)
+                self.assertEqual(len(foreground | device), size)
+                self.assertGreaterEqual(len(foreground), min(size, 8))
+                self.assertEqual(len(device), max(1, min(size // 4, size - 8)))
+                if size > 8:
+                    self.assertFalse(foreground & device)
+
     # This host's own /proc and /sys, quota or none.
     def test_on_this_host_the_budget_is_a_count_of_cpus(self):
         self.assertGreaterEqual(budget({}), 1)

@@ -122,14 +122,3 @@ class SearchBudgetsTest(unittest.TestCase):
             cfg["files"] = sut.aggregate_files(cfg, out, "planet", 1)
             with self.assertRaises(ValueError):
                 sut.publish(cfg, out, "planet", None, 1, measured=measured)
-
-    def test_device_and_foreground_share_the_available_quota(self):
-        from search_cpus import partition
-        for quota in (1, 4, 8, 9, 36, 64):
-            with self.subTest(quota=quota):
-                foreground, device = partition(list(range(12, 100)), quota)
-                self.assertTrue(device and foreground)
-                self.assertEqual(len(set(foreground) | set(device)), quota)
-                self.assertGreaterEqual(len(foreground), min(8, quota))
-                if quota > 8:
-                    self.assertFalse(set(foreground) & set(device))

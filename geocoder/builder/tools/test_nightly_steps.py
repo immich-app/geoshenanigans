@@ -848,8 +848,7 @@ class PostBuildTest(unittest.TestCase):
                 with open(os.path.join(work, "place-search.pid")) as f:
                     subprocess.run(["pkill", "-KILL", "-s", f.read().strip()])
         self.addCleanup(end_job)
-        for helper in ("search_cpus.py", "cpu_budget.sh"):
-            shutil.copy(os.path.join(HERE, helper), tools)
+        shutil.copy(os.path.join(HERE, "cpu_budget.sh"), tools)
         with open(os.path.join(tools, "place_search_indexes.sh"), "w") as f:
             f.write(f'#!/bin/sh\ncase "$*" in *--device-budgets*) kind=device;; *) kind=place;; esac\necho "$@" > {root}/$kind.args\nuntil [ -e {release} ]; do /usr/bin/sleep 0.05; done\nexit 3\n')
         os.chmod(os.path.join(tools, "place_search_indexes.sh"), 0o755)
@@ -890,18 +889,28 @@ class PostBuildTest(unittest.TestCase):
         self.assertIn("--device-budgets " + os.path.join(work, "device-budgets.json"), written(os.path.join(root, "device.args")))
 
     def test_failed_measurements_hold_the_catalog_and_fail_the_existing_search_gate(self):
-        patch = step_script("Generate patches and verify")
-        self.assertIn('if [ "$COMPRESS_RC" = 4 ]; then touch "$WORKDIR/device-budgets.failed"', patch)
-        script = step_script("Compress index files")
-        self.assertIn('elif [ "$COMPRESS_RC" = 4 ]; then\n    budget_failure', script)
-        with tempfile.TemporaryDirectory() as root:
-            open(os.path.join(root, "device-budgets.failed"), "w").close()
-            env_file = os.path.join(root, "env")
-            done = subprocess.run(["bash", "-e", "-c", script], env={**os.environ, "WORKDIR": root, "GITHUB_ENV": env_file},
-                                  capture_output=True, text=True, timeout=10)
-            self.assertEqual(done.returncode, 0, done.stderr)
-            self.assertIn("SEARCH_INDEX_FAILED=1", written(env_file))
-            self.assertIn("DEVICE_BUDGET_FAILED=1", written(env_file))
+        done, work = self.run_patch_step(fetch_status="0\n", budget_status="124\n")
+        self.assertIsNotNone(done)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        failed = os.path.join(work, "device-budgets.failed")
+        self.assertTrue(os.path.exists(failed))
+        root = os.path.dirname(work)
+        env = {**os.environ, "WORKDIR": work, "RUNNER_TEMP": root, "GITHUB_WORKSPACE": os.path.join(root, "ws"),
+               "PATH": os.path.join(root, "bin") + ":" + os.environ["PATH"], "FAKE_CLOCK": os.path.join(work, "clock"),
+               "S3_ENDPOINT": "https://s3.invalid", "S3_BUCKET": "bucket", "S3_PREFIX": "geocoder",
+               "NEW_DATE": "2026-11-21"}
+        for fresh in (False, True):
+            with self.subTest(fresh=fresh):
+                if fresh:
+                    os.remove(failed)
+                env_file = os.path.join(root, f"env-{fresh}")
+                done = subprocess.run(["bash", "-e", "-c", step_script("Compress index files")],
+                                      env={**env, "GITHUB_ENV": env_file}, capture_output=True, text=True, timeout=30)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertIn("SEARCH_INDEX_FAILED=1", written(env_file))
+                self.assertIn("DEVICE_BUDGET_FAILED=1", written(env_file))
+                with open(os.path.join(work, "output", "configurations.json")) as f:
+                    self.assertNotIn("files", json.load(f))
         for name in ("Check admin boundaries", "Finalize upload and configurations.json", "Cleanup old Tigris builds"):
             self.assertIn("env.DEVICE_BUDGET_FAILED != '1'", step(name))
         self.assertIn("env.SEARCH_INDEX_FAILED == '1'", step("Fail run on place search index failure"))
@@ -977,7 +986,7 @@ class PostBuildTest(unittest.TestCase):
                 self.assertEqual(upload.wait(timeout=10), -9)
                 self.assertIn("::warning::", done.stdout)
 
-    def run_patch_step(self, compress=None, fetch_status=None, slow_setsid=False, at_sleep="", fetch_log=""):
+    def run_patch_step(self, compress=None, fetch_status=None, slow_setsid=False, at_sleep="", fetch_log="", budget_status="0\n"):
         """Runs Generate patches and verify as Actions runs it, with geocoder-transport built and the place search
         done, a generate_patches.sh and checksums.sh that do nothing else, LOGGING_S5CMD, sleeps of 10 ms that first run
         `at_sleep` (shell), a clock that runs the seconds in $WORKDIR/clock ahead, and as compress_index.py
@@ -1000,7 +1009,7 @@ class PostBuildTest(unittest.TestCase):
                  os.path.join(bin_dir, "sleep"): f"#!/bin/sh\n{at_sleep}\nexec /usr/bin/sleep 0.01\n",
                  os.path.join(bin_dir, "date"): FAKE_DATE.format(date=shutil.which("date")),
                  os.path.join(work, "place-search.status"): "0\n",
-                 os.path.join(work, "device-budgets.status"): "0\n",
+                 os.path.join(work, "device-budgets.status"): budget_status,
                  os.path.join(work, "device-budgets.json"): "{}",
                  os.path.join(root, "search.status"): "0\n"}
         if fetch_log is not None:
