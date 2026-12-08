@@ -421,6 +421,32 @@ fn a_pool_larger_than_the_sort_workspace_round_trips_under_the_heap_bound() {
 }
 
 #[test]
+fn old_and_recent_references_cross_string_prefixes() {
+    const COUNT: u32 = 100_000;
+    let mut plain = Vec::new();
+    for rank in 0..COUNT {
+        let prefix = if rank < 70_000 { b'A' } else { 128 + ((rank - 70_000) / 256) as u8 };
+        plain.push(prefix);
+        plain.extend_from_slice(format!("{rank:06}\0").as_bytes());
+    }
+    let pool = crate::strings::encode(&plain);
+    let mut rows: Vec<u32> = (0..COUNT).step_by(2).chain((1..COUNT).step_by(2)).collect();
+    rows.extend([0, 75_000, COUNT - 1, NO_DATA, 0, 75_000]);
+    let mut wire = Vec::new();
+    names::encode(&mut wire, &pool, &rows).unwrap();
+    let scratch = ScratchDir::new();
+    let mut rebuilt = Vec::with_capacity(pool.len());
+    let held = heap::held();
+    heap::reset_peak();
+    let mut decoded = names::decode(&mut Input::new(wire.as_slice()), scratch.path(), &mut rebuilt).unwrap();
+    for rank in rows { assert_eq!(decoded.next().unwrap(), rank); }
+    decoded.end().unwrap();
+    let peak = heap::peak_since(held);
+    assert!(peak <= DECODE_OVERHEAD as i64, "{peak} bytes of name decode heap");
+    assert_eq!(rebuilt, pool);
+}
+
+#[test]
 fn merging_long_unused_names_stays_within_the_decode_overhead() {
     let mut names: Vec<u8> = (0..32).flat_map(|i| format!("{i:04}\0").into_bytes()).collect();
     // Encountering a large name before a maximum-sized one makes the buffers grow twice.

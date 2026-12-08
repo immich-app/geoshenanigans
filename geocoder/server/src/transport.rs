@@ -106,6 +106,7 @@
 mod arcs;
 mod cols;
 mod container;
+mod name_ranks;
 mod name_sort;
 mod names;
 mod places;

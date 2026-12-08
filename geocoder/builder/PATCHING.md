@@ -955,8 +955,9 @@ them, whichever way a client got them.
   appended with the footer after the last row. Version 7 includes strings_core.bin
   in the places unit. Its prefix sends first-use strings, row flags and back-reference
   distances, then the unused strings in sorted order.
-  The client externally sorts the pool to rebuild FCC4 and sorts the rank table
-  back into first-use order before packing the place files.
+  The client partitions names by leading byte and sorts each range to rebuild FCC4.
+  It restores first-use rank order from the ranges, then reads new ranks sequentially
+  and looks up older references in the scratch rank table.
 - **The stream**: `GTT1`, the transport version, the kind and the members'
   names and sizes, then each member's section: chunks of byte-aligned
   columns (at most 1 MiB, or one polygon or arc larger than that alone), each

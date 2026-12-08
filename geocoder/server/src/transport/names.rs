@@ -3,7 +3,7 @@
 //! of distances for the other rows. Zero is the latest first use. All ones denotes
 //! a row inheriting its polygon's name.
 use super::container::{invalid, Input, ScratchReader, ScratchTable};
-use super::name_sort::Sort;
+use super::name_ranks::Names;
 use crate::strings::{self, MAX_STRING};
 use crate::NO_DATA;
 use std::fs::File;
@@ -28,9 +28,7 @@ pub(super) fn encode(w: &mut impl Write, core: &[u8], rows: &[u32]) -> io::Resul
     let mut first = vec![NO_DATA; names.len()];
     let mut order = Vec::new();
     for &rank in rows.iter().filter(|&&n| n != NO_DATA) {
-        let pos = first
-            .get_mut(rank as usize)
-            .ok_or_else(|| invalid("place name rank past strings_core.bin"))?;
+        let pos = first.get_mut(rank as usize).ok_or_else(|| invalid("place name rank past strings_core.bin"))?;
         if *pos == NO_DATA {
             *pos = order.len() as u32;
             order.push(rank as usize);
@@ -95,67 +93,47 @@ fn read_pool<R: Read>(r: &mut Input<R>, mut add: impl FnMut(&[u8]) -> io::Result
     Ok(())
 }
 
-fn ranks(sort: Sort<'_>, used: u32, dir: &Path, core: &mut impl Write) -> io::Result<ScratchTable> {
-    let mut pairs = ScratchTable::create(dir, "places.rank-pairs")?;
-    let mut table = ScratchTable::create(dir, "strings.buckets")?;
-    let mut fcc = strings::Encoder::default();
-    let mut rank = 0u32;
-    sort.sorted(|name, idx| {
-        if fcc.previous() == Some(name) {
-            return Err(invalid("duplicate place name"));
-        }
-        fcc.add(name, core, &mut table)?;
-        if idx < used {
-            pairs.put(&idx.to_be_bytes())?;
-            pairs.put(&rank.to_le_bytes())?;
-        }
-        rank += 1;
-        Ok(())
-    })?;
-    fcc.finish(&mut table)?;
-    io::copy(&mut table.cursor(0)?, core)?;
-    drop(table);
-
-    let mut by_use = Sort::new(dir)?;
-    let mut input = pairs.cursor(0)?;
-    for _ in 0..used {
-        let mut pair = [0; 8];
-        input.read_exact(&mut pair)?;
-        by_use.add(&pair[..4], u32::from_le_bytes(pair[4..].try_into().unwrap()))?;
-    }
-    drop(input);
-    drop(pairs);
-    let mut ranks = ScratchTable::create(dir, "places.ranks")?;
-    by_use.sorted(|_, rank| ranks.put(&rank.to_le_bytes()))?;
-    Ok(ranks)
-}
+// A recent first use or repeat often resolves another row in the same area.
+const CACHED_RANKS: u32 = 32 << 10;
 
 pub(super) struct Rows {
     indices: BufReader<File>,
     _file: ScratchTable,
+    group: Group,
     first_ranks: BufReader<File>,
     ranks: ScratchReader,
+    cache: Vec<(u32, u32)>,
+    used: u32,
     seen: u32,
     left: u32,
 }
 
 impl Rows {
     pub fn next(&mut self) -> io::Result<u32> {
-        self.left = self.left.checked_sub(1).ok_or_else(|| invalid("missing place name row"))?;
-        let mut word = [0; 4];
-        self.indices.read_exact(&mut word)?;
-        let idx = u32::from_le_bytes(word);
-        if idx == NO_DATA {
+        if self.left == 0 {
+            return Err(invalid("missing place name row"));
+        }
+        if self.group.at == self.group.len {
+            self.group.read(GROUP_ROWS.min(self.left as usize), |out| self.indices.read_exact(out))?;
+        }
+        self.left -= 1;
+        let first = self.seen;
+        let index = self.group.next(&mut self.seen, self.used)?;
+        if index == NO_DATA {
             return Ok(NO_DATA);
         }
+        let slot = index as usize & (self.cache.len() - 1);
         let mut rank = [0; 4];
-        if idx == self.seen {
+        if index == first {
             self.first_ranks.read_exact(&mut rank)?;
-            self.seen += 1;
+        } else if self.cache[slot].0 == index {
+            return Ok(self.cache[slot].1);
         } else {
-            self.ranks.read_exact_at(u64::from(idx) * 4, &mut rank)?;
+            self.ranks.read_exact_at(u64::from(index) * 4, &mut rank)?;
         }
-        Ok(u32::from_le_bytes(rank))
+        let rank = u32::from_le_bytes(rank);
+        self.cache[slot] = (index, rank);
+        Ok(rank)
     }
 
     pub fn end(&self) -> io::Result<()> {
@@ -167,39 +145,69 @@ impl Rows {
     }
 }
 
-fn read_indices<R: Read>(r: &mut Input<R>, used: u32, rows: &mut ScratchTable) -> io::Result<u32> {
-    let count = r.u32()?;
-    let mut seen = 0u32;
-    let mut flags = [0u8; GROUP_ROWS / 8];
-    let mut planes = [0u8; GROUP_ROWS * PLANES];
-    for start in (0..count as usize).step_by(GROUP_ROWS) {
-        let n = GROUP_ROWS.min(count as usize - start);
-        let flags = &mut flags[..n.div_ceil(8)];
-        r.exact(flags)?;
-        if n % 8 != 0 && flags[flags.len() - 1] >> (n % 8) != 0 {
+struct Group {
+    flags: [u8; GROUP_ROWS / 8],
+    planes: [u8; GROUP_ROWS * PLANES],
+    at: usize,
+    len: usize,
+    refs: usize,
+    ref_at: usize,
+}
+
+impl Default for Group {
+    fn default() -> Self {
+        Self { flags: [0; GROUP_ROWS / 8], planes: [0; GROUP_ROWS * PLANES], at: 0, len: 0, refs: 0, ref_at: 0 }
+    }
+}
+
+impl Group {
+    fn read(&mut self, len: usize, mut exact: impl FnMut(&mut [u8]) -> io::Result<()>) -> io::Result<()> {
+        let flags = &mut self.flags[..len.div_ceil(8)];
+        exact(flags)?;
+        if len % 8 != 0 && flags[flags.len() - 1] >> (len % 8) != 0 {
             return Err(invalid("unused name flag bits"));
         }
-        let refs = n - flags.iter().map(|b| b.count_ones() as usize).sum::<usize>();
-        r.exact(&mut planes[..refs * PLANES])?;
-        let mut j = 0;
-        for i in 0..n {
-            let idx = if flags[i / 8] & (1 << (i % 8)) != 0 {
-                if seen == used {
-                    return Err(invalid("more first-use rows than names"));
-                }
-                seen += 1;
-                seen - 1
-            } else {
-                let d = u32::from_le_bytes(std::array::from_fn(|p| planes[p * refs + j]));
-                j += 1;
-                if d == NO_DATA {
-                    NO_DATA
-                } else {
-                    seen.checked_sub(d + 1).ok_or_else(|| invalid("place name back-reference before first use"))?
-                }
-            };
-            rows.put(&idx.to_le_bytes())?;
+        self.refs = len - flags.iter().map(|b| b.count_ones() as usize).sum::<usize>();
+        exact(&mut self.planes[..self.refs * PLANES])?;
+        self.at = 0;
+        self.len = len;
+        self.ref_at = 0;
+        Ok(())
+    }
+
+    fn next(&mut self, seen: &mut u32, used: u32) -> io::Result<u32> {
+        let i = self.at;
+        self.at += 1;
+        if self.flags[i / 8] & (1 << (i % 8)) != 0 {
+            if *seen == used {
+                return Err(invalid("more first-use rows than names"));
+            }
+            *seen += 1;
+            return Ok(*seen - 1);
         }
+        let j = self.ref_at;
+        self.ref_at += 1;
+        let distance = u32::from_le_bytes(std::array::from_fn(|p| self.planes[p * self.refs + j]));
+        if distance == NO_DATA {
+            Ok(NO_DATA)
+        } else {
+            seen.checked_sub(distance + 1).ok_or_else(|| invalid("place name back-reference before first use"))
+        }
+    }
+}
+
+fn read_indices<R: Read>(r: &mut Input<R>, used: u32, rows: &mut ScratchTable) -> io::Result<u32> {
+    let count = r.u32()?;
+    let mut seen = 0;
+    let mut group = Group::default();
+    for start in (0..count as usize).step_by(GROUP_ROWS) {
+        let n = GROUP_ROWS.min(count as usize - start);
+        group.read(n, |out| r.exact(out))?;
+        for _ in 0..n {
+            group.next(&mut seen, used)?;
+        }
+        rows.put(&group.flags[..n.div_ceil(8)])?;
+        rows.put(&group.planes[..group.refs * PLANES])?;
     }
     if seen != used {
         return Err(invalid("unconsumed first-use names"));
@@ -209,13 +217,13 @@ fn read_indices<R: Read>(r: &mut Input<R>, used: u32, rows: &mut ScratchTable) -
 
 pub(super) fn decode<R: Read>(r: &mut Input<R>, dir: &Path, core: &mut impl Write) -> io::Result<Rows> {
     let used = r.u32()?;
-    let mut sort = Sort::new(dir)?;
+    let mut names = Names::new(dir)?;
     let mut index = 0u32;
     read_pool(r, |name| {
         if index == used {
             return Err(invalid("too many first-use names"));
         }
-        sort.add(name, index)?;
+        names.add(name, true)?;
         index += 1;
         Ok(())
     })?;
@@ -232,15 +240,18 @@ pub(super) fn decode<R: Read>(r: &mut Input<R>, dir: &Path, core: &mut impl Writ
         let last = previous.get_or_insert_with(Vec::new);
         last.clear();
         last.extend_from_slice(name);
-        sort.add(name, NO_DATA)
+        names.add(name, false)
     })?;
     drop(previous);
-    let mut ranks = ranks(sort, used, dir, core)?;
+    let mut ranks = names.ranks(used, core)?;
     Ok(Rows {
         indices: rows.cursor(0)?,
         _file: rows,
         first_ranks: ranks.cursor(0)?,
         ranks: ranks.into_reader()?,
+        group: Group::default(),
+        cache: vec![(NO_DATA, 0); used.clamp(1, CACHED_RANKS).next_power_of_two() as usize],
+        used,
         seen: 0,
         left: count,
     })

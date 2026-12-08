@@ -789,17 +789,21 @@ static TABLES: AtomicU64 = AtomicU64::new(0);
 /// index's directory), in a file of its own in the scratch dir until the last block is written;
 /// removed when dropped. It holds nothing in memory but its write buffer.
 pub(crate) struct ScratchTable {
-    path: PathBuf,
     file: BufWriter<File>,
+    path: ScratchPath,
 }
 
 impl ScratchTable {
     pub fn create(dir: &Path, member: &str) -> io::Result<ScratchTable> {
+        Self::with_capacity(dir, member, OUT_BUFFER)
+    }
+
+    pub fn with_capacity(dir: &Path, member: &str, bytes: usize) -> io::Result<ScratchTable> {
         loop {
             let n = TABLES.fetch_add(1, Ordering::Relaxed);
             let path = dir.join(format!(".{member}.table.{}.{n}", std::process::id()));
             match File::options().read(true).write(true).create_new(true).open(&path) {
-                Ok(f) => return Ok(ScratchTable { path, file: BufWriter::with_capacity(OUT_BUFFER, f) }),
+                Ok(f) => return Ok(ScratchTable { path: ScratchPath(path), file: BufWriter::with_capacity(bytes, f) }),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(io::Error::new(e.kind(), format!("{}: {e}", path.display()))),
             }
@@ -809,10 +813,14 @@ impl ScratchTable {
     /// A separate cursor: merging scratch runs and reading first-use ranks must not
     /// move the other readers' file offsets.
     pub fn cursor(&mut self, at: u64) -> io::Result<io::BufReader<File>> {
+        self.buffered_cursor(at, 8 << 10)
+    }
+
+    pub fn buffered_cursor(&mut self, at: u64, bytes: usize) -> io::Result<io::BufReader<File>> {
         self.file.flush()?;
-        let mut f = File::open(&self.path)?;
+        let mut f = File::open(&self.path.0)?;
         f.seek(SeekFrom::Start(at))?;
-        Ok(io::BufReader::new(f))
+        Ok(io::BufReader::with_capacity(bytes, f))
     }
 
     pub fn put(&mut self, entry: &[u8]) -> io::Result<()> {
@@ -848,6 +856,11 @@ impl Write for ScratchTable {
 }
 
 impl ScratchTable {
+    pub fn seal(mut self) -> io::Result<ScratchPath> {
+        self.file.flush()?;
+        Ok(self.path)
+    }
+
     /// The table as written, to be read back at random (an arcs unit's slot extents).
     pub fn into_reader(mut self) -> io::Result<ScratchReader> {
         self.file.flush()?;
@@ -855,9 +868,18 @@ impl ScratchTable {
     }
 }
 
-impl Drop for ScratchTable {
+/// Closed spills keep their cleanup guard while another partition is being sorted.
+pub(crate) struct ScratchPath(PathBuf);
+
+impl ScratchPath {
+    pub fn reader(&self) -> io::Result<io::BufReader<File>> {
+        Ok(io::BufReader::new(File::open(&self.0)?))
+    }
+}
+
+impl Drop for ScratchPath {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        let _ = std::fs::remove_file(&self.0);
     }
 }
 
