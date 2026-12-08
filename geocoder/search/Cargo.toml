@@ -60,7 +60,7 @@ bcrypt = { version = "0.19", optional = true }
 getrandom = { version = "0.4", optional = true }
 http-body = { version = "1", optional = true }
 libc = "0.2"
-tempfile = "3"
+tempfile = { version = "3", default-features = false }
 serde = { version = "1", features = ["derive"], optional = true }
 futures-util = { version = "0.3", optional = true }
 bytes = { version = "1", optional = true }
