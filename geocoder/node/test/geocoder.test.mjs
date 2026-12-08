@@ -1269,7 +1269,7 @@ function applyInChild(old, patch, out, scratch, threads) {
     applyPatch(old, patch, out, options);
     assert.throws(() => applyPatch(old, patch, out, options), /new patch child/);
   `;
-  execFileSync(process.execPath, ['-e', child, library, old, patch, out, scratch, String(threads)], { stdio: 'pipe' });
+  execFileSync(process.execPath, ['-e', child, library, old, patch, out, scratch, String(threads)], { stdio: 'pipe', encoding: 'utf8' });
 }
 
 test('a patch child applies the directory command and propagates a failed patch', () => {
@@ -1291,11 +1291,12 @@ test('a patch child applies the directory command and propagates a failed patch'
   const broken = join(dir, 'broken');
   const raw = execFileSync('zstd', ['-dc', delta]);
   writeFileSync(broken, execFileSync('zstd', ['-qc'], {input:raw.subarray(0,raw.length-1)}));
-  assert.throws(() => run(broken, out), /patch failed/);
+  const patchFailed = { status: 1, stderr: /patch failed/ };
+  assert.throws(() => run(broken, out), patchFailed);
   assert.ok(!existsSync(out) || readdirSync(out).length === 0);
   run(delta, out);
   assert.equal(readFileSync(join(out, 'attribution.json'), 'utf8'), '[1]\n');
-  assert.throws(() => run(join(dir, 'absent'), join(dir, 'failed')), /patch failed/);
+  assert.throws(() => run(join(dir, 'absent'), join(dir, 'failed')), patchFailed);
 });
 
 test(
