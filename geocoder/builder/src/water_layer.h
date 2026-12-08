@@ -379,7 +379,7 @@ std::string write_water_dirs(const Layer& layer, const std::string& region_dir, 
 // none) for the fame rule's rows (sitelinks_rows). Logs each step and its
 // counts. Uses up `c`.
 Layer build_layer(Collected& c, const std::string& prev_planet_dir, const std::function<uint32_t(uint32_t)>& sitelinks,
-                  unsigned threads, ObjectCounts* counts = nullptr);
+                  unsigned threads, ObjectCounts* object_counts = nullptr);
 
 // The most slots of the previous build's polygon sidecars of a region's
 // water dirs under region_prev (water/all/exact's and

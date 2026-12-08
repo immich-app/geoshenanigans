@@ -1630,7 +1630,7 @@ std::string write_water_dirs(const Layer& layer, const std::string& region_dir, 
 }
 
 Layer build_layer(Collected& c, const std::string& prev_planet_dir, const std::function<uint32_t(uint32_t)>& sitelinks,
-                  unsigned threads, ObjectCounts* counts) {
+                  unsigned threads, ObjectCounts* object_counts) {
     if (threads == 0) threads = parallel_threads();
     auto t = std::chrono::steady_clock::now();
     auto cpu = CpuTicks::now();
@@ -1687,7 +1687,7 @@ Layer build_layer(Collected& c, const std::string& prev_planet_dir, const std::f
     PolygonIdentities identities = polygon_identities(b);
     size_t major_objects;
     std::vector<uint8_t> major = major_polygons(b, arcs, identities, prev_planet_dir, major_objects);
-    if (counts) *counts = {major_objects, b.objects.size()};
+    if (object_counts) *object_counts = {major_objects, b.objects.size()};
     Layer layer = planet_layer(b, types, std::move(major), std::move(identities), std::move(blocks), std::move(cells));
     std::cerr << sitelinks_rows(b, layer, {10, 20, 40}, sitelinks);
     std::map<uint16_t, size_t> by_code;
