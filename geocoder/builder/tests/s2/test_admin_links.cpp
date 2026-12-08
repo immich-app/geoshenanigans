@@ -309,6 +309,37 @@ TEST(a_poi_takes_no_postcode_of_a_postal_area_of_another_country) {
     CHECK_EQ(a.data.poi_records[1].parent_postcode_id, a.data.admin_polygons[swiss].name_id);
 }
 
+TEST(poi_and_street_postal_names_are_the_same_after_string_partitioning) {
+    const uint16_t de = pack_country_code('D', 'E');
+    Admins a;
+    a.add(2, box(0, 0, 1, 1), {}, "Deutschland", de);
+    const Ring postal_ring = box(0.4, 0.4, 0.6, 0.6);
+    const uint32_t poi_postal = a.add(POSTAL_AREA_LEVEL, postal_ring, {}, "10117", de);
+    const uint32_t way_postal = a.add(POSTAL_AREA_LEVEL, postal_ring, {}, "10115", de);
+    a.add_poi(0.5f, 0.5f);
+    a.add_way({at(0.5, 0.49), at(0.5, 0.51)});
+    a.map();
+
+    a.link_pois();
+    compute_way_parent_polygons(a.data, 1);
+    const uint32_t poi_name = a.data.poi_records[0].parent_postcode_id;
+    const uint32_t way_name = a.data.way_postcode_ids[0];
+    REQUIRE(poi_name == a.data.admin_polygons[poi_postal].name_id);
+    REQUIRE(way_name == a.data.admin_polygons[way_postal].name_id);
+
+    partition_strings_into_tiers(a.data, 1);
+    REQUIRE(a.data.string_pool.data().empty());
+    REQUIRE(a.data.admin_polygons[poi_postal].name_id != poi_name);
+    REQUIRE(a.data.admin_polygons[way_postal].name_id != way_name);
+    a.data.poi_records[0].parent_postcode_id = NO_DATA;
+    a.data.way_postcode_ids[0] = NO_DATA;
+    a.link_pois();
+    compute_way_parent_polygons(a.data, 1);
+
+    CHECK_EQ(a.data.poi_records[0].parent_postcode_id, a.data.admin_polygons[poi_postal].name_id);
+    CHECK_EQ(a.data.way_postcode_ids[0], a.data.admin_polygons[way_postal].name_id);
+}
+
 TEST(a_house_keeps_the_postcode_its_countrys_pattern_makes_of_its_tag) {
     // The clean-postcodes sanitizer matches a house's addr:postcode in the house's own country
     // (PostcodeFormatter.match: upper-cased, after an optional country code and a space or a

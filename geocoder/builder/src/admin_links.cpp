@@ -105,6 +105,13 @@ bool postcode_taken(const char* postcode) {
     return any && !repeated;
 }
 
+// Regular links use byte offsets. The hosted POI pass runs after partitioning,
+// when the same fields hold tiered string ids.
+const char* postal_area_name(const ParsedData& data, uint32_t id) {
+    const auto& flat = data.string_pool.data();
+    return flat.empty() ? data.get_string(id) : flat.data() + id;
+}
+
 // Whether the postal area `area`, of the postcode `postcode`, names a point of
 // the country `cc` (0 where unknown), as the server's postal_area_postcode
 // takes it: get_nearest_postcode takes an area of the point's country only
@@ -428,7 +435,6 @@ void compute_way_parent_polygons(ParsedData& data, unsigned int num_threads) {
                     add_postals(S2CellId(middle_cell), c.middle_postals);
                     postals = &c.middle_postals;
                 }
-                const char* pool = data.string_pool.data().data();
                 uint16_t cc = 0;
                 bool cc_found = false;
                 uint32_t best = NO_DATA;
@@ -442,7 +448,8 @@ void compute_way_parent_polygons(ParsedData& data, unsigned int num_threads) {
                         cc = country_code_at_point(data, rings, middle.lat(), middle.lon());
                         cc_found = true;
                     }
-                    if (!postal_area_names(area, cc, pool + area.name_id)) continue;
+                    const char* name = postal_area_name(data, area.name_id);
+                    if (!postal_area_names(area, cc, name)) continue;
                     const double distance = centroid_distance(middle, centroid_of(pid));
                     if (best != NO_DATA) {
                         const AdminPolygon& held = data.admin_polygons[best];
@@ -450,7 +457,7 @@ void compute_way_parent_polygons(ParsedData& data, unsigned int num_threads) {
                             if (distance > best_distance) continue;
                         } else if (area.area != held.area) {
                             if (area.area > held.area) continue;
-                        } else if (std::strcmp(pool + area.name_id, pool + held.name_id) >= 0) {
+                        } else if (std::strcmp(name, postal_area_name(data, held.name_id)) >= 0) {
                             continue;
                         }
                     }
@@ -516,7 +523,6 @@ void compute_poi_parent_polygons(ParsedData& data, unsigned int num_threads, std
             [&](uint32_t i, Candidates& c) {
                 auto& pr = data.poi_records[i];
                 const PackedLocation p = point_of(i);
-                const char* pool = data.string_pool.data().data();
                 uint16_t cc = 0;
                 bool cc_found = false;
                 pr.parent_postcode_id = NO_DATA;
@@ -527,7 +533,7 @@ void compute_poi_parent_polygons(ParsedData& data, unsigned int num_threads, std
                         cc = country_code_at_point(data, rings, p.lat(), p.lon());
                         cc_found = true;
                     }
-                    if (!postal_area_names(area, cc, pool + area.name_id)) continue;
+                    if (!postal_area_names(area, cc, postal_area_name(data, area.name_id))) continue;
                     pr.parent_postcode_id = area.name_id;
                     break;
                 }
