@@ -901,6 +901,7 @@ pub fn merge(runs: KeyRuns, out: &Path, opts: &BuildOpts) -> Result<Stats, Strin
         off += blob.len() as u64;
         heads[i] = read_prefix(&mut pfx_readers[i]).map_err(|e| slots[i].error(e))?;
     }
+    crate::footprint::before_release();
     for sl in &slots {
         let _ = std::fs::remove_file(&sl.path);
     }

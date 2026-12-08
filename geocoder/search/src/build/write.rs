@@ -292,6 +292,7 @@ pub(crate) fn build_profile_held(
             fs::write(stage.join(META_FILE), serde_json::to_vec_pretty(&meta)?)?;
             super::publish(&stage, out, |a, b| fs::rename(a, b))
         })();
+        crate::footprint::before_release();
         let _ = fs::remove_dir_all(tmp);
         if let Some(tmp) = lock.default_scratch(opts) {
             let _ = fs::remove_dir(tmp);

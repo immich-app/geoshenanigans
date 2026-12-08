@@ -104,6 +104,7 @@ impl RunFiles {
 
 impl Drop for RunFiles {
     fn drop(&mut self) {
+        if !self.0.is_empty() { crate::footprint::before_release(); }
         for f in &self.0 {
             let _ = std::fs::remove_file(f);
         }
