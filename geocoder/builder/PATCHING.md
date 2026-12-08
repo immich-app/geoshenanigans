@@ -783,6 +783,23 @@ retains both groups' sort runs before merging either. Format 14 interleaves
 places and POIs in shared entity, dictionary, posting and membership tables.
 The publisher measures Custom combinations with the same engine as the device.
 
+Under a memory cap of 64 MiB or less a device gives format 3 a quarter of the
+cap for its sort runs and reads place names in smaller batches. It never sizes
+the runs below 8 MiB, the budget at the 32 MiB cap the binding is validated
+under. Smaller runs can cross the posting merge's fan-in of 64 and add a merge
+pass while the runs are still on disk. The publisher therefore measures each
+format 3 input again with `measure-device --memory-cap 33554432` and publishes
+the larger of each figure; a core sizes its runs without the cap. While no sort
+spills more than twice its fan-in at 32 MiB, a larger budget rewrites a smaller
+share of fewer runs, so the two measurements bound every budget. Past that the
+publisher also measures each budget between, at caps of 36 to 64 MiB.
+`measure-device` reports each sort's runs, fan-in, passes and rewritten bytes,
+which the nightly's log keeps. On planet-c (2026-10-19) all 26 distinct format 3
+inputs installed the same bytes at every budget from 8 to 16 MiB and peaked at
+8 MiB, 0.86 to 1.33% above the 16 MiB figure. None took an extra merge pass.
+The notable selections with all names spilled 64 places runs at 8 MiB, exactly
+the fan-in.
+
 For regions with distinct inputs, the publisher scales each aggregate figure
 by the largest regional share of the place rows, hidden place rows, admin
 polygons, polygon names

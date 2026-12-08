@@ -107,6 +107,10 @@ pub const HASH_READ_BUFFER: usize = 256 * 1024;
 // ---- build
 /// Default maximum memory for sort runs, shared by all threads.
 pub const DEFAULT_RUN_BUDGET_MB: usize = 16;
+/// The least sort-run memory a device build gives its format 3 sorts under a memory cap: a quarter
+/// of the 32 MiB cap the binding is validated under. The publisher measures device scratch at this
+/// budget as well as the default, so no device needs more than the catalog publishes.
+pub const LEAN_MIN_RUN_BUDGET_MB: usize = 8;
 /// Percent of a sort run's memory that holds key bytes; the rest holds its entries.
 pub const RUN_ARENA_PERCENT: usize = 60;
 /// Longest key a sort run holds: a run entry stores the key length as a u16. Folding sets no

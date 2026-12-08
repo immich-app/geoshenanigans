@@ -1,4 +1,6 @@
-//! place-search measure-device <set dir> <new index dir>
+//! place-search measure-device <set dir> <new index dir> [--memory-cap BYTES]
+//!   the installed bytes and peak scratch of the device build, as on a device whose cgroup has
+//!   that memory cap (default: this process's); each sort's merge plan on stderr
 //! place-search build <set dir> <index dir> [--sub places|poi|all] [--threads N] [--mem-mb M]
 //!                    [--tmp DIR] [--extras extra_names.bin] [--imp DIR] [--area-proxy]
 //!                    [--poi-max-tier 1|2|3]
@@ -68,14 +70,20 @@ fn selected_subs(sub: &str) -> Result<&'static [&'static str], String> {
     }
 }
 
-fn cmd_measure_device(dataset: &str, index: &Path) -> std::io::Result<()> {
+fn cmd_measure_device(dataset: &str, index: &Path, memory_cap: Option<u64>) -> std::io::Result<()> {
     let set = Path::new(dataset);
     let (bytes, scratch) = place_search::footprint::measure(index, |output| {
         let (geo, stamps) = place_search::dataset::load(set, || Ok(load_geo(dataset)))?;
-        let device = place_search::dataset::BuildOnDevice { portable: true, ..Default::default() };
+        let mut device = place_search::dataset::BuildOnDevice { portable: true, ..Default::default() };
+        if memory_cap.is_some() {
+            device.memory_cap = memory_cap;
+        }
         place_search::multi::RegionSearch::open(std::sync::Arc::new(geo), &stamps, set, output, &device)?;
         Ok(())
     })?;
+    for plan in place_search::footprint::merge_plans() {
+        eprintln!("{plan}");
+    }
     println!("{}", json!({"search_bytes": bytes, "search_scratch": scratch}));
     Ok(())
 }
@@ -364,11 +372,15 @@ fn main() {
     match args.get(1).map(|s| s.as_str()) {
         Some("build") => cmd_build(&args),
         Some("measure-device") => {
-            if args.len() != 4 {
-                eprintln!("usage: place-search measure-device SET NEW_INDEX");
-                std::process::exit(2);
-            }
-            if let Err(error) = cmd_measure_device(&args[2], Path::new(&args[3])) {
+            let memory_cap = match &args[2.min(args.len())..] {
+                [_, _] => None,
+                [_, _, flag, bytes] if flag == "--memory-cap" && bytes.parse::<u64>().is_ok() => bytes.parse().ok(),
+                _ => {
+                    eprintln!("usage: place-search measure-device SET NEW_INDEX [--memory-cap BYTES]");
+                    std::process::exit(2);
+                }
+            };
+            if let Err(error) = cmd_measure_device(&args[2], Path::new(&args[3]), memory_cap) {
                 eprintln!("{error}");
                 std::process::exit(1);
             }

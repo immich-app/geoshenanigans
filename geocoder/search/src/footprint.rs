@@ -8,6 +8,7 @@ use std::{
 struct Measurement {
     scratch: PathBuf,
     peak: Mutex<io::Result<u64>>,
+    merges: Mutex<Vec<String>>,
 }
 
 // Only the publisher's one-build CLI process installs a measurement.
@@ -26,6 +27,7 @@ pub fn measure(
         .set(Measurement {
             scratch,
             peak: Mutex::new(Ok(0)),
+            merges: Mutex::new(Vec::new()),
         })
         .map_err(|_| io::Error::other("already measuring a device build"))?;
     build(out).map_err(io::Error::other)?;
@@ -43,6 +45,20 @@ pub fn measure(
         .copied()
         .map_err(|e| io::Error::other(e.to_string()))?;
     Ok((installed, peak))
+}
+
+/// Records a sort's merge plan for the measurement's report: the runs it spilled, against the
+/// merge's fan-in, and the passes and rewritten bytes they took.
+pub(crate) fn merged(tag: &str, runs: usize, fan_in: usize, passes: usize, rewritten: u64) {
+    if let Some(m) = MEASUREMENT.get() {
+        let plan = format!("sort {tag}: {runs} runs (fan-in {fan_in}), {passes} passes, {rewritten} bytes rewritten");
+        m.merges.lock().unwrap().push(plan);
+    }
+}
+
+/// The merge plans of the measured build's sorts, in the order they merged.
+pub fn merge_plans() -> Vec<String> {
+    MEASUREMENT.get().map_or_else(Vec::new, |m| m.merges.lock().unwrap().clone())
 }
 
 /// Scratch files grow between releases. Observe just before releasing runs, temporary columns,

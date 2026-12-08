@@ -88,14 +88,14 @@ class SearchBudgetsTest(unittest.TestCase):
                                                           "sha256": ("planet" if region == "copy" else region) + digest}
         built = []
 
-        def fake(out, binary, tasks, slots, ledger):
+        def fake(out, binary, tasks, slots, ledger, widest=None):
             built.extend(tasks)
             self.assertTrue(all(p.startswith("planet/") for t in tasks for p in t.paths))
             return {t.key: {"search_bytes": 21 if "planet/en/place_tags.bin" in t.paths else 56, "search_scratch": 64}
                     for t in tasks}
         with mock.patch.object(sut, "measure_all", side_effect=fake):
             got = sut.publish(cfg, ".", "planet", "place-search", 1)
-        self.assertEqual(len(built), 2)
+        self.assertEqual(len({t.key[0] for t in built}), 2)
         self.assertEqual(len(got), 12)
         self.assertEqual(got["copy/admin/exact/major/en"], got["planet/admin/exact/major/en"])
         for axis in ("admin", "full"):
@@ -103,6 +103,30 @@ class SearchBudgetsTest(unittest.TestCase):
             self.assertEqual(got[f"planet/{axis}/exact/major/en"]["search_bytes"], 21)
             self.assertEqual(got[f"europe/{axis}/exact/major/en"]["search_bytes"], sut.project(
                 21, {"place_nodes.bin": 100}, {"place_nodes.bin": 20}))
+
+    def test_format_3_scratch_covers_the_least_sort_budget_a_device_picks(self):
+        from unittest import mock
+        axes = {"mode": ["core", "plain"], "region": ["planet"], "quality": ["exact"], "poi_tier": ["major"],
+                "names": ["en"]}
+        cfg = {"axes": {a: {"values": dict.fromkeys(v, {})} for a, v in axes.items()},
+               "components": {"mode.core": {"files": ["{region}/core/place_nodes.bin", "{region}/core/search_chains.bin"]},
+                              "mode.plain": {"files": ["{region}/plain/place_nodes.bin"]}},
+               "constraints": [], "search_index": {"shipped": []},
+               "files": {f"planet/{m}/{n}": {"size_raw": 100, "sha256": m + n}
+                         for m, n in [("core", "place_nodes.bin"), ("core", "search_chains.bin"),
+                                      ("plain", "place_nodes.bin")]}}
+        caps = {}
+
+        def fake(out, binary, tasks, slots, ledger, widest=None):
+            for t in tasks:
+                caps.setdefault(t.label.split(" ")[0], []).append(t.memory_cap)
+            return {t.key: {"search_bytes": 10, "search_scratch": 150 if t.memory_cap else 100} for t in tasks}
+        with mock.patch.object(sut, "measure_all", side_effect=fake):
+            got = sut.publish(cfg, ".", "planet", "place-search", 1)
+        self.assertEqual(caps, {"planet/core/exact/major/en": [None],
+                                "planet/plain/exact/major/en": [None, sut.LEAN_DEVICE_CAP_BYTES]})
+        self.assertEqual(got["planet/plain/exact/major/en"], {"search_bytes": 10, "search_scratch": 150})
+        self.assertEqual(got["planet/core/exact/major/en"], {"search_bytes": 10, "search_scratch": 100})
 
     def test_measurements_from_the_raw_build_match_only_its_final_content(self):
         from unittest import mock
@@ -133,16 +157,23 @@ class SearchBudgetsTest(unittest.TestCase):
 
 
 FAKE_PLACE_SEARCH = """#!/bin/sh
-# measure-device DATASET INDEX: the dataset's one file names the behaviour.
+# measure-device DATASET INDEX [--memory-cap BYTES]: the dataset's one file names the behaviour. A "wide" one
+# spills 200 runs of a 64 fan-in at a 32 MiB cap and peaks at a 48 MiB one.
 name=$(ls "$2")
-echo "start $$ $name $(date +%s.%N)" >> "$FAKE_LOG"
+echo "start $$ $name $(date +%s.%N) ${5:-none}" >> "$FAKE_LOG"
 case "$name" in
   stall*) exec sleep 60 ;;
   fail*) exit 1 ;;
 esac
 sleep "${FAKE_DELAY:-0}"
+runs=30 scratch=2
+case "$name:${5:-}" in
+  wide*:33554432) runs=200 ;;
+  wide*:50331648) scratch=9 ;;
+esac
+echo "sort places: $runs runs (fan-in 64), 1 passes, 0 bytes rewritten" >&2
 echo "end $$ $name $(date +%s.%N)" >> "$FAKE_LOG"
-echo '{"search_bytes": 1, "search_scratch": 2}'
+echo "{\\"search_bytes\\": 1, \\"search_scratch\\": $scratch}"
 """
 
 
@@ -200,7 +231,7 @@ class DeviceRunnerTest(unittest.TestCase):
         self.assertLess(time.monotonic() - start, 15)
         self.assertIn("planet/stall/exact/none/en", str(error))
         self.assertIn("killed", str(error))
-        (_, pid, name, _), = self.lines("start")
+        (_, pid, name, _, _), = self.lines("start")
         self.assertEqual(name, "stall.bin")
         self.assertFalse(os.path.exists(f"/proc/{pid}"))
 
@@ -212,13 +243,14 @@ class DeviceRunnerTest(unittest.TestCase):
 
     def test_a_failed_build_kills_and_reaps_the_running_ones(self):
         start = time.monotonic()
-        error = self.publish(["stall", "fail", "ok1"], jobs=2, seconds=30)
+        # The two builds of "stall" (with no memory cap and the lean one) run beside the first of "fail".
+        error = self.publish(["stall", "fail", "ok1"], jobs=3, seconds=30)
         self.assertIsInstance(error, ValueError)
         self.assertLess(time.monotonic() - start, 15)
         self.assertIn("planet/fail/exact/none/en", str(error))
         started = self.lines("start")
-        self.assertEqual(sorted(line[2] for line in started), ["fail.bin", "stall.bin"])
-        for _, pid, _, _ in started:
+        self.assertEqual(sorted(line[2] for line in started), ["fail.bin", "stall.bin", "stall.bin"])
+        for _, pid, *_ in started:
             self.assertFalse(os.path.exists(f"/proc/{pid}"))
 
     def test_builds_whose_scratch_does_not_fit_together_run_one_after_the_other(self):
@@ -229,9 +261,9 @@ class DeviceRunnerTest(unittest.TestCase):
         ledger = Ledger(None, "device", str(self.root), free=lambda _: 2 * need - 1)
         self.assertIsNone(self.publish(["ok1", "ok2"], jobs=2, delay="0.3", ledger=ledger, previous=previous))
         starts, ends = self.lines("start"), self.lines("end")
-        self.assertEqual(len(starts), 2)
-        for (_, _, _, started), (_, _, _, ended) in zip(starts[1:], ends):
-            self.assertGreaterEqual(float(started), float(ended))
+        self.assertEqual(len(starts), 4)
+        for started, ended in zip(starts[1:], ends):
+            self.assertGreaterEqual(float(started[3]), float(ended[3]))
         self.assertEqual(ledger.held_kib, 0)
 
     def test_a_build_waits_for_the_patch_jobs_claim_and_fails_by_name_without_room(self):
@@ -254,7 +286,20 @@ class DeviceRunnerTest(unittest.TestCase):
         error = self.publish(["ok2"], jobs=1, seconds=10, ledger=tight)
         self.assertIsInstance(error, ValueError)
         self.assertIn("planet/ok2/exact/none/en", str(error))
-        self.assertEqual(len(self.lines("start")), 1)
+        self.assertEqual(len(self.lines("start")), 2)
+
+    def test_runs_past_twice_the_fan_in_at_the_least_budget_measure_every_budget(self):
+        from unittest import mock
+        cfg, out = self.catalog(["wide", "narrow"])
+        with mock.patch.dict(os.environ, FAKE_LOG=str(self.log), FAKE_DELAY="0"):
+            got = sut.measure_aggregate(cfg, out, "planet", str(self.binary), 4)
+        caps = sorted((line[2], line[4]) for line in self.lines("start"))
+        lean = str(sut.LEAN_DEVICE_CAP_BYTES)
+        self.assertEqual([cap for name, cap in caps if name == "narrow.bin"], [lean, "none"])
+        self.assertEqual(sorted(cap for name, cap in caps if name == "wide.bin"),
+                         sorted([lean, "none"] + [str(c) for c in sut.INTERMEDIATE_DEVICE_CAPS]))
+        scratch = {sut.signature([f"planet/{n}/{n}.bin"], cfg["files"]): s for n, s in (("wide", 9), ("narrow", 2))}
+        self.assertEqual({k: v["search_scratch"] for k, v in got.items()}, scratch)
 
     def test_a_dead_holders_claim_leaves_its_room_free(self):
         from scratch_ledger import Admission, Ledger

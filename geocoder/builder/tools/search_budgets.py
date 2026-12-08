@@ -10,6 +10,7 @@ import hashlib
 import itertools
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -57,6 +58,16 @@ PREVIOUS_MARGIN_NUMERATOR = 5
 PREVIOUS_MARGIN_DENOMINATOR = 4
 POLL_SECONDS = 0.2
 LEDGER_HOLDER = "device"
+# Format 3 sizes its sort runs by the device's memory cap: a quarter of a cap of 64 MiB or less, down to
+# place-search's LEAN_MIN_RUN_BUDGET_MB (8 MiB) at 32 MiB. Smaller runs can cross the merge's fan-in and add a
+# merge pass while their inputs are still on disk. Its scratch is measured with no cap and at 32 MiB; a core
+# ignores the cap. While no sort spills over twice its fan-in at 32 MiB, a merge pass at a larger budget
+# rewrites a smaller share of fewer runs, so those two bound every budget. Past that, a larger budget can
+# rewrite more, and each whole-MiB budget between is measured too.
+LEAN_DEVICE_CAP_BYTES = 32 << 20
+WIDE_MERGE_RATIO = 2
+INTERMEDIATE_DEVICE_CAPS = tuple(mib << 20 for mib in range(36, 65, 4))
+MERGE_PLAN = re.compile(r"sort \S+: (\d+) runs \(fan-in (\d+)\)")
 
 
 def checked(value):
@@ -150,14 +161,15 @@ def aggregate_files(cfg, out, aggregate, jobs):
 
 
 class Task:
-    """One device build of a selection's flat input set."""
+    """One device build of a selection's flat input set, as on a device with `memory_cap` (None: no cap)."""
 
-    def __init__(self, key, label, paths, need_kib, limit):
+    def __init__(self, key, label, paths, need_kib, limit, memory_cap=None):
         self.key = key
-        self.label = label
+        self.label = label if memory_cap is None else f"{label} under a {memory_cap >> 20} MiB cap"
         self.paths = paths
         self.need_kib = need_kib
         self.limit = limit
+        self.memory_cap = memory_cap
 
 
 class Child:
@@ -167,10 +179,13 @@ class Child:
         self.task = task
         self.directory = Path(tempfile.mkdtemp(prefix="device-search-"))
         self.stdout = tempfile.TemporaryFile()
+        self.stderr = tempfile.TemporaryFile()
         try:
             indexes.link_set(out, task.paths, (), self.directory / "dataset")
             cmd = [binary, "measure-device", self.directory / "dataset", self.directory / "index"]
-            self.proc = subprocess.Popen(cmd, stdout=self.stdout, start_new_session=True)
+            if task.memory_cap is not None:
+                cmd += ["--memory-cap", str(task.memory_cap)]
+            self.proc = subprocess.Popen(cmd, stdout=self.stdout, stderr=self.stderr, start_new_session=True)
         except BaseException:
             self.close()
             raise
@@ -188,8 +203,13 @@ class Child:
                 return None
             self.kill()
             raise self.fail(f"still running after {self.task.limit:.0f}s, killed")
+        self.stderr.seek(0)
+        report = self.stderr.read().decode(errors="replace").strip()
         if status != 0:
-            raise self.fail(f"exit status {status}")
+            raise self.fail(f"exit status {status}: {report[-1000:]}")
+        print(f"{self.task.label}: {'; '.join(report.splitlines())}", flush=True)
+        # The most runs any sort spilled, as a multiple of its merge's fan-in.
+        self.widest = max((int(runs) / int(fan_in) for runs, fan_in in MERGE_PLAN.findall(report)), default=0)
         self.stdout.seek(0)
         try:
             return checked(json.loads(self.stdout.read()))
@@ -205,12 +225,15 @@ class Child:
 
     def close(self):
         self.stdout.close()
+        self.stderr.close()
         shutil.rmtree(self.directory, ignore_errors=True)
 
 
-def measure_all(out, binary, tasks, slots, ledger, poll=POLL_SECONDS):
-    """Each task's measurement, keyed by task.key. Up to `slots` builds run at once, each only while the ledger
-    admits its scratch. The first failure kills and reaps the running builds and leaves the queued ones unstarted."""
+def measure_all(out, binary, tasks, slots, ledger, widest=None, poll=POLL_SECONDS):
+    """Each task's measurement, keyed by task.key, and in `widest` the most runs a sort of it spilled as a multiple of
+    its fan-in. Up to `slots` builds run at once, each only while the ledger admits its scratch. The first failure
+    kills and reaps the running builds and leaves the queued ones unstarted."""
+    widest = {} if widest is None else widest
     queued = list(tasks)
     running = []
     results = {}
@@ -238,6 +261,7 @@ def measure_all(out, binary, tasks, slots, ledger, poll=POLL_SECONDS):
                 child.close()
                 ledger.release(child.task.need_kib)
                 results[child.task.key] = result
+                widest[child.task.key] = child.widest
             if queued or running:
                 time.sleep(poll)
     finally:
@@ -280,21 +304,35 @@ def measure_aggregate(cfg, out, aggregate, binary, jobs, ledger=None, previous=N
     ledger = ledger or Ledger(None, LEDGER_HOLDER, tempfile.gettempdir())
     unique = {signature(paths, files): (sel, paths) for sel, paths in selections(cfg, aggregate, files)}
 
-    def task(key):
+    def uses_core(key):
+        return any(os.path.basename(p) == CORE_CHAINS for p in unique[key][1])
+
+    def tasks(key):
         sel, paths = unique[key]
         label = "/".join(sel[a] for a in ("region",) + indexes.AXES)
-        return Task(key, label, paths, previous_need_kib(previous, label), deadline_seconds(paths, files))
+        caps = (None,) if uses_core(key) else (None, LEAN_DEVICE_CAP_BYTES)
+        return [Task((key, cap), label, paths, previous_need_kib(previous, label), deadline_seconds(paths, files), cap)
+                for cap in caps]
 
     # Start long single-threaded cores first so they do not form a tail behind short format 3 builds.
     def build_cost(key):
-        paths = unique[key][1]
-        uses_core = any(os.path.basename(p) == CORE_CHAINS for p in paths)
-        return uses_core, sum(weights(paths, files).values())
+        return uses_core(key), sum(weights(unique[key][1], files).values())
 
     order = sorted(unique, key=build_cost, reverse=True)
-    print(f"Measuring {len(unique)} device search indexes for {aggregate}", flush=True)
-    measured = measure_all(out, binary, [task(key) for key in order], jobs, ledger)
-    return {key: measured[key] for key in order}
+    queue = [t for key in order for t in tasks(key)]
+    print(f"Measuring {len(unique)} device search indexes for {aggregate} in {len(queue)} builds", flush=True)
+    widest = {}
+    measured = measure_all(out, binary, queue, jobs, ledger, widest)
+    wide = [t for t in queue if t.memory_cap == LEAN_DEVICE_CAP_BYTES and widest.get(t.key, 0) > WIDE_MERGE_RATIO]
+    if wide:
+        print(f"Measuring every budget of {len(wide)} selections whose runs exceed {WIDE_MERGE_RATIO}x the fan-in",
+              flush=True)
+        measured.update(measure_all(out, binary, [Task((t.key[0], cap), t.label.split(" ")[0], t.paths, t.need_kib,
+                                                       t.limit, cap) for t in wide for cap in INTERMEDIATE_DEVICE_CAPS],
+                                    jobs, ledger))
+    # The figures cover every device: the largest of each field over the caps a selection was built under.
+    return {key: {field: max(budget[field] for (k, _), budget in measured.items() if k == key) for field in FIELDS}
+            for key in order}
 
 
 def publish(cfg, out, aggregate, binary, jobs, *, measured=None):

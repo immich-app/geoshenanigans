@@ -246,7 +246,9 @@ impl<R: SortRecord> SortedRuns<R> {
     /// runs in `dir` (named after `tag`) until at most R::FAN_IN are left, which the merge
     /// then reads.
     pub fn merge(self, dir: &Path, tag: &str) -> std::io::Result<Merged<R>> {
+        let runs = self.files.0.len();
         let (files, rewritten, passes) = reduce_runs::<R>(self.files, dir, tag)?;
+        crate::footprint::merged(tag, runs, R::FAN_IN, passes, rewritten);
         let mut m = Merged::open(files)?;
         m.rewritten = rewritten;
         m.passes = passes;

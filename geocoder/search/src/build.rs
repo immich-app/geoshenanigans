@@ -56,6 +56,9 @@ pub struct BuildOpts {
     pub area_proxy: bool,
     /// POIs of tiers above this are left out.
     pub poi_max_tier: u8,
+    /// The memory cap format 3 sizes its sort runs and name batches by: this process's, or the
+    /// device's a publisher measurement stands in for.
+    pub memory_cap: Option<u64>,
 }
 
 impl BuildOpts {
@@ -73,6 +76,7 @@ impl BuildOpts {
             imp_dir: None,
             area_proxy: false,
             poi_max_tier: MAX_CORE_POI_TIER,
+            memory_cap: query_server::memory_cap(),
         }
     }
 
@@ -387,7 +391,7 @@ fn name_batch_nodes(cap: Option<u64>) -> u32 {
 fn device_run_mb(requested: usize, threads: usize, cap: Option<u64>) -> usize {
     let Some(bytes) = cap.filter(|&bytes| bytes <= query_server::LEAN_MEMORY_CAP) else { return requested };
     // Run buffers share the cap with the embedding runtime, mapped records and dirty output pages.
-    let quarter_mb = (bytes >> 20) as usize / 4;
+    let quarter_mb = ((bytes >> 20) as usize / 4).max(LEAN_MIN_RUN_BUDGET_MB);
     let worker_min_mb = threads.saturating_mul(MIN_RUN_BUDGET_BYTES).div_ceil(1 << 20);
     requested.min(quarter_mb.max(worker_min_mb))
 }
@@ -743,7 +747,7 @@ pub struct KeyRuns {
 /// `opts.tmp`. Writes the per-entity importance column and, for places, the boundary slots to `out`.
 pub fn sort_keys(geo: &Index, name: &str, out: &Path, opts: &BuildOpts) -> Result<KeyRuns, String> {
     let threads = opts.threads.max(1);
-    let cap = query_server::memory_cap();
+    let cap = opts.memory_cap;
     let budget = run_budget(device_run_mb(opts.mem_mb, threads, cap), threads)?;
     let batch_nodes = name_batch_nodes(cap);
 
@@ -1191,6 +1195,22 @@ mod tests {
         assert_eq!(device_run_mb(0, 1, Some(32 << 20)), 0);
     }
 
+    // The catalog's scratch figures cover the default budget and LEAN_MIN_RUN_BUDGET_MB alone.
+    #[test]
+    fn no_memory_cap_sizes_device_sort_runs_below_the_measured_floor() {
+        for cap in [1 << 20, 16 << 20, 31 << 20, 32 << 20] {
+            assert_eq!(device_run_mb(DEFAULT_RUN_BUDGET_MB, 1, Some(cap)), LEAN_MIN_RUN_BUDGET_MB, "{cap}");
+        }
+        assert_eq!(device_run_mb(DEFAULT_RUN_BUDGET_MB, 1, Some(48 << 20)), 12);
+    }
+
+    #[test]
+    fn a_build_sizes_its_sort_runs_by_the_cap_it_is_given() {
+        let opts = BuildOpts { memory_cap: Some(32 << 20), ..BuildOpts::new(std::path::PathBuf::new()) };
+        assert_eq!(device_run_mb(opts.mem_mb, 1, opts.memory_cap), LEAN_MIN_RUN_BUDGET_MB);
+        assert_eq!(BuildOpts::new(std::path::PathBuf::new()).memory_cap, query_server::memory_cap());
+    }
+
     fn posting(entity: u32, imp_q: u8, partial: bool, class: u8) -> Posting {
         Posting { entity, imp_q, partial, class, ord: (entity % 16) as u8 }
     }
@@ -1442,6 +1462,7 @@ mod tests {
             imp_dir: None,
             area_proxy: false,
             poi_max_tier: 3,
+            memory_cap: None,
         };
         let (r, peak) = heap::peak_during(|| merge(runs, &dir, &opts));
         r.unwrap();
@@ -1539,6 +1560,7 @@ mod tests {
             portable: false,
             threads: 1, mem_mb: DEFAULT_RUN_BUDGET_MB, tmp: dir.0.join("tmp"), default_scratch: false,
             extras: Some(bin.to_str().unwrap().into()), imp_dir: None, area_proxy: false, poi_max_tier: 3, name_bundles: None,
+            memory_cap: None,
         };
 
         let err = build(&geo, &["places"], &dir.0.join("idx"), &opts).err();
@@ -1934,7 +1956,7 @@ mod tests {
         let opts = BuildOpts {
             portable: false,
             threads: 1, mem_mb: DEFAULT_RUN_BUDGET_MB, tmp: dir.0.join("tmp"), default_scratch: false, extras: None, name_bundles: None,
-            imp_dir: Some(imp.to_str().unwrap().into()), area_proxy: false, poi_max_tier: 3,
+            imp_dir: Some(imp.to_str().unwrap().into()), area_proxy: false, poi_max_tier: 3, memory_cap: None,
         };
 
         let err = build_all(&geo, &["places", "poi"], &out, &opts, || Ok(serde_json::json!({}))).err();
@@ -2068,7 +2090,7 @@ mod tests {
         let opts = BuildOpts {
             portable: false,
             threads: 1, mem_mb: DEFAULT_RUN_BUDGET_MB, tmp: dir.0.join("tmp"), default_scratch: false, extras: None, name_bundles: None,
-            imp_dir: None, area_proxy: false, poi_max_tier: 3,
+            imp_dir: None, area_proxy: false, poi_max_tier: 3, memory_cap: None,
         };
 
         let err = build_all(&geo, &["places"], &out, &opts, || Ok(serde_json::json!({}))).err();
@@ -2175,7 +2197,7 @@ mod tests {
         let opts = BuildOpts {
             portable: false,
             threads: 1, mem_mb: DEFAULT_RUN_BUDGET_MB, tmp: dir.0.join("tmp"), default_scratch: false, extras: None, name_bundles: None,
-            imp_dir: Some(imp.to_str().unwrap().into()), area_proxy: false, poi_max_tier: 3,
+            imp_dir: Some(imp.to_str().unwrap().into()), area_proxy: false, poi_max_tier: 3, memory_cap: None,
         };
         // One byte per place node, polygon and POI record.
         for (file, n) in [("imp_places.u8", 2), ("imp_polys.u8", 1), ("imp_poi.u8", 1)] {
