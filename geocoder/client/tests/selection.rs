@@ -14,6 +14,22 @@ fn overrides(axis: &str, value: &str) -> BTreeMap<String, String> {
 }
 
 #[test]
+fn exposes_the_published_update_ranges_and_tier_counts() {
+    let mut manifest = template();
+    manifest["axes"]["poi_tier"]["values"]["major"]["count"] = json!(897_123);
+    manifest["axes"]["water"]["values"]["all"]["count"] = json!(1_234_567);
+    let catalog: Catalog = serde_json::from_value(manifest).unwrap();
+    let streets = catalog.presets.iter().find(|p| p.id == "streets").unwrap();
+    let times = streets.update_estimates.as_ref().unwrap();
+    assert_eq!(times.ssd_seconds, [115, 115]);
+    assert_eq!(times.hdd_seconds, [235, 913]);
+    let count = |axis: &str, tier: &str| catalog.axes[axis].values[tier].as_ref().unwrap().count;
+    assert_eq!(count("poi_tier", "major"), Some(897_123));
+    assert_eq!(count("water", "all"), Some(1_234_567));
+    assert_eq!(count("region", "planet"), None);
+}
+
+#[test]
 fn resolves_only_published_audiences_and_axis_values() {
     let mut manifest = template();
     manifest["presets"][2]

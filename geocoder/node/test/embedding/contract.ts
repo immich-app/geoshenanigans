@@ -28,6 +28,14 @@ async function useGeocoder(dir: string, req: geocoder.PlanRequest, probe: geocod
   const manifest = req.builds[req.latest.latest].manifest;
   typed<typeof manifest.presets[number]['selections']['poi_tier']>(true);
   typed<typeof manifest.presets[number]['audience']>(true);
+  const estimates = manifest.presets[0].update_estimates;
+  if (estimates) {
+    const ssd: [number, number] = estimates.ssd_seconds;
+    const hdd: [number, number] = estimates.hdd_seconds;
+    typed<typeof ssd[number]>(true);
+  }
+  const pois: number = manifest.axes.poi_tier.values.major.count;
+  const water: number = manifest.axes.water.values.all.count;
   const audience: string | string[] | undefined = manifest.presets[0].audience;
   typed<typeof manifest.axes.region.values[string]>(true);
   // @ts-expect-error The manifest keys its axes by Selection field names.

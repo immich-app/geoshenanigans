@@ -13,11 +13,18 @@ pub enum Audiences {
 }
 
 #[derive(Deserialize, Debug, Clone)]
+pub struct UpdateEstimates {
+    pub ssd_seconds: [u32; 2],
+    pub hdd_seconds: [u32; 2],
+}
+
+#[derive(Deserialize, Debug, Clone)]
 pub struct Preset {
     pub id: String,
     pub label: Option<String>,
     pub description: Option<String>,
     pub audience: Option<Audiences>,
+    pub update_estimates: Option<UpdateEstimates>,
     pub selections: BTreeMap<String, String>,
 }
 
@@ -47,15 +54,20 @@ impl Audiences {
 }
 
 #[derive(Deserialize)]
-struct Axis {
-    values: BTreeMap<String, serde::de::IgnoredAny>,
+pub struct AxisValue {
+    pub count: Option<u64>,
+}
+
+#[derive(Deserialize)]
+pub struct Axis {
+    pub values: BTreeMap<String, Option<AxisValue>>,
 }
 
 /// The part of configurations.json needed to choose a dataset.
 #[derive(Deserialize)]
 pub struct Catalog {
-    presets: Vec<Preset>,
-    axes: BTreeMap<String, Axis>,
+    pub presets: Vec<Preset>,
+    pub axes: BTreeMap<String, Axis>,
     #[serde(default)]
     constraints: Vec<Constraint>,
 }

@@ -1386,6 +1386,19 @@ test('resolveSelection uses the published audiences, axes and constraints', () =
   assert.throws(() => api.resolveSelection(manifest, 'cities', {}, 'other'), /audience|immich.*host|host.*immich/i);
 });
 
+test('resolveSelection reads update ranges and numeric tier counts from the mirror', () => {
+  const manifest = catalogManifest();
+  const preset = manifest.presets.find((p) => p.id === 'streets');
+  manifest.axes.poi_tier.values.major.count = 123;
+  manifest.axes.water.values.major.count = 4;
+  assert.deepEqual(api.resolveSelection(manifest, 'streets', {}, 'immich'), preset.selections);
+  preset.update_estimates.ssd_seconds = [12];
+  assert.throws(() => api.resolveSelection(manifest, 'streets', {}, 'immich'), /length/);
+  preset.update_estimates.ssd_seconds = [12, 12];
+  manifest.axes.water.values.major.count = '4';
+  assert.throws(() => api.resolveSelection(manifest, 'streets', {}, 'immich'), /integer|u64/);
+});
+
 test('stampMatches detects preset redefinitions and can match a bundled generation offline', () => {
   const manifest = catalogManifest();
   const preset = manifest.presets.find((p) => p.id === 'cities');

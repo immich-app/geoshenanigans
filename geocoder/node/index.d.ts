@@ -123,9 +123,13 @@ export interface LocationLine {
 export declare function open(directory: string): Promise<Geocoder>;
 export declare function immichLine(answer: ReverseAnswer): LocationLine;
 
+export interface UpdateEstimates {
+  ssd_seconds: [number, number];
+  hdd_seconds: [number, number];
+}
 export interface Manifest {
-  presets: Array<{ id: string; label?: string; description?: string; audience?: string | string[]; default?: boolean; selections: Selection }>;
-  axes: Record<keyof Selection, { values: Record<string, unknown> }>;
+  presets: Array<{ id: string; label?: string; description?: string; audience?: string | string[]; default?: boolean; update_estimates?: UpdateEstimates; selections: Selection }>;
+  axes: Record<keyof Selection, { values: Record<string, { [key: string]: unknown; count?: number }> }> & Record<'poi_tier' | 'water', { values: Record<string, { count: number }> }>;
   patch_raw_sizes?: Record<string, number>;
   /** Peak additional bytes during a verified apply, including its raw patch. */
   patch_scratch_sizes?: Record<string, number>;
