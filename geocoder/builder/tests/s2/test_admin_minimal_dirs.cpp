@@ -384,6 +384,39 @@ TEST(cities_visible_places_use_the_snapped_coordinates_and_cell_keys) {
     }
 }
 
+TEST(cities_place_cell_crossings_preserve_the_shared_admin_tag_dictionary) {
+    Region r;
+    auto& mill = r.data.place_nodes[Region::MILL_VILLAGE];
+    auto& ford = r.data.place_nodes[Region::FORD_HAMLET];
+    mill.lat = ford.lat = 0;
+    mill.lng = 0.001f;
+    ford.lng = -0.001f;
+    r.data.place_osm_ids = {1, 2, 3, 4, 5};
+    tag_bundles::Collections tags;
+    const auto add = [&](uint64_t id, const char* alias) {
+        tags.add(tag_bundles::Use::Core, id, [&](auto visit) { visit("alt_name", alias); });
+    };
+    add(2, "Watermill");
+    add(4, "Crossing");
+    add(r.data.admin_osm_ids[0], "Watermill");
+    r.data.search_tags->absorb(tags);
+    r.data.search_tags->sort(1);
+    write_admin_minimal(r.data, r.tmp.path.string(), "");
+    const auto dir = r.own_dir + "/names-all/";
+    const auto dictionary = file_bytes(dir + "strings_tags_core.bin");
+    REQUIRE(!dictionary.empty());
+    const auto admin = file_bytes(dir + "admin_tags.bin");
+    const auto place = file_bytes(dir + "place_tags.bin");
+
+    // Both round to zero, so their records now tie on cell and take source order.
+    mill.lng = 0.00002f;
+    ford.lng = -0.00002f;
+    write_admin_minimal(r.data, r.tmp.path.string(), "");
+    CHECK(file_bytes(dir + "strings_tags_core.bin") == dictionary);
+    CHECK(file_bytes(dir + "admin_tags.bin") == admin);
+    CHECK(file_bytes(dir + "place_tags.bin") != place);
+}
+
 TEST(the_minimal_set_is_written_once_in_its_own_dir_with_its_own_arcs) {
     const Region r;
     std::vector<std::string> dirs;

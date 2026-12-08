@@ -1563,9 +1563,8 @@ std::vector<uint32_t> place_file_order(const std::vector<PlaceNode>& nodes, std:
 }
 
 static void write_place_files(const std::string& dir, const std::vector<PlaceNode>& nodes,
-                              const std::function<uint32_t(uint32_t)>& polygon_name, IndexMode mode, uint8_t grid_k) {
-    std::vector<uint32_t> keys;
-    const auto order = place_file_order(nodes, keys, mode);
+                              const std::function<uint32_t(uint32_t)>& polygon_name, uint8_t grid_k,
+                              const std::vector<uint32_t>& order, const std::vector<uint32_t>& keys) {
     place_files::MemoryEncoder enc(grid_k);
     for (const uint32_t i : order) {
         // A hidden node's row holds no rank, and a label of its polygon's name takes it from the
@@ -1588,7 +1587,9 @@ static void write_place_files(const std::string& dir, const std::vector<PlaceNod
 
 void write_place_files(const std::string& dir, const std::vector<PlaceNode>& nodes,
                        const std::function<uint32_t(uint32_t)>& polygon_name, IndexMode mode) {
-    write_place_files(dir, nodes, polygon_name, mode, place_files::GRID_K);
+    std::vector<uint32_t> keys;
+    const auto order = place_file_order(nodes, keys, mode);
+    write_place_files(dir, nodes, polygon_name, place_files::GRID_K, order, keys);
 }
 
 namespace {
@@ -1646,17 +1647,23 @@ std::array<uint32_t, STR_TIER_COUNT + 1> write_admin_minimal_dir(const ParsedDat
         if (!admin_minimal_keeps_place(node.place_type)) continue;
         PlaceNode pn = node;
         remap_place_parent_unhiding_orphans(pn, slots.slot_of);
-        if (place_files::is_visible(pn)) {
-            pn.lat = place_files::snap_cities_coordinate(pn.lat);
-            pn.lng = place_files::snap_cities_coordinate(pn.lng);
-        }
         pn.name_id = strings.name(pn.name_id);
         places.push_back(pn);
         source.push_back(i);
     }
+    // Admins and places share a first-use tag dictionary. Keep its order across a
+    // cell crossing and permute only the place references to follow the encoded rows.
+    std::vector<uint32_t> keys;
+    const auto dictionary_order = place_file_order(places, keys);
+    for (auto& pn : places) {
+        if (!place_files::is_visible(pn)) continue;
+        pn.lat = place_files::snap_cities_coordinate(pn.lat);
+        pn.lng = place_files::snap_cities_coordinate(pn.lng);
+    }
+    const auto order = place_file_order(places, keys);
     write_place_files(dir, places,
                       [&](uint32_t slot) { return slot < records.at_slot.size() ? records.at_slot[slot].name_id : NO_DATA; },
-                      IndexMode::Full, place_files::CITIES_GRID_K);
+                      place_files::CITIES_GRID_K, order, keys);
 
     // Its admin cell index (compute_admin_index_cells), in its slots, each
     // id's INTERIOR_FLAG kept.
@@ -1675,12 +1682,16 @@ std::array<uint32_t, STR_TIER_COUNT + 1> write_admin_minimal_dir(const ParsedDat
     write_cell_index_sorted(dir + "/admin_cells.bin", dir + "/admin_entries.bin", cell_pairs::ADMIN_DICT, cells);
 
     string_files::write_file(dir + "/" + STR_TIER_FILENAMES[0], strings.core.data(), strings.core.size());
-    std::vector<uint32_t> keys;
-    const auto order = place_file_order(places, keys);
     auto place = [&](size_t i) { return source[order[i]]; };
+    const auto dictionary_place = [&](size_t i) { return source[dictionary_order[i]]; };
     const auto admin = [&](size_t i) { return records.polygon_of[i]; };
-    const auto tags = search_files::core(data, places.size(), place, slots.count, admin);
-    const auto en = search_files::core<tag_bundles::Use::CoreEn>(data, places.size(), place, slots.count, admin);
+    auto tags = search_files::core(data, places.size(), dictionary_place, slots.count, admin);
+    auto en = search_files::core<tag_bundles::Use::CoreEn>(data, places.size(), dictionary_place, slots.count, admin);
+    std::vector<uint32_t> ranks(places.size());
+    for (auto* tier : {&tags, &en}) {
+        for (size_t i = 0; i < places.size(); ++i) ranks[dictionary_order[i]] = tier->ranks[i];
+        for (size_t i = 0; i < places.size(); ++i) tier->ranks[i] = ranks[order[i]];
+    }
     auto bases = strings.bases;
     bases[STR_TIER_TAGS_POI] = search_files::tier_end(bases[STR_TIER_TAGS_CORE], tags.count());
     bases[STR_TIER_POI_EVERYTHING] = bases.back() = search_files::tier_end(bases[STR_TIER_TAGS_POI], poi_tags);
