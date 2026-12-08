@@ -37,6 +37,49 @@ pub struct UpdateEstimates {
     pub hdd_seconds: [u32; 2],
 }
 
+/// Logical bytes of the installed device index and peak simultaneous temporary files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct SearchBudget {
+    #[serde(rename(serialize = "searchBytes"))]
+    pub search_bytes: u64,
+    #[serde(rename(serialize = "searchScratch"))]
+    pub search_scratch: u64,
+}
+
+#[derive(Default, Deserialize, Debug)]
+pub struct SearchBudgets {
+    #[serde(default, deserialize_with = "display_field")]
+    search_budgets: Option<BTreeMap<String, BudgetEntry>>,
+}
+
+#[derive(Debug)]
+struct BudgetEntry(Option<SearchBudget>);
+impl<'de> Deserialize<'de> for BudgetEntry {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        const JS_INTEGER_LIMIT: u64 = 1 << 53;
+        let row: Option<SearchBudget> = display_field(d)?;
+        Ok(Self(row.filter(|r| {
+            r.search_bytes <= JS_INTEGER_LIMIT && r.search_scratch <= JS_INTEGER_LIMIT
+        })))
+    }
+}
+
+impl SearchBudgets {
+    pub fn for_selection(&self, selection: &RegionSelection) -> Option<SearchBudget> {
+        // Water is a reverse-only subdirectory, excluded from both search fingerprints.
+        let key = [
+            &selection.region,
+            &selection.mode,
+            &selection.quality,
+            &selection.poi_tier,
+            &selection.names,
+        ]
+        .map(String::as_str)
+        .join("/");
+        self.search_budgets.as_ref()?.get(&key)?.0
+    }
+}
+
 #[derive(Deserialize, Debug, Clone)]
 pub struct Preset {
     pub id: String,

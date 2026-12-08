@@ -1423,3 +1423,21 @@ test('stampMatches detects preset redefinitions and can match a bundled generati
   assert.equal(api.stampMatches(stamp, null, 'cities', { names: 'all' }), false);
   assert.equal(api.stampMatches(stamp, null, 'standard', {}), false);
 });
+
+test('the mirror search budget can be passed directly to the update planner', () => {
+  const manifest = JSON.parse(readFileSync(join(here, '../../builder/configurations.template.json')));
+  const selection = api.resolveSelection(manifest, 'cities', { region: 'europe' }, 'immich');
+  manifest.search_budgets = {
+    'europe/admin-minimal/simplified/landmarks/en': { search_bytes: 20, search_scratch: 35 },
+    'planet/no-addresses/simplified/major/all': { search_bytes: 'unknown', search_scratch: 45 },
+  };
+  assert.deepEqual(api.searchBudget(manifest, selection), { searchBytes: 20, searchScratch: 35 });
+  const streets = api.resolveSelection(manifest, 'streets', {}, 'immich');
+  assert.equal(api.searchBudget(manifest, streets), null);
+  manifest.search_budgets['planet/no-addresses/simplified/major/all'].search_bytes = 2 ** 54;
+  assert.deepEqual(api.resolveSelection(manifest, 'cities', { region: 'europe' }, 'immich'), selection);
+  assert.equal(api.searchBudget(manifest, streets), null);
+  assert.deepEqual(api.searchBudget(manifest, selection), { searchBytes: 20, searchScratch: 35 });
+  delete manifest.search_budgets;
+  assert.equal(api.searchBudget(manifest, selection), null);
+});

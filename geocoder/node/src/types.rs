@@ -103,6 +103,8 @@ interface! { Manifest {
     pub presets: Value,
     #[napi(ts_type = "Record<keyof Selection, { values: Record<string, { [key: string]: unknown; count?: number; count_by_region?: Partial<Record<string, number>> }> }>")]
     pub axes: Value,
+    #[napi(js_name = "search_budgets", ts_type = "Partial<Record<string, { search_bytes?: number; search_scratch?: number }>>")]
+    pub search_budgets: Option<Value>,
     #[napi(js_name = "patch_raw_sizes", ts_type = "Record<string, number>")]
     pub patch_raw_sizes: Option<Value>,
     /// Peak additional bytes during a verified apply, including its raw patch.

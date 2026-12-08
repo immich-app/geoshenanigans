@@ -182,3 +182,47 @@ fn compares_every_resolved_axis_with_a_manifest_and_only_recorded_settings_offli
         &overrides("unknown", "en")
     ));
 }
+
+#[test]
+fn search_budget_uses_the_effective_region_and_accepts_legacy_or_damaged_manifests() {
+    use geocoder_client::selection::{SearchBudget, SearchBudgets};
+    let catalog: Catalog = serde_json::from_value(template()).unwrap();
+    let mut sel = catalog
+        .resolve("cities", &overrides("region", "europe"), Audience::Immich)
+        .unwrap();
+    let budgets: SearchBudgets = serde_json::from_value(json!({"search_budgets":{
+        "europe/admin-minimal/simplified/landmarks/en":{"search_bytes":11,"search_scratch":13},
+        "planet/admin-minimal/simplified/landmarks/en":{"search_bytes":99,"search_scratch":101},
+        "europe/no-addresses/simplified/major/all":{"search_bytes":-1,"search_scratch":100}
+    }}))
+    .unwrap();
+    let mut manifest = template();
+    manifest["build"]["date"] = json!("2026-10-19");
+    manifest["search_budgets"] = json!({
+        "europe/admin-minimal/simplified/landmarks/en": {"search_bytes": 11, "search_scratch": 13}
+    });
+    let parsed: geocoder_client::resolve::Manifest = serde_json::from_value(manifest).unwrap();
+    assert_eq!(parsed.search_budget(&sel), budgets.for_selection(&sel));
+    sel.water = "all".into();
+    assert_eq!(
+        budgets.for_selection(&sel),
+        Some(SearchBudget {
+            search_bytes: 11,
+            search_scratch: 13
+        })
+    );
+    sel.names = "all".into();
+    assert_eq!(budgets.for_selection(&sel), None);
+    let streets = catalog
+        .resolve("streets", &overrides("region", "europe"), Audience::Immich)
+        .unwrap();
+    assert_eq!(budgets.for_selection(&streets), None);
+    for damaged in [json!({}), json!({"search_budgets":42})] {
+        assert_eq!(
+            serde_json::from_value::<SearchBudgets>(damaged)
+                .unwrap()
+                .for_selection(&sel),
+            None
+        );
+    }
+}

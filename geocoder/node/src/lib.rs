@@ -617,6 +617,13 @@ pub fn resolve_selection(manifest: Input, preset: String, overrides: Input, audi
     value(catalog.resolve(&preset, &parse(overrides)?, parse(audience)?).map_err(reason)?)
 }
 
+/// Planner inputs for the effective selection, or null for a legacy or incomplete catalog.
+#[cfg_attr(feature = "native-core", napi(namespace = "geocoder", ts_args_type = "manifest: Manifest, selection: Selection", ts_return_type = "{ searchBytes: number; searchScratch: number } | null"))]
+#[cfg_attr(not(feature = "native-core"), napi(ts_args_type = "manifest: Manifest, selection: Selection", ts_return_type = "{ searchBytes: number; searchScratch: number } | null"))]
+pub fn search_budget(manifest: Input, selection: Input) -> Result<Value> {
+    value(parse::<selection::SearchBudgets>(manifest)?.for_selection(&parse(selection)?))
+}
+
 /// Compare the preset and all effective axes. Offline, compare the preset and the explicit overrides.
 #[cfg_attr(feature = "native-core", napi(namespace = "geocoder", ts_args_type = "stamp: Stamp, manifest: Manifest | null, preset: string, overrides: Partial<Selection>"))]
 #[cfg_attr(not(feature = "native-core"), napi(ts_args_type = "stamp: Stamp, manifest: Manifest | null, preset: string, overrides: Partial<Selection>"))]

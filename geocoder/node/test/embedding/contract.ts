@@ -54,6 +54,11 @@ async function useGeocoder(dir: string, req: geocoder.PlanRequest, probe: geocod
   const axes: Record<keyof geocoder.Selection, { values: Record<string, unknown> }> = manifest.axes;
   const selection = geocoder.resolveSelection(manifest, 'cities', { region: 'oceania' }, 'immich');
   typed<typeof selection.names>(true);
+  const storedBytes: number | undefined = manifest.search_budgets?.['europe/admin/simplified/major/all']?.search_bytes;
+  const budget = geocoder.searchBudget(manifest, selection);
+  if (budget) geocoder.planUpdate({ ...req, ...budget });
+  // @ts-expect-error An older manifest can omit the budget.
+  budget.searchScratch.toString();
   // @ts-expect-error Only published selection axes can be overridden.
   geocoder.resolveSelection(manifest, 'cities', { unknown: 'value' }, 'host');
   // @ts-expect-error Only host and immich can request a preset.

@@ -18,8 +18,30 @@ impl FromNapiValue for Input {
 
 impl Input {
     pub fn normalized(mut self) -> Result<Value> {
+        discard_invalid_search_rows(&mut self.0);
+        if let Some(builds) = self.0.get_mut("builds").and_then(Value::as_object_mut) {
+            for build in builds.values_mut() {
+                if let Some(manifest) = build.get_mut("manifest") {
+                    discard_invalid_search_rows(manifest);
+                }
+            }
+        }
         convert_integers(&mut self.0, Number::from)?;
         Ok(self.0)
+    }
+}
+
+// An out-of-range display number must be discarded before exact planner integers are checked.
+fn discard_invalid_search_rows(manifest: &mut Value) {
+    let Some(table) = manifest.get_mut("search_budgets") else { return };
+    if let Some(rows) = table.as_object_mut() {
+        for row in rows.values_mut() {
+            if convert_integers(row, Number::from).is_err() {
+                *row = Value::Null;
+            }
+        }
+    } else {
+        *table = Value::Null;
     }
 }
 
