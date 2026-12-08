@@ -46,6 +46,7 @@ impl Partition<ScratchPath> {
             reader.read_exact(&mut len)?;
             let len = u16::from_le_bytes(len) as usize;
             if name.capacity() < len {
+                drop(name);
                 name = Vec::with_capacity(len);
             }
             name.resize(len, 0);

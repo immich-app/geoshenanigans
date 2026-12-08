@@ -468,6 +468,30 @@ fn merging_long_unused_names_stays_within_the_decode_overhead() {
     assert!(peak <= DECODE_OVERHEAD as i64, "{peak} bytes of place decode heap");
 }
 
+#[test]
+fn spilling_after_a_partition_of_long_names_stays_within_the_decode_overhead() {
+    let mut raw = Vec::new();
+    for prefix in [b'a', b'd'] {
+        for len in [crate::strings::MAX_STRING - 1, crate::strings::MAX_STRING] {
+            raw.resize(raw.len() + len, prefix);
+            raw.push(0);
+        }
+    }
+    // 'd' and 'e' share a partition. Fill both the byte arena and its offset table.
+    for rank in 0..16_384 {
+        raw.extend_from_slice(format!("e{rank:024}\0").as_bytes());
+    }
+    let (places, _) = crate::place_files::encode(&[], crate::DEFAULT_ADMIN_CELL_LEVEL);
+    let files = members_of(Kind::Places, vec![places.cells, places.nodes, places.hidden, crate::strings::encode(&raw)]);
+    let dir = dir_of(&files);
+    let stream = unit_of(Kind::Places, dir.path(), None);
+    let held = heap::held();
+    heap::reset_peak();
+    decode(&stream[..], dir.path(), |_| Ok(io::sink())).unwrap();
+    let peak = heap::peak_since(held);
+    assert!(peak <= DECODE_OVERHEAD as i64, "{peak} bytes of place decode heap");
+}
+
 /// The bits of the widest zz delta of `k`-grid vertices, first- or second-order.
 fn widest_delta(k: u8, v: &[(i64, i64)], second: bool) -> u32 {
     let step = crate::arc_fixture::grid_step(k);

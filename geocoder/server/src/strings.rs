@@ -313,6 +313,7 @@ impl Encoder {
         self.count += 1;
         self.strings += 1;
         self.prev.clear();
+        self.prev.reserve_exact(name.len());
         self.prev.extend_from_slice(name);
         Ok(())
     }
