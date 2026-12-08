@@ -263,12 +263,23 @@ pub struct Merged<R> {
     error: Option<(usize, std::io::Error)>,
 }
 
+// Interleaved streams can evict one another's prefetched pages before the merge consumes
+// them. Under a tight cap, divide the existing buffer budget among the actual inputs.
+// Power-of-two windows keep successive reads aligned.
+fn bounded_merge_buffer(runs: usize, cap: Option<u64>) -> Option<usize> {
+    if runs > 1 && cap.is_some_and(|bytes| bytes <= query_server::LEAN_MEMORY_CAP) {
+        Some((RUN_READ_BUFFER * MERGE_FAN_IN / runs.next_power_of_two()).max(1))
+    } else {
+        None
+    }
+}
+
 impl<R: SortRecord> Merged<R> {
     fn open(files: RunFiles) -> std::io::Result<Self> {
         let mut readers = Vec::with_capacity(files.0.len());
-        let buffer = RUN_READ_BUFFER * MERGE_FAN_IN / R::FAN_IN;
+        let window = bounded_merge_buffer(files.0.len(), query_server::memory_cap());
         for f in &files.0 {
-            readers.push(RunReader::open(f, buffer).map_err(|e| run_error(f, &e))?);
+            readers.push(RunReader::open::<R>(f, window).map_err(|e| run_error(f, &e))?);
         }
         let mut heap = BinaryHeap::with_capacity(readers.len());
         for (run, r) in readers.iter_mut().enumerate() {
@@ -436,8 +447,16 @@ struct RunReader {
 }
 
 impl RunReader {
-    fn open(path: &Path, buffer: usize) -> std::io::Result<Self> {
-        Ok(RunReader { r: BufReader::with_capacity(buffer, File::open(path)?), rec: Vec::new() })
+    fn open<R: SortRecord>(path: &Path, window: Option<usize>) -> std::io::Result<Self> {
+        let file = File::open(path)?;
+        #[cfg(target_os = "linux")]
+        if window.is_some() {
+            use std::os::fd::AsRawFd;
+            // BufReader requests the whole window. Disable speculative reads beyond it.
+            unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_RANDOM) };
+        }
+        let buffer = window.unwrap_or(RUN_READ_BUFFER * MERGE_FAN_IN / R::FAN_IN);
+        Ok(RunReader { r: BufReader::with_capacity(buffer, file), rec: Vec::new() })
     }
 
     /// The run's next entry, its key into `key`: None at the run's end (nothing left before an
@@ -554,6 +573,19 @@ mod tests {
         fn order(&self, other: &Self) -> Ordering {
             self.0.cmp(&other.0)
         }
+    }
+
+    #[test]
+    fn interleaved_reads_share_the_merge_budget_under_a_tight_cap() {
+        let cap = Some(query_server::LEAN_MEMORY_CAP);
+        let total = RUN_READ_BUFFER * MERGE_FAN_IN;
+        assert_eq!(bounded_merge_buffer(0, cap), None);
+        assert_eq!(bounded_merge_buffer(1, cap), None);
+        assert_eq!(bounded_merge_buffer(2, cap), Some(total / 2));
+        assert_eq!(bounded_merge_buffer(3, Some(32 << 20)), Some(total / 4));
+        assert_eq!(bounded_merge_buffer(POSTING_MERGE_FAN_IN, cap), Some(total / POSTING_MERGE_FAN_IN));
+        assert_eq!(bounded_merge_buffer(3, Some(query_server::LEAN_MEMORY_CAP + 1)), None);
+        assert_eq!(bounded_merge_buffer(3, None), None);
     }
 
     type Entry = (Vec<u8>, Rec);
@@ -980,7 +1012,7 @@ mod tests {
         let path = dir.0.join("cut.run");
         let read_all = |bytes: &[u8]| -> std::io::Result<Vec<(Vec<u8>, Rec)>> {
             std::fs::write(&path, bytes).unwrap();
-            let mut r = RunReader::open(&path, RUN_READ_BUFFER)?;
+            let mut r = RunReader::open::<Rec>(&path, Some(2))?;
             let mut key = Vec::new();
             let mut out = Vec::new();
             while let Some(rec) = r.read_into::<Rec>(&mut key)? {
