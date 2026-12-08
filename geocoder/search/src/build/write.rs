@@ -206,7 +206,7 @@ pub(crate) fn build_profile_held(
     // A core build replaces its whole file set. An interrupted publish can be completed
     // by rebuilding, even when it left a mixture of generations.
     let result = (|| -> io::Result<()> {
-        lock.clear_default_scratch(&opts.tmp)?;
+        lock.clear_default_scratch(opts)?;
         if stage.try_exists()? {
             fs::remove_dir_all(&stage)?
         }
@@ -293,8 +293,8 @@ pub(crate) fn build_profile_held(
             super::publish(&stage, out, |a, b| fs::rename(a, b))
         })();
         let _ = fs::remove_dir_all(tmp);
-        if opts.tmp == out.join("tmp") {
-            let _ = fs::remove_dir(&opts.tmp);
+        if let Some(tmp) = lock.default_scratch(opts) {
+            let _ = fs::remove_dir(tmp);
         }
         built
     })();

@@ -132,6 +132,8 @@ pub const POSTING_MERGE_FAN_IN: usize = 64;
 pub const WRITE_BUFFER: usize = 64 * 1024;
 /// Directory inside the index directory a build writes into before moving its files over.
 pub const BUILD_STAGE_DIR: &str = ".stage";
+/// Reserved workspace for an index build without an explicit scratch directory.
+pub const BUILD_SCRATCH_DIR: &str = ".scratch";
 /// Directory inside the staging directory the files a build replaces are moved to until it is done.
 pub const BUILD_ASIDE_DIR: &str = ".replaced";
 

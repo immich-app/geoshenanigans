@@ -789,6 +789,10 @@ files beside it hash the same and it has the binding's layout. Any other
 index, or none, is built there from the files first, on one thread, within
 32 MiB.
 
+The builder reserves `<index>/.scratch` for temporary runs and removes stale
+runs there under the index lock. With an explicit `--tmp DIR`, it creates
+a private workspace inside `DIR` and leaves the supplied directory in place.
+
 Each sub-index (`places`, `poi`) maps folded names to key ordinals in its fst.
 In `<sub>.post`, a ranked bitmap separates plain single postings from lists.
 The single postings pack the entity id and trailing-word flag. The lists

@@ -762,7 +762,7 @@ mod tests {
             let geo = f.load(&tmp.0);
             let out = tmp.0.join("index");
             let stamps = crate::dataset::load(&tmp.0, || Ok(())).unwrap().1;
-            build_core(&geo, &stamps, &tmp.0, &out, profile, &BuildOpts::new(out.join("tmp"))).unwrap();
+            build_core(&geo, &stamps, &tmp.0, &out, profile, &BuildOpts::for_index(&out)).unwrap();
             let core = CoreIndex::open(&out).unwrap();
             let records = CoreRecords::for_index(&geo, &tmp.0, &core).unwrap();
             assert_eq!(

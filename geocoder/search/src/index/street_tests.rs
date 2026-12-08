@@ -320,7 +320,7 @@ pub(crate) mod category_tests {
                     )
                     .unwrap();
                     let index = set.with_file_name("device-index");
-                    let opts = crate::build::BuildOpts::new_full(index.join("tmp"));
+                    let opts = crate::build::BuildOpts::for_index(&index).with_full_poi();
                     crate::build::build_core(
                         &geo,
                         &dataset::core_stamps(set).unwrap(),

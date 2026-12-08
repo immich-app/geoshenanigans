@@ -252,3 +252,58 @@ fn diff_checks_both_formats_before_opening_postings() {
         assert!(err.contains(&format!("format 2, not {PLACES_INDEX_FORMAT}")), "{err}");
     }
 }
+
+#[test]
+fn default_scratch_cleanup_preserves_importance_inputs_in_output_tmp() {
+    use place_search::reader::SubIndex;
+
+    let tmp = TempDir::new("scratch-and-importance");
+    let (set, plain, out) = (tmp.0.join("set"), tmp.0.join("plain"), tmp.0.join("index"));
+    write_dataset(&set);
+    let (set_arg, out_arg) = (set.to_str().unwrap(), out.to_str().unwrap());
+    place_search(&["build", set_arg, plain.to_str().unwrap()], "");
+
+    let imports = out.join("tmp");
+    std::fs::create_dir_all(&imports).unwrap();
+    let keep = imports.join("keep");
+    std::fs::write(&keep, b"caller data").unwrap();
+    let importance = imports.join("imp_places.u8");
+    std::fs::write(&importance, [255, 255]).unwrap();
+    let stale = out.join(".scratch").join("interrupted").join("places-0-0.run");
+    std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
+    std::fs::write(&stale, b"abandoned sort run").unwrap();
+
+    place_search(&["build", set_arg, out_arg, "--imp", imports.to_str().unwrap()], "");
+
+    assert_eq!(std::fs::read(keep).unwrap(), b"caller data");
+    assert_eq!(std::fs::read(importance).unwrap(), [255, 255]);
+    assert!(!out.join(".scratch").exists());
+    let meta: serde_json::Value = serde_json::from_slice(&std::fs::read(out.join("search_meta.json")).unwrap()).unwrap();
+    assert_eq!(meta["imp"], true);
+    let score = |dir: &Path| {
+        let sub = SubIndex::open_verified(dir, "places", u32::MAX).unwrap();
+        sub.first_imp(sub.map.get("testville").unwrap())
+    };
+    assert!(score(&out) > score(&plain));
+}
+
+#[test]
+fn explicit_scratch_at_the_reserved_path_is_caller_owned() {
+    let tmp = TempDir::new("explicit-scratch");
+    let (set, out) = (tmp.0.join("set"), tmp.0.join("index"));
+    write_dataset(&set);
+    let scratch = out.join(".scratch");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let keep = scratch.join("places.imp");
+    std::fs::write(&keep, b"caller data").unwrap();
+    let (set_arg, out_arg, scratch_arg) = (set.to_str().unwrap(), out.to_str().unwrap(), scratch.to_str().unwrap());
+
+    place_search(&["build", set_arg, out_arg, "--tmp", scratch_arg], "");
+    let diff: serde_json::Value = serde_json::from_str(&place_search(&["diff", out_arg, out_arg, "places"], "")).unwrap();
+    assert!(diff["keys_same"].as_u64().unwrap() > 0);
+    assert_eq!(diff["keys_changed_postings"], 0);
+    assert_eq!(std::fs::read(&keep).unwrap(), b"caller data");
+
+    place_search(&["build", set_arg, out_arg, "--tmp", scratch_arg, "--profile", "immich"], "");
+    assert_eq!(std::fs::read(keep).unwrap(), b"caller data");
+}

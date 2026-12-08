@@ -138,6 +138,7 @@ pub struct PlaceSearchOptions {
     pub build: Option<String>,
     /// Override the default `search` directory beside each region's dataset files. An
     /// override for a continental layout holds subdirectories named by region.
+    /// A build uses the reserved `.scratch` directory inside its index directory.
     pub index_dir: Option<String>,
     /// Maximum sort memory of a build on this device in MiB (default 16). The v2 builder
     /// reduces the budget under a tight process memory limit.

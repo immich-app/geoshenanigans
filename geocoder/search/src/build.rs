@@ -46,6 +46,8 @@ pub struct BuildOpts {
     pub threads: usize,
     pub mem_mb: usize,
     pub tmp: PathBuf,
+    /// The scratch directory was chosen by the index builder.
+    pub default_scratch: bool,
     pub extras: Option<String>,
     pub name_bundles: Option<Arc<SearchFiles>>,
     /// Directory with imp_places.u8 / imp_polys.u8 / imp_poi.u8 (the shipped importance bytes, one
@@ -65,6 +67,7 @@ impl BuildOpts {
             threads: 1,
             mem_mb: DEFAULT_RUN_BUDGET_MB,
             tmp,
+            default_scratch: false,
             extras: None,
             name_bundles: None,
             imp_dir: None,
@@ -73,8 +76,16 @@ impl BuildOpts {
         }
     }
 
+    pub fn for_index(index: &Path) -> Self {
+        Self { default_scratch: true, ..Self::new(index.join(BUILD_SCRATCH_DIR)) }
+    }
+
     pub fn new_full(tmp: PathBuf) -> Self {
-        Self { poi_max_tier: query_server::POI_EVERYTHING_TIER, ..Self::new(tmp) }
+        Self::new(tmp).with_full_poi()
+    }
+
+    pub fn with_full_poi(self) -> Self {
+        Self { poi_max_tier: query_server::POI_EVERYTHING_TIER, ..self }
     }
 }
 
@@ -701,7 +712,7 @@ pub fn build(geo: &Index, names: &[&str], out: &Path, opts: &BuildOpts) -> Resul
     // Explicit --tmp paths can be shared by builds with different index locks.
     std::fs::create_dir_all(&opts.tmp).map_err(|e| format!("{}: {e}", opts.tmp.display()))?;
     let scratch = tempfile::tempdir_in(&opts.tmp).map_err(|e| e.to_string())?;
-    let opts = BuildOpts { tmp: scratch.path().into(), ..opts.clone() };
+    let opts = BuildOpts { tmp: scratch.path().into(), default_scratch: false, ..opts.clone() };
     let mut runs = Vec::with_capacity(names.len());
     for name in names {
         runs.push(sort_keys(geo, name, out, &opts).map_err(|e| format!("build {name}: {e}"))?);
@@ -990,15 +1001,14 @@ pub fn build_held(geo: &Index, subs: &[&str], out_lock: &HeldIndexDir, opts: &Bu
         let aside = stage.join(BUILD_ASIDE_DIR);
         return Err(format!("{}: files a failed publish replaced; move them back into {} or remove them", aside.display(), out.display()));
     }
-    out_lock.clear_default_scratch(&opts.tmp)
+    out_lock.clear_default_scratch(opts)
         .map_err(|e| format!("clear build scratch {}: {e}", opts.tmp.display()))?;
     let _ = std::fs::remove_dir_all(&stage);
     let built = build_staged(geo, subs, &stage, opts, meta)
         .and_then(|stats| publish(&stage, out, |from, to| std::fs::rename(from, to)).map(|_| stats).map_err(|e| format!("publish {}: {e}", out.display())));
     clear_stage(&stage);
-    // Only the default temp directory is owned by the held index.
-    if opts.tmp == out.join("tmp") {
-        let _ = std::fs::remove_dir(&opts.tmp);
+    if let Some(tmp) = out_lock.default_scratch(opts) {
+        let _ = std::fs::remove_dir(tmp);
     }
     built
 }
@@ -1027,10 +1037,14 @@ pub struct HeldIndexDir {
 pub const INDEX_BEING_BUILT: &str = "search index is being built";
 
 impl HeldIndexDir {
-    fn clear_default_scratch(&self, tmp: &Path) -> std::io::Result<()> {
-        if tmp != self.path.join("tmp") {
+    fn default_scratch<'o>(&self, opts: &'o BuildOpts) -> Option<&'o Path> {
+        (opts.default_scratch && opts.tmp == self.path.join(BUILD_SCRATCH_DIR)).then_some(opts.tmp.as_path())
+    }
+
+    fn clear_default_scratch(&self, opts: &BuildOpts) -> std::io::Result<()> {
+        let Some(tmp) = self.default_scratch(opts) else {
             return Ok(());
-        }
+        };
         match std::fs::remove_dir_all(tmp) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             result => result,
@@ -1422,7 +1436,7 @@ mod tests {
             portable: false,
             threads: 1,
             mem_mb: DEFAULT_RUN_BUDGET_MB,
-            tmp: dir.clone(),
+            tmp: dir.clone(), default_scratch: false,
             extras: None, name_bundles: None,
             imp_dir: None,
             area_proxy: false,
@@ -1522,7 +1536,7 @@ mod tests {
         let geo = g.load(&dir.0.join("geo"));
         let opts = BuildOpts {
             portable: false,
-            threads: 1, mem_mb: DEFAULT_RUN_BUDGET_MB, tmp: dir.0.join("tmp"),
+            threads: 1, mem_mb: DEFAULT_RUN_BUDGET_MB, tmp: dir.0.join("tmp"), default_scratch: false,
             extras: Some(bin.to_str().unwrap().into()), imp_dir: None, area_proxy: false, poi_max_tier: 3, name_bundles: None,
         };
 
@@ -1918,7 +1932,7 @@ mod tests {
         }
         let opts = BuildOpts {
             portable: false,
-            threads: 1, mem_mb: DEFAULT_RUN_BUDGET_MB, tmp: dir.0.join("tmp"), extras: None, name_bundles: None,
+            threads: 1, mem_mb: DEFAULT_RUN_BUDGET_MB, tmp: dir.0.join("tmp"), default_scratch: false, extras: None, name_bundles: None,
             imp_dir: Some(imp.to_str().unwrap().into()), area_proxy: false, poi_max_tier: 3,
         };
 
@@ -1950,11 +1964,7 @@ mod tests {
         for (file, n) in [("imp_places.u8", 1), ("imp_polys.u8", 1), ("imp_poi.u8", 2)] {
             std::fs::write(imp.join(file), vec![200u8; n]).unwrap();
         }
-        let opts = BuildOpts {
-            portable: false,
-            threads: 1, mem_mb: DEFAULT_RUN_BUDGET_MB, tmp: out.join("tmp"), extras: None, name_bundles: None,
-            imp_dir: Some(imp.to_str().unwrap().into()), area_proxy: false, poi_max_tier: 3,
-        };
+        let opts = BuildOpts { imp_dir: Some(imp.to_str().unwrap().into()), ..BuildOpts::for_index(&out) };
 
         let err = build_all(&geo, &["places", "poi"], &out, &opts, || Ok(serde_json::json!({}))).err();
 
@@ -2056,7 +2066,7 @@ mod tests {
         std::fs::write(&kept, "old places.fst").unwrap();
         let opts = BuildOpts {
             portable: false,
-            threads: 1, mem_mb: DEFAULT_RUN_BUDGET_MB, tmp: dir.0.join("tmp"), extras: None, name_bundles: None,
+            threads: 1, mem_mb: DEFAULT_RUN_BUDGET_MB, tmp: dir.0.join("tmp"), default_scratch: false, extras: None, name_bundles: None,
             imp_dir: None, area_proxy: false, poi_max_tier: 3,
         };
 
@@ -2087,15 +2097,11 @@ mod tests {
             v.sort();
             v
         };
-        let stale = out.join("tmp").join("interrupted").join("places-0-0.run");
+        let stale = out.join(BUILD_SCRATCH_DIR).join("interrupted").join("places-0-0.run");
         std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
         std::fs::write(&stale, "abandoned sort run").unwrap();
         let before = entries(&out);
-        let opts = BuildOpts {
-            portable: false,
-            threads: 1, mem_mb: DEFAULT_RUN_BUDGET_MB, tmp: out.join("tmp"), extras: None, name_bundles: None,
-            imp_dir: None, area_proxy: false, poi_max_tier: 3,
-        };
+        let opts = BuildOpts::for_index(&out);
         let mut read_meta = false;
 
         let err = build_all(&geo, &["poi"], &out, &opts, || {
@@ -2167,7 +2173,7 @@ mod tests {
         std::fs::create_dir_all(&imp).unwrap();
         let opts = BuildOpts {
             portable: false,
-            threads: 1, mem_mb: DEFAULT_RUN_BUDGET_MB, tmp: dir.0.join("tmp"), extras: None, name_bundles: None,
+            threads: 1, mem_mb: DEFAULT_RUN_BUDGET_MB, tmp: dir.0.join("tmp"), default_scratch: false, extras: None, name_bundles: None,
             imp_dir: Some(imp.to_str().unwrap().into()), area_proxy: false, poi_max_tier: 3,
         };
         // One byte per place node, polygon and POI record.

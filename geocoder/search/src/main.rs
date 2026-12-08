@@ -78,8 +78,8 @@ fn cmd_build(args: &[String]) {
         place_search::dataset::load(Path::new(set), || Ok(load_geo(set)))
     }
     .unwrap_or_else(|e| panic!("{e}"));
-    let tmp = opt(args, "--tmp").map(PathBuf::from).unwrap_or_else(|| out.join("tmp"));
-    let base = if full { BuildOpts::new_full(tmp) } else { BuildOpts::new(tmp) };
+    let base = opt(args, "--tmp").map(PathBuf::from).map_or_else(|| BuildOpts::for_index(&out), BuildOpts::new);
+    let base = if full { base.with_full_poi() } else { base };
     let opts = BuildOpts {
         threads: opt(args, "--threads").map(|v| v.parse().unwrap()).unwrap_or(base.threads),
         mem_mb: opt(args, "--mem-mb").map(|v| v.parse().unwrap()).unwrap_or(base.mem_mb),
