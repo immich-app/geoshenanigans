@@ -26,6 +26,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 pub use query_server::{Stamps, DATASET_FILES};
+#[cfg(target_os = "linux")]
+mod readahead;
 
 pub(crate) fn core_stamps(dir: &Path) -> std::io::Result<Stamps> {
     let mut stamps = Stamps::of(dir)?;
@@ -462,6 +464,8 @@ pub fn open<'g>(geo: &'g Index, loaded: &Stamps, dir: &Path, index: &Path, on_de
             ..BuildOpts::for_index(index)
         };
         let meta = index_meta(geo, &opts, &have);
+        #[cfg(target_os = "linux")]
+        readahead::prefetch(dir, loaded);
         build_held(geo, &held_subs(geo, PLACES_SUB_INDEXES), &held, &opts, || Ok(meta.into()))?;
         Origin::Built
     };
