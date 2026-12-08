@@ -106,6 +106,7 @@
 mod arcs;
 mod cols;
 mod container;
+mod scratch_space;
 mod name_ranks;
 mod name_sort;
 mod names;
@@ -190,6 +191,11 @@ pub struct Member {
 pub struct Decoded<W> {
     pub kind: Kind,
     pub members: Vec<(Member, W)>,
+}
+
+/// Verify a stream while measuring a conservative disk bound for its temporary tables.
+pub fn decode_with_scratch_bound<W: Write>(input: impl Read, scratch: &Path, member: impl FnMut(&Member) -> io::Result<W>) -> io::Result<(Decoded<W>, u64)> {
+    scratch_space::measure(|| decode(input, scratch, member))
 }
 
 /// Writes the unit of `kind` for the member files in `dir` to `out`: the stream before zstd. A
@@ -348,7 +354,7 @@ pub struct Expected {
 /// or failing it. Such a dir is to be decoded into from one machine at a time.
 ///
 /// A unit's members lie in `dir` beside the files they replace for a while: it needs their size
-/// free there.
+/// free there, plus its temporary decode tables.
 pub fn decode_into_dir(unit: impl Read, dir: &Path, expect: Option<&[Expected]>) -> io::Result<(Kind, Vec<Member>)> {
     let mut staging = Staging::new_in(dir)?;
     let scratch = staging.path.clone();

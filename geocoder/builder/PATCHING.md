@@ -957,7 +957,10 @@ them, whichever way a client got them.
   from the prefix.
   The client partitions names by leading byte and sorts each range to rebuild FCC4.
   It restores first-use rank order from the ranges, then reads new ranks sequentially
-  and looks up older references in the scratch rank table.
+  and looks up older references in the scratch rank table. During verification the
+  publisher measures the lifetimes of the append-only scratch tables. It charges
+  each table's final length, rounded up to 64 KiB, for its full lifetime and
+  publishes the largest simultaneous charge as `decode_scratch`.
 - **The stream**: `GTT1`, the transport version, the kind and the members'
   names and sizes. For places, the next two little-endian u32s give the number
   of distinct first-use names and the total number of visible and hidden rows.

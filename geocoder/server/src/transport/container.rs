@@ -807,7 +807,10 @@ impl ScratchTable {
             let n = TABLES.fetch_add(1, Ordering::Relaxed);
             let path = dir.join(format!(".{member}.table.{}.{n}", std::process::id()));
             match File::options().read(true).write(true).create_new(true).open(&path) {
-                Ok(f) => return Ok(ScratchTable { path: ScratchPath(path), file: BufWriter::with_capacity(bytes, f) }),
+                Ok(f) => {
+                    let path = ScratchPath { path, lifetime: super::scratch_space::Lifetime::start() };
+                    return Ok(ScratchTable { path, file: BufWriter::with_capacity(bytes, f) });
+                }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(io::Error::new(e.kind(), format!("{}: {e}", path.display()))),
             }
@@ -822,7 +825,7 @@ impl ScratchTable {
 
     pub fn buffered_cursor(&mut self, at: u64, bytes: usize) -> io::Result<io::BufReader<File>> {
         self.file.flush()?;
-        let mut f = File::open(&self.path.0)?;
+        let mut f = File::open(&self.path.path)?;
         f.seek(SeekFrom::Start(at))?;
         Ok(io::BufReader::with_capacity(bytes, f))
     }
@@ -873,17 +876,23 @@ impl ScratchTable {
 }
 
 /// Closed spills keep their cleanup guard while another partition is being sorted.
-pub(crate) struct ScratchPath(PathBuf);
+pub(crate) struct ScratchPath {
+    path: PathBuf,
+    lifetime: Option<super::scratch_space::Lifetime>,
+}
 
 impl ScratchPath {
     pub fn reader(&self) -> io::Result<io::BufReader<File>> {
-        Ok(io::BufReader::new(File::open(&self.0)?))
+        Ok(io::BufReader::new(File::open(&self.path)?))
     }
 }
 
 impl Drop for ScratchPath {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        if let Some(lifetime) = &self.lifetime {
+            lifetime.finish(&self.path);
+        }
+        let _ = std::fs::remove_file(&self.path);
     }
 }
 

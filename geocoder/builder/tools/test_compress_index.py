@@ -114,7 +114,7 @@ for name, size in head["members"]:
         if f.read() != body[:size]:
             sys.exit(f"geocoder-transport: {{name}} differs")
     body = body[size:]
-print("verified " + head["kind"] + " unit")
+print(os.environ.get("FAKE_SCRATCH", "131072") if "--scratch-bytes" in sys.argv else "verified " + head["kind"] + " unit")
 '''
 
 
@@ -266,7 +266,8 @@ class CompressIndexTest(OutputTest):
 
         self.assertEqual(sorted(cfg["units"]), sorted(self.units))
         for unit, (kind, members) in self.units.items():
-            self.assertEqual(cfg["units"][unit], {"kind": kind, "transport_version": load_template()["transport"]["version"],
+            self.assertEqual(cfg["units"][unit], {**({"decode_scratch": 131072} if kind == "places" else {}),
+                                                  "kind": kind, "transport_version": load_template()["transport"]["version"],
                                                   "size": os.path.getsize(self.path(unit)), "files": members}, unit)
             self.assertEqual(unit_members(self.path(unit)), {os.path.basename(m): self.files[m] for m in members}, unit)
             for m in members:
@@ -288,7 +289,8 @@ class CompressIndexTest(OutputTest):
         # A unit alike to one of a dir before it, in path order, is that one's.
         linked = {"planet/full/places.tt.zst", "planet/quality/simplified/polygons.tt.zst"}
         self.assertEqual(sorted(self.transport_calls("verify")),
-                         sorted([self.path(u), os.path.dirname(self.path(u))] for u in self.units if u not in linked))
+                         sorted([self.path(u), os.path.dirname(self.path(u))] + (["--scratch-bytes"] if self.units[u][0] == "places" else [])
+                                for u in self.units if u not in linked))
 
     def test_a_unit_of_files_another_dir_sent_alike_is_linked_to_its_unit(self):
         self.run_main()
@@ -328,6 +330,13 @@ class CompressIndexTest(OutputTest):
         self.assertEqual(os.stat(self.path("planet/admin/place_nodes.bin.zst")).st_ino,
                          os.stat(self.path("planet/full/place_nodes.bin.zst")).st_ino)
         self.assertTrue(os.path.exists(self.path("planet/quality/exact/arcs.tt.zst")))
+
+    def test_an_invalid_scratch_size_prevents_places_publication(self):
+        with mock.patch.dict(os.environ, {"FAKE_SCRATCH": "missing"}):
+            cfg = self.run_main()
+        self.assertEqual(self.status, sut.UNIT_FAILED)
+        self.assertNotIn("planet/full/places.tt.zst", cfg["units"])
+        self.assertIn("size_zst", cfg["files"]["planet/full/strings_core.bin"])
 
     def test_core_pools_are_standalone_without_places_and_part_of_the_unit_key_with_places(self):
         standalone = "planet/water/major/simplified/strings_core.bin"

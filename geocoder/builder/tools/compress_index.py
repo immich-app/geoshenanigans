@@ -290,11 +290,15 @@ def compress(ticket, path, threads):
                    timeout=child_seconds(os.path.getsize(path)))
 
 
+MAX_SCRATCH_BYTES = (1 << 64) - 1
+
+
 class Unit:
     """A transport unit a dir publishes: its path, kind and files, relative to the output dir."""
 
     def __init__(self, path, kind, files):
         self.path, self.kind, self.files = path, kind, files
+        self.decode_scratch = None
 
 
 def units_of(cfg, rels):
@@ -439,12 +443,23 @@ def encode_unit(ticket, transport, out, unit, threads):
     # lets the publisher reclaim them without disturbing other units.
     ticket.give(threads - 1)
     if why is None:
-        with tempfile.TemporaryDirectory() as scratch:
+        with tempfile.TemporaryDirectory() as scratch, tempfile.TemporaryFile() as output:
+            verify = [transport, "verify", path, d]
+            if unit.kind == "places":
+                verify.append("--scratch-bytes")
             try:
-                status, verify_err = run_logged([transport, "verify", path, d], stdout=subprocess.DEVNULL,
+                status, verify_err = run_logged(verify, stdout=output,
                                                 timeout=limit, env={**os.environ, "TMPDIR": scratch})
             except subprocess.TimeoutExpired:
                 status, verify_err = None, stalled
+            if status == 0 and unit.kind == "places":
+                output.seek(0)
+                digits = len(str(MAX_SCRATCH_BYTES))
+                bound = output.read(digits + 2).removesuffix(b"\n")
+                if not bound.isdigit() or len(bound) > digits or int(bound) > MAX_SCRATCH_BYTES:
+                    status, verify_err = 1, "invalid decode scratch size"
+                else:
+                    unit.decode_scratch = int(bound)
         if status != 0:
             why = f"verify: {verify_err or f'exit status {status}'}"
     if why is not None and os.path.exists(path):
@@ -692,6 +707,8 @@ def main():
     table = {}
     for u in published:
         table[u.path] = {"kind": u.kind, "transport_version": version, "size": os.path.getsize(at(u.path)), "files": u.files}
+        if u.kind == "places":
+            table[u.path]["decode_scratch"] = first_unit[key[u.path]].decode_scratch
         raw = sum(files[f]["size_raw"] for f in u.files)
         pct = 100 * table[u.path]["size"] / raw if raw else 0
         print(f"  {u.path}: {raw / 1e6:.0f} -> {table[u.path]['size'] / 1e6:.0f} MB ({pct:.0f}%)")
