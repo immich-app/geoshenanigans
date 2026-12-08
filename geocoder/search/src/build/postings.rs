@@ -9,6 +9,7 @@ use std::os::unix::fs::FileExt;
 
 const IMPORTANCE_ROW_BYTES: usize = size_of::<u16>();
 const IMPORTANCE_BATCH_ROWS: usize = 16 * 1024;
+const IMPORTANCE_IO_ROWS: u32 = 16 * 1024;
 
 pub(super) struct ImportanceBuilder {
     file: File,
@@ -25,8 +26,8 @@ impl ImportanceBuilder {
         Ok(Self { file, entities })
     }
 
-    pub fn worker(&self) -> ImportanceRows<'_> {
-        ImportanceRows::new(self, IMPORTANCE_BATCH_ROWS)
+    pub fn worker(&self, split_at: u32) -> ImportanceRows<'_> {
+        ImportanceRows::new(self, IMPORTANCE_BATCH_ROWS, split_at)
     }
 
     pub fn finish(self, path: &Path, min_width: u8) -> io::Result<u32> {
@@ -93,15 +94,15 @@ fn read_rows(reader: &mut impl Read, mut count: u32, mut visit: impl FnMut(u16) 
 pub(super) struct ImportanceRows<'a> {
     table: &'a ImportanceBuilder,
     limit: usize,
+    split_at: u32,
     rows: Vec<(u32, u16)>,
     bytes: Vec<u8>,
-    previous: Vec<u8>,
     written: Option<(u32, u32)>,
 }
 
 impl<'a> ImportanceRows<'a> {
-    fn new(table: &'a ImportanceBuilder, limit: usize) -> Self {
-        Self { table, limit, rows: Vec::new(), bytes: Vec::new(), previous: Vec::new(), written: None }
+    fn new(table: &'a ImportanceBuilder, limit: usize, split_at: u32) -> Self {
+        Self { table, limit, split_at, rows: Vec::new(), bytes: Vec::new(), written: None }
     }
 
     pub fn record(&mut self, entity: u32, value: u8) -> io::Result<()> {
@@ -129,19 +130,25 @@ impl<'a> ImportanceRows<'a> {
             assert_eq!(next.1, prev.1, "two importances for one entity");
             true
         });
-        for run in self.rows.chunk_by(|prev, next| next.0 - prev.0 == 1) {
+        // Each worker owns a contiguous interval within each kind. Joining across the
+        // node/polygon split could overwrite rows assigned to a different worker.
+        let block = |id| (id < self.split_at, id / IMPORTANCE_IO_ROWS);
+        for run in self.rows.chunk_by(|prev, next| block(prev.0) == block(next.0)) {
             let first = run[0].0;
             let last = run[run.len() - 1].0;
             let offset = u64::from(first) * IMPORTANCE_ROW_BYTES as u64;
-            self.bytes.clear();
-            self.bytes.extend(run.iter().flat_map(|&(_, code)| code.to_le_bytes()));
+            self.bytes.resize((last - first + 1) as usize * IMPORTANCE_ROW_BYTES, 0);
             if self.written.is_some_and(|(lo, hi)| first <= hi && last >= lo) {
-                self.previous.resize(self.bytes.len(), 0);
-                read_at(&self.table.file, &mut self.previous, offset)?;
-                for (old, &(_, new)) in self.previous.chunks_exact(IMPORTANCE_ROW_BYTES).zip(run) {
-                    let old = u16::from_le_bytes(old.try_into().unwrap());
-                    assert!(old == 0 || old == new, "two importances for one entity");
-                }
+                read_at(&self.table.file, &mut self.bytes, offset)?;
+            } else {
+                self.bytes.fill(0);
+            }
+            for &(entity, code) in run {
+                let start = (entity - first) as usize * IMPORTANCE_ROW_BYTES;
+                let row = &mut self.bytes[start..][..IMPORTANCE_ROW_BYTES];
+                let old = u16::from_le_bytes(row.try_into().unwrap());
+                assert!(old == 0 || old == code, "two importances for one entity");
+                row.copy_from_slice(&code.to_le_bytes());
             }
             write_at(&self.table.file, &self.bytes, offset)?;
         }
@@ -346,7 +353,7 @@ mod tests {
     fn a_second_importance_for_an_entity_is_refused() {
         let dir = crate::fixture::TempDir::new("inconsistent-importance");
         let imp = ImportanceBuilder::create(&dir.0, 3).unwrap();
-        let mut rows = ImportanceRows::new(&imp, 2);
+        let mut rows = ImportanceRows::new(&imp, 2, imp.entities);
         rows.record(2, 26).unwrap();
         rows.record(0, 40).unwrap();
         rows.record(2, 26).unwrap();
@@ -375,7 +382,7 @@ mod tests {
     fn inconsistent_importances_in_one_buffer_are_refused() {
         let dir = crate::fixture::TempDir::new("duplicate-importance");
         let imp = ImportanceBuilder::create(&dir.0, 2).unwrap();
-        let mut rows = imp.worker();
+        let mut rows = imp.worker(imp.entities);
         rows.record(1, 26).unwrap();
         rows.record(1, 70).unwrap();
         rows.finish().unwrap();
@@ -389,7 +396,7 @@ mod tests {
             file: File::options().read(true).write(true).open("/dev/full").unwrap(),
             entities: 1,
         };
-        let mut rows = ImportanceRows::new(&imp, 1);
+        let mut rows = ImportanceRows::new(&imp, 1, imp.entities);
         let err = rows.record(0, 26).unwrap_err();
         assert_eq!(err.raw_os_error(), Some(libc::ENOSPC));
     }
@@ -403,7 +410,7 @@ mod tests {
             for pairs in [[(18, 255), (16, 0), (17, 70)], [(3, 26), (1, 80), (4, 72)]] {
                 let imp = &imp;
                 scope.spawn(move || {
-                    let mut rows = ImportanceRows::new(imp, 2);
+                    let mut rows = ImportanceRows::new(imp, 2, imp.entities);
                     for (id, value) in pairs {
                         rows.record(id, value).unwrap();
                     }
@@ -422,17 +429,45 @@ mod tests {
     }
 
     #[test]
+    fn coalesced_writes_keep_gaps_from_earlier_flushes_and_other_workers() {
+        let dir = crate::fixture::TempDir::new("importance-gaps");
+        let path = dir.0.join("places.imp");
+        let imp = ImportanceBuilder::create(&dir.0, 20).unwrap();
+        let mut other = imp.worker(10);
+        other.record(8, 72).unwrap();
+        other.record(11, 70).unwrap();
+        other.finish().unwrap();
+
+        let mut rows = ImportanceRows::new(&imp, 2, 10);
+        rows.record(2, 26).unwrap();
+        rows.record(3, 29).unwrap();
+        rows.record(1, 30).unwrap();
+        rows.record(4, 33).unwrap();
+        rows.record(0, 35).unwrap();
+        rows.record(14, 38).unwrap();
+        rows.finish().unwrap();
+
+        imp.finish(&path, POI_CODE_BITS).unwrap();
+        let table = crate::postings::Importance::open(std::fs::read(path).unwrap()).unwrap();
+        for (id, value) in [(0, 35), (1, 30), (2, 26), (3, 29), (4, 33), (8, 72), (11, 70), (14, 38)] {
+            assert_eq!(table.get(id), Some(value));
+        }
+        assert_eq!(table.get(5), None);
+        assert_eq!(table.get(12), None);
+    }
+
+    #[test]
     fn rebuilding_the_importance_file_clears_untouched_entities() {
         let dir = crate::fixture::TempDir::new("importance-rebuild");
         let path = dir.0.join("poi.imp");
         let scratch = &dir.0;
         let first = ImportanceBuilder::create(scratch, 10).unwrap();
-        let mut rows = first.worker();
+        let mut rows = first.worker(first.entities);
         rows.record(9, 26).unwrap();
         rows.finish().unwrap();
         assert_eq!(first.finish(&path, POI_CODE_BITS).unwrap(), 10);
         let next = ImportanceBuilder::create(scratch, 10).unwrap();
-        let mut rows = next.worker();
+        let mut rows = next.worker(next.entities);
         rows.record(3, 26).unwrap();
         rows.finish().unwrap();
         assert_eq!(next.finish(&path, POI_CODE_BITS).unwrap(), 4);
@@ -497,7 +532,7 @@ mod tests {
                 _ => vec![post(i, i % 2 == 1, 0, 0)],
             })
             .collect();
-        let mut rows = imp.worker();
+        let mut rows = imp.worker(imp.entities);
         for list in &lists {
             for p in list {
                 rows.record(p.entity, p.imp_q).unwrap();
@@ -522,7 +557,7 @@ mod tests {
         let path = dir.0.join("poi.imp");
         for values in [(26..=70).collect::<Vec<_>>(), (0..=255).collect()] {
             let imp = ImportanceBuilder::create(&dir.0, values.len() as u32).unwrap();
-            let mut rows = imp.worker();
+            let mut rows = imp.worker(imp.entities);
             for (entity, &v) in values.iter().enumerate() {
                 rows.record(entity as u32, v).unwrap();
             }

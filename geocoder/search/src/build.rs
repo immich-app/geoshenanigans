@@ -758,9 +758,12 @@ pub fn sort_keys(geo: &Index, name: &str, out: &Path, opts: &BuildOpts) -> Resul
 
     // ---- keys -> sorted runs, one worker per contiguous range of entities
     let n = src.len();
-    let (capacity, width) = match &src {
-        Source::Places(s) => (s.n_place_nodes.checked_add(geo.admin_polygon_count()).ok_or("too many entities")?, crate::postings::PLACES_CODE_BITS),
-        Source::Poi(s) => (s.n, crate::postings::POI_CODE_BITS),
+    let (capacity, width, split_at) = match &src {
+        Source::Places(s) => {
+            let capacity = s.n_place_nodes.checked_add(geo.admin_polygon_count()).ok_or("too many entities")?;
+            (capacity, crate::postings::PLACES_CODE_BITS, s.n_place_nodes)
+        }
+        Source::Poi(s) => (s.n, crate::postings::POI_CODE_BITS, s.n),
     };
     let importance = ImportanceBuilder::create(&opts.tmp, capacity).map_err(|e| e.to_string())?;
     type RunsOut = (SortedRuns<Posting>, u64, u64);
@@ -775,7 +778,7 @@ pub fn sort_keys(geo: &Index, name: &str, out: &Path, opts: &BuildOpts) -> Resul
                     let lo = (n as u64 * t as u64 / threads as u64) as u32;
                     let hi = (n as u64 * (t as u64 + 1) / threads as u64) as u32;
                     let mut sort = ExternalSort::new(budget, tmp, tag).map_err(|x| x.to_string())?;
-                    let mut importance = importance.worker();
+                    let mut importance = importance.worker(split_at);
                     let mut e = EntityBuf::default();
                     let mut keys = Vec::new();
                     let (mut ents, mut entries) = (0u64, 0u64);
