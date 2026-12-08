@@ -1608,6 +1608,7 @@ jobs:
             echo "::error::The place search indexes failed (status $SEARCH_STATUS): no index of a failed one is published"
             echo "SEARCH_INDEX_FAILED=1" >> "$GITHUB_ENV"
           fi
+          rm -f "$WORKDIR/output/tier-counts.tsv"
           find "$WORKDIR/output" -name "*.bin" -delete
           # The place search index files, but for search_meta.json, which
           # stays beside its .zst like the other JSON files.

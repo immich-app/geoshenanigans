@@ -74,6 +74,11 @@ class Fixture(unittest.TestCase):
                     self.assertEqual(manifest["build"]["version"], latest["build_version"])
                     self.assertEqual(manifest["build"]["patch_version"], latest["patch_version"])
                     self.assertEqual(set(manifest["axes"]["region"]["values"]), {"test"})
+                    poi = manifest["axes"]["poi_tier"]["values"]
+                    self.assertEqual(poi["landmarks"]["count"], 2)
+                    water = manifest["axes"]["water"]["values"]
+                    self.assertGreater(water["all"]["count"], 0)
+                    self.assertEqual(water["all"]["count"], water["all-exact"]["count"])
                     self.assertEqual(set(presets(manifest)), PRESETS)
                     self.assertEqual({p["region"] for p in presets(manifest).values()}, {"test"})
                     self.assertTrue(manifest["units"])

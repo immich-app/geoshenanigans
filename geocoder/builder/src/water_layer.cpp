@@ -1131,7 +1131,7 @@ PolygonIdentities polygon_identities(const Build& b) {
 }
 
 std::vector<uint8_t> major_polygons(const Build& b, const AdminArcs& arcs, const PolygonIdentities& identities,
-                                    const std::string& prev_planet_dir) {
+                                    const std::string& prev_planet_dir, size_t& major_objects) {
     const size_t n_objects = b.objects.size(), n_polygons = b.rings.polygons.size();
     size_t previous = 0;
     const std::vector<uint8_t> held = held_before(identities.ids, identities.fallbacks,
@@ -1227,6 +1227,7 @@ std::vector<uint8_t> major_polygons(const Build& b, const AdminArcs& arcs, const
     std::vector<uint8_t> out(n_polygons);
     size_t polygons = 0;
     for (size_t p = 0; p < n_polygons; p++) polygons += out[p] = object_major[b.object_of[p]];
+    major_objects = objects;
     std::cerr << "  Water major tier: " << objects << " objects of " << n_objects << " (" << rivers
               << " river and canal areas of " << river_groups.size() << " rivers), " << polygons << " polygons of "
               << n_polygons << "; " << kept_by_margin << " kept by the margin, " << previous
@@ -1629,7 +1630,7 @@ std::string write_water_dirs(const Layer& layer, const std::string& region_dir, 
 }
 
 Layer build_layer(Collected& c, const std::string& prev_planet_dir, const std::function<uint32_t(uint32_t)>& sitelinks,
-                  unsigned threads) {
+                  unsigned threads, ObjectCounts* counts) {
     if (threads == 0) threads = parallel_threads();
     auto t = std::chrono::steady_clock::now();
     auto cpu = CpuTicks::now();
@@ -1684,7 +1685,9 @@ Layer build_layer(Collected& c, const std::string& prev_planet_dir, const std::f
     std::vector<CellItemPair> cells = compute_water_index_cells(arcs, b.rings, threads);
     log_phase("      Water: cells", t, cpu);
     PolygonIdentities identities = polygon_identities(b);
-    std::vector<uint8_t> major = major_polygons(b, arcs, identities, prev_planet_dir);
+    size_t major_objects;
+    std::vector<uint8_t> major = major_polygons(b, arcs, identities, prev_planet_dir, major_objects);
+    if (counts) *counts = {major_objects, b.objects.size()};
     Layer layer = planet_layer(b, types, std::move(major), std::move(identities), std::move(blocks), std::move(cells));
     std::cerr << sitelinks_rows(b, layer, {10, 20, 40}, sitelinks);
     std::map<uint16_t, size_t> by_code;

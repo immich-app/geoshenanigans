@@ -975,6 +975,27 @@ class PublishedPresetsTest(OutputTest):
         return {"id": pid, "label": pid, "selections": {"region": "planet", "mode": "full", "quality": "exact",
                                                         "poi_tier": poi_tier, "water": "none", "names": "all"}}
 
+    def test_published_tier_counts_follow_the_aggregate_build(self):
+        cfg = load_template()
+        with open(self.path("configurations.json"), "w") as f:
+            json.dump(cfg, f)
+        counts = {"poi_tier": {"landmarks": 2, "major": 4, "notable": 8, "all": 12},
+                  "water": {"major": 1, "all": 7, "all-exact": 7}}
+        with open(self.path("tier-counts.tsv"), "w") as f:
+            for axis, tiers in counts.items():
+                for tier, count in tiers.items():
+                    print(axis, tier, count, sep="\t", file=f)
+        published = self.run_main()
+        for axis, tiers in counts.items():
+            values = published["axes"][axis]["values"]
+            self.assertEqual({tier: values[tier]["count"] for tier in tiers}, tiers)
+            self.assertEqual(values["none"]["count"], 0)
+        self.assertEqual(published["axes"]["poi_tier"]["values"]["everything"]["count"], 77_600_000)
+        with open(self.path("tier-counts.tsv"), "a") as f:
+            print("poi_tier", "everything", 19, sep="\t", file=f)
+        self.assertEqual(self.run_main()["axes"]["poi_tier"]["values"]["everything"]["count"], 19)
+        self.assertNotIn("tier-counts.tsv", published["files"])
+
     def test_a_preset_whose_files_the_build_did_not_write_is_not_published(self):
         with open(self.path("configurations.json"), "w") as f:
             json.dump({"version": 1, "transport": load_template()["transport"], "components": self.COMPONENTS,

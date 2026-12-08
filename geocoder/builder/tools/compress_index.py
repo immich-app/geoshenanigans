@@ -37,6 +37,10 @@ variants and the files they replace, as a download does, and take each
 file once; then count each unit they name once, at its size, and each
 other file at its size_zst.
 
+The planet tier counts come from build-index's tier-counts.tsv. It counts live
+POI rows and whole water objects while it chooses each tier. Continents,
+precision variants and deleted slots do not add to those counts.
+
 configurations.json["presets"] keeps the presets whose selection the build
 holds every file of, as a client resolves it (each axis component's files,
 those of the component it extends and of the first variant its selection
@@ -374,6 +378,20 @@ def required_files(cfg, sel):
     return None if missing else files - replaced
 
 
+def add_tier_counts(cfg, out):
+    axes = cfg.get("axes", {})
+    counted = ("poi_tier", "water")
+    if not any(axis in axes for axis in counted):
+        return
+    with open(os.path.join(out, "tier-counts.tsv")) as f:
+        counts = {(axis, tier): int(n) for axis, tier, n in (line.split() for line in f)}
+    for axis in counted:
+        for tier, value in axes.get(axis, {}).get("values", {}).items():
+            if tier == "none" or (axis == "poi_tier" and tier == "everything" and (axis, tier) not in counts):
+                continue  # The template supplies these even on a nightly without host data.
+            value["count"] = counts[axis, tier]
+
+
 def published_presets(cfg, files):
     """Keep complete presets, including their audience and default, whenever all required files are present."""
     def held(preset):
@@ -561,6 +579,7 @@ def main():
     cpath = os.path.join(out, "configurations.json")
     with open(cpath) as f:
         cfg = json.load(f)
+    add_tier_counts(cfg, out)
     at = lambda rel: os.path.join(out, rel)  # noqa: E731
     start = time.monotonic()
     budget = cpu_budget()

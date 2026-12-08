@@ -14,7 +14,7 @@ struct EverythingLayer {
     StringDict street_addresses;
     std::vector<uint64_t> admin_ids;
 
-    void extract(const std::vector<std::string> &inputs, const std::string &dir, const std::string &previous, bool host,
+    size_t extract(const std::vector<std::string> &inputs, const std::string &dir, const std::string &previous, bool host,
                  const std::string &wiki, const search_importance::Raster &raster, unsigned threads);
     void load_records(const std::vector<uint32_t>& streets);
     void write_records(const std::string &dir, std::array<uint32_t, STR_TIER_COUNT + 1> layout,
