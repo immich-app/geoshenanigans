@@ -796,7 +796,9 @@ tables and sort runs. This is an empirical regional bound. Recheck it against
 fresh device builds across all regions when changing the formats or datasets.
 Where inputs match an aggregate measurement, use it directly. A shipped
 regional core provides its exact installed size from the payload files and the
-portable form of `search_meta.json`. Its scratch still uses the device rule.
+portable form of `search_meta.json`, when the dataset fingerprint there matches
+the selection's files; a core built from other files keeps the projection. Its
+scratch still uses the device rule.
 
 On planet-b, the eleven format 14 files for Addresses (full mode, all
 POIs) total 680.20 MiB to download with zstd 1.5.7 at level 18 and

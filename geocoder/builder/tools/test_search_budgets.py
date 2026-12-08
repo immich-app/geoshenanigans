@@ -64,11 +64,11 @@ class SearchBudgetsTest(unittest.TestCase):
             core["sort_runs"] = 567
             (directory / "core.ent").write_bytes(b"data")
             (directory / "search_meta.json").write_text(json.dumps(dict(portable, core=core)))
-            self.assertEqual(sut.portable_bytes(directory, ["search_meta.json", "core.ent"]), expected)
+            self.assertEqual(sut.portable_bytes(directory, ["search_meta.json", "core.ent"], {"a": "123"}), expected)
             core["bytes"]["core.ent"] = 5
             (directory / "search_meta.json").write_text(json.dumps(dict(portable, core=core)))
             with self.assertRaises(ValueError):
-                sut.portable_bytes(directory, ["search_meta.json", "core.ent"])
+                sut.portable_bytes(directory, ["search_meta.json", "core.ent"], {"a": "123"})
 
     def test_measures_each_aggregate_input_once_and_projects_each_available_selection(self):
         from unittest import mock
@@ -265,3 +265,38 @@ class DeviceRunnerTest(unittest.TestCase):
         (claims / "patches.claim").write_text(f"{dead.pid} 100\n")
         ledger = Ledger(str(claims), "device", str(self.root), free=lambda _: 100)
         self.assertIs(ledger.claim(100), Admission.FITS)
+
+
+class RegionalEstimateTest(unittest.TestCase):
+    def test_a_shipped_core_built_from_other_files_keeps_the_projection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            axes = {"mode": ["full"], "quality": ["exact"], "poi_tier": ["all"], "names": ["all"],
+                    "region": ["planet", "europe"]}
+            cfg = {"axes": {a: {"values": dict.fromkeys(v, {})} for a, v in axes.items()},
+                   "components": {"mode.full": {"files": ["{region}/full/place_nodes.bin", "{region}/full/search_chains.bin"]}},
+                   "constraints": [],
+                   "search_index": {"dir": "{region}/search/{mode}", "files": ["core.ent", "search_meta.json"],
+                                    "shipped": [{"mode": "full", "quality": "exact", "poi_tier": "all", "names": "all"}]},
+                   "files": {}}
+            for region, size in (("planet", 1000), ("europe", 100)):
+                for name in ("place_nodes.bin", "search_chains.bin"):
+                    cfg["files"][f"{region}/full/{name}"] = {"size_raw": size, "sha256": region + name}
+            core = out / "europe" / "search" / "full"
+            core.mkdir(parents=True)
+            (core / "core.ent").write_bytes(b"entities")
+            for path in ("europe/search/full/core.ent", "europe/search/full/search_meta.json"):
+                cfg["files"][path] = {"size_raw": 1, "sha256": path}
+            planet = ["planet/full/place_nodes.bin", "planet/full/search_chains.bin"]
+            measured = {sut.signature(planet, cfg["files"]): {"search_bytes": 1 << 20, "search_scratch": 1 << 21}}
+
+            def published(dataset):
+                meta = {"core": {"entities": 1, "terms": 1, "postings": 1, "bytes": {"core.ent": 8}, "dataset": dataset},
+                        "format": 14}
+                (core / "search_meta.json").write_text(json.dumps(meta))
+                table = sut.publish(cfg, out, "planet", None, 1, measured=measured)
+                return table["europe/full/exact/all/all"]["search_bytes"]
+            current = {"place_nodes.bin": "europeplace_nodes.bin", "search_chains.bin": "europesearch_chains.bin"}
+            self.assertLess(published(current), 1 << 10)
+            projected = sut.project(1 << 20, {"place_nodes.bin": 1000}, {"place_nodes.bin": 100})
+            self.assertEqual(published(dict(current, **{"place_nodes.bin": "yesterday"})), projected)

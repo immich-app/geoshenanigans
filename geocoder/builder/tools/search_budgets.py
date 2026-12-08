@@ -89,9 +89,14 @@ def project(whole_bytes, whole_inputs, regional_inputs):
     return scaled + REGIONAL_FIXED_BYTES
 
 
-def portable_bytes(directory, files):
+def portable_bytes(directory, files, dataset):
+    """Installed bytes of a shipped core in its device form, or None when it was built from other files than
+    `dataset` (basename -> sha256 of the selection's flat set)."""
     meta = json.loads((directory / "search_meta.json").read_bytes())
     core = meta["core"]
+    built_from = core.get("dataset")
+    if not isinstance(built_from, dict) or any(dataset.get(name) != digest for name, digest in built_from.items()):
+        return None
     meta["core"] = {k: core[k] for k in PORTABLE_CORE_FIELDS}
     sizes = {f: (directory / f).stat().st_size for f in files if f != "search_meta.json"}
     if sizes != core["bytes"]:
@@ -327,7 +332,11 @@ def publish(cfg, out, aggregate, binary, jobs, *, measured=None):
             if any(all(sel[k] == v for k, v in spec.items()) for spec in search["shipped"]):
                 directory = indexes.substitute(search["dir"], sel)
                 if all(f"{directory}/{name}" in files for name in search["files"]):
-                    budget["search_bytes"] = portable_bytes(Path(out) / directory, search["files"])
+                    # A later path's file takes a shared name, as on the device (link_set).
+                    dataset = {os.path.basename(p): files[p]["sha256"] for p in paths}
+                    shipped = portable_bytes(Path(out) / directory, search["files"], dataset)
+                    if shipped is not None:
+                        budget["search_bytes"] = shipped
             table[f"{region}/{key}"] = checked(budget)
     print(f"Published {len(table)} device search budgets in {time.monotonic() - start:.1f}s", flush=True)
     return dict(sorted(table.items()))
