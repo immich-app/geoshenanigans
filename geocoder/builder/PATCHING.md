@@ -1271,8 +1271,10 @@ Per-file section: file_id (u32) + stride (u32) + old_size (u64) + new_size (u64)
   the old files strictly, refusing a block the encoder would not write, and
   encodes the new rows as `postcode_centroids.bin` and
   `postcode_centroid_cells.bin`, whose sizes the client list gives; a
-  family sent unchanged is copied as its files sit. The content merge sends
-  a centroid whose point moved as a DELETE and an INSERT.
+  family sent unchanged is copied as its files sit. The differ looks up each
+  old row by (cell key, remapped postcode_id, country code) in the sorted new
+  rows and copies byte-identical matches in order. A centroid whose point
+  moved goes as a DELETE and an INSERT.
   (v20) The postcode grid merges as its logical rows (24 bytes: the run's
   first cell, its country and its code, as `src/postcode_grid.h` lays a
   LogicalRow out) under `postcode_grid.bin`'s id, right after the postcode

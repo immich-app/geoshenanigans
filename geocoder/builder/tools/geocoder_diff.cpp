@@ -50,6 +50,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <thread>
+#include <tuple>
 #include <unistd.h>
 #include <unordered_map>
 #include <unordered_set>
@@ -614,6 +615,32 @@ static MergeSequence match_all(size_t n_records) {
     MergeSequence seq;
     if (n_records) seq.add_match(static_cast<uint32_t>(n_records));
     return seq;
+}
+
+static MergeSequence merge_postcode_centroids(const MappedFileRW& old_data, const MappedFile& new_data) {
+    using Row = postcode_files::LogicalCentroid;
+    const auto* old_rows = reinterpret_cast<const Row*>(old_data.data);
+    const auto* new_rows = reinterpret_cast<const Row*>(new_data.data);
+    const size_t old_count = old_data.size / sizeof(Row), new_count = new_data.size / sizeof(Row);
+    auto key = [](const Row& r) { return std::tie(r.cell_key, r.postcode_id, r.country_code); };
+
+    // Remapping a postcode to another tier can move its row across its whole
+    // cell, so look it up in the sorted new rows. A removed postcode can
+    // retain a survivor's new numeric id. Keep both old candidates until
+    // the strictly increasing subsequence selects which one to copy.
+    std::vector<uint32_t> new_of_old(old_count, NO_DATA);
+    for (size_t i = 0; i < old_count && new_count != 0; ++i) {
+        const Row* found = std::lower_bound(new_rows, new_rows + new_count, key(old_rows[i]),
+                                            [&](const Row& r, const auto& k) { return key(r) < k; });
+        if (found != new_rows + new_count && std::memcmp(found, &old_rows[i], sizeof(Row)) == 0)
+            new_of_old[i] = static_cast<uint32_t>(found - new_rows);
+    }
+    const auto kept = identity_in_order(new_of_old);
+    std::vector<uint32_t> old_of_new(new_count, NO_DATA);
+    for (size_t i = 0; i < old_count; ++i)
+        if (kept[i]) old_of_new[new_of_old[i]] = static_cast<uint32_t>(i);
+    return build_identity_merge_seq(old_data.data, old_data.size, new_data.data, new_data.size, sizeof(Row),
+                                    old_of_new, std::vector<uint8_t>(new_count, 1)).seq;
 }
 
 // --- Per-file merge result (computed in parallel, serialized sequentially) ---
@@ -2380,7 +2407,7 @@ static int run(int argc, char* argv[]) {
         // an INSERT among MATCH runs, a moved one a DELETE and an INSERT. No
         // id remap: no file the patch rebuilds holds a centroid's row.
         auto seq = unchanged ? match_all(old_data.size / postcode_stride)
-                             : build_merge_seq(old_data.data, old_data.size, new_data.data, new_data.size, postcode_stride);
+                             : merge_postcode_centroids(old_data, new_data);
         res_postcodes = {PatchFileId::POSTCODE_CENTROIDS, postcode_files::CENTROIDS_FILE, postcode_stride, old_data.size, new_data.size,
                          seq, {}};
         log_merge(res_postcodes);
