@@ -18,6 +18,12 @@
 #include "scratch_dir.h"
 #include "test_framework.h"
 
+#if defined(__SANITIZE_ADDRESS__)
+// ASan's runtime has it, but GCC ships no sanitizer/allocator_interface.h
+// to declare it.
+extern "C" size_t __sanitizer_get_current_allocated_bytes();
+#endif
+
 using gctest::refusal_of;
 using namespace cell_pairs;
 
@@ -661,6 +667,7 @@ TEST(cell_pairs_reader_refuses_each_malformed_dictionary) {
         {"a dictionary past the end of the entries file", cells, std::vector<char>(entries.begin(), entries.begin() + 5)},
         {"a dictionary longer than its bytes", cells, spliced(2, 2, {4 | 3 << 5, 1})},                 // 22 bits in 1 byte
         {"a dictionary longer than its bytes", cells, with(0, 5)},                                     // 5 entries in 22 bits
+        {"a dictionary longer than its bytes", cells, with(5, 147)},                                   // 28 bits in 3 bytes
         {"a dictionary whose first sum isn't 0", cells, with(4, 0x10)},
         // Sums in 6 bits (w | c << 5 = 196, two bytes of varint), the second 32.
         {"a dictionary chunk wider than 31 bits", cells, spliced(2, 4, {0xC4, 0x01, 3, 0x00, 0x80})},
@@ -707,6 +714,30 @@ std::optional<size_t> heap_in_use() {
 }
 
 }  // namespace
+
+TEST(cell_pairs_reader_checks_dictionary_tables_before_allocating) {
+    constexpr size_t PAYLOAD_BYTES = 256 << 10, HEAP_BOUND = 16 << 10;
+    constexpr uint32_t ENTRIES = 1 << 20, MAX_WIDTH = 31;
+    Lists lists;
+    for (uint32_t i = 0; i <= ENTRIES / LIST_MAX; i++) lists.push_back({cell(i), {}});
+    auto [cells, entries] = encode(lists, ADMIN_DICT);
+    entries.resize(PAYLOAD_BYTES);
+    auto* const start = reinterpret_cast<uint8_t*>(entries.data());
+    auto* end = write_varint(start, ENTRIES);
+    end = write_varint(end, 0);
+    end = write_varint(end, MAX_WIDTH | MAX_WIDTH << 5);
+    end = write_varint(end, PAYLOAD_BYTES);
+    entries.resize(PAYLOAD_BYTES + (end - start));
+
+    ByteSpan c{cells.data(), cells.size()}, e{entries.data(), entries.size()};
+    Reader reader(c, e, ADMIN);
+    uint64_t id;
+    std::vector<uint32_t> ids;
+    const auto before = heap_in_use();
+    CHECK_EQ(refusal_of<std::runtime_error>([&] { reader.next(id, ids); }),
+             "Malformed cell index: a dictionary longer than its bytes");
+    if (before) CHECK(*heap_in_use() <= *before + HEAP_BOUND);
+}
 
 // A Writer with parent dictionaries holds a parent's rows until it ends, and
 // no more than dict_writer_bound: here a parent 21 times planet Cities'

@@ -910,10 +910,13 @@ private:
         const unsigned w = static_cast<unsigned>(wc & 31), c = static_cast<unsigned>(wc >> 5);
         if (min > BARE || wc >> 10) malformed("a dictionary past the ids it holds");
         const uint64_t chunks = (n + DICT_CHUNK - 1) / DICT_CHUNK;
+        const uint64_t sums_at = chunks * w, rest_at = sums_at + (chunks + 1) * c;
         // Each entry after a chunk's first in at most 31 bits.
-        const uint64_t most = chunks * w + (chunks + 1) * c + (n - chunks) * 31;
+        const uint64_t most = rest_at + (n - chunks) * 31;
         if (bytes > (most + 7) / 8) malformed("a dictionary longer than its entries");
         if (bytes > in_.size() - in_.pos()) malformed("a dictionary past the end of the entries file");
+        const uint64_t payload_bits = bytes * 8;
+        if (rest_at > payload_bits) malformed("a dictionary longer than its bytes");
         dict_bits_.resize(static_cast<size_t>(bytes) + 8);
         for (uint64_t i = 0; i < bytes; i++) dict_bits_[i] = in_.byte();
         std::fill(dict_bits_.end() - 8, dict_bits_.end(), uint8_t(0));
@@ -924,8 +927,6 @@ private:
             return (v >> (bit % 8)) & ((uint64_t(1) << width) - 1);
         };
         const auto width_of = [](uint64_t v) { return v ? unsigned(64 - __builtin_clzll(v)) : 0u; };
-        const uint64_t sums_at = chunks * w, rest_at = sums_at + (chunks + 1) * c;
-        if (rest_at > bytes * 8) malformed("a dictionary longer than its bytes");
         uint64_t bits = rest_at, sum = 0;
         if (field(sums_at, c) != 0) malformed("a dictionary whose first sum isn't 0");
         for (uint64_t k = 0; k < chunks; k++) {
@@ -933,7 +934,7 @@ private:
             if (next < sum || next - sum > 31) malformed("a dictionary chunk wider than 31 bits");
             const unsigned wk = static_cast<unsigned>(next - sum);
             const uint64_t first = k * DICT_CHUNK, len = std::min<uint64_t>(n - first, DICT_CHUNK);
-            if (bits + (len - 1) * wk > bytes * 8) malformed("a dictionary longer than its bytes");
+            if (bits + (len - 1) * wk > payload_bits) malformed("a dictionary longer than its bytes");
             // Chunk k's entries after its first start at bit 7 * (its sum) past the sums: every chunk before it
             // is whole.
             const uint64_t head = min + field(k * w, w);
