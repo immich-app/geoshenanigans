@@ -245,6 +245,19 @@ class NightlyTransportTest(unittest.TestCase):
             documented = re.findall(r"transport version, (\d+) \(the template's", f.read())
         self.assertEqual(documented, [str(version)])
 
+    def test_documented_places_members_match_the_publisher(self):
+        with open(TEMPLATE) as f:
+            transport = json.load(f)["transport"]
+        places = next(u for u in transport["units"] if u["kind"] == "places")
+        with open(os.path.join(HERE, "..", "..", "PATCHING.md")) as f:
+            guide = f.read()
+        row = next(line for line in guide.splitlines() if line.startswith("| `places.tt.zst` |"))
+        self.assertEqual(re.findall(r"`([^`]+)`", row.split("|")[2]), places["files"])
+        example = guide.split('"planet/full/places.tt.zst":', 1)[1].lstrip()
+        published, _ = json.JSONDecoder().raw_decode(example)
+        self.assertEqual(published["transport_version"], transport["version"])
+        self.assertEqual(published["files"], ["planet/full/" + name for name in places["files"]])
+
     def test_a_failed_unit_in_either_compress_keeps_latest_json_and_the_older_builds(self):
         # The test portal fetches a unit's files only as the unit: latest.json must not name a build
         # whose unit went as .zst, nor the cleanup drop the builds it does name.

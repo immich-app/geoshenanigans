@@ -912,8 +912,8 @@ same files, byte for byte. The on-disk formats, the patches, the patcher and
 the readers don't change: patches are made from the files and applied to
 them, whichever way a client got them.
 
-- **Kinds**: `places` (place_cells as its cells, place_nodes with its blocks unpacked,
-  place_hidden), `pois` (R2's rows, poi_vertices with its V2 blocks
+- **Kinds**: `places` (`place_cells.bin`, `place_nodes.bin`, `place_hidden.bin` and
+  `strings_core.bin`, with a shared name stream for visible and hidden rows), `pois` (R2's rows, poi_vertices with its V2 blocks
   unpacked), `arcs` (the arc blocks unpacked, arc_index computed, and
   admin_rings' chunks of refs, their boxes and lengths computed) and
   `polygons` (admin_polygons as rows of today's fields, its code table and
@@ -953,14 +953,21 @@ them, whichever way a client got them.
   (lat, lng, parent + 1, type, name: NO_DATA for a label of its polygon's
   name), and the decoder packs each row at them, its name to a scratch file
   appended with the footer after the last row. Version 7 includes strings_core.bin
-  in the places unit. Its prefix sends first-use strings, row flags and back-reference
-  distances, then the unused strings in sorted order.
+  in the places unit. The visible and hidden geometry sections take their name ranks
+  from the prefix.
   The client partitions names by leading byte and sorts each range to rebuild FCC4.
   It restores first-use rank order from the ranges, then reads new ranks sequentially
   and looks up older references in the scratch rank table.
 - **The stream**: `GTT1`, the transport version, the kind and the members'
-  names and sizes, then each member's section: chunks of byte-aligned
-  columns (at most 1 MiB, or one polygon or arc larger than that alone), each
+  names and sizes. For places, the next two little-endian u32s give the number
+  of distinct first-use names and the total number of visible and hidden rows.
+  A byte-length-prefixed pool gives the NUL-terminated first-use names. Each group
+  of up to 8,192 rows has a packed first-use flag per row (low bit first) and four
+  little-endian byte planes of distances for the other rows. Distance zero selects
+  the most recent first use. All ones means the row inherits its polygon's name.
+  Another byte-length-prefixed pool gives the sorted unused names. The cells,
+  visible blocks and hidden rows follow in that order.
+  Geometry sections contain chunks of byte-aligned columns (at most 1 MiB, or one polygon or arc larger than that alone), each
   decoding alone, then the bytes no column holds (dictionaries, footers,
   pads, a part row) verbatim. Each column has the one encoding the encoder
   always writes (raw, byte planes, zigzag deltas, steps from the last
