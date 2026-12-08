@@ -661,7 +661,9 @@ static int run(int argc, char* argv[]) {
     // Header
     if (memcmp(patch.take(8, "magic").view(8), GCPATCH_MAGIC, 8) != 0) { std::cerr << "Bad magic" << std::endl; return 1; }
     uint32_t ver = patch.u32(); if (ver != GCPATCH_VERSION) { std::cerr << "Bad version" << std::endl; return 1; }
-    patch.u32(); // flags
+    const uint32_t flags = patch.u32();
+    if (flags & ~GCPATCH_CITIES_PLACE_GRID) throw std::runtime_error("Unknown patch flags");
+    gcs::store().cities_place_grid = (flags & GCPATCH_CITIES_PLACE_GRID) != 0;
 
     // The exact file set out_dir must hold after the apply. Outputs the
     // variant does not ship (sections for files it lacks) are built in

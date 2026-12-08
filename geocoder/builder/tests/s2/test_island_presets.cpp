@@ -11,6 +11,7 @@
 #include <s2/s2loop.h>
 #include <s2/s2polygon.h>
 
+#include "admin_arcs.h"
 #include "exact_pip.h"
 #include "test_framework.h"
 
@@ -80,7 +81,8 @@ std::vector<std::vector<Ring>> outlines_of(const AdminExactRings& islands, const
                                            const std::vector<uint32_t>& object_rank, std::vector<uint8_t>& keep,
                                            unsigned threads, land::OutlineCounts& counts) {
     const land::IslandShapes shapes(islands);
-    return land::outward_outlines(islands, shapes, object_of, object_rank, keep, threads, counts);
+    return land::outward_outlines(islands, shapes, object_of, object_rank, keep, threads, counts,
+                                  land::kOutlineGridExponent).polygons;
 }
 
 bool covers(const std::vector<Ring>& rings, PackedLocation p) {
@@ -350,4 +352,99 @@ TEST(an_island_at_the_antimeridian_keeps_its_rings) {
     REQUIRE(outlines.size() == 1u);
     CHECK(outlines[0] == polygons[0]);
     CHECK(counts.at_edge == 1u);
+}
+
+TEST(cities_keeps_both_sides_of_a_shared_island_outline_on_the_fine_grid) {
+    const auto islands = store_of({{box(20, 20, 20.3, 20.3)}, {box(20.1, 20.3045, 20.101, 20.305)}});
+    land::OutlineCounts fine_counts, counts;
+    std::vector<uint8_t> keep = {1, 1};
+    const auto fine = outlines_of(islands, {0, 1}, {1, 0}, keep, 1, fine_counts);
+    keep = {1, 1};
+    const land::IslandShapes shapes(islands);
+    const auto cities = land::outward_outlines(islands, shapes, {0, 1}, {1, 0}, keep, 2, counts,
+                                               land::kOutlineMinimalGridExponent);
+    REQUIRE(fine_counts.clipped > 0);
+    CHECK(cities.polygons == fine);
+    CHECK(cities.keep_fine == std::vector<bool>({true, true}));
+}
+
+TEST(cities_island_outlines_snap_to_the_grid_and_keep_original_rings_fine) {
+    const std::vector<std::vector<Ring>> polygons = {
+        {box(10.10001, 20.10001, 10.20001, 20.20001)},
+        {box(-17.50001, 179.80001, -17.40001, 180)},
+        {box(55.00001, 10.00001, 55.10001, 10.10001)},
+        {box(55.03001, 10.03001, 55.04001, 10.04001)},
+    };
+    const AdminExactRings islands = store_of(polygons);
+    const land::IslandShapes shapes(islands);
+    land::OutlineCounts counts;
+    std::vector<uint8_t> keep = {1, 1, 1, 0};
+    const auto result =
+        land::outward_outlines(islands, shapes, {0, 1, 2, 3}, {2, 1, 3, 0}, keep, 2, counts, land::kOutlineMinimalGridExponent);
+    REQUIRE(result.polygons.size() == polygons.size());
+    CHECK(keep[3] == land::kBlocker);
+    CHECK(result.keep_fine == std::vector<bool>({false, true, false, true}));
+    CHECK(result.polygons[1] == polygons[1]);
+    CHECK(result.polygons[3] == polygons[3]);
+
+    const auto store = store_of(result.polygons);
+    const auto arcs = build_arc_stage(land::kOutlineStageMinimal, store, {}, "", 2, result.keep_fine);
+    const auto blocks = encode_admin_arcs(arcs, store, 2);
+    const auto arc_of = arc_at_slot(blocks.set(ArcSet::Full));
+    const auto& tier = blocks.tiers[land::kOutlineTier];
+    for (uint32_t p = 0; p < polygons.size(); ++p) {
+        const auto span = blocks.polygons[p].blocks[land::kOutlineTier];
+        std::vector<std::vector<arc_blocks::SlotRef>> refs;
+        REQUIRE(arc_blocks::decode_rings(blocks.ring_block(p, land::kOutlineTier), span.size, refs));
+        REQUIRE(refs.size() == 1);
+        Ring stored;
+        for (const auto& ref : refs[0]) {
+            const uint32_t a = arc_of[ref.slot];
+            arc_blocks::DecodedArc arc;
+            REQUIRE(arc_blocks::decode_arc(tier.data(a), tier.bytes_of(a), arc));
+            const int32_t grid = result.keep_fine[p] ? kSimplifiedGridE7 : land::kOutlineMinimalGridE7;
+            CHECK_EQ(arc.k, arc_blocks::grid_exponent(grid));
+            for (PackedLocation v : arc.vertices) {
+                CHECK_EQ(v.lat_e7 % grid, 0);
+                CHECK_EQ(v.lon_e7 % grid, 0);
+            }
+            if (ref.reversed) std::reverse(arc.vertices.begin(), arc.vertices.end());
+            stored.insert(stored.end(), arc.vertices.begin() + (stored.empty() ? 0 : 1), arc.vertices.end());
+        }
+        for (PackedLocation v : polygons[p][0]) CHECK(covers({stored}, v));
+        if (result.keep_fine[p])
+            CHECK(same_closed_ring(stored.data(), stored.size(), polygons[p][0].data(), polygons[p][0].size()));
+    }
+}
+
+TEST(island_selection_keeps_its_admin_grid_when_cities_arcs_are_coarser) {
+    const auto store = store_of({{box(0.00007, 0.00007, 0.10007, 0.10007)}});
+    const auto arcs = build_admin_arcs(store, {true}, "", 2);
+    const auto published = encode_admin_arcs(arcs, store, 2);
+    const auto selection = land::build_island_selection(arcs, store, 2);
+    REQUIRE(published.set(ArcSet::Minimal).arcs() == 1);
+    const auto& city = published.tiers[kArcTierCount - 1];
+    arc_blocks::DecodedArc a, b;
+    REQUIRE(arc_blocks::decode_arc(city.data(0), city.bytes_of(0), a));
+    REQUIRE(arc_blocks::decode_arc(selection.arcs.data(0), selection.arcs.bytes_of(0), b));
+    CHECK_EQ(arc_blocks::grid_step(a.k), 2000);
+    CHECK_EQ(arc_blocks::grid_step(b.k), 1000);
+    CHECK(std::find(a.vertices.begin(), a.vertices.end(), at(0, 0)) != a.vertices.end());
+    CHECK(std::find(b.vertices.begin(), b.vertices.end(), at(0.0001, 0.0001)) != b.vertices.end());
+    CHECK(!selection.cells.empty());
+}
+
+TEST(a_kept_island_ring_keeps_its_shared_arcs_and_junctions_fine) {
+    const AdminExactRings store = store_of({{box(10.00001, 20.00001, 10.10001, 20.10001)},
+                                           {box(10.00001, 20.10001, 10.10001, 20.20001)}});
+    const auto arcs = build_arc_stage(land::kOutlineStageMinimal, store, {}, "", 2, {true, false});
+    const auto& tier = arcs.tiers[land::kOutlineTier];
+    for (uint32_t i = arcs.ring_refs[0]; i < arcs.ring_refs[1]; ++i) {
+        const uint32_t arc = arcs.refs[i].arc;
+        CHECK_EQ(arc_grid_exponent(land::kOutlineTiersMinimal[land::kOutlineTier], tier.grid_of(arc)),
+                 arc_blocks::grid_exponent(kSimplifiedGridE7));
+    }
+    CHECK_EQ(tier.fine_junctions.size(), 2u);
+    CHECK(gctest::refusal_of<std::logic_error>([&] { build_arc_stage(land::kOutlineStageMinimal, store, {}, "", 2, {true}); })
+              .find("fine grid marks out of step with the rings") != std::string::npos);
 }

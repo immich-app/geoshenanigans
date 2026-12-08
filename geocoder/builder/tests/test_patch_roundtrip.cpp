@@ -801,6 +801,24 @@ TEST(patch_round_trip_keeps_the_place_files) {
     CHECK(r.mismatches.empty());
 }
 
+TEST(patch_round_trip_changes_a_place_blocks_grid_with_identical_logical_rows) {
+    BuildDir fine = with_pool(OLD_POOL), cities = with_pool(NEW_POOL);
+    const auto put_nodes = [](BuildDir& dir, uint32_t first, uint32_t second, uint8_t grid) {
+        put_places(dir, {test_place(52.0f, 4.5f, first), test_place(-90.0f, 180.0f, second)}, 3, grid);
+    };
+    put_nodes(fine, OLD_B, OLD_C, place_files::GRID_K);
+    put_nodes(cities, NEW_B, NEW_C, place_files::CITIES_GRID_K);
+    CHECK(round_trip(fine, cities).mismatches.empty());
+    CHECK(round_trip(cities, fine).mismatches.empty());
+
+    // The same stored IDs now name different strings. A MATCH remaps those
+    // IDs during replay, so identical stored rows cannot use match-all.
+    put_nodes(cities, NEW_C, NEW_D, place_files::CITIES_GRID_K);
+    CHECK(fine.at(place_files::NODES_FILE) != cities.at(place_files::NODES_FILE));
+    CHECK(round_trip(fine, cities).mismatches.empty());
+    CHECK(round_trip(cities, fine).mismatches.empty());
+}
+
 // geocoder-diff --decode-logical DIR OUT writes the logical form the merges
 // read of each family the builder writes encoded: the POI files as 36-byte
 // records and their vertex stream, the place files as place_nodes.bin's
@@ -2407,6 +2425,19 @@ TEST(patch_decompresses_the_patch_path_as_named) {
         CHECK(logged(r, "Bad magic"));
     }
     CHECK(!std::filesystem::exists(root + "/pwned"));
+}
+
+TEST(patch_refuses_an_unknown_header_flag) {
+    ScratchDir dir("patch-flags");
+    const auto root = dir.path();
+    std::vector<char> header(GCPATCH_MAGIC, GCPATCH_MAGIC + 8);
+    append(header, GCPATCH_VERSION);
+    append(header, uint32_t{1} << 31);
+    REQUIRE(write_dir(root + "/old", {}));
+    REQUIRE(write_patch(root + "/flags.gcpatch", header, root + "/zstd.log"));
+    const auto r = run_patch(root, "flags.gcpatch", "out");
+    CHECK(!r.ok);
+    CHECK(logged(r, "Unknown patch flags"));
 }
 
 // The patcher decompresses the patch with libzstd in process, so it applies

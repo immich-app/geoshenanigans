@@ -24,8 +24,9 @@ inline PlaceNode test_place(float lat, float lng, uint32_t name) {
 // order, places_per_cell to each successive cell (keys of level 10 cells:
 // a one and eight zero bits), then the hidden ones in their order. The hidden
 // rows carry no rank.
-inline void put_places(gctest::BuildDir& d, const std::vector<PlaceNode>& nodes, uint32_t places_per_cell = 3) {
-    place_files::MemoryEncoder enc;
+inline void put_places(gctest::BuildDir& d, const std::vector<PlaceNode>& nodes, uint32_t places_per_cell = 3,
+                       uint8_t grid_k = place_files::GRID_K) {
+    place_files::MemoryEncoder enc(grid_k);
     uint32_t visible = 0;
     for (const PlaceNode& n : nodes)
         if (place_files::is_visible(n)) enc.add({n, (visible++ / places_per_cell) << 9 | 0x100});

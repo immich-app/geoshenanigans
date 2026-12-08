@@ -131,8 +131,8 @@ TEST(an_arc_block_round_trips_on_each_grid_and_carries_its_box_from_16_vertices)
     }
     CHECK_EQ(int(grid_exponent(1)), 0);
     CHECK_EQ(int(grid_exponent(kSimplifiedGridE7)), 1);
-    CHECK_EQ(int(grid_exponent(kMinimalCoarseGridE7)), 2);
-    CHECK_EQ(int(grid_exponent(2000)), 3);
+    CHECK_EQ(int(grid_exponent(1000)), 2);
+    CHECK_EQ(int(grid_exponent(kMinimalCoarseGridE7)), 3);
     for (const int32_t no : {10, 50, 4000})
         CHECK(gctest::refusal_of<std::invalid_argument>([no] { grid_exponent(no); }).find("not in the step table") != std::string::npos);
     CHECK(gctest::refusal_of<std::logic_error>([] { arc_block({{150, 0}}, 1); }).find("off its tier's grid") !=

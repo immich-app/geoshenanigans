@@ -6,7 +6,7 @@ use super::cols::{encode_rows, Layout};
 use super::container::{bits_at, col, invalid, read_tail, Chunk, ColSpec, Input, Out, Pack, Packed, ScratchTable, Section, Source, B, D, R, S};
 use crate::place_files::{
     decode_cells, decode_hidden, field_of_rank, rank_of_field, rank_width, refused_promotion, CellOuts, CellsEncoder, HiddenEncoder, HiddenRow,
-    BLOCK_ROWS, CELLS_FILE, FOOTER_BYTES, GRID_K, HIDDEN_FILE, HIDDEN_FOOTER_BYTES, HIDDEN_POINT_BYTES, MAGIC, MASK_BYTES, NODES_FILE, TABLE_ENTRY_BYTES,
+    BLOCK_ROWS, CELLS_FILE, FOOTER_BYTES, HIDDEN_FILE, HIDDEN_FOOTER_BYTES, HIDDEN_POINT_BYTES, MAGIC, MASK_BYTES, NODES_FILE, TABLE_ENTRY_BYTES,
 };
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -93,7 +93,7 @@ fn encode_nodes(w: &mut impl Write, nodes: &Source, ranks: &mut Vec<u32>) -> io:
     for b in 0..blocks {
         let e = &n[table_at + b * TABLE_ENTRY_BYTES..table_at + (b + 1) * TABLE_ENTRY_BYTES];
         let (wl, wg, wn, k) = (u32::from(e[12]), u32::from(e[13]), u32::from(e[14]), u32::from(e[15]));
-        if (k != 0 && k != GRID_K) || wl > 32 || wg > 32 || wn > 32 {
+        if !crate::place_files::valid_grid_exponent(u64::from(k)) || wl > 32 || wg > 32 || wn > 32 {
             return Err(nodes.refuse(format!("block {b}'s table entry is out of range")));
         }
         if u32_at(e, 8) as usize != at {
@@ -251,7 +251,7 @@ fn decode_nodes<R: Read, W: Write>(r: &mut Input<R>, chunk: &mut Chunk, out: &mu
             if wl > 32 || wg > 32 || wn > 32 {
                 return Err(invalid("a place block's width past 32 bits"));
             }
-            if k != 0 && k != u64::from(GRID_K) {
+            if !crate::place_files::valid_grid_exponent(k) {
                 return Err(invalid(format!("a place block's grid exponent of {k}")));
             }
             // The mask: the block's rows' type fields, read ahead of packing them.

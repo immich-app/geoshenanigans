@@ -442,9 +442,10 @@ void write_regions(water::Build b, const char* layer, const std::string& output,
 }
 
 void write_outline_layer(water::Build b, water::PolygonIdentities identities, const std::string& layer,
-                         const std::string& output, const std::string& previous, bool continents, unsigned threads) {
+                         const std::string& output, const std::string& previous, bool continents, unsigned threads,
+                         const ArcStage& stage, const std::vector<bool>& keep_fine_rings) {
     const auto prev = previous_dir(previous, layer);
-    auto arcs = build_arc_stage(kOutlineStage, b.rings, {}, prev("planet"), threads);
+    auto arcs = build_arc_stage(stage, b.rings, {}, prev("planet"), threads, keep_fine_rings);
     auto blocks = encode_admin_arcs(arcs, b.rings, threads);
     auto cells = compute_water_index_cells(arcs, b.rings, threads);
     std::vector<uint8_t> major(identities.ids.size());
@@ -466,21 +467,26 @@ void write_island_presets(IslandSource source, const ParsedData& data, const std
     for (size_t o = 0; o < folded.size(); o++) folded[o] = fold_name(islands.objects[o].tags.name);
     const IslandShapes shapes(islands.rings);
     for (const char* mode : kPresetModes) {
+        const bool minimal = std::string_view(mode) == "admin-minimal";
         const auto started = std::chrono::steady_clock::now();
-        const auto cover = mode_place_cover(data, mode);
+        const auto cover = mode_place_cover(data, mode, source.minimal_selection);
         SelectionCounts selected;
         std::vector<uint8_t> keep = landmark_capable(islands.rings, [&](uint32_t polygon, PackedLocation p) {
             return answers.before(polygon, p) || cover->has_place(p, folded[islands.object_of[polygon]]);
         }, threads, selected);
         OutlineCounts outlined;
-        auto outlines = outward_outlines(islands.rings, shapes, islands.object_of, object_rank, keep, threads, outlined);
+        auto outlines = outward_outlines(islands.rings, shapes, islands.object_of, object_rank, keep, threads, outlined,
+                                         minimal ? kOutlineMinimalGridExponent : kOutlineGridExponent);
         water::Build b;
         b.objects = islands.objects;
         water::PolygonIdentities ids;
+        std::vector<bool> keep_fine_rings;
         size_t next = 0;
         for (uint32_t p = 0; p < keep.size(); p++) {
             if (keep[p] == kLeftOut) continue;
-            auto& rings = outlines[next++];
+            auto& rings = outlines.polygons[next];
+            if (minimal) keep_fine_rings.insert(keep_fine_rings.end(), rings.size(), outlines.keep_fine[next]);
+            ++next;
             const Ring outer = std::move(rings[0]);
             rings.erase(rings.begin());
             b.rings.append(outer, rings);
@@ -519,8 +525,9 @@ void write_island_presets(IslandSource source, const ParsedData& data, const std
                   << outlined.vertices_clipped << " in clipped outlines, " << outlined.vertices_blockers
                   << " in blockers); "
                   << std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count() << " s" << std::endl;
+        if (minimal) std::cerr << "islands/" << mode << ": " << outlined.snap_fallbacks << " outlines kept fine after snapping\n";
         write_outline_layer(std::move(b), std::move(ids), std::string("islands/") + mode, output, previous, continents,
-                            threads);
+                            threads, minimal ? kOutlineStageMinimal : kOutlineStage, keep_fine_rings);
     }
 }
 

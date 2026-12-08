@@ -641,13 +641,13 @@ function goldenUnits() {
   });
 }
 
-// A polygons unit (server/src/transport.rs, transport version 7) of admin_polygons.bin and
+// A polygons unit (server/src/transport.rs, transport version 8) of admin_polygons.bin and
 // admin_ring_index.bin of these records, each [ring block length, name, area, triple] (the triple
 // as 4 bytes): the header, one chunk of a row a record, each field raw (R) in a column of its own,
 // and no tail. Decode gives the codes and writes the table and the ring index.
 function polygonsUnit(records, sizes) {
   const members = ['admin_polygons.bin', 'admin_ring_index.bin'];
-  const head = Buffer.concat([Buffer.from('GTT1'), u32(7), Buffer.from([5, 2]),
+  const head = Buffer.concat([Buffer.from('GTT1'), u32(8), Buffer.from([5, 2]),
     ...members.map((m, i) => Buffer.concat([Buffer.from([m.length]), Buffer.from(m), u64(sizes[i])]))]);
   const cols = [
     Buffer.concat(records.map((r) => u32(r[0]))), Buffer.concat(records.map((r) => u32(r[1]))), Buffer.concat(records.map((r) => f32(r[2]))),
@@ -1081,7 +1081,7 @@ test('a resolved fresh install verifies, smoke tests and publishes before servin
         file.size_raw = file.size_zst = bytes;
         const unit = region + '/admin/large.tt.zst';
         file.unit = unit;
-        large.units = { [unit]: { transport_version: 7, size: bytes, files: [paths[0]] } };
+        large.units = { [unit]: { transport_version: 8, size: bytes, files: [paths[0]] } };
         const picked = api.resolveFiles(large, selection, false);
         assert.equal(Object.values(picked.files).find((f) => f.source === paths[0]).size, bytes);
         assert.equal(picked.objects.find((o) => o.files.includes(paths[0])).bytes, bytes);
@@ -1269,7 +1269,7 @@ function applyInChild(old, patch, out, scratch, threads) {
     applyPatch(old, patch, out, options);
     assert.throws(() => applyPatch(old, patch, out, options), /new patch child/);
   `;
-  execFileSync(process.execPath, ['-e', child, library, old, patch, out, scratch, String(threads)], { stdio: 'pipe' });
+  execFileSync(process.execPath, ['-e', child, library, old, patch, out, scratch, String(threads)], { stdio: 'pipe', encoding: 'utf8' });
 }
 
 test('a patch child applies the directory command and propagates a failed patch', () => {
@@ -1283,7 +1283,7 @@ test('a patch child applies the directory command and propagates a failed patch'
   writeFileSync(
     delta,
     Buffer.from(
-      'KLUv/QRoLQUAgoocIZDPZpxz8f//////c2tj/DZ6jLKRUbqwRv3DBrskFiEyBXd3DQsJd6f62ceetbK6vl5OuX3S8cftjdgVJ0+EPFC74PasdsDDse+ulXER8VBS+6DwsXiwGal0GlVIJREqFRKZUCjQxbG7W43cZDoYTkYTHagQECvcOXsHwBVqNiBCIyjj//+8G5qzv5R/P4k+Ofe9ffbcd255OKQ0OJN4ukMC4oxO5Q==',
+      'KLUv/QRoLQUAgoocIZDPZpxz8f//////s1IR47fRY5SNjNIwjPqHDXZJLEJkCnd3DQsJd4f62L+Oraqytlo+qV3S8UftjdcVJU+EPDC7oHZsdsDDr+9ulXER8TAy+6DgqXSu2IhkElFGpNB2AoVK2/a5+HV3qZEaDOeywWQCHagQECvcOXsHwBVqNiBCIyjj//+8G5qzv5R/P4k+Ofe9ffbcd255OKQ0OJN4ukMCmkyd9w==',
       'base64',
     ),
   );
@@ -1291,11 +1291,12 @@ test('a patch child applies the directory command and propagates a failed patch'
   const broken = join(dir, 'broken');
   const raw = execFileSync('zstd', ['-dc', delta]);
   writeFileSync(broken, execFileSync('zstd', ['-qc'], {input:raw.subarray(0,raw.length-1)}));
-  assert.throws(() => run(broken, out), /patch failed/);
+  const patchFailed = { status: 1, stderr: /patch failed/ };
+  assert.throws(() => run(broken, out), patchFailed);
   assert.ok(!existsSync(out) || readdirSync(out).length === 0);
   run(delta, out);
   assert.equal(readFileSync(join(out, 'attribution.json'), 'utf8'), '[1]\n');
-  assert.throws(() => run(join(dir, 'absent'), join(dir, 'failed')), /patch failed/);
+  assert.throws(() => run(join(dir, 'absent'), join(dir, 'failed')), patchFailed);
 });
 
 test(

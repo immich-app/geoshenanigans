@@ -1154,8 +1154,8 @@ struct ArcCells {
     CellList of(uint32_t a) const { return {cells.data() + at[a], cells.data() + at[a + 1]}; }
 };
 
-ArcCells tier_arc_cells(const AdminArcs& arcs, const AdminExactRings& store, size_t t, unsigned threads) {
-    const ArcTier& tier = arcs.stage->tiers[t];
+ArcCells tier_arc_cells(const AdminArcs& arcs, const AdminExactRings& store, const ArcTier& tier,
+                        const ArcTierState& state, unsigned threads) {
     const size_t n = tier.set == ArcSet::Full ? arcs.arcs.size() : arcs.minimal.arcs.size();
     // Longest first, a few at a time: started last, a long arc would leave
     // one core working alone.
@@ -1181,7 +1181,7 @@ ArcCells tier_arc_cells(const AdminArcs& arcs, const AdminExactRings& store, siz
         Scratch& s = scratch[worker];
         for (size_t k = from; k < to; k++) {
             const uint32_t a = longest_first[k];
-            tier_vertices(arcs, store, tier, arcs.tiers[t], a, s.raw, s.stored);
+            tier_vertices(arcs, store, tier, state, a, s.raw, s.stored);
             s.vertices.resize(s.stored.size());
             for (size_t i = 0; i < s.stored.size(); i++) s.vertices[i] = s.stored[i].at;
             const size_t before = s.cells.size();
@@ -1206,13 +1206,17 @@ ArcCells tier_arc_cells(const AdminArcs& arcs, const AdminExactRings& store, siz
 
 AdminTierCells admin_tier_cells(const AdminArcs& arcs, const AdminExactRings& store, size_t t, unsigned threads,
                                 const std::function<void(const char*)>& phase_done) {
+    return admin_tier_cells(arcs, store, arcs.stage->tiers[t], arcs.tiers[t], threads, phase_done);
+}
+
+AdminTierCells admin_tier_cells(const AdminArcs& arcs, const AdminExactRings& store, const ArcTier& tier,
+                               const ArcTierState& state, unsigned threads, const std::function<void(const char*)>& phase_done) {
     if (threads == 0) threads = parallel_threads();
-    const ArcTier& tier = arcs.stage->tiers[t];
     // The exact tier's rings are the store's own: the same cycles its arcs chain.
     const bool exact = tier.set == ArcSet::Full && !tier.simplifies();
     const std::vector<uint32_t>& ring_refs = tier.set == ArcSet::Full ? arcs.ring_refs : arcs.minimal.ring_refs;
     const std::vector<ArcRef>& refs = tier.set == ArcSet::Full ? arcs.refs : arcs.minimal.refs;
-    const ArcCells arc_cells = tier_arc_cells(arcs, store, t, threads);
+    const ArcCells arc_cells = tier_arc_cells(arcs, store, tier, state, threads);
     if (phase_done) phase_done("arcs");
 
     auto in_set = [&](uint32_t p) {
@@ -1253,7 +1257,7 @@ AdminTierCells admin_tier_cells(const AdminArcs& arcs, const AdminExactRings& st
                 s.vertices.clear();
                 s.spans.clear();
                 for (uint32_t r = poly.first_ring; r < poly.first_ring + poly.ring_count; r++) {
-                    tier_ring(arcs, store, tier, arcs.tiers[t], r, s.ring, s.raw, s.stored);
+                    tier_ring(arcs, store, tier, state, r, s.ring, s.raw, s.stored);
                     s.spans.push_back({static_cast<uint32_t>(s.vertices.size()), static_cast<uint32_t>(s.ring.size())});
                     s.vertices.insert(s.vertices.end(), s.ring.begin(), s.ring.end());
                 }
@@ -1558,11 +1562,10 @@ std::vector<uint32_t> place_file_order(const std::vector<PlaceNode>& nodes, std:
     return order;
 }
 
-void write_place_files(const std::string& dir, const std::vector<PlaceNode>& nodes,
-                       const std::function<uint32_t(uint32_t)>& polygon_name, IndexMode mode) {
-    std::vector<uint32_t> keys;
-    const auto order = place_file_order(nodes, keys, mode);
-    place_files::MemoryEncoder enc;
+static void write_place_files(const std::string& dir, const std::vector<PlaceNode>& nodes,
+                              const std::function<uint32_t(uint32_t)>& polygon_name, uint8_t grid_k,
+                              const std::vector<uint32_t>& order, const std::vector<uint32_t>& keys) {
+    place_files::MemoryEncoder enc(grid_k);
     for (const uint32_t i : order) {
         // A hidden node's row holds no rank, and a label of its polygon's name takes it from the
         // polygon's record.
@@ -1580,6 +1583,13 @@ void write_place_files(const std::string& dir, const std::vector<PlaceNode>& nod
     write(place_files::CELLS_FILE, files.cells);
     write(place_files::NODES_FILE, files.nodes);
     write(place_files::HIDDEN_FILE, files.hidden);
+}
+
+void write_place_files(const std::string& dir, const std::vector<PlaceNode>& nodes,
+                       const std::function<uint32_t(uint32_t)>& polygon_name, IndexMode mode) {
+    std::vector<uint32_t> keys;
+    const auto order = place_file_order(nodes, keys, mode);
+    write_place_files(dir, nodes, polygon_name, place_files::GRID_K, order, keys);
 }
 
 namespace {
@@ -1641,7 +1651,19 @@ std::array<uint32_t, STR_TIER_COUNT + 1> write_admin_minimal_dir(const ParsedDat
         places.push_back(pn);
         source.push_back(i);
     }
-    write_place_files(dir, places, [&](uint32_t slot) { return slot < records.at_slot.size() ? records.at_slot[slot].name_id : NO_DATA; });
+    // Admins and places share a first-use tag dictionary. Keep its order across a
+    // cell crossing and permute only the place references to follow the encoded rows.
+    std::vector<uint32_t> keys;
+    const auto dictionary_order = place_file_order(places, keys);
+    for (auto& pn : places) {
+        if (!place_files::is_visible(pn)) continue;
+        pn.lat = place_files::snap_cities_coordinate(pn.lat);
+        pn.lng = place_files::snap_cities_coordinate(pn.lng);
+    }
+    const auto order = place_file_order(places, keys);
+    write_place_files(dir, places,
+                      [&](uint32_t slot) { return slot < records.at_slot.size() ? records.at_slot[slot].name_id : NO_DATA; },
+                      place_files::CITIES_GRID_K, order, keys);
 
     // Its admin cell index (compute_admin_index_cells), in its slots, each
     // id's INTERIOR_FLAG kept.
@@ -1660,12 +1682,16 @@ std::array<uint32_t, STR_TIER_COUNT + 1> write_admin_minimal_dir(const ParsedDat
     write_cell_index_sorted(dir + "/admin_cells.bin", dir + "/admin_entries.bin", cell_pairs::ADMIN_DICT, cells);
 
     string_files::write_file(dir + "/" + STR_TIER_FILENAMES[0], strings.core.data(), strings.core.size());
-    std::vector<uint32_t> keys;
-    const auto order = place_file_order(places, keys);
     auto place = [&](size_t i) { return source[order[i]]; };
+    const auto dictionary_place = [&](size_t i) { return source[dictionary_order[i]]; };
     const auto admin = [&](size_t i) { return records.polygon_of[i]; };
-    const auto tags = search_files::core(data, places.size(), place, slots.count, admin);
-    const auto en = search_files::core<tag_bundles::Use::CoreEn>(data, places.size(), place, slots.count, admin);
+    auto tags = search_files::core(data, places.size(), dictionary_place, slots.count, admin);
+    auto en = search_files::core<tag_bundles::Use::CoreEn>(data, places.size(), dictionary_place, slots.count, admin);
+    std::vector<uint32_t> ranks(places.size());
+    for (auto* tier : {&tags, &en}) {
+        for (size_t i = 0; i < places.size(); ++i) ranks[dictionary_order[i]] = tier->ranks[i];
+        for (size_t i = 0; i < places.size(); ++i) tier->ranks[i] = ranks[order[i]];
+    }
     auto bases = strings.bases;
     bases[STR_TIER_TAGS_POI] = search_files::tier_end(bases[STR_TIER_TAGS_CORE], tags.count());
     bases[STR_TIER_POI_EVERYTHING] = bases.back() = search_files::tier_end(bases[STR_TIER_TAGS_POI], poi_tags);

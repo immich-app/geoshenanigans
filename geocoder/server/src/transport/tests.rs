@@ -1102,6 +1102,44 @@ fn hidden_rows_pack_at_the_widths_the_stream_gives_which_must_be_their_largest()
 }
 
 #[test]
+fn cities_place_coordinates_round_trip_through_transport_and_the_reader() {
+    use crate::place_files::{encode_cells, encode_hidden, CITIES_GRID_K};
+
+    let scale = 1u32 << CITIES_GRID_K;
+    let lat_base = 90 * scale + 5;
+    let lng_base = 180 * scale - 9;
+    // Both rows have type 2 and name rank 0. The delta widths are 2 and 1.
+    // The rows have deltas (0, 0) and (3, 1) from the bases.
+    let nodes = [
+        &[4, 0, 0, 0, 0b0011_1000][..],
+        &lat_base.to_le_bytes(),
+        &lng_base.to_le_bytes(),
+        &[0, 0, 0, 0, 2, 1, 0, CITIES_GRID_K as u8],
+        &2u32.to_le_bytes(),
+        b"PNL6",
+    ].concat();
+    let files = place_members(encode_cells(&[(0x100, 0)], 2).unwrap(), nodes, encode_hidden(&[]).unwrap(), 1);
+    let dir = dir_of(&files);
+    let unit = unit_of(Kind::Places, dir.path(), None);
+    let (kind, members) = decoded(&unit).unwrap_or_else(|(e, _)| panic!("{e}"));
+    assert_eq!(kind, Kind::Places);
+    assert_eq!(members.len(), files.len());
+    let mut bytes = members.into_iter().zip(files).map(|((name, bytes), (want_name, want))| {
+        assert_eq!(name, want_name);
+        assert_eq!(bytes, want);
+        FileBytes::Owned(bytes)
+    });
+    let [cells, nodes, hidden, _core] = std::array::from_fn(|_| bytes.next().unwrap());
+    let places = crate::PlaceFiles::open(cells, nodes, hidden).unwrap();
+    assert_eq!(places.visible(), 2);
+    for (row, (lat, lng)) in [(5, -9), (8, -8)].into_iter().enumerate() {
+        let node = places.node(row as u32).unwrap();
+        assert_eq!((node.lat, node.lng), (lat as f32 / scale as f32, lng as f32 / scale as f32));
+        assert_eq!(node.name_id, 0);
+    }
+}
+
+#[test]
 fn a_width_past_its_familys_most_or_a_value_past_its_width_is_refused() {
     // One row of a 7-bit name: the block's mask (its one type, so no rank bits), a byte of bits,
     // the 16-byte table entry, the footer.

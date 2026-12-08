@@ -15,6 +15,7 @@
 
 #include <map>
 #include <set>
+#include <string_view>
 #include <stdio.h>
 #ifdef __GLIBC__
 #include <malloc.h>
@@ -152,6 +153,7 @@ inline void single_writer(FILE* f) {
 
 struct Store {
     bool threads = false;
+    bool cities_place_grid = false;
     std::string cur_dir, out_dir;
     std::vector<int> fam_out;  // per family: the new dir holds it (plan_outputs)
     std::map<std::string, std::pair<int, int>> file_port;  // today's name -> (family, port)
@@ -243,7 +245,10 @@ struct Store {
     }
     Encoder* encoder(int fi) {
         if (!enc[size_t(fi)]) {
-            Encoder* e = families()[size_t(fi)].encoder(out_dir, expect_out);
+            const auto& family = families()[size_t(fi)];
+            Encoder* e = cities_place_grid && std::string_view(family.today[0]) == place_files::NODES_FILE
+                             ? new place::Enc(out_dir, place_files::CITIES_GRID_K)
+                             : family.encoder(out_dir, expect_out);
             enc[size_t(fi)].reset(e);
             if (threads) aenc[size_t(fi)].reset(new AsyncEnc(e));
         }

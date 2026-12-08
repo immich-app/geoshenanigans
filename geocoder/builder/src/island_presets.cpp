@@ -13,6 +13,7 @@
 
 #include "admin_rank_config.h"
 #include "arc_blocks.h"
+#include "cell_index.h"
 #include "exact_pip.h"
 #include "parallel.h"
 #include "parsed_data.h"
@@ -121,9 +122,7 @@ size_t tier_of(const char* dir) {
 
 }  // namespace
 
-void append_tier_rings(const AdminArcBlocks& blocks, ArcSet set, size_t tier, uint32_t p, AdminExactRings& store) {
-    const AdminArcPolygon& polygon = blocks.polygons.at(p);
-    const ArcSetBlocks& s = blocks.set(set);
+static void append_rings(const AdminArcPolygon& polygon, const ArcSetBlocks& s, const ArcBlocks& arcs, AdminExactRings& store) {
     std::vector<Ring> rings;
     arc_blocks::DecodedArc arc;
     for (uint32_t r = polygon.first_ring; r < polygon.first_ring + polygon.ring_count; r++) {
@@ -131,7 +130,7 @@ void append_tier_rings(const AdminArcBlocks& blocks, ArcSet set, size_t tier, ui
         Ring ring;
         for (uint32_t k = s.ring_refs[r]; k < s.ring_refs[r + 1]; k++) {
             const ArcRef ref = s.refs[k];
-            if (!arc_blocks::decode_arc(blocks.tiers[tier].data(ref.arc), blocks.tiers[tier].bytes_of(ref.arc), arc))
+            if (!arc_blocks::decode_arc(arcs.data(ref.arc), arcs.bytes_of(ref.arc), arc))
                 throw std::runtime_error("an arc block that doesn't decode");
             if (ref.reversed) std::reverse(arc.vertices.begin(), arc.vertices.end());
             ring.insert(ring.end(), arc.vertices.begin() + (ring.empty() ? 0 : 1), arc.vertices.end());
@@ -145,6 +144,21 @@ void append_tier_rings(const AdminArcBlocks& blocks, ArcSet set, size_t tier, ui
     const Ring outer = std::move(rings[0]);
     rings.erase(rings.begin());
     store.append(outer, rings);
+}
+
+void append_tier_rings(const AdminArcBlocks& blocks, ArcSet set, size_t tier, uint32_t p, AdminExactRings& store) {
+    append_rings(blocks.polygons.at(p), blocks.set(set), blocks.tiers[tier], store);
+}
+
+IslandSelection build_island_selection(const AdminArcs& arcs, const AdminExactRings& store, unsigned threads) {
+    // Island membership follows the 11 m boundaries under which its sampling was defined.
+    constexpr int32_t kIslandSelectionGridE7 = 1000;
+    ArcTier tier = kArcTiers[tier_of("admin-minimal")];
+    tier.grid_e7 = kIslandSelectionGridE7;
+    const auto state = build_arc_tier(arcs, store, tier, exact_rings_nest(store, threads), threads);
+    auto cells = admin_tier_cells(arcs, store, tier, state, threads).cells;
+    parallel_sort(cells.begin(), cells.end(), cell_item_less, threads);
+    return {encode_arc_tier(arcs, store, tier, state, threads), std::move(cells)};
 }
 
 double polygon_km2(const AdminExactRings& islands, uint32_t p) {
@@ -464,11 +478,11 @@ bool PlaceCover::has_place(PackedLocation p, const std::string& island) const {
     return anchored && names(p, island);
 }
 
-std::unique_ptr<PlaceCover> mode_place_cover(const ParsedData& data, const std::string& mode) {
+std::unique_ptr<PlaceCover> mode_place_cover(const ParsedData& data, const std::string& mode,
+                                            const IslandSelection& minimal_selection) {
     const bool minimal = mode == "admin-minimal";
     if (!minimal && mode != "admin") throw std::logic_error("no island preset mode " + mode);
     const ArcSet set = minimal ? ArcSet::Minimal : ArcSet::Full;
-    const size_t tier = tier_of(minimal ? "admin-minimal" : "quality/simplified");
     const size_t n = data.admin_polygons.size();
     std::vector<PlaceCover::Area> areas(n);
     std::vector<uint8_t> in_minimal(n, 0);
@@ -538,10 +552,11 @@ std::unique_ptr<PlaceCover> mode_place_cover(const ParsedData& data, const std::
         take(data.sorted_poi_simplified_cells, true);
         std::sort(landmark_cells.begin(), landmark_cells.end(), cell_item_less);
     }
-    const std::vector<CellItemPair>* cells = minimal ? &data.admin_minimal_index_cells : &data.admin_index_cells;
-    const AdminArcBlocks* blocks = &data.admin_arcs;
-    return std::make_unique<PlaceCover>(std::move(areas), cells, [blocks, set, tier](uint32_t id, AdminExactRings& store) {
-        append_tier_rings(*blocks, set, tier, id, store);
+    const auto* cells = minimal ? &minimal_selection.cells : &data.admin_index_cells;
+    const auto* blocks = &data.admin_arcs;
+    const auto* arcs = minimal ? &minimal_selection.arcs : &blocks->tiers[tier_of("quality/simplified")];
+    return std::make_unique<PlaceCover>(std::move(areas), cells, [blocks, arcs, set](uint32_t id, AdminExactRings& store) {
+        append_rings(blocks->polygons.at(id), blocks->set(set), *arcs, store);
     }, std::move(nodes), std::move(landmarks), std::move(landmark_cells));
 }
 

@@ -1196,7 +1196,7 @@ struct Enc : Encoder {
                                                    "/.place_cells.samples", "/.place_hidden.spill", "/.place_hidden.names"};
         return od + names[i];
     }
-    explicit Enc(const std::string& od)
+    explicit Enc(const std::string& od, uint8_t grid_k = pf::GRID_K)
         : Encoder("places", od, 1),
           CW(new Writer(od + "/" + pf::CELLS_FILE, SMALL_BUF)),
           NW(new Writer(od + "/" + pf::NODES_FILE, BLOCKS_BUF)),
@@ -1214,7 +1214,7 @@ struct Enc : Encoder {
                               [this](const uint8_t* p, size_t n) { S[3]->put(p, n); },
                               [this](const uint8_t* p, size_t n) { NW->put(p, n); },
                               [this](const uint8_t* p, size_t n) { S[0]->put(p, n); },
-                              [this](const uint8_t* p, size_t n) { S[4]->put(p, n); }}) {}
+                              [this](const uint8_t* p, size_t n) { S[4]->put(p, n); }}, grid_k) {}
     void add(const uint8_t* row) {
         pf::LogicalPlace p;
         memcpy(&p, row, pf::LOGICAL_STRIDE);

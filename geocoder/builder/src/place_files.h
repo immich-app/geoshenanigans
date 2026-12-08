@@ -41,9 +41,9 @@
 //     where the node is promoted. A visible node's rank_address is its type's
 //     (place_node_rank), PLACE_NODE_PROMOTION more where it is promoted. A
 //     coordinate's key in a block of grid exponent 0 is its f32 bit pattern
-//     ordered as the floats are (order_key); in one of GRID_K, its grid units
-//     (c + 90 for a lat, c + 180 for a lng) times 2^GRID_K, which a block has
-//     exactly when every row's lat and lng is a multiple of 2^-GRID_K degree
+//     ordered as the floats are (order_key); in one of grid exponent k, its units
+//     (c + 90 for a lat, c + 180 for a lng) times 2^k. Cities uses k=14 for all
+//     blocks; elsewhere a block uses k=16 when its coordinates all fit that grid
 //     (less 90 or 180) and neither is -0.0: each is an f32, which
 //     the units give back exactly. A block's bases are its least keys, wl and
 //     wg the widths of its largest differences from them and wn that of its
@@ -96,6 +96,7 @@ inline constexpr uint32_t PROMOTED_BIT = 1u << HIDDEN_TYPE_BITS;
 // The grid exponent of a block whose coordinates are all on the place grid:
 // multiples of 2^-GRID_K degree.
 inline constexpr uint8_t GRID_K = 16;
+inline constexpr uint8_t CITIES_GRID_K = 14;
 // The most shift a cell key can give: a level 0 cell's key ends in a one and
 // 28 zero bits.
 inline constexpr uint32_t MAX_CELL_SHIFT = 29;
@@ -162,20 +163,25 @@ inline uint32_t get32(const uint8_t* p) {
 
 // The grid offsets of a lat and a lng, and the most units each takes.
 inline constexpr uint32_t LAT_OFFSET = 90, LNG_OFFSET = 180;
-inline constexpr uint32_t grid_max(uint32_t offset) { return 2 * offset << GRID_K; }
+inline constexpr uint32_t grid_max(uint32_t offset, uint8_t k = GRID_K) { return 2 * offset << k; }
 // The coordinate of `units` grid units from -offset: exact in f64 and as an f32.
-inline float grid_coord(uint32_t units, uint32_t offset) {
-    return static_cast<float>(double(units) / double(1u << GRID_K) - double(offset));
+inline float grid_coord(uint32_t units, uint32_t offset, uint8_t k = GRID_K) {
+    return static_cast<float>(double(units) / double(1u << k) - double(offset));
 }
 // A coordinate's grid units from -offset where it is on the grid (not -0.0,
 // within [-offset, offset], a multiple of 2^-GRID_K that the units give back).
-inline bool grid_units(float c, uint32_t offset, uint32_t& units) {
+inline bool grid_units(float c, uint32_t offset, uint32_t& units, uint8_t k = GRID_K) {
     const uint32_t b = bits_of(c);
     if (b == 0x80000000u || !(c >= -float(offset) && c <= float(offset))) return false;
-    const double u = (double(c) + double(offset)) * double(1u << GRID_K);
-    if (u != std::floor(u) || u > double(grid_max(offset))) return false;
+    const double u = (double(c) + double(offset)) * double(1u << k);
+    if (u != std::floor(u) || u > double(grid_max(offset, k))) return false;
     units = static_cast<uint32_t>(u);
-    return bits_of(grid_coord(units, offset)) == b;
+    return bits_of(grid_coord(units, offset, k)) == b;
+}
+
+inline float snap_cities_coordinate(float coordinate) {
+    constexpr double scale = 1u << CITIES_GRID_K;
+    return static_cast<float>(std::floor(double(coordinate) * scale + 0.5) / scale);
 }
 
 // A block's table entry, and its type rank's width (wt, from its mask).
@@ -214,7 +220,8 @@ inline BlockEntry read_entry(const uint8_t* in) {
     e.wg = in[13];
     e.wn = in[14];
     e.k = in[15];
-    if ((e.k && e.k != GRID_K) || e.wl > 32 || e.wg > 32 || e.wn > 32) malformed("a block table entry out of range");
+    if ((e.k && e.k != GRID_K && e.k != CITIES_GRID_K) || e.wl > 32 || e.wg > 32 || e.wn > 32)
+        malformed("a block table entry out of range");
     return e;
 }
 
@@ -403,9 +410,9 @@ private:
 template <class Sink>
 class Encoder {
 public:
-    explicit Encoder(Sinks<Sink> s)
+    explicit Encoder(Sinks<Sink> s, uint8_t grid_k = GRID_K)
         : blocks_(std::move(s.blocks)), table_(std::move(s.table)), spill_(std::move(s.spill)),
-          cells_(std::move(s.keys), std::move(s.dir), std::move(s.counts), std::move(s.samples)) {}
+          cells_(std::move(s.keys), std::move(s.dir), std::move(s.counts), std::move(s.samples)), grid_k_(grid_k) {}
 
     void add(const LogicalPlace& p) {
         if (finished_) throw std::logic_error("place_files::Encoder: add after finish");
@@ -472,7 +479,8 @@ private:
         std::array<uint32_t, BLOCK_ROWS> lk, gk, field;
         bool grid = true;
         for (size_t k = 0; k < block_.size() && grid; k++)
-            grid = grid_units(block_[k].lat, LAT_OFFSET, lk[k]) && grid_units(block_[k].lng, LNG_OFFSET, gk[k]);
+            grid = grid_units(block_[k].lat, LAT_OFFSET, lk[k], grid_k_) && grid_units(block_[k].lng, LNG_OFFSET, gk[k], grid_k_);
+        if (!grid && grid_k_ == CITIES_GRID_K) malformed("a visible Cities place off its grid");
         for (size_t k = 0; k < block_.size(); k++) {
             const PlaceNode& n = block_[k];
             if (!grid) {
@@ -490,7 +498,7 @@ private:
         e.wl = uint8_t(width_of(lat_max - e.lat_base));
         e.wg = uint8_t(width_of(lng_max - e.lng_base));
         e.wn = uint8_t(width_of(name_max));
-        e.k = grid ? GRID_K : 0;
+        e.k = grid ? grid_k_ : 0;
         if (offset_ > UINT32_MAX) malformed("place_nodes.bin's blocks past 4 GiB");
         e.offset = uint32_t(offset_);
         uint8_t entry[TABLE_ENTRY_BYTES];
@@ -525,6 +533,7 @@ private:
 
     Sink blocks_, table_, spill_;
     CellsEncoder<Sink> cells_;
+    const uint8_t grid_k_;
     std::vector<PlaceNode> block_;
     std::vector<uint8_t> bytes_;
     uint64_t offset_ = 0, hidden_rows_ = 0;
@@ -542,7 +551,8 @@ struct Files {
 // then take the files.
 class MemoryEncoder {
 public:
-    MemoryEncoder() : enc_(Sinks<Into>{{&v_[0]}, {&v_[1]}, {&v_[2]}, {&v_[3]}, {&v_[4]}, {&v_[5]}, {&v_[6]}}) {}
+    explicit MemoryEncoder(uint8_t grid_k = GRID_K)
+        : enc_(Sinks<Into>{{&v_[0]}, {&v_[1]}, {&v_[2]}, {&v_[3]}, {&v_[4]}, {&v_[5]}, {&v_[6]}}, grid_k) {}
     MemoryEncoder(const MemoryEncoder&) = delete;
     MemoryEncoder& operator=(const MemoryEncoder&) = delete;
     void add(const LogicalPlace& p) { enc_.add(p); }
@@ -899,9 +909,9 @@ void decode_block(size_t b, const BlockEntry& e, size_t rows, uint32_t mask, con
         const uint32_t lu = e.lat_base + dl, gu = e.lng_base + dg;
         float lat, lng;
         if (e.k) {
-            if (lu > grid_max(LAT_OFFSET) || gu > grid_max(LNG_OFFSET)) malformed(name + " has a coordinate off the globe");
-            lat = grid_coord(lu, LAT_OFFSET);
-            lng = grid_coord(gu, LNG_OFFSET);
+            if (lu > grid_max(LAT_OFFSET, e.k) || gu > grid_max(LNG_OFFSET, e.k)) malformed(name + " has a coordinate off the globe");
+            lat = grid_coord(lu, LAT_OFFSET, e.k);
+            lng = grid_coord(gu, LNG_OFFSET, e.k);
         } else {
             lat = float_of(from_order_key(lu));
             lng = float_of(from_order_key(gu));

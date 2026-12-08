@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "build": {
-    "version": 37,
-    "patch_version": 34
+    "version": 38,
+    "patch_version": 35
   },
   "attribution": [
     {
@@ -207,7 +207,7 @@
         },
         "admin-minimal": {
           "label": "Admin minimal",
-          "description": "Admin boundaries (within 37.5 m, on an 11 m grid) + place nodes + the landmarks tier, no postcodes. Smallest possible deployable. The boundaries of countries, states, counties and cities, none below a city, + city, town, village and hamlet place names, + the 250,000 landmarks with the most sitelinks as points with a radius.",
+          "description": "Admin boundaries (within 37.5 m, on a 22 m grid) + place nodes (on a 6.8 m grid) + the landmarks tier, no postcodes. Smallest possible deployable. The boundaries of countries, states, counties and cities, none below a city, + city, town, village and hamlet place names, + the 250,000 landmarks with the most sitelinks as points with a radius.",
           "order": 4
         }
       }
@@ -1464,7 +1464,7 @@
   },
   "transport": {
     "description": "Transport units: the download-only form of the files they hold, their values in byte-aligned columns, which compress better than the packed files (query_server::transport). Every dir holding all of a unit's files publishes the unit as <dir>/<unit>, and that is the only published form of those files: a client fetches the unit once and decodes it into them (the query-server library, the node binding or the geocoder-transport CLI), each checked against its sha256 in `files`. `units` lists each unit of the build with its kind, version, size and files; a file's `unit` names the one that holds it.",
-    "version": 7,
+    "version": 8,
     "units": [
       {
         "unit": "places.tt.zst",

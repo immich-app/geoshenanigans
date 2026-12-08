@@ -2013,7 +2013,8 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
 // The POI side arrays and sitelinks serve only the POI step: taken by value,
 // they are gone before the write phase.
 static void reorder_deterministically(ParsedData& data, std::vector<float> poi_elevations,
-                std::vector<uint32_t> poi_qids, std::vector<QidSitelinks> sitelinks_data) {
+                std::vector<uint32_t> poi_qids, std::vector<QidSitelinks> sitelinks_data,
+                std::vector<CellItemPair>& island_selection_cells) {
     std::cerr << "Deterministic ordering..." << std::endl;
     auto _st = std::chrono::steady_clock::now();
     auto _sc = CpuTicks::now();
@@ -2064,14 +2065,14 @@ static void reorder_deterministically(ParsedData& data, std::vector<float> poi_e
         places.get();
         remap_parent_ways(data, way_old_to_new);
         log_phase("  Sort addr_points, ways, POIs and place nodes at once", _st, _sc);
-        reorder_admin_polygons(data);
+        reorder_admin_polygons(data, 0, &island_selection_cells);
         log_phase("  Sort admin", _st, _sc);
     } else {
         reorder_addr_points(data, 0, headroom());
         log_phase("  Sort addr_points", _st, _sc);
         reorder_ways(data, 0, headroom());
         log_phase("  Sort ways", _st, _sc);
-        reorder_admin_polygons(data);
+        reorder_admin_polygons(data, 0, &island_selection_cells);
         log_phase("  Sort admin", _st, _sc);
         reorder_pois(data, poi_elevations, poi_qids, sitelinks_data, 0, headroom());
         log_phase("  Sort POIs", _st, _sc);
@@ -5405,6 +5406,10 @@ static int run(int argc, char* argv[]) {
             data.admin_arcs = encode_admin_arcs(*arcs, data.admin_exact_rings, num_threads);
             log_phase("    Admin: minimal arcs", _pt, _cpu);
             compute_minimal_admin_index_cells(data, *arcs, num_threads);
+            if (multi_output && !island_source.build.rings.polygons.empty()) {
+                island_source.minimal_selection = land::build_island_selection(*arcs, data.admin_exact_rings, num_threads);
+                log_phase("    Admin: island selection", _pt, _cpu);
+            }
             arcs.reset();
             log_phase("    Admin: minimal index cells", _pt, _cpu);
         } else if (cfg.rank_dump_fd >= 0) {
@@ -5482,7 +5487,8 @@ static int run(int argc, char* argv[]) {
     }
 
     // --- Deterministic ordering ---
-    reorder_deterministically(data, std::move(poi_elevations), std::move(poi_qids), std::move(sitelinks_data));
+    reorder_deterministically(data, std::move(poi_elevations), std::move(poi_qids), std::move(sitelinks_data),
+                              island_source.minimal_selection.cells);
 
     // --- Write index files ---
     write_all_index_files(data, cfg, generate_continents, multi_output ? &island_source : nullptr, _pt, _cpu);

@@ -401,7 +401,7 @@ build's transport units:
   },
   "units": {
     "planet/full/places.tt.zst": {
-      "kind": "places", "transport_version": 7, "size": 30427178, "decode_scratch": 67108864,
+      "kind": "places", "transport_version": 8, "size": 30427178, "decode_scratch": 67108864,
       "files": ["planet/full/place_cells.bin", "planet/full/place_nodes.bin", "planet/full/place_hidden.bin", "planet/full/strings_core.bin"]
     },
     "...": "..."

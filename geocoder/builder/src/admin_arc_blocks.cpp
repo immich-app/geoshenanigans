@@ -84,13 +84,12 @@ struct EncodeScratch {
     DecodedArc decoded;
 };
 
-// Tier t's arc blocks, each on its own grid (arc_grid_exponent) and checked:
+// A tier's arc blocks, each on its own grid (arc_grid_exponent) and checked:
 // it decodes to the vertices the tier stores, and those are raw vertices of
 // the arc, ascending from its first, each snapped to its own grid
 // (vertex_grid_e7, no finer than the block's), ending where the arc does.
-ArcBlocks encode_tier(const AdminArcs& arcs, const AdminExactRings& store, size_t t, unsigned threads) {
-    const ArcTier& tier = arcs.stage->tiers[t];
-    const ArcTierState& state = arcs.tiers[t];
+ArcBlocks encode_tier(const AdminArcs& arcs, const AdminExactRings& store, const ArcTier& tier,
+                      const ArcTierState& state, unsigned threads) {
     const size_t n = tier.set == ArcSet::Full ? arcs.arcs.size() : arcs.minimal.arcs.size();
     std::vector<EncodeScratch> scratch(threads);
     auto stored_of = [&](size_t a, EncodeScratch& s) {
@@ -508,6 +507,11 @@ std::string slot_line(const AdminArcSlotCounts& c, size_t slots) {
 
 }  // namespace
 
+ArcBlocks encode_arc_tier(const AdminArcs& arcs, const AdminExactRings& store, const ArcTier& tier,
+                          const ArcTierState& state, unsigned threads) {
+    return encode_tier(arcs, store, tier, state, threads ? threads : parallel_threads());
+}
+
 AdminArcBlocks encode_admin_arcs(const AdminArcs& arcs, const AdminExactRings& store, unsigned threads) {
     if (threads == 0) threads = parallel_threads();
     const ArcStage& stage = *arcs.stage;
@@ -546,7 +550,7 @@ AdminArcBlocks encode_admin_arcs(const AdminArcs& arcs, const AdminExactRings& s
     for (ArcSet set : stage_sets(stage)) check_chains_close(arcs, store, set, threads);
     log_phase((arcs_name + "chains close").c_str(), t, cpu);
     for (size_t k = 0; k < stage.tier_count; k++) {
-        out.tiers[k] = encode_tier(arcs, store, k, threads);
+        out.tiers[k] = encode_arc_tier(arcs, store, stage.tiers[k], arcs.tiers[k], threads);
         check_stored_chains_close(arcs, store, k, out.tiers[k], threads);
         if (stage.tiers[k].coarsens()) check_coarsened_tier(arcs, store, k, out.tiers[k], threads);
         log_phase((arcs_name + "encode " + stage.tiers[k].dir).c_str(), t, cpu);

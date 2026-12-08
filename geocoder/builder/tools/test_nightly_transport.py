@@ -225,17 +225,18 @@ class NightlyTransportTest(unittest.TestCase):
         self.assertIsNotNone(expected)
         self.assertIsNotNone(previous)
         with open(TEMPLATE) as f:
-            version = jq(expected, json.load(f))
-        self.assertEqual(version, "7")
+            template = json.load(f)
+        version = template["transport"]["version"]
+        self.assertEqual(jq(expected, template), str(version))
         unit = lambda v: {"kind": "places", "transport_version": v, "size": 1, "files": []}  # noqa: E731
         for cfg, compatible in [
-            ({"units": {"a/places.tt.zst": unit(7), "b/arcs.tt.zst": unit(7)}}, True),
-            ({"units": {"a/places.tt.zst": unit(6)}}, False),
-            ({"units": {"a/places.tt.zst": unit(7), "b/arcs.tt.zst": unit(6)}}, False),
+            ({"units": {"a/places.tt.zst": unit(version), "b/arcs.tt.zst": unit(version)}}, True),
+            ({"units": {"a/places.tt.zst": unit(version - 1)}}, False),
+            ({"units": {"a/places.tt.zst": unit(version), "b/arcs.tt.zst": unit(version - 1)}}, False),
             ({"units": {}}, False),
             ({"files": {}}, False),
         ]:
-            self.assertEqual(jq(previous, cfg) == version, compatible, cfg)
+            self.assertEqual(jq(previous, cfg) == str(version), compatible, cfg)
         self.assertIn('[ "$PREV_TRANSPORT" = "$EXPECTED_TRANSPORT_VERSION" ]', nightly())
 
     def test_patching_guide_matches_the_template_transport_version(self):
