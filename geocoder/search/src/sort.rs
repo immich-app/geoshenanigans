@@ -1,7 +1,6 @@
 //! The index build's external sort, in bounded memory: entries (a byte key and a fixed-size
 //! record) go into a run of a fixed budget, which is sorted and spilled to a file whenever it
-//! fills; the runs are then merged back in order, first in groups of MERGE_FAN_IN into longer
-//! runs while more than MERGE_FAN_IN are left.
+//! fills. The record type sets how many runs are merged at a time.
 use crate::constants::*;
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
@@ -18,6 +17,7 @@ pub trait SortRecord: Copy {
     const BYTES: usize;
     /// Front-code sorted text keys that recur across many records.
     const PREFIX_KEYS: bool = false;
+    const FAN_IN: usize = MERGE_FAN_IN;
     /// Writes the record into `out`, BYTES long.
     fn put(&self, out: &mut [u8]);
     /// The record `put` wrote into `b`.
@@ -241,8 +241,8 @@ impl<R: SortRecord> SortedRuns<R> {
         self.spill_time += other.spill_time;
     }
 
-    /// Every run's entries in order: the runs are merged in groups of MERGE_FAN_IN into longer
-    /// runs in `dir` (named after `tag`) until at most MERGE_FAN_IN are left, which the merge
+    /// Every run's entries in order: the runs are merged in groups into longer
+    /// runs in `dir` (named after `tag`) until at most R::FAN_IN are left, which the merge
     /// then reads.
     pub fn merge(self, dir: &Path, tag: &str) -> std::io::Result<Merged<R>> {
         let (files, rewritten, passes) = reduce_runs::<R>(self.files, dir, tag)?;
@@ -266,8 +266,9 @@ pub struct Merged<R> {
 impl<R: SortRecord> Merged<R> {
     fn open(files: RunFiles) -> std::io::Result<Self> {
         let mut readers = Vec::with_capacity(files.0.len());
+        let buffer = RUN_READ_BUFFER * MERGE_FAN_IN / R::FAN_IN;
         for f in &files.0 {
-            readers.push(RunReader::open(f).map_err(|e| run_error(f, &e))?);
+            readers.push(RunReader::open(f, buffer).map_err(|e| run_error(f, &e))?);
         }
         let mut heap = BinaryHeap::with_capacity(readers.len());
         for (run, r) in readers.iter_mut().enumerate() {
@@ -279,7 +280,7 @@ impl<R: SortRecord> Merged<R> {
         Ok(Merged { readers, heap, files, rewritten: 0, passes: 0, error: None })
     }
 
-    /// Bytes the runs over MERGE_FAN_IN were merged into longer runs as.
+    /// Bytes rewritten in intermediate merges.
     pub fn rewritten_bytes(&self) -> u64 {
         self.rewritten
     }
@@ -322,26 +323,25 @@ fn run_error(path: &Path, e: &std::io::Error) -> std::io::Error {
     std::io::Error::new(e.kind(), format!("sort run {}: {e}", path.display()))
 }
 
-/// Merges groups of at most MERGE_FAN_IN consecutive runs into longer runs until at most
-/// MERGE_FAN_IN are left (consecutive, so entries that compare equal keep their run order).
-/// Each pass merges every run while more than MERGE_FAN_IN² are left, then only as many of the
-/// last runs as it takes to leave MERGE_FAN_IN. Returns the runs left and the bytes rewritten.
+/// Consecutive groups preserve the order of equal entries. The last pass merges only enough
+/// runs to leave one group for the final streaming scan.
 fn reduce_runs<R: SortRecord>(mut files: RunFiles, dir: &Path, tag: &str) -> std::io::Result<(RunFiles, u64, usize)> {
     let mut passes = usize::from(!files.0.is_empty());
     let mut rewritten = 0u64;
     let mut suffix = 0;
     let mut key = Vec::new();
     let mut scratch = vec![0; R::BYTES];
-    while files.0.len() > MERGE_FAN_IN {
+    let fan_in = R::FAN_IN;
+    while files.0.len() > fan_in {
         passes += 1;
         let n = files.0.len();
-        let excess = n - MERGE_FAN_IN;
-        let merged = if n > MERGE_FAN_IN * MERGE_FAN_IN { n } else { excess + excess.div_ceil(MERGE_FAN_IN - 1) };
+        let excess = n - fan_in;
+        let merged = if n > fan_in * fan_in { n } else { excess + excess.div_ceil(fan_in - 1) };
         // The runs left as they are, then each group's merged run; `files` holds those not merged
         // yet, so every run has one holder until its group's merge has removed it.
         let mut next = files.take_first(n - merged);
         while !files.0.is_empty() {
-            let mut group = files.take_first(MERGE_FAN_IN.min(files.0.len()));
+            let mut group = files.take_first(fan_in.min(files.0.len()));
             if group.0.len() == 1 {
                 next.0.append(&mut group.0);
                 continue;
@@ -436,8 +436,8 @@ struct RunReader {
 }
 
 impl RunReader {
-    fn open(path: &Path) -> std::io::Result<Self> {
-        Ok(RunReader { r: BufReader::with_capacity(RUN_READ_BUFFER, File::open(path)?), rec: Vec::new() })
+    fn open(path: &Path, buffer: usize) -> std::io::Result<Self> {
+        Ok(RunReader { r: BufReader::with_capacity(buffer, File::open(path)?), rec: Vec::new() })
     }
 
     /// The run's next entry, its key into `key`: None at the run's end (nothing left before an
@@ -980,7 +980,7 @@ mod tests {
         let path = dir.0.join("cut.run");
         let read_all = |bytes: &[u8]| -> std::io::Result<Vec<(Vec<u8>, Rec)>> {
             std::fs::write(&path, bytes).unwrap();
-            let mut r = RunReader::open(&path)?;
+            let mut r = RunReader::open(&path, RUN_READ_BUFFER)?;
             let mut key = Vec::new();
             let mut out = Vec::new();
             while let Some(rec) = r.read_into::<Rec>(&mut key)? {

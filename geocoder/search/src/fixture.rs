@@ -563,7 +563,7 @@ fn way_pair(kind: way_files::Kind, ways: &[Way]) -> [(&'static str, Vec<u8>); 2]
 /// Builds every sub-index of `geo` into `out` with the default options and `extras`, and the
 /// search_meta.json fields `SearchIndex::open` reads.
 pub fn build_search(geo: &Index, out: &Path, extras: Option<&Path>) {
-    let opts = BuildOpts { extras: extras.map(|p| p.to_str().unwrap().to_string()), ..BuildOpts::new(out.join("tmp")) };
+    let opts = BuildOpts { extras: extras.map(|p| p.to_str().unwrap().to_string()), ..BuildOpts::for_index(out) };
     let meta = index_meta(geo, &opts).into();
     build_all(geo, &held_subs(geo, PLACES_SUB_INDEXES), out, &opts, || Ok(meta)).unwrap();
 }

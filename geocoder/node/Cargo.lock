@@ -477,10 +477,12 @@ dependencies = [
  "fst",
  "geocoder-client",
  "levenshtein_automata",
+ "libc",
  "memmap2",
  "query-server",
  "serde_json",
  "sha2",
+ "tempfile",
  "unicode-normalization",
  "zstd",
 ]

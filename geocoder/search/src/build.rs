@@ -2,15 +2,15 @@
 //! names become normalized keys, keys are sorted in bounded-memory runs (spilled to disk) and
 //! merged into an fst (written streaming) with postings and the short-prefix table.
 //!
-//! Output per sub-index `<name>` (places / poi): `<name>.fst` keys -> the byte offset of the
-//! key's list in `<name>.post` (every key's, in key order, so the offsets grow with the keys),
-//! `<name>.post`, `<name>.pfx.fst` + `<name>.pfx` (prefix table), and for places `places.bnd`
-//! (boundary slots, `Boundaries`). Nothing else is stored: names, points and types stay in the
-//! geocoder files, a labelled boundary's point too (its label node's).
+//! Each sub-index maps folded names to key ordinals. The postings and per-entity importance
+//! columns resolve an ordinal to its ranked entities. A separate table serves short prefixes.
 #[cfg(any(test, feature = "chain-writer"))]
 pub(crate) mod chain_export;
 mod chains;
 mod members;
+mod postings;
+use crate::bitmap::BitmapBuilder;
+use postings::{ImportanceBuilder, PostingWriter};
 mod counts;
 mod dictionary;
 mod fst_writer;
@@ -28,7 +28,7 @@ use crate::entities::*;
 use crate::extras::{record_ref, Extras, KIND_PLACE_NODE, KIND_POI};
 use crate::model::*;
 use crate::sort::{run_budget, ExternalSort, MapVec, SortRecord, SortedRuns};
-use crate::text::normalize::{join, tokens, transliterate};
+use crate::text::normalize::{normalize, transliterate};
 use memmap2::Mmap;
 use query_server::{Index, PlaceNode, NO_DATA};
 use serde_json::json;
@@ -39,12 +39,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+#[derive(Clone)]
 pub struct BuildOpts {
     /// Write relocatable generation metadata without measurements of this build.
     pub portable: bool,
     pub threads: usize,
     pub mem_mb: usize,
     pub tmp: PathBuf,
+    /// The scratch directory was chosen by the index builder.
+    pub default_scratch: bool,
     pub extras: Option<String>,
     pub name_bundles: Option<Arc<SearchFiles>>,
     /// Directory with imp_places.u8 / imp_polys.u8 / imp_poi.u8 (the shipped importance bytes, one
@@ -64,6 +67,7 @@ impl BuildOpts {
             threads: 1,
             mem_mb: DEFAULT_RUN_BUDGET_MB,
             tmp,
+            default_scratch: false,
             extras: None,
             name_bundles: None,
             imp_dir: None,
@@ -72,8 +76,16 @@ impl BuildOpts {
         }
     }
 
+    pub fn for_index(index: &Path) -> Self {
+        Self { default_scratch: true, ..Self::new(index.join(BUILD_SCRATCH_DIR)) }
+    }
+
     pub fn new_full(tmp: PathBuf) -> Self {
-        Self { poi_max_tier: query_server::POI_EVERYTHING_TIER, ..Self::new(tmp) }
+        Self::new(tmp).with_full_poi()
+    }
+
+    pub fn with_full_poi(self) -> Self {
+        Self { poi_max_tier: query_server::POI_EVERYTHING_TIER, ..self }
     }
 }
 
@@ -129,23 +141,6 @@ struct EntityBuf {
     names: Vec<(u8, u8, bool, String)>,
 }
 
-/// One bit per record.
-struct Bits(Vec<u64>);
-
-impl Bits {
-    fn new(n: usize) -> Self {
-        Bits(vec![0; n.div_ceil(64)])
-    }
-
-    fn set(&mut self, i: u32) {
-        self.0[i as usize / 64] |= 1 << (i % 64);
-    }
-
-    fn get(&self, i: u32) -> bool {
-        self.0[i as usize / 64] >> (i % 64) & 1 == 1
-    }
-}
-
 pub struct PlacesSource<'a> {
     geo: &'a Index,
     n_place_nodes: u32,
@@ -155,8 +150,6 @@ pub struct PlacesSource<'a> {
     n_linked: u32,
     /// The most bytes the label points' scan line crossings held.
     label_crossings_held: usize,
-    /// label nodes that name a boundary slot (indexed through the boundary, not on their own)
-    label_used: Bits,
     imp_places: Option<Mmap>,
     imp_polys: Option<Mmap>,
     extras: Option<&'a Extras>,
@@ -184,16 +177,17 @@ impl<'a> PlacesSource<'a> {
                 }
             }
         });
-        let mut label_used = Bits::new(n_place_nodes as usize);
         let mut w = BufWriter::with_capacity(WRITE_BUFFER, File::create(bnd_path)?);
+        let mut labelled = BitmapBuilder::new(n_poly as usize);
+        let mut unlabelled = BitmapBuilder::new(n_poly as usize);
         let mut n_linked = 0u32;
         for p in 0..n_poly {
             let node = link[p as usize];
             if node == NO_DATA || polygon_raw(geo, p).is_none_or(|ap| ap.name_id == NO_DATA) {
                 continue;
             }
-            label_used.set(node);
-            BoundarySlot { poly: p, node, lat: 0.0, lng: 0.0 }.write(&mut w)?;
+            labelled.insert(p as usize);
+            w.write_all(&node.to_le_bytes())?;
             n_linked += 1;
         }
         let mut n_slots = n_linked;
@@ -211,9 +205,14 @@ impl<'a> PlacesSource<'a> {
             // The builder's interior_point (ST_PointOnSurface, Nominatim's centre of an area): an
             // area centroid can fall outside a concave ring or in a hole.
             let Some((lat, lng)) = geo.admin_geometry.point_on_surface_with(&ap, &mut crossings) else { continue };
-            BoundarySlot { poly: p, node: NO_DATA, lat, lng }.write(&mut w)?;
+            unlabelled.insert(p as usize);
+            w.write_all(&lat.to_le_bytes())?;
+            w.write_all(&lng.to_le_bytes())?;
             n_slots += 1;
         }
+        labelled.write(&mut w)?;
+        unlabelled.write(&mut w)?;
+        w.write_all(&n_poly.to_le_bytes())?;
         w.write_all(&n_linked.to_le_bytes())?;
         w.into_inner().map_err(|e| e.into_error())?;
         drop(link_buf);
@@ -227,7 +226,6 @@ impl<'a> PlacesSource<'a> {
             n_slots,
             n_linked,
             label_crossings_held: crossings.capacity() * std::mem::size_of::<f64>(),
-            label_used,
             imp_places: map_importance(dir, "imp_places.u8", n_place_nodes)?,
             imp_polys: map_importance(dir, "imp_polys.u8", n_poly)?,
             extras,
@@ -241,11 +239,11 @@ impl<'a> PlacesSource<'a> {
     }
 
     /// The entity of boundary slot `pos`; false when it has no name.
-    fn fill_slot(&self, pos: usize, e: &mut EntityBuf) -> bool {
+    fn fill_slot(&self, poly: u32, pos: usize, e: &mut EntityBuf) -> bool {
         e.names.clear();
         let geo = self.geo;
         let (rrefs, base_id, polygon) = {
-            let Some((s, ap)) = self.bnd.at(geo, pos).and_then(|s| Some((s, polygon_raw(geo, s.poly)?))) else { return false };
+            let Some((s, ap)) = self.bnd.read(geo, poly, pos).and_then(|s| Some((s, polygon_raw(geo, s.poly)?))) else { return false };
             let node = s.linked().then(|| place_node_raw(geo, s.node)).flatten();
             let (kind, typ) = boundary_kind_and_type(&ap, node.as_ref());
             e.id = self.n_place_nodes + s.poly;
@@ -271,7 +269,10 @@ impl<'a> PlacesSource<'a> {
     fn fill_node(&self, i: u32, pn: &PlaceNode, e: &mut EntityBuf) -> bool {
         e.names.clear();
         // A hidden node is searchable on its own only when no boundary of this set claims it.
-        if pn.place_type >= IMMICH_PLACE_TYPES || pn.name_id == NO_DATA || self.label_used.get(i) {
+        if pn.place_type >= IMMICH_PLACE_TYPES || pn.name_id == NO_DATA {
+            return false;
+        }
+        if !pn.is_visible() && pn._pad1 & PLACE_FLAG_LABEL_OF != 0 && self.bnd.label_node(pn.parent_poly_id) == Some(i) {
             return false;
         }
         let kind = place_node_kind(pn.place_type);
@@ -285,20 +286,15 @@ impl<'a> PlacesSource<'a> {
 
     /// Calls `f` with the entity of each position of [lo, hi) that is one: the boundary slots in
     /// polygon order, then the place nodes. The nodes sit in cell order, so their names lie
-    /// anywhere in the string tier: they are read NAME_BATCH_NODES at a time, in id order, and
+    /// anywhere in the string tier: they are read in batches in id order, and
     /// each batch is filled in name order, which reads the tier front to back once a batch
     /// instead of a page here and there for every node.
-    fn for_each_entity<E>(&self, lo: u32, hi: u32, e: &mut EntityBuf, f: &mut impl FnMut(&EntityBuf) -> Result<(), E>) -> Result<(), E> {
-        self.for_each_entity_in(lo, hi, NAME_BATCH_NODES, e, f)
-    }
-
-    /// `for_each_entity` with the nodes read `batch_nodes` at a time.
     fn for_each_entity_in<E>(
         &self, lo: u32, hi: u32, batch_nodes: u32, e: &mut EntityBuf, f: &mut impl FnMut(&EntityBuf) -> Result<(), E>,
     ) -> Result<(), E> {
         // As their polygons' records lie: the two tables of slots in one pass.
-        for pos in self.bnd.by_polygon().take(hi.min(self.n_slots) as usize).skip(lo as usize) {
-            if self.fill_slot(pos, e) {
+        for (poly, pos) in self.bnd.slots_by_polygon().take(hi.min(self.n_slots) as usize).skip(lo as usize) {
+            if self.fill_slot(poly, pos, e) {
                 f(e)?;
             }
         }
@@ -380,6 +376,22 @@ fn fill_names(
     !e.names.is_empty()
 }
 
+fn name_batch_nodes(cap: Option<u64>) -> u32 {
+    if cap.is_some_and(|bytes| bytes <= query_server::LEAN_MEMORY_CAP) {
+        LEAN_NAME_BATCH_NODES
+    } else {
+        NAME_BATCH_NODES
+    }
+}
+
+fn device_run_mb(requested: usize, threads: usize, cap: Option<u64>) -> usize {
+    let Some(bytes) = cap.filter(|&bytes| bytes <= query_server::LEAN_MEMORY_CAP) else { return requested };
+    // Run buffers share the cap with the embedding runtime, mapped records and dirty output pages.
+    let quarter_mb = (bytes >> 20) as usize / 4;
+    let worker_min_mb = threads.saturating_mul(MIN_RUN_BUDGET_BYTES).div_ceil(1 << 20);
+    requested.min(quarter_mb.max(worker_min_mb))
+}
+
 enum Source<'a> {
     Places(PlacesSource<'a>),
     Poi(PoiSource<'a>),
@@ -394,9 +406,9 @@ impl Source<'_> {
     }
     /// Calls `f` with the entity of each position of [lo, hi) that is one, each once; an error
     /// of `f`'s, or for a record that does not read (`PoiSource::fill`).
-    fn for_each_entity(&self, lo: u32, hi: u32, e: &mut EntityBuf, f: &mut impl FnMut(&EntityBuf) -> Result<(), String>) -> Result<(), String> {
+    fn for_each_entity(&self, lo: u32, hi: u32, batch_nodes: u32, e: &mut EntityBuf, f: &mut impl FnMut(&EntityBuf) -> Result<(), String>) -> Result<(), String> {
         match self {
-            Source::Places(s) => s.for_each_entity(lo, hi, e, f),
+            Source::Places(s) => s.for_each_entity_in(lo, hi, batch_nodes, e, f),
             Source::Poi(s) => {
                 for pos in lo..hi {
                     if s.fill(pos, e)? {
@@ -414,15 +426,15 @@ impl Source<'_> {
 fn keys_of(geo: &Index, e: &EntityBuf, out: &mut Vec<(String, u8, bool, u8)>) {
     out.clear();
     let mut cc: Option<String> = None;
-    let mut by_class: Vec<(u8, u8, Vec<crate::text::normalize::Token>)> = Vec::with_capacity(e.names.len() + 1);
+    let mut by_class = Vec::with_capacity(e.names.len() + 1);
     for (class, ord, tr, name) in &e.names {
-        let t = tokens(name);
+        let t = normalize(name);
         if !t.is_empty() {
             by_class.push((*class, *ord, t));
         }
         if *tr {
             if let Some(latin) = transliterate(name, || cc.get_or_insert_with(|| cc_str(&parent_cc(geo, e.cc_poly, e.cc_point)).to_string()).clone()) {
-                let t = tokens(&latin);
+                let t = normalize(&latin);
                 if !t.is_empty() {
                     by_class.push((TRANSLITERATION_CLASS, *ord, t));
                 }
@@ -430,21 +442,21 @@ fn keys_of(geo: &Index, e: &EntityBuf, out: &mut Vec<(String, u8, bool, u8)>) {
         }
     }
     by_class.sort_by_key(|x| (x.0, x.1));
-    let mut seen: HashSet<String> = HashSet::new();
-    for (class, ord, toks) in &by_class {
-        let full = join(toks);
-        if seen.insert(full.clone()) {
-            out.push((full, *ord, false, *class));
+    let single = by_class.len() == 1;
+    let mut seen = HashSet::new();
+    for (class, ord, full) in &by_class {
+        if single || seen.insert(full.as_str()) {
+            out.push((full.clone(), *ord, false, *class));
         }
     }
-    for (class, ord, toks) in &by_class {
-        if toks.len() > PARTIAL_MAX_WORDS {
+    for (class, ord, full) in &by_class {
+        if full.split(' ').count() > PARTIAL_MAX_WORDS {
             continue;
         }
-        for j in 1..toks.len() {
-            let suffix = join(&toks[j..]);
-            if suffix.chars().count() >= PARTIAL_MIN_CHARS && seen.insert(suffix.clone()) {
-                out.push((suffix, *ord, true, *class));
+        for (i, _) in full.match_indices(' ') {
+            let suffix = &full[i + 1..];
+            if suffix.chars().count() >= PARTIAL_MIN_CHARS && (single || seen.insert(suffix)) {
+                out.push((suffix.to_owned(), *ord, true, *class));
             }
         }
     }
@@ -456,6 +468,8 @@ fn keys_of(geo: &Index, e: &EntityBuf, out: &mut Vec<(String, u8, bool, u8)>) {
 /// of a key sort by entity, then by the rest of them.
 impl SortRecord for Posting {
     const BYTES: usize = 7;
+    const PREFIX_KEYS: bool = true;
+    const FAN_IN: usize = POSTING_MERGE_FAN_IN;
 
     fn put(&self, out: &mut [u8]) {
         out[..4].copy_from_slice(&self.entity.to_le_bytes());
@@ -574,9 +588,7 @@ pub fn prefix_text(typed: usize, key_len: usize, edits: u8) -> f32 {
 
 struct Writer {
     fst: FstWriter<BufWriter<File>>,
-    post: BufWriter<File>,
-    post_len: u64,
-    scratch: Vec<u8>,
+    post: PostingWriter,
     slots: Vec<PrefixSlot>,
     keys: u64,
     postings: u64,
@@ -584,14 +596,9 @@ struct Writer {
 }
 
 impl Writer {
-    /// Writes one key with its kept postings (`Group::take`): its list at the end of the postings
-    /// file, and that offset as its value.
     fn add(&mut self, key: &[u8], group: &[Posting]) -> Result<(), String> {
-        self.scratch.clear();
-        encode_list(&mut self.scratch, group);
-        self.post.write_all(&self.scratch).map_err(|e| e.to_string())?;
-        self.fst.insert(key, self.post_len).map_err(|e| e.to_string())?;
-        self.post_len += self.scratch.len() as u64;
+        self.post.add(group).map_err(|e| e.to_string())?;
+        self.fst.insert(key, self.keys).map_err(|e| e.to_string())?;
         self.keys += 1;
         self.postings += group.len() as u64;
         self.longest = self.longest.max(group.len());
@@ -702,14 +709,18 @@ fn vm_hwm_kb() -> u64 {
 /// phase first, then every merge, so a merge's heap (the fst builder) is never held beside a key
 /// phase's sort buffers.
 pub fn build(geo: &Index, names: &[&str], out: &Path, opts: &BuildOpts) -> Result<Vec<(String, Stats)>, String> {
+    // Explicit --tmp paths can be shared by builds with different index locks.
+    std::fs::create_dir_all(&opts.tmp).map_err(|e| format!("{}: {e}", opts.tmp.display()))?;
+    let scratch = tempfile::tempdir_in(&opts.tmp).map_err(|e| e.to_string())?;
+    let opts = BuildOpts { tmp: scratch.path().into(), default_scratch: false, ..opts.clone() };
     let mut runs = Vec::with_capacity(names.len());
     for name in names {
-        runs.push(sort_keys(geo, name, out, opts).map_err(|e| format!("build {name}: {e}"))?);
+        runs.push(sort_keys(geo, name, out, &opts).map_err(|e| format!("build {name}: {e}"))?);
     }
     let mut stats = Vec::with_capacity(runs.len());
     for r in runs {
         let name = r.name.clone();
-        let st = merge(r, out, opts).map_err(|e| format!("build {name}: {e}"))?;
+        let st = merge(r, out, &opts).map_err(|e| format!("build {name}: {e}"))?;
         stats.push((name, st));
     }
     Ok(stats)
@@ -720,6 +731,7 @@ pub fn build(geo: &Index, names: &[&str], out: &Path, opts: &BuildOpts) -> Resul
 pub struct KeyRuns {
     name: String,
     runs: SortedRuns<Posting>,
+    entities: u32,
     st: Stats,
     ents: u64,
     entries: u64,
@@ -728,10 +740,12 @@ pub struct KeyRuns {
 }
 
 /// Key phase of one sub-index: its entities' normalized keys, sorted in bounded runs spilled to
-/// `opts.tmp` (places also writes `places.bnd` to `out`).
+/// `opts.tmp`. Writes the per-entity importance column and, for places, the boundary slots to `out`.
 pub fn sort_keys(geo: &Index, name: &str, out: &Path, opts: &BuildOpts) -> Result<KeyRuns, String> {
     let threads = opts.threads.max(1);
-    let budget = run_budget(opts.mem_mb, threads)?;
+    let cap = query_server::memory_cap();
+    let budget = run_budget(device_run_mb(opts.mem_mb, threads, cap), threads)?;
+    let batch_nodes = name_batch_nodes(cap);
 
     let t0 = Instant::now();
     let mut st = Stats::default();
@@ -755,29 +769,40 @@ pub fn sort_keys(geo: &Index, name: &str, out: &Path, opts: &BuildOpts) -> Resul
 
     // ---- keys -> sorted runs, one worker per contiguous range of entities
     let n = src.len();
+    let (capacity, width, split_at) = match &src {
+        Source::Places(s) => {
+            let capacity = s.n_place_nodes.checked_add(geo.admin_polygon_count()).ok_or("too many entities")?;
+            (capacity, crate::postings::PLACES_CODE_BITS, s.n_place_nodes)
+        }
+        Source::Poi(s) => (s.n, crate::postings::POI_CODE_BITS, s.n),
+    };
+    let importance = ImportanceBuilder::create(&opts.tmp, capacity).map_err(|e| e.to_string())?;
     type RunsOut = (SortedRuns<Posting>, u64, u64);
     let results: Vec<Result<RunsOut, String>> = std::thread::scope(|sc| {
         let handles: Vec<_> = (0..threads)
             .map(|t| {
                 let src = &src;
+                let importance = &importance;
                 let tmp = &opts.tmp;
                 let tag = format!("{name}-{t}");
                 sc.spawn(move || -> Result<RunsOut, String> {
                     let lo = (n as u64 * t as u64 / threads as u64) as u32;
                     let hi = (n as u64 * (t as u64 + 1) / threads as u64) as u32;
                     let mut sort = ExternalSort::new(budget, tmp, tag).map_err(|x| x.to_string())?;
+                    let mut importance = importance.worker(split_at);
                     let mut e = EntityBuf::default();
                     let mut keys = Vec::new();
                     let (mut ents, mut entries) = (0u64, 0u64);
                     // The runs sort by key and then entity, so the order the entities come in changes
                     // no index byte.
-                    src.for_each_entity(lo, hi, &mut e, &mut |e: &EntityBuf| -> Result<(), String> {
+                    src.for_each_entity(lo, hi, batch_nodes, &mut e, &mut |e: &EntityBuf| -> Result<(), String> {
                         keys_of(geo, e, &mut keys);
                         if keys.is_empty() {
                             return Ok(());
                         }
                         ents += 1;
                         let imp_q = quantize(e.imp);
+                        importance.record(e.id, imp_q).map_err(|e| format!("write importance rows: {e}"))?;
                         for (k, ord, partial, class) in &keys {
                             sort.push(k.as_bytes(), Posting { entity: e.id, imp_q, partial: *partial, class: *class, ord: *ord })
                                 .map_err(|x| format!("entity {}: {x}", e.id))?;
@@ -785,6 +810,7 @@ pub fn sort_keys(geo: &Index, name: &str, out: &Path, opts: &BuildOpts) -> Resul
                         }
                         Ok(())
                     })?;
+                    importance.finish().map_err(|e| format!("write importance rows: {e}"))?;
                     // Hands the run memory back before the merge.
                     let runs = sort.finish().map_err(|x| x.to_string())?;
                     Ok((runs, ents, entries))
@@ -803,25 +829,24 @@ pub fn sort_keys(geo: &Index, name: &str, out: &Path, opts: &BuildOpts) -> Resul
         runs.append(worker_runs);
     }
     drop(src);
+    let entities = importance.finish(&out.join(format!("{name}.imp")), width).map_err(|e| e.to_string())?;
     let t_keys = t0.elapsed() - t_src;
-    Ok(KeyRuns { name: name.to_string(), runs, st, ents, entries, t_src, t_keys })
+    Ok(KeyRuns { name: name.to_string(), runs, entities, st, ents, entries, t_src, t_keys })
 }
 
 /// Merge phase of one sub-index: its runs -> `<name>.fst`, `.post`, `.pfx.fst` and `.pfx` in `out`.
 pub fn merge(runs: KeyRuns, out: &Path, opts: &BuildOpts) -> Result<Stats, String> {
     let t0 = Instant::now();
-    let KeyRuns { name, runs, mut st, ents, entries, t_src, t_keys } = runs;
+    let KeyRuns { name, runs, entities, mut st, ents, entries, t_src, t_keys } = runs;
     let name = name.as_str();
     let (n_runs, spilled) = (runs.len(), runs.spilled_bytes());
     let mut m = runs.merge(&opts.tmp, name).map_err(|e| e.to_string())?;
     let rewritten = m.rewritten_bytes();
-    let [keys_path, post_path, pfx_keys_path, pfx_path] = sub_index_files(name).map(|f| out.join(f));
+    let [keys_path, post_path, pfx_keys_path, pfx_path, imp_path] = sub_index_files(name).map(|f| out.join(f));
     let mk = |path: &Path| File::create(path).map_err(|e| e.to_string());
     let mut w = Writer {
         fst: FstWriter::with_registry(BufWriter::with_capacity(WRITE_BUFFER, mk(&keys_path)?)).map_err(|e| e.to_string())?,
-        post: BufWriter::with_capacity(WRITE_BUFFER, mk(&post_path)?),
-        post_len: 0,
-        scratch: Vec::new(),
+        post: PostingWriter::new(mk(&post_path)?, &opts.tmp, entities).map_err(|e| e.to_string())?,
         slots: (1..=PREFIX_TABLE_MAX_CHARS)
             .map(|chars| -> Result<PrefixSlot, String> {
                 let path = opts.tmp.join(format!("{name}-pfx{chars}.tmp"));
@@ -849,9 +874,9 @@ pub fn merge(runs: KeyRuns, out: &Path, opts: &BuildOpts) -> Result<Stats, Strin
         group.take(|list| w.add(&cur, list))?;
     }
     drop(m);
-    let Writer { fst, mut post, mut slots, keys, postings, longest, .. } = w;
+    let Writer { fst, post, mut slots, keys, postings, longest, .. } = w;
     fst.finish().map_err(|e| e.to_string())?;
-    post.flush().map_err(|e| e.to_string())?;
+    post.finish().map_err(|e| e.to_string())?;
     let mut n_prefixes = 0u64;
     let mut pfx_readers = Vec::new();
     for sl in slots.iter_mut() {
@@ -895,6 +920,7 @@ pub fn merge(runs: KeyRuns, out: &Path, opts: &BuildOpts) -> Result<Stats, Strin
     st.add("run bytes rewritten", rewritten);
     st.add("bytes fst", size(&keys_path));
     st.add("bytes post", size(&post_path));
+    st.add("bytes importance", size(&imp_path));
     st.add("bytes pfx", size(&pfx_keys_path) + size(&pfx_path));
     if name != "poi" {
         st.add("bytes bnd", size(&out.join(BOUNDARY_FILE)));
@@ -914,7 +940,7 @@ pub fn held_subs(geo: &Index, selected: &[&'static str]) -> Vec<&'static str> {
 }
 
 /// The files of sub-index `name`, one per SUB_INDEX_EXTS.
-pub fn sub_index_files(name: &str) -> [String; 4] {
+pub fn sub_index_files(name: &str) -> [String; SUB_INDEX_EXTS.len()] {
     SUB_INDEX_EXTS.map(|ext| format!("{name}.{ext}"))
 }
 
@@ -966,22 +992,24 @@ pub fn build_all(geo: &Index, subs: &[&str], out: &Path, opts: &BuildOpts,
 }
 
 /// `build_all` into an index directory already held.
-pub fn build_held(geo: &Index, subs: &[&str], out: &HeldIndexDir, opts: &BuildOpts,
+pub fn build_held(geo: &Index, subs: &[&str], out_lock: &HeldIndexDir, opts: &BuildOpts,
                   meta: impl FnOnce() -> Result<serde_json::Value, String>) -> Result<Vec<(String, Stats)>, String> {
-    let out = out.path.as_path();
+    let out = out_lock.path.as_path();
     let meta = meta()?;
     let stage = out.join(BUILD_STAGE_DIR);
     if holds_replaced(&stage) {
         let aside = stage.join(BUILD_ASIDE_DIR);
         return Err(format!("{}: files a failed publish replaced; move them back into {} or remove them", aside.display(), out.display()));
     }
+    out_lock.clear_default_scratch(opts)
+        .map_err(|e| format!("clear build scratch {}: {e}", opts.tmp.display()))?;
     let _ = std::fs::remove_dir_all(&stage);
     let built = build_staged(geo, subs, &stage, opts, meta)
         .and_then(|stats| publish(&stage, out, |from, to| std::fs::rename(from, to)).map(|_| stats).map_err(|e| format!("publish {}: {e}", out.display())));
     clear_stage(&stage);
-    // While `out` is still held: the temp directory is by default inside it, and removing it
-    // after would race the next build's.
-    let _ = std::fs::remove_dir(&opts.tmp);
+    if let Some(tmp) = out_lock.default_scratch(opts) {
+        let _ = std::fs::remove_dir(tmp);
+    }
     built
 }
 
@@ -1009,6 +1037,20 @@ pub struct HeldIndexDir {
 pub const INDEX_BEING_BUILT: &str = "search index is being built";
 
 impl HeldIndexDir {
+    fn default_scratch<'o>(&self, opts: &'o BuildOpts) -> Option<&'o Path> {
+        (opts.default_scratch && opts.tmp == self.path.join(BUILD_SCRATCH_DIR)).then_some(opts.tmp.as_path())
+    }
+
+    fn clear_default_scratch(&self, opts: &BuildOpts) -> std::io::Result<()> {
+        let Some(tmp) = self.default_scratch(opts) else {
+            return Ok(());
+        };
+        match std::fs::remove_dir_all(tmp) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
+    }
+
     /// The index directory at `path` held shared, for a read-only open: readers share it, and it
     /// fails at once (INDEX_BEING_BUILT) while a build holds it.
     pub(crate) fn open_existing(path: &Path) -> Result<Self, String> {
@@ -1130,6 +1172,24 @@ mod tests {
     use super::*;
     use crate::fixture::Rng;
 
+    #[test]
+    fn a_memory_limited_build_reads_place_names_in_smaller_batches() {
+        assert_eq!(name_batch_nodes(Some(32 << 20)), LEAN_NAME_BATCH_NODES);
+        assert_eq!(name_batch_nodes(Some(query_server::LEAN_MEMORY_CAP)), LEAN_NAME_BATCH_NODES);
+        assert_eq!(name_batch_nodes(Some(query_server::LEAN_MEMORY_CAP + 1)), NAME_BATCH_NODES);
+        assert_eq!(name_batch_nodes(None), NAME_BATCH_NODES);
+    }
+
+    #[test]
+    fn a_small_device_limits_sort_runs_with_room_for_each_worker() {
+        assert_eq!(device_run_mb(16, 1, Some(32 << 20)), 8);
+        assert_eq!(device_run_mb(4, 1, Some(32 << 20)), 4);
+        assert_eq!(device_run_mb(16, 1, Some(64 << 20)), 16);
+        assert_eq!(device_run_mb(32, 1, None), 32);
+        assert!(run_budget(device_run_mb(16, 96, Some(32 << 20)), 96).is_ok());
+        assert_eq!(device_run_mb(0, 1, Some(32 << 20)), 0);
+    }
+
     fn posting(entity: u32, imp_q: u8, partial: bool, class: u8) -> Posting {
         Posting { entity, imp_q, partial, class, ord: (entity % 16) as u8 }
     }
@@ -1167,16 +1227,6 @@ mod tests {
         drop(build);
         drop(HeldIndexDir::open_existing(&dir).unwrap());
         std::fs::remove_dir(dir).unwrap();
-    }
-
-    #[test]
-    fn bits_set_and_get_across_words() {
-        let mut b = Bits::new(130);
-        for i in [0, 63, 64, 129] {
-            b.set(i);
-        }
-        let set: Vec<u32> = (0..130).filter(|&i| b.get(i)).collect();
-        assert_eq!(set, vec![0, 63, 64, 129]);
     }
 
     fn run_bytes(p: &Posting) -> [u8; Posting::BYTES] {
@@ -1327,6 +1377,43 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_posting_run_spills_a_repeated_name_once() {
+        let dir = crate::fixture::TempDir::new("repeated-posting-key");
+        let mut sort = ExternalSort::new(1 << 20, &dir.0, "places".into()).unwrap();
+        let key = b"the same long place name";
+        let n = 100;
+        for entity in 0..n {
+            sort.push(key, Posting { entity, imp_q: 50, partial: false, class: 0, ord: 0 }).unwrap();
+        }
+        let run = sort.finish().unwrap();
+        assert!(run.spilled_bytes() <= key.len() as u64 + 2 + u64::from(n) * (1 + Posting::BYTES as u64));
+        let mut rows = run.merge(&dir.0, "places").unwrap();
+        let mut read = Vec::new();
+        for entity in 0..n {
+            assert_eq!(rows.next(&mut read).unwrap().unwrap().entity, entity);
+            assert_eq!(read, key);
+        }
+        assert!(rows.next(&mut read).unwrap().is_none());
+    }
+
+    #[test]
+    fn small_posting_runs_can_merge_without_an_intermediate_copy() {
+        let dir = crate::fixture::TempDir::new("posting-fan-in");
+        let mut runs = SortedRuns::default();
+        for i in 0..MERGE_FAN_IN * 2 {
+            let mut sort = ExternalSort::new(1 << 20, &dir.0, format!("places-{i}")).unwrap();
+            sort.push(b"town", Posting { entity: i as u32, imp_q: 50, partial: false, class: 0, ord: 0 }).unwrap();
+            runs.append(sort.finish().unwrap());
+        }
+        let mut rows = runs.merge(&dir.0, "places").unwrap();
+        assert_eq!(rows.rewritten_bytes(), 0);
+        let mut read = Vec::new();
+        for i in 0..MERGE_FAN_IN * 2 {
+            assert_eq!(rows.next(&mut read).unwrap().unwrap().entity, i as u32);
+        }
+    }
+
     /// Merges one key named in full by `n` entities: the merge's peak heap and the key's encoded
     /// list bytes (`.post`).
     fn merge_one_key(n: u32) -> (usize, usize) {
@@ -1338,6 +1425,7 @@ mod tests {
         let runs = KeyRuns {
             name: "poi".into(),
             runs: sort.finish().unwrap(),
+            entities: n,
             st: Stats::default(),
             ents: 0,
             entries: 0,
@@ -1348,7 +1436,7 @@ mod tests {
             portable: false,
             threads: 1,
             mem_mb: DEFAULT_RUN_BUDGET_MB,
-            tmp: dir.clone(),
+            tmp: dir.clone(), default_scratch: false,
             extras: None, name_bundles: None,
             imp_dir: None,
             area_proxy: false,
@@ -1378,12 +1466,16 @@ mod tests {
     fn merge_peak(tag: &str, keys: impl IntoIterator<Item = Vec<u8>>, entity: impl Fn(usize) -> u32) -> usize {
         let dir = tmp_dir(tag);
         let mut sort = ExternalSort::new(DEFAULT_RUN_BUDGET_MB << 20, &dir, "k".into()).unwrap();
+        let mut end = 0;
         for (i, key) in keys.into_iter().enumerate() {
-            sort.push(&key, Posting { entity: entity(i), imp_q: 100, partial: false, class: 0, ord: 0 }).unwrap();
+            let id = entity(i);
+            end = end.max(id + 1);
+            sort.push(&key, Posting { entity: id, imp_q: 100, partial: false, class: 0, ord: 0 }).unwrap();
         }
         let runs = KeyRuns {
             name: "places".into(),
             runs: sort.finish().unwrap(),
+            entities: end,
             st: Stats::default(),
             ents: 0,
             entries: 0,
@@ -1444,7 +1536,7 @@ mod tests {
         let geo = g.load(&dir.0.join("geo"));
         let opts = BuildOpts {
             portable: false,
-            threads: 1, mem_mb: DEFAULT_RUN_BUDGET_MB, tmp: dir.0.join("tmp"),
+            threads: 1, mem_mb: DEFAULT_RUN_BUDGET_MB, tmp: dir.0.join("tmp"), default_scratch: false,
             extras: Some(bin.to_str().unwrap().into()), imp_dir: None, area_proxy: false, poi_max_tier: 3, name_bundles: None,
         };
 
@@ -1556,9 +1648,7 @@ mod tests {
         let mk = |n: &str| BufWriter::new(File::create(dir.join(n)).unwrap());
         Writer {
             fst: FstWriter::with_registry(mk("fst")).unwrap(),
-            post: mk("post"),
-            post_len: 0,
-            scratch: Vec::new(),
+            post: PostingWriter::new(File::create(dir.join("post")).unwrap(), &dir, 3).unwrap(),
             slots: (1..=PREFIX_TABLE_MAX_CHARS)
                 .map(|chars| PrefixSlot { prefix: String::new(), chars, keys: 0, hits: Vec::new(), out: mk(&format!("pfx{chars}")), path: dir.join(format!("pfx{chars}")), flushed: 0 })
                 .collect(),
@@ -1656,7 +1746,7 @@ mod tests {
     }
 
     #[test]
-    fn a_build_is_the_same_bytes_whatever_its_thread_count() {
+    fn builds_sharing_scratch_produce_the_same_files_at_every_thread_count() {
         use crate::fixture::{Geo, TempDir};
         let mut g = Geo::default();
         let land = g.boundary("Testland", 2, [0.0, 0.0, 60.0, 60.0]);
@@ -1669,9 +1759,13 @@ mod tests {
         }
         let dir = TempDir::new("threads");
         let geo = g.load(&dir.0.join("geo"));
+        let scratch = dir.0.join("tmp");
+        std::fs::create_dir(&scratch).unwrap();
+        let other_run = scratch.join("places-0-0.run");
+        std::fs::write(&other_run, b"another build's run").unwrap();
         let files = |threads: usize| {
             let out = dir.0.join(format!("idx-{threads}"));
-            let opts = BuildOpts { threads, ..BuildOpts::new(dir.0.join(format!("tmp-{threads}"))) };
+            let opts = BuildOpts { threads, ..BuildOpts::new(scratch.clone()) };
             build_all(&geo, &held_subs(&geo, PLACES_SUB_INDEXES), &out, &opts, || Ok(serde_json::json!({}))).unwrap();
             let mut v: Vec<(String, Vec<u8>)> = std::fs::read_dir(&out)
                 .unwrap()
@@ -1685,10 +1779,17 @@ mod tests {
 
         let one = files(1);
 
-        assert_eq!(one.len(), 9);
-        for threads in [2, 3, 7] {
-            assert_eq!(files(threads), one, "{threads} threads");
-        }
+        let mut expected = crate::dataset::Engine::V2.index_files();
+        expected.sort();
+        assert_eq!(one.iter().map(|(name, _)| name).collect::<Vec<_>>(), expected.iter().collect::<Vec<_>>());
+        std::thread::scope(|scope| {
+            let builds = [2, 3, 7].map(|threads| (threads, scope.spawn(move || files(threads))));
+            for (threads, build) in builds {
+                assert_eq!(build.join().unwrap(), one, "{threads} threads");
+            }
+        });
+        assert_eq!(std::fs::read(other_run).unwrap(), b"another build's run");
+        assert_eq!(std::fs::read_dir(scratch).unwrap().count(), 1);
     }
 
     #[test]
@@ -1831,7 +1932,7 @@ mod tests {
         }
         let opts = BuildOpts {
             portable: false,
-            threads: 1, mem_mb: DEFAULT_RUN_BUDGET_MB, tmp: dir.0.join("tmp"), extras: None, name_bundles: None,
+            threads: 1, mem_mb: DEFAULT_RUN_BUDGET_MB, tmp: dir.0.join("tmp"), default_scratch: false, extras: None, name_bundles: None,
             imp_dir: Some(imp.to_str().unwrap().into()), area_proxy: false, poi_max_tier: 3,
         };
 
@@ -1863,11 +1964,7 @@ mod tests {
         for (file, n) in [("imp_places.u8", 1), ("imp_polys.u8", 1), ("imp_poi.u8", 2)] {
             std::fs::write(imp.join(file), vec![200u8; n]).unwrap();
         }
-        let opts = BuildOpts {
-            portable: false,
-            threads: 1, mem_mb: DEFAULT_RUN_BUDGET_MB, tmp: out.join("tmp"), extras: None, name_bundles: None,
-            imp_dir: Some(imp.to_str().unwrap().into()), area_proxy: false, poi_max_tier: 3,
-        };
+        let opts = BuildOpts { imp_dir: Some(imp.to_str().unwrap().into()), ..BuildOpts::for_index(&out) };
 
         let err = build_all(&geo, &["places", "poi"], &out, &opts, || Ok(serde_json::json!({}))).err();
 
@@ -1969,7 +2066,7 @@ mod tests {
         std::fs::write(&kept, "old places.fst").unwrap();
         let opts = BuildOpts {
             portable: false,
-            threads: 1, mem_mb: DEFAULT_RUN_BUDGET_MB, tmp: dir.0.join("tmp"), extras: None, name_bundles: None,
+            threads: 1, mem_mb: DEFAULT_RUN_BUDGET_MB, tmp: dir.0.join("tmp"), default_scratch: false, extras: None, name_bundles: None,
             imp_dir: None, area_proxy: false, poi_max_tier: 3,
         };
 
@@ -1980,7 +2077,7 @@ mod tests {
     }
 
     #[test]
-    fn a_build_is_refused_while_another_build_holds_the_index_directory() {
+    fn the_index_lock_preserves_staged_files_and_scratch_until_the_next_build() {
         use crate::fixture::{build_search, Geo, TempDir};
         let mut g = Geo::default();
         g.place("Testburg", 1, 10.1, 20.1);
@@ -2000,12 +2097,11 @@ mod tests {
             v.sort();
             v
         };
+        let stale = out.join(BUILD_SCRATCH_DIR).join("interrupted").join("places-0-0.run");
+        std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
+        std::fs::write(&stale, "abandoned sort run").unwrap();
         let before = entries(&out);
-        let opts = BuildOpts {
-            portable: false,
-            threads: 1, mem_mb: DEFAULT_RUN_BUDGET_MB, tmp: dir.0.join("tmp"), extras: None, name_bundles: None,
-            imp_dir: None, area_proxy: false, poi_max_tier: 3,
-        };
+        let opts = BuildOpts::for_index(&out);
         let mut read_meta = false;
 
         let err = build_all(&geo, &["poi"], &out, &opts, || {
@@ -2017,6 +2113,7 @@ mod tests {
         assert!(!read_meta);
         assert_eq!(std::fs::read_to_string(&staged).ok().as_deref(), Some("staged by the other build"));
         assert_eq!(entries(&out), before);
+        assert_eq!(std::fs::read_to_string(&stale).unwrap(), "abandoned sort run");
         drop(other);
         build_all(&geo, &["places"], &out, &opts, || Ok(serde_json::json!({}))).unwrap();
         assert!(!out.join(BUILD_STAGE_DIR).exists());
@@ -2076,7 +2173,7 @@ mod tests {
         std::fs::create_dir_all(&imp).unwrap();
         let opts = BuildOpts {
             portable: false,
-            threads: 1, mem_mb: DEFAULT_RUN_BUDGET_MB, tmp: dir.0.join("tmp"), extras: None, name_bundles: None,
+            threads: 1, mem_mb: DEFAULT_RUN_BUDGET_MB, tmp: dir.0.join("tmp"), default_scratch: false, extras: None, name_bundles: None,
             imp_dir: Some(imp.to_str().unwrap().into()), area_proxy: false, poi_max_tier: 3,
         };
         // One byte per place node, polygon and POI record.
@@ -2156,7 +2253,7 @@ mod tests {
         assert_eq!((spelled(&geo, street), spelled(&geo, stray)), (vec!["khreshchatyk".to_string()], vec!["khreshchatik".to_string()]));
         let places = PlacesSource::new(&geo, &opts, None, &dir.0.join("places.bnd")).unwrap();
         let mut nodes = Vec::new();
-        places.for_each_entity(0, places.len(), &mut EntityBuf::default(), &mut |e: &EntityBuf| -> Result<(), String> {
+        places.for_each_entity_in(0, places.len(), 1, &mut EntityBuf::default(), &mut |e: &EntityBuf| -> Result<(), String> {
             if e.id < places.n_place_nodes {
                 nodes.push((e.cc_poly, translit(&geo, e)));
             }

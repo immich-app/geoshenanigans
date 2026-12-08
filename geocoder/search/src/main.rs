@@ -78,8 +78,8 @@ fn cmd_build(args: &[String]) {
         place_search::dataset::load(Path::new(set), || Ok(load_geo(set)))
     }
     .unwrap_or_else(|e| panic!("{e}"));
-    let tmp = opt(args, "--tmp").map(PathBuf::from).unwrap_or_else(|| out.join("tmp"));
-    let base = if full { BuildOpts::new_full(tmp) } else { BuildOpts::new(tmp) };
+    let base = opt(args, "--tmp").map(PathBuf::from).map_or_else(|| BuildOpts::for_index(&out), BuildOpts::new);
+    let base = if full { base.with_full_poi() } else { base };
     let opts = BuildOpts {
         threads: opt(args, "--threads").map(|v| v.parse().unwrap()).unwrap_or(base.threads),
         mem_mb: opt(args, "--mem-mb").map(|v| v.parse().unwrap()).unwrap_or(base.mem_mb),
@@ -315,13 +315,10 @@ fn cmd_diff(args: &[String]) {
     let (a, b, name) = (Path::new(&args[2]), Path::new(&args[3]), &args[4]);
     // Every posting of each list, whatever its entity; the keys of each verified first, as a
     // walk of a damaged fst may not end.
-    let open = |dir: &Path| {
-        place_search::reader::SubIndex::open_verified(dir, name, u32::MAX).unwrap_or_else(|e| {
-            eprintln!("{e}");
-            std::process::exit(1)
-        })
-    };
-    let (sa, sb) = (open(a), open(b));
+    let (sa, sb) = place_search::reader::SubIndex::open_verified_pair(a, b, name, u32::MAX).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(1)
+    });
     let mut ia = sa.map.stream();
     let mut ib = sb.map.stream();
     let (mut only_a, mut only_b, mut same, mut changed) = (0u64, 0u64, 0u64, 0u64);

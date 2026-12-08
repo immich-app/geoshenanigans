@@ -278,7 +278,7 @@ fn an_index_is_compared_with_the_published_one_by_each_files_sha256() {
 // but the time it took: for queries of a place, a country, a typo, a prefix,
 // a context after a comma, none found, spaces around, and each limit, without
 // one the binding's default; addresses on the immich-profile core its
-// chain files pick, the others on the format 2 index. The index is the one
+// chain files pick, the others on the format 3 index. The index is the one
 // the sync built in the group's dir, which another opener finds built from
 // these files.
 #[tokio::test]
@@ -895,7 +895,7 @@ async fn searches_have_places_of_their_own() {
     assert_eq!(p.searches.available_permits(), 2);
 }
 
-// Each option is parsed on any dataset; cities' format 2 index refuses
+// Each option is parsed on any dataset; cities' format 3 index refuses
 // every option it doesn't honour, and addresses' immich-profile core
 // (the default dataset's) answers them.
 #[tokio::test]

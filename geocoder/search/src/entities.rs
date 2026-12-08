@@ -1,7 +1,7 @@
 //! Search entities over the geocoder's own records. Nothing here copies a name or a point:
 //! place nodes, boundary polygons and POI records are read from the mapped geocoder files, and
-//! the only derived table is the boundary slot list (polygon, then its label node or, without
-//! one, its label point).
+//! the only derived table is the pair of polygon bitmaps and their node and point columns.
+use crate::bitmap::Bitmap;
 use crate::extras::{record_ref, Extras, KIND_PLACE_NODE, KIND_POI, KIND_POLYGON};
 use crate::model::*;
 use memmap2::Mmap;
@@ -18,27 +18,9 @@ pub struct BoundarySlot {
     pub lng: f32,
 }
 
-/// A labelled slot in `places.bnd`: u32 polygon, u32 label node.
-pub const LABELLED_SLOT_BYTES: usize = 8;
-/// An unlabelled slot in `places.bnd`: u32 polygon, f32 lat, f32 lng.
-pub const UNLABELLED_SLOT_BYTES: usize = 12;
-/// The u32 after the slots of `places.bnd`: how many are labelled.
-pub const BOUNDARY_FOOTER_BYTES: usize = 4;
-
 impl BoundarySlot {
     pub fn linked(&self) -> bool {
         self.node != NO_DATA
-    }
-
-    /// Writes the slot as `places.bnd` holds it: a labelled one without its point, which is its
-    /// node's.
-    pub fn write(&self, w: &mut impl std::io::Write) -> std::io::Result<()> {
-        w.write_all(&self.poly.to_le_bytes())?;
-        if self.linked() {
-            return w.write_all(&self.node.to_le_bytes());
-        }
-        w.write_all(&self.lat.to_le_bytes())?;
-        w.write_all(&self.lng.to_le_bytes())
     }
 
     /// The records whose extra names are the slot's: its polygon, then its label node.
@@ -140,106 +122,97 @@ fn boundary_type(ap: &AdminPolygon, linked_node: Option<&PlaceNode>) -> Cow<'sta
     Cow::Owned(format!("admin{}", ap.admin_level))
 }
 
-/// The boundary slots of `places.bnd` (BOUNDARY_FILE): the labelled ones (LABELLED_SLOT_BYTES
-/// each), the unlabelled ones (UNLABELLED_SLOT_BYTES each), each ascending by polygon, then a u32:
-/// how many are labelled. A labelled slot's point is its label node's, read from the place nodes.
+/// Node ids, then points, in polygon order within each column. Each column's
+/// membership bitmap follows the data. The footer counts polygons and label nodes.
 pub struct Boundaries {
     map: Mmap,
+    polygons: usize,
     labelled: usize,
     unlabelled: usize,
+    bits: usize,
 }
 
 impl Boundaries {
-    /// The slots of `map`; an error for a file no build writes (no footer, or tables that do not
-    /// fill the file before it), which the slots themselves are not checked for.
-    pub fn open(map: Mmap) -> Result<Boundaries, String> {
-        let slots = map.len().checked_sub(BOUNDARY_FOOTER_BYTES).ok_or("a boundary file without a footer")?;
-        let labelled = u32::from_le_bytes(map[slots..].try_into().unwrap()) as usize;
-        let rest = labelled.checked_mul(LABELLED_SLOT_BYTES).and_then(|b| slots.checked_sub(b));
-        let rest = rest.ok_or_else(|| format!("{labelled} labelled boundary slots, past the end of the file"))?;
-        if rest % UNLABELLED_SLOT_BYTES != 0 {
-            return Err(format!("{rest} bytes of unlabelled boundary slots, not whole slots"));
+    pub fn open(map: Mmap) -> Result<Self, String> {
+        let footer = map.len().checked_sub(8).ok_or("missing boundary footer")?;
+        let read = |at| u32::from_le_bytes(map[at..][..4].try_into().unwrap()) as usize;
+        let (polygons, labelled) = (read(footer), read(footer + 4));
+        let bits = footer.checked_sub(Bitmap::bytes(polygons) * 2).ok_or("missing boundary bitmaps")?;
+        let points = bits.checked_sub(labelled.checked_mul(4).ok_or("invalid node count")?).ok_or("missing boundary nodes")?;
+        if points % 8 != 0 || labelled + points / 8 > polygons {
+            return Err("invalid boundary columns".into());
         }
-        Ok(Boundaries { map, labelled, unlabelled: rest / UNLABELLED_SLOT_BYTES })
+        Ok(Self { map, polygons, labelled, unlabelled: points / 8, bits })
     }
 
-    pub fn len(&self) -> usize {
-        self.labelled + self.unlabelled
+    fn bitmap(&self, linked: bool) -> Bitmap<'_> {
+        let offset = self.bits + if linked { 0 } else { Bitmap::bytes(self.polygons) };
+        Bitmap::new(&self.map[offset..], self.polygons).unwrap()
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
+    pub fn len(&self) -> usize { self.labelled + self.unlabelled }
+    pub fn is_empty(&self) -> bool { self.len() == 0 }
 
     fn u32_at(&self, at: usize) -> u32 {
-        u32::from_le_bytes(self.map[at..at + 4].try_into().unwrap())
+        u32::from_le_bytes(self.map[at..][..4].try_into().unwrap())
     }
 
-    /// The polygon of slot `pos` (below `len`).
-    fn poly_at(&self, pos: usize) -> u32 {
-        if pos < self.labelled {
-            return self.u32_at(pos * LABELLED_SLOT_BYTES);
-        }
-        self.u32_at(self.labelled * LABELLED_SLOT_BYTES + (pos - self.labelled) * UNLABELLED_SLOT_BYTES)
-    }
-
-    /// Every slot's position, in polygon order: the two tables merged.
     pub fn by_polygon(&self) -> impl Iterator<Item = usize> + '_ {
-        let (mut labelled, mut unlabelled) = (0, self.labelled);
-        std::iter::from_fn(move || {
-            let take_labelled = labelled < self.labelled && (unlabelled == self.len() || self.poly_at(labelled) < self.poly_at(unlabelled));
-            let next = if take_labelled { &mut labelled } else { &mut unlabelled };
-            (*next < self.len()).then(|| {
-                *next += 1;
-                *next - 1
-            })
+        self.slots_by_polygon().map(|(_, pos)| pos)
+    }
+
+    pub(crate) fn slots_by_polygon(&self) -> impl Iterator<Item = (u32, usize)> + '_ {
+        let (labels, points) = (self.bitmap(true), self.bitmap(false));
+        (0..self.polygons).filter_map(move |p| {
+            let pos = match labels.rank(p)? {
+                (rank, true) => rank,
+                _ => {
+                    let (rank, present) = points.rank(p)?;
+                    if !present || rank >= self.unlabelled { return None; }
+                    self.labelled + rank
+                }
+            };
+            Some((p as u32, pos))
         })
     }
 
-    /// Slot `pos` of the labelled ones, then the unlabelled ones; None past the last, and for a
-    /// slot no build writes: of a polygon the dataset does not hold, labelled by a node that is
-    /// not a hidden label of that polygon (PlacesSource::new), or with a label point off the
-    /// globe (NaN among them).
     pub fn at(&self, geo: &Index, pos: usize) -> Option<BoundarySlot> {
-        let slot = if pos < self.labelled {
-            let at = pos * LABELLED_SLOT_BYTES;
-            let (poly, node) = (self.u32_at(at), self.u32_at(at + 4));
+        let linked = pos < self.labelled;
+        let rank = if linked { pos } else { pos.checked_sub(self.labelled)? };
+        let poly = self.bitmap(linked).select(rank)?;
+        self.read(geo, poly as u32, pos)
+    }
+
+    pub(crate) fn read(&self, geo: &Index, poly: u32, pos: usize) -> Option<BoundarySlot> {
+        if poly >= geo.admin_polygon_count() { return None; }
+        if pos < self.labelled {
+            let node = self.u32_at(pos * 4);
             let pn = geo.place_node_record(node)?;
             if pn.is_visible() || pn._pad1 & PLACE_FLAG_LABEL_OF == 0 || pn.parent_poly_id != poly {
                 return None;
             }
-            BoundarySlot { poly, node, lat: pn.lat, lng: pn.lng }
+            Some(BoundarySlot { poly, node, lat: pn.lat, lng: pn.lng })
         } else if pos < self.len() {
-            let at = self.labelled * LABELLED_SLOT_BYTES + (pos - self.labelled) * UNLABELLED_SLOT_BYTES;
-            let (lat, lng) = (f32::from_bits(self.u32_at(at + 4)), f32::from_bits(self.u32_at(at + 8)));
-            if !coords_in_range(lat as f64, lng as f64) {
-                return None;
-            }
-            BoundarySlot { poly: self.u32_at(at), node: NO_DATA, lat, lng }
-        } else {
-            return None;
-        };
-        (slot.poly < geo.admin_polygon_count()).then_some(slot)
+            let at = self.labelled * 4 + (pos - self.labelled) * 8;
+            let (lat, lng) = (f32::from_bits(self.u32_at(at)), f32::from_bits(self.u32_at(at + 4)));
+            coords_in_range(lat as f64, lng as f64).then_some(BoundarySlot { poly, node: NO_DATA, lat, lng })
+        } else { None }
     }
 
-    /// The slot of polygon `poly` (each table is searched by polygon); None when there is none.
+    pub(crate) fn label_node(&self, poly: u32) -> Option<u32> {
+        let (rank, present) = self.bitmap(true).rank(poly as usize)?;
+        (present && rank < self.labelled).then(|| self.u32_at(rank * 4))
+    }
+
     pub fn find(&self, geo: &Index, poly: u32) -> Option<BoundarySlot> {
-        let search = |first: usize, n: usize, stride: usize| {
-            let (mut lo, mut hi) = (0usize, n);
-            while lo < hi {
-                let mid = lo + (hi - lo) / 2;
-                match self.u32_at(first + mid * stride).cmp(&poly) {
-                    std::cmp::Ordering::Equal => return Some(mid),
-                    std::cmp::Ordering::Less => lo = mid + 1,
-                    std::cmp::Ordering::Greater => hi = mid,
-                }
-            }
-            None
-        };
-        let unlabelled_at = self.labelled * LABELLED_SLOT_BYTES;
-        let pos = search(0, self.labelled, LABELLED_SLOT_BYTES)
-            .or_else(|| search(unlabelled_at, self.unlabelled, UNLABELLED_SLOT_BYTES).map(|k| self.labelled + k))?;
-        self.at(geo, pos)
+        let (rank, linked) = self.bitmap(true).rank(poly as usize)?;
+        if linked {
+            if rank >= self.labelled { return None; }
+            return self.read(geo, poly, rank);
+        }
+        let (rank, present) = self.bitmap(false).rank(poly as usize)?;
+        if !present || rank >= self.unlabelled { return None; }
+        self.read(geo, poly, self.labelled + rank)
     }
 }
 

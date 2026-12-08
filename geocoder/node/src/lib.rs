@@ -138,9 +138,10 @@ pub struct PlaceSearchOptions {
     pub build: Option<String>,
     /// Override the default `search` directory beside each region's dataset files. An
     /// override for a continental layout holds subdirectories named by region.
+    /// A build uses the reserved `.scratch` directory inside its index directory.
     pub index_dir: Option<String>,
-    /// Sort memory of a build on this device in MiB (default 16: the build's own memory then fits
-    /// a 32 MiB limit; the dataset's mapped files count apart, as `load` says).
+    /// Maximum sort memory of a build on this device in MiB (default 16). The v2 builder
+    /// reduces the budget under a tight process memory limit.
     #[napi(ts_type = "number")]
     pub build_memory_mb: Option<Input>,
     /// Build threads, one by default.
@@ -317,7 +318,7 @@ impl Geocoder {
     /// dir) rejects at once with "search index is being built" while a build (in this process or
     /// another) holds the index dir, rather than wait for it. A dataset holding the chain files (a
     /// mode beside every POI, whose selection builds the immich-profile core) searches with that
-    /// core, any other with the format 2 index, which
+    /// core, any other with the format 3 index, which
     /// answers no option of `searchPlaces`. The 'full' profile opens the full index the
     /// everything selection downloads, in its `full-search` dir unless `indexDir` names another,
     /// and builds none. After a patch, load the patched dataset and open place search on that

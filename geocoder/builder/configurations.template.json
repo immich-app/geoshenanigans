@@ -1384,7 +1384,7 @@
     }
   ],
   "search_index": {
-    "description": "Place search index of one selection: the immich-profile core. The selections in `shipped` publish it in every region under `dir`. Download each file into <dataset>/search/. A selection that takes the chain files (a mode beside every POI: full, no-addresses or admin, the admin dir with chains of its own place rows) builds the core on the device when none matches its files; every other selection builds the format 2 index there. See builder/PATCHING.md for the download target and measured sizes.",
+    "description": "Place search index of one selection: the immich-profile core. The selections in `shipped` publish it in every region under `dir`. Download each file into <dataset>/search/. A selection that takes the chain files (a mode beside every POI: full, no-addresses or admin, the admin dir with chains of its own place rows) builds the core on the device when none matches its files; every other selection builds the format 3 index there. See builder/PATCHING.md for the download target and measured sizes.",
     "dir": "{region}/search/{mode}/{quality}/{poi_tier}",
     "files": [
       "core.ent",

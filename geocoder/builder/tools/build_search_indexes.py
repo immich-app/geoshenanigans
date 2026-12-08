@@ -144,7 +144,8 @@ def build_one(out, cfg, sel, profile, binary, threads, mem_mb, scratch):
     if error:
         shutil.rmtree(index_dir, ignore_errors=True)
         return label, error
-    size = sum(os.path.getsize(os.path.join(index_dir, f)) for f in os.listdir(index_dir))
+    with os.scandir(index_dir) as entries:
+        size = sum(os.path.getsize(entry.path) for entry in entries if entry.is_file())
     print(f"  {label}: {size / 1e6:.1f} MB in {time.time() - start:.0f}s", flush=True)
     return label, None
 

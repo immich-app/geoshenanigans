@@ -7,9 +7,10 @@ export interface PlaceSearchOptions {
   /**
    * Overrides the search directory beside each dataset. Regional indexes go in subdirectories. A stamped dataset
    * (an installed generation) is never written: its index is built only into an indexDir outside it.
+   * A build uses the reserved .scratch directory inside its index directory.
    */
   indexDir?: string;
-  /** Sort memory in MiB when building the index. Defaults to 16. */
+  /** Maximum sort memory in MiB. Defaults to 16. The v2 builder uses smaller runs under a tight memory cap. */
   buildMemoryMb?: number;
   /** Build threads. Defaults to 1. */
   threads?: number;
@@ -23,7 +24,7 @@ export interface PlaceSearchOptions {
 }
 
 /**
- * Honoured where the dataset searches with the immich-profile core (a selection that ships it); the format 2
+ * Honoured where the dataset searches with the immich-profile core (a selection that ships it); the format 3
  * index of the other selections rejects every option it is given.
  */
 export interface SearchPlacesOptions {

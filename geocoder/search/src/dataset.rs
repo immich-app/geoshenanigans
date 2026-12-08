@@ -354,7 +354,7 @@ pub struct BuildOnDevice<'a> {
     /// Build an immutable generation without recording timings or a cache keyed by local inodes.
     pub portable: bool,
     pub threads: usize,
-    /// Sort-run memory (MiB): the build's peak is about this plus 8 MiB.
+    /// Maximum sort-run memory in MiB. The v2 builder also accounts for a tight cgroup limit.
     pub mem_mb: usize,
 }
 
@@ -459,7 +459,7 @@ pub fn open<'g>(geo: &'g Index, loaded: &Stamps, dir: &Path, index: &Path, on_de
         let _ = std::fs::remove_dir_all(index.join(BUILD_STAGE_DIR));
         let opts = BuildOpts {
             portable: on_device.portable, threads: on_device.threads, mem_mb: on_device.mem_mb, name_bundles: Some(search_files.clone()),
-            ..BuildOpts::new(index.join("tmp"))
+            ..BuildOpts::for_index(index)
         };
         let meta = index_meta(geo, &opts, &have);
         build_held(geo, &held_subs(geo, PLACES_SUB_INDEXES), &held, &opts, || Ok(meta.into()))?;
@@ -565,7 +565,7 @@ pub fn open_core(
     if read_only {
         return Err(format!("stale search index at {}", index.display()));
     }
-    let opts = BuildOpts { portable: on_device.portable, threads: on_device.threads, mem_mb: on_device.mem_mb, ..BuildOpts::new(index.join("tmp")) };
+    let opts = BuildOpts { portable: on_device.portable, threads: on_device.threads, mem_mb: on_device.mem_mb, ..BuildOpts::for_index(index) };
     build::build_core_held(geo, loaded, dir, &held, profile, &opts, &mut hashes)?;
     let core = CoreIndex::open_held(index, &held).map_err(|e| e.to_string())?;
     if !on_device.portable { let _ = hashes.save(&cache); }
@@ -617,7 +617,7 @@ pub fn open_full(
             return Ok((full, Origin::Current));
         }
     }
-    let opts = BuildOpts { threads: opts.threads, mem_mb: opts.mem_mb, ..BuildOpts::new_full(index.join("tmp")) };
+    let opts = BuildOpts { threads: opts.threads, mem_mb: opts.mem_mb, ..BuildOpts::for_index(index).with_full_poi() };
     build::build_profile_held(geo, loaded, dir, &held, build::Contents::Full, &opts, &mut hashes)?;
     let full = crate::index::FullIndex::open_held(index, &held).map_err(|e| e.to_string())?;
     let _ = hashes.save(&path);
@@ -667,7 +667,7 @@ impl FullPlaceSearch {
 /// The engine that answers Immich's queries over a dataset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Engine {
-    /// The format 2 index, which the device builds.
+    /// The format 3 index, which the device builds.
     V2,
     /// The immich-profile core.
     V3,
@@ -858,7 +858,7 @@ mod tests {
     /// The index of the dataset in `ci` built into `out` as `place-search build` builds one to ship.
     fn ship(ci: &Path, out: &Path) {
         let (geo, _) = load_dataset(ci);
-        let opts = BuildOpts::new(ci.join("tmp"));
+        let opts = BuildOpts::for_index(out);
         let meta = index_meta(&geo, &opts, &fingerprint(ci).unwrap());
         build_all(&geo, &held_subs(&geo, PLACES_SUB_INDEXES), out, &opts, || Ok(meta.into())).unwrap();
     }
@@ -873,7 +873,7 @@ mod tests {
     /// `place-search build --sub` of the sub-indexes `subs` of the dataset in `dir` into `index`.
     fn build_subs(dir: &Path, index: &Path, subs: &[&str]) -> Result<(), String> {
         let (geo, stamps) = load_dataset(dir);
-        let opts = BuildOpts::new(dir.join("tmp"));
+        let opts = BuildOpts::for_index(index);
         build_all(&geo, subs, index, &opts, || merged_meta(&geo, &stamps, &opts, dir, index, subs)).map(drop)
     }
 
@@ -1022,8 +1022,33 @@ mod tests {
     }
 
     #[test]
+    fn each_sub_index_needs_its_own_importance_file() {
+        let ds = TempDir::new("importance-files");
+        with_poi(["Testville", "Otherton"], "Old Mill").write(&ds.0);
+        let index = ds.0.join("search");
+        build_subs(&ds.0, &index, PLACES_SUB_INDEXES).unwrap();
+        let scratch = index.join(BUILD_SCRATCH_DIR);
+        std::fs::create_dir(&scratch).unwrap();
+        std::fs::write(scratch.join("places.imp"), b"abandoned run").unwrap();
+        let (geo, stamps) = load_dataset(&ds.0);
+        let (_, origin) = open(&geo, &stamps, &ds.0, &index, &BuildOnDevice::default()).unwrap();
+        assert_eq!(origin, Origin::Current);
+        assert!(scratch.is_dir());
+        assert!(!Engine::V2.index_files().contains(&BUILD_SCRATCH_DIR.to_owned()));
+        for f in ["places.imp", "poi.imp"] {
+            let path = index.join(f);
+            let bytes = std::fs::read(&path).unwrap();
+            assert!(is_complete(&geo, &index));
+            assert!(Engine::V2.index_files().contains(&f.to_owned()));
+            std::fs::remove_file(&path).unwrap();
+            assert!(!is_complete(&geo, &index));
+            std::fs::write(path, bytes).unwrap();
+        }
+    }
+
+    #[test]
     fn a_shipped_index_of_another_format_is_built_again() {
-        for (case, format) in [("format 1", Some(json!(1))), ("no format", None)] {
+        for (case, format) in [("format 2", Some(json!(2))), ("format 1", Some(json!(1))), ("no format", None)] {
             let (ci, ds) = (TempDir::new("ci-format"), TempDir::new("format"));
             dataset(["Testville", "Otherton"]).write(&ci.0);
             dataset(["Testville", "Otherton"]).write(&ds.0);

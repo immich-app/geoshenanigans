@@ -192,6 +192,15 @@ class BuildSearchIndexesTest(unittest.TestCase):
     def full_index_dir(self, sel):
         return os.path.join(self.out, sut.substitute(self.cfg["search_index"]["dir"], sel))
 
+    def test_index_sizes_exclude_build_workspace_directories(self):
+        self.write_output(["planet"])
+        with open(self.binary, "a") as f:
+            f.write('\nfor name in (".scratch", ".stage", ".core-rebuild"):\n    os.mkdir(os.path.join(out, name))\n')
+        with mock.patch.object(sut.os.path, "getsize", wraps=os.path.getsize) as getsize:
+            self.assertEqual(self.run_main(), 0)
+        self.assertTrue(getsize.call_args_list)
+        self.assertTrue(all(os.path.isfile(call.args[0]) for call in getsize.call_args_list))
+
     def test_with_full_it_builds_the_full_index_of_the_everything_selection_from_its_files_and_host_files(self):
         self.write_output(["planet", "europe"])
 
@@ -397,7 +406,7 @@ def ships_core(cfg, sel):
 
 def builds_core(sel):
     """Whether the selection's device build makes the immich-profile core: a mode dir beside every POI, which takes
-    the chain files that build reads. The rest build the format 2 index."""
+    the chain files that build reads. The rest build the format 3 index."""
     return sel["mode"] in ("full", "no-addresses", "admin") and sel["poi_tier"] == "all"
 
 
@@ -481,7 +490,7 @@ class TemplateTest(unittest.TestCase):
 
     def test_the_presets_ship_each_engine_where_it_is_used(self):
         # addresses and max download the immich-profile core and the chains its rebuild after a patch reads; cities,
-        # standard and streets build the format 2 index on the device and take no chains; everything downloads the
+        # standard and streets build the format 3 index on the device and take no chains; everything downloads the
         # full index and the files it was built from. A preset whose core is not published takes the chains to build
         # it on the device.
         cfg = load_template()

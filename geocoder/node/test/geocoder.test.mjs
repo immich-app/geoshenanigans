@@ -3,7 +3,7 @@
 // dataset as is,
 // rebuilds one shipped for other files, builds a missing one on the device, and refuses files
 // replaced under a loaded geocoder; a dataset holding the chain files searches with the
-// immich-profile core, any other with the format 2 index; the full profile opens only the full index the dataset
+// immich-profile core, any other with the format 3 index; the full profile opens only the full index the dataset
 // downloaded, and builds none. A transport unit streamed into its decoder becomes its files,
 // each of its sha256, or leaves the dir as it was.
 //
@@ -590,7 +590,7 @@ test('a dataset holding the chain files searches with the immich-profile core', 
 
   assert.ok(readdirSync(join(dir, 'search')).includes('core.ent'));
   assert.deepEqual(await names(geocoder, 'testville'), ['Testville']);
-  // The core honours the options the format 2 index rejects: the place's own country keeps it.
+  // The core honours the options the format 3 index rejects: the place's own country keeps it.
   const [testville] = JSON.parse(await geocoder.searchPlaces('testville'));
   assert.deepEqual(Object.keys(testville).sort(),
     ['admin1name', 'admin2name', 'country', 'country_code', 'latitude', 'longitude', 'name', 'type']);

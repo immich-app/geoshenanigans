@@ -721,9 +721,9 @@ take the chain and importance files the device build reads. The selections in
 `search_index.shipped` (the full mode beside every POI: addresses and max)
 also download the core; the others build it on the device, and again after
 each patch, as the shipped ones do. Every other selection (cities, standard,
-streets) builds the format 2 index described below on the device and takes no
+streets) builds the format 3 index described below on the device and takes no
 chain files. The binding (`openPlaceSearch`) searches a dataset holding
-`search_chains.bin` with the core, and any other with the format 2 index.
+`search_chains.bin` with the core, and any other with the format 3 index.
 
 On planet-b, the eleven format 14 files for Addresses (full mode, all
 POIs) total 680.20 MiB to download with zstd 1.5.7 at level 18 and
@@ -784,17 +784,26 @@ place_cells, place_hidden, place_nodes, poi_records, strings_core,
 strings_layout.json, strings_poi), so an
 index built beside one boundary tier is built again beside the other, whose
 arcs its label points would not lie on, and the layout of its files
-(`format`, 2); the binding (`openPlaceSearch`) uses an index only while the
+(`format`, 3); the binding (`openPlaceSearch`) uses an index only while the
 files beside it hash the same and it has the binding's layout. Any other
 index, or none, is built there from the files first, on one thread, within
 32 MiB.
 
-Each sub-index (`places`, `poi`) is an fst of the folded names whose values
-are byte offsets into `<sub>.post`, which holds every key's posting list in
-key order, and a prefix table (`<sub>.pfx.fst`, `<sub>.pfx`). `places.bnd`
-holds a labelled boundary as its polygon and label node, whose point
-`place_hidden.bin` holds, and an unlabelled one as its polygon and point on
-surface.
+The builder reserves `<index>/.scratch` for temporary runs and removes stale
+runs there under the index lock. With an explicit `--tmp DIR`, it creates
+a private workspace inside `DIR` and leaves the supplied directory in place.
+
+Each sub-index (`places`, `poi`) maps folded names to key ordinals in its fst.
+In `<sub>.post`, a ranked bitmap separates plain single postings from lists.
+The single postings pack the entity id and trailing-word flag. The lists
+preserve ranking and name metadata, with an offset sample every eight lists.
+The builder stages one importance value per entity with positioned writes to scratch
+and packs the values in entity order into `<sub>.imp`. With a cgroup limit of
+64 MiB or less it also reduces the name batch size and limits the sort runs
+to a quarter of the cap, subject to the minimum budget per worker. Short prefixes
+use `<sub>.pfx.fst` and `<sub>.pfx`. In `places.bnd`, two polygon bitmaps
+index label nodes and points on surface. A labelled polygon takes its point
+from its hidden node.
 
 - **Shipped**: the selections in `search_index.shipped` of
   `configurations.template.json` publish their immich-profile core in every
@@ -803,7 +812,7 @@ surface.
   `<dataset>/search/`.
 - **Built on the device**: every other selection, the first time place search
   opens: the core where the selection takes the chain files, else the format
-  2 index. An installed generation is stamped and immutable: the binding
+  3 index. An installed generation is stamped and immutable: the binding
   builds its index only into an `indexDir` outside it, from the stamp's
   hashes, and refuses to build one inside it.
 - **Never patched**: the index sits outside the variant dirs (the patcher

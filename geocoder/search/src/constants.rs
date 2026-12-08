@@ -51,6 +51,8 @@ pub const PARTIAL_MIN_CHARS: usize = 3;
 pub const PARTIAL_CAP: usize = 256;
 /// The place nodes the index build holds at once to fill them in name order: 3 MiB a worker.
 pub const NAME_BATCH_NODES: u32 = 1 << 17;
+/// Leave room for dirty sort-run pages alongside the Node runtime on a capped device.
+pub const LEAN_NAME_BATCH_NODES: u32 = 1 << 13;
 /// Prefixes up to PREFIX_TABLE_ALL_CHARS chars, and longer ones up to PREFIX_TABLE_MAX_CHARS
 /// that start at least HEAVY_PREFIX_MIN_KEYS keys, are answered from a precomputed table.
 pub const PREFIX_TABLE_ALL_CHARS: usize = 2;
@@ -84,14 +86,14 @@ pub const DATASET_FULL_SEARCH_DIR: &str = "full-search";
 pub const META_FILE: &str = "search_meta.json";
 /// The layout of the index files (the lists and their offsets, the boundary slots), recorded in
 /// META_FILE as META_FORMAT_KEY: an index of another is built again, never read.
-pub const PLACES_INDEX_FORMAT: u64 = 2;
+pub const PLACES_INDEX_FORMAT: u64 = 3;
 pub const META_FORMAT_KEY: &str = "format";
 /// The META_FILE field that holds the dataset's file hashes (dataset.rs).
 pub const META_DATASET_KEY: &str = "dataset";
 /// The sub-indexes an index can hold, in build order.
 pub const PLACES_SUB_INDEXES: &[&str] = &["places", "poi"];
 /// The files `<sub>.<ext>` of each sub-index: its keys, their postings and its prefix table.
-pub const SUB_INDEX_EXTS: [&str; 4] = ["fst", "post", "pfx.fst", "pfx"];
+pub const SUB_INDEX_EXTS: [&str; 5] = ["fst", "post", "pfx.fst", "pfx", "imp"];
 /// The boundary slots of the places sub-index.
 pub const BOUNDARY_FILE: &str = "places.bnd";
 /// Hashes of the dataset files beside an index, with the stat each was taken at (not shipped).
@@ -103,8 +105,7 @@ pub const HOST_SEARCH_DATA_DIR: &str = "data";
 pub const HASH_READ_BUFFER: usize = 256 * 1024;
 
 // ---- build
-/// Default memory for sort runs (all threads together). At 16 the build fits a 32 MiB cgroup for
-/// every set (peak anonymous 13-24 MiB, minimal to max); 64 measured no faster on one core.
+/// Default maximum memory for sort runs, shared by all threads.
 pub const DEFAULT_RUN_BUDGET_MB: usize = 16;
 /// Percent of a sort run's memory that holds key bytes; the rest holds its entries.
 pub const RUN_ARENA_PERCENT: usize = 60;
@@ -125,10 +126,14 @@ pub const RUN_READ_BUFFER: usize = 64 * 1024;
 /// Sort runs merged at once; more are first merged in groups of this many into longer runs
 /// (bounds the merge's read buffers, and the readahead it keeps in the page cache).
 pub const MERGE_FAN_IN: usize = 16;
+/// Small device sort buffers spill more posting runs. They share the same total read buffer.
+pub const POSTING_MERGE_FAN_IN: usize = 64;
 /// Write buffer of each file the build writes.
 pub const WRITE_BUFFER: usize = 64 * 1024;
 /// Directory inside the index directory a build writes into before moving its files over.
 pub const BUILD_STAGE_DIR: &str = ".stage";
+/// Reserved workspace for an index build without an explicit scratch directory.
+pub const BUILD_SCRATCH_DIR: &str = ".scratch";
 /// Directory inside the staging directory the files a build replaces are moved to until it is done.
 pub const BUILD_ASIDE_DIR: &str = ".replaced";
 

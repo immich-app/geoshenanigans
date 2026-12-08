@@ -54,7 +54,7 @@ fn core_membership_counts_and_names_follow_the_dataset() {
     let mut files = Vec::new();
     for threads in [1, 4, 16] {
         let out = tmp.0.join(threads.to_string());
-        let opts = BuildOpts { threads, ..BuildOpts::new(out.join("tmp")) };
+        let opts = BuildOpts { threads, ..BuildOpts::for_index(&out) };
         build_core(&geo, &stamps, &set, &out, Profile::Immich, &opts).unwrap();
         let bytes: Vec<_> = crate::constants::CORE_FILES.iter().copied()
             .chain(crate::constants::DEVICE_CORE_FILES)
@@ -666,7 +666,7 @@ fn full_records_read_outline_bounds_and_optional_host_object_ids() {
     let e = EntityRef::new(EntityKind::Area, poly).unwrap();
     let out = tmp.0.join("full-index");
     let stamps = crate::dataset::load(&tmp.0, || Ok(())).unwrap().1;
-    build_core(&geo, &stamps, &tmp.0, &out, Profile::Full, &BuildOpts::new(out.join("tmp"))).unwrap();
+    build_core(&geo, &stamps, &tmp.0, &out, Profile::Full, &BuildOpts::for_index(&out)).unwrap();
     let core = CoreIndex::open(&out).unwrap();
     let mut expected =
         BBox { min_lat: f64::INFINITY, min_lon: f64::INFINITY, max_lat: f64::NEG_INFINITY, max_lon: f64::NEG_INFINITY };
@@ -728,7 +728,7 @@ fn full_core_is_independent_of_worker_count_and_immich_ignores_host_files() {
             &set,
             &dir,
             profile,
-            &BuildOpts { threads, ..BuildOpts::new(dir.join("tmp")) },
+            &BuildOpts { threads, ..BuildOpts::for_index(&dir) },
         )
         .unwrap();
         crate::constants::CORE_FILES.iter().map(|f| fs::read(dir.join(f)).unwrap()).collect::<Vec<_>>()
@@ -757,7 +757,7 @@ fn absent_parent_levels_keep_the_same_tuple_order_as_shipped_chain_ids() {
             &set,
             &out,
             Profile::Immich,
-            &BuildOpts::new(out.join("tmp")),
+            &BuildOpts::for_index(&out),
         )
         .unwrap();
         crate::constants::CORE_FILES.iter().map(|f| fs::read(out.join(f)).unwrap()).collect::<Vec<_>>()
@@ -776,23 +776,34 @@ fn a_build_cleans_its_default_scratch_and_preserves_shared_scratch() {
     let mut f = Geo::default();
     f.place("Town", 1, 1., 1.);
     let geo = f.load(&set);
-    let run = |scratch: &std::path::Path| {
+    use crate::constants::BUILD_SCRATCH_DIR;
+
+    let run = |opts: BuildOpts| {
         build_core(
             &geo,
             &crate::dataset::core_stamps(&set).unwrap(),
             &set,
             &out,
             Profile::Immich,
-            &BuildOpts::new(scratch.into()),
+            &opts,
         )
         .unwrap()
     };
-    run(&out.join("tmp"));
-    assert!(!out.join("tmp").exists());
+    let caller_tmp = out.join("tmp");
+    fs::create_dir_all(&caller_tmp).unwrap();
+    let keep = caller_tmp.join("keep");
+    fs::write(&keep, b"caller data").unwrap();
+    let scratch = out.join(BUILD_SCRATCH_DIR);
+    let stale = scratch.join("core-interrupted").join("terms.run");
+    fs::create_dir_all(stale.parent().unwrap()).unwrap();
+    fs::write(&stale, b"abandoned sort run").unwrap();
+    run(BuildOpts::for_index(&out));
+    assert!(!scratch.exists());
+    assert_eq!(fs::read(keep).unwrap(), b"caller data");
     let shared = tmp.0.join("shared");
     let other = shared.join(format!("core-{}-0", std::process::id()));
     fs::create_dir_all(&other).unwrap();
-    run(&shared);
+    run(BuildOpts::new(shared.clone()));
     assert!(other.is_dir());
     assert_eq!(fs::read_dir(shared).unwrap().count(), 1);
 }
@@ -847,7 +858,7 @@ fn country_names_use_only_their_identity_spelling() {
     f.area_tags(country, &[("name:en", "Saint Lucia"), ("name:fr", "Sainte-Lucie")]);
     let geo = f.load(&set);
     let stamps = crate::dataset::load(&set, || Ok(())).unwrap().1;
-    build_core(&geo, &stamps, &set, &tmp.0, Profile::Immich, &BuildOpts::new(tmp.0.join("tmp"))).unwrap();
+    build_core(&geo, &stamps, &set, &tmp.0, Profile::Immich, &BuildOpts::for_index(&tmp.0)).unwrap();
     let core = CoreIndex::open(&tmp.0).unwrap();
     assert_eq!(core.terms.exact(TermKind::Country, "sainte lucie")[0].word, "sainte lucie");
     for (kind, token, present) in [
@@ -882,7 +893,7 @@ fn core_stats_account_for_the_term_build() {
     f.place("Town", 1, 0.5, 0.5);
     let geo = f.load(&set);
     let stamps = crate::dataset::load(&set, || Ok(())).unwrap().1;
-    build_core(&geo, &stamps, &set, &tmp.0, Profile::Immich, &BuildOpts::new(tmp.0.join("tmp"))).unwrap();
+    build_core(&geo, &stamps, &set, &tmp.0, Profile::Immich, &BuildOpts::for_index(&tmp.0)).unwrap();
     let meta: serde_json::Value = serde_json::from_slice(&fs::read(tmp.0.join("search_meta.json")).unwrap()).unwrap();
     let stats = &meta["core"];
     for field in ["chain_s", "members_s", "emit_s", "sort_s", "merge_s", "fst_s", "prefix_s"] {
@@ -905,7 +916,7 @@ fn an_unranked_area_uses_its_label_points_country_for_its_search_rank() {
     f.area_rank(region, 0);
     let geo = f.load(&set);
     let stamps = crate::dataset::core_stamps(&set).unwrap();
-    build_core(&geo, &stamps, &set, &tmp.0, Profile::Immich, &BuildOpts::new(tmp.0.join("tmp"))).unwrap();
+    build_core(&geo, &stamps, &set, &tmp.0, Profile::Immich, &BuildOpts::for_index(&tmp.0)).unwrap();
     let core = CoreIndex::open(&tmp.0).unwrap();
     let records = CoreRecords::open(&geo, &set).unwrap();
     let id = (0..core.entities.len()).find(|&id| core.entities.get(id).unwrap().record() == region).unwrap();
@@ -1554,7 +1565,7 @@ fn exported_chains_keep_nested_peers_and_skip_ineligible_rows() {
             &set,
             &out,
             Profile::Immich,
-            &BuildOpts::new(out.join("tmp")),
+            &BuildOpts::for_index(&out),
         )
         .unwrap();
         crate::constants::CORE_FILES.iter().map(|f| fs::read(out.join(f)).unwrap()).collect::<Vec<_>>()
@@ -1638,7 +1649,7 @@ fn another_modes_place_rows_take_the_chain_set_of_the_boundaries_with_their_own_
     let build = |name: &str| {
         let out = tmp.0.join(name);
         let stamps = crate::dataset::core_stamps(&own_set).unwrap();
-        build_core(&own_geo, &stamps, &own_set, &out, Profile::Immich, &BuildOpts::new(out.join("tmp"))).unwrap();
+        build_core(&own_geo, &stamps, &own_set, &out, Profile::Immich, &BuildOpts::for_index(&out)).unwrap();
         CORE_FILES.iter().map(|f| fs::read(out.join(f)).unwrap()).collect::<Vec<_>>()
     };
     let computed = build("computed");
@@ -1685,7 +1696,7 @@ fn only_full_search_indexes_localities_dwellings_farms_squares_and_boroughs() {
         let mut first = None;
         for threads in [1, 4, 16] {
             let out = tmp.0.join(format!("{expected}-{threads}"));
-            let opts = BuildOpts { threads, ..BuildOpts::new(out.join("tmp")) };
+            let opts = BuildOpts { threads, ..BuildOpts::for_index(&out) };
             build_core(&geo, &stamps, &set, &out, profile, &opts).unwrap();
             assert_eq!(CoreIndex::open(&out).unwrap().entities.len(), expected);
             let bytes: Vec<_> = crate::constants::CORE_FILES.iter().map(|f| fs::read(out.join(f)).unwrap()).collect();
@@ -1745,7 +1756,7 @@ fn only_the_device_profile_turns_off_dictionary_read_ahead() {
     let stamps = crate::dataset::core_stamps(&set).unwrap();
     for (profile, sparse) in [(Profile::Immich, true), (Profile::Full, false)] {
         let out = tmp.0.join(profile.as_str());
-        build_core(&geo, &stamps, &set, &out, profile, &BuildOpts::new(out.join("tmp"))).unwrap();
+        build_core(&geo, &stamps, &set, &out, profile, &BuildOpts::for_index(&out)).unwrap();
         let _core = CoreIndex::open(&out).unwrap();
         let maps = fs::read_to_string("/proc/self/smaps").unwrap();
         for name in ["core.fst", "core.post", "core.pfx.fst", "core.pfx"] {
@@ -1843,7 +1854,7 @@ fn a_device_area_displays_the_exact_point_sampled_for_its_chain() {
     let geo = f.load(&tmp.0);
     let out = tmp.0.join("index");
     let stamps = crate::dataset::core_stamps(&tmp.0).unwrap();
-    build_core(&geo, &stamps, &tmp.0, &out, Profile::Immich, &BuildOpts::new(out.join("tmp"))).unwrap();
+    build_core(&geo, &stamps, &tmp.0, &out, Profile::Immich, &BuildOpts::for_index(&out)).unwrap();
     let core = CoreIndex::open(&out).unwrap();
     let records = CoreRecords::for_index(&geo, &tmp.0, &core).unwrap();
     AREA_CENTRES.with(|n| n.set(0));
