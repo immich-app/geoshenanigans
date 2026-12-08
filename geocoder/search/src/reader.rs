@@ -26,6 +26,16 @@ fn map(path: &Path) -> Result<Mmap, String> {
     Ok(m)
 }
 
+fn read_current_meta(dir: &Path) -> Result<serde_json::Value, String> {
+    let path = dir.join(META_FILE);
+    let data = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let meta: serde_json::Value = serde_json::from_slice(&data).map_err(|e| format!("{}: {e}", path.display()))?;
+    if !is_current_format(&meta) {
+        return Err(format!("{}: an index of format {}, not {PLACES_INDEX_FORMAT}: build it again", dir.display(), meta[META_FORMAT_KEY]));
+    }
+    Ok(meta)
+}
+
 pub struct SubIndex {
     /// Values are key ordinals in lexical order.
     pub map: Keys<Mmap>,
@@ -62,6 +72,18 @@ impl SubIndex {
     /// key, which a damaged file can make a walk of no end. The prefix table's fst is not
     /// verified: a tool that walks it verifies it as well. A query's open takes neither.
     pub fn open_verified(dir: &Path, name: &str, entities: u32) -> Result<Self, String> {
+        read_current_meta(dir)?;
+        Self::open_for_walk(dir, name, entities)
+    }
+
+    /// Check both format stamps before reading either set of postings.
+    pub fn open_verified_pair(a: &Path, b: &Path, name: &str, entities: u32) -> Result<(Self, Self), String> {
+        read_current_meta(a)?;
+        read_current_meta(b)?;
+        Ok((Self::open_for_walk(a, name, entities)?, Self::open_for_walk(b, name, entities)?))
+    }
+
+    fn open_for_walk(dir: &Path, name: &str, entities: u32) -> Result<Self, String> {
         let sub = Self::open(dir, name, entities)?;
         let [keys, ..] = sub_index_files(name).map(|f| dir.join(f));
         sub.map.verify().map_err(|e| format!("{}: {e}", keys.display()))?;
@@ -160,13 +182,7 @@ impl<'g> SearchIndex<'g> {
     /// for an index of another format (PLACES_INDEX_FORMAT) or of another count of place nodes, and for
     /// a meta file, an fst or a boundary file no build writes.
     pub fn open(geo: &'g Index, dir: &Path, extras: Option<&str>, iso: Option<&str>) -> Result<Self, String> {
-        let meta: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(dir.join(META_FILE)).map_err(|e| format!("{META_FILE}: {e}"))?,
-        )
-        .map_err(|e| format!("{META_FILE}: {e}"))?;
-        if !is_current_format(&meta) {
-            return Err(format!("{}: an index of format {}, not {PLACES_INDEX_FORMAT}: build it again", dir.display(), meta[META_FORMAT_KEY]));
-        }
+        let meta = read_current_meta(dir)?;
         let extras = match (has_extra_names(&meta), extras) {
             (true, Some(p)) => Some(Extras::open(p)?),
             (true, None) => return Err("index was built with extra names: pass the extra-names file".into()),
@@ -538,6 +554,20 @@ mod tests {
             }
             std::fs::write(out.join(f), whole).unwrap();
         }
+    }
+
+    #[test]
+    fn a_format_two_index_with_an_importance_file_is_refused_by_a_verified_open() {
+        let dir = TempDir::new("outdated-sub-index");
+        let (geo, out) = built(&dir);
+        let entities = geo.place_node_count() + geo.admin_polygon_count();
+        assert!(out.join("places.imp").is_file());
+        let path = out.join(META_FILE);
+        let mut meta: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        meta[META_FORMAT_KEY] = serde_json::json!(2);
+        std::fs::write(&path, serde_json::to_vec(&meta).unwrap()).unwrap();
+        let err = SubIndex::open_verified(&out, "places", entities).err().unwrap();
+        assert!(err.contains("format 2"), "{err}");
     }
 
     #[test]

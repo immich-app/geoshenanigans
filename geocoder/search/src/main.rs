@@ -315,13 +315,10 @@ fn cmd_diff(args: &[String]) {
     let (a, b, name) = (Path::new(&args[2]), Path::new(&args[3]), &args[4]);
     // Every posting of each list, whatever its entity; the keys of each verified first, as a
     // walk of a damaged fst may not end.
-    let open = |dir: &Path| {
-        place_search::reader::SubIndex::open_verified(dir, name, u32::MAX).unwrap_or_else(|e| {
-            eprintln!("{e}");
-            std::process::exit(1)
-        })
-    };
-    let (sa, sb) = (open(a), open(b));
+    let (sa, sb) = place_search::reader::SubIndex::open_verified_pair(a, b, name, u32::MAX).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(1)
+    });
     let mut ia = sa.map.stream();
     let mut ib = sb.map.stream();
     let (mut only_a, mut only_b, mut same, mut changed) = (0u64, 0u64, 0u64, 0u64);
