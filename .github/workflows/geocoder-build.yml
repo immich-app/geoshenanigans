@@ -1279,10 +1279,12 @@ jobs:
       # the build is stopped. A failed one is left out (its clients build
       # theirs on the device) and fails the run once the data is up: Compress
       # index files reads the status.
-      # The device search measurements (search_budgets.py) start beside it, at
-      # idle priority, on the budget's CPUs (cpu_budget.sh --cpus), as does all
-      # of the night's work from here while they run: no more CPUs than the
-      # quota, so they take only the CPU time the rest leaves. Their scratch
+      # The device search measurements (search_budgets.py) start beside it, on
+      # the budget's CPUs (cpu_budget.sh --cpus), as does all of the night's
+      # work from here while they run: no more CPUs than the quota. Their
+      # builds and hashing run at idle priority, so they take only the CPU
+      # time the rest leaves; the process that schedules them does not, as it
+      # takes the scratch ledger's lock the patch jobs wait for. Their scratch
       # leaves compression's and the place search's (scratch_reserve.sh) and
       # shares the rest with the patch jobs (scratch_ledger.py).
       - name: Build place search indexes
@@ -1302,7 +1304,7 @@ jobs:
           # of its work is done.
           # shellcheck disable=SC2016
           setsid nohup bash -c '"$@"; echo $? > "$0"' "$WORKDIR/device-budgets.status" \
-            chrt --idle 0 "$TOOLS/place_search_indexes.sh" "$WORKDIR/output" \
+            "$TOOLS/place_search_indexes.sh" "$WORKDIR/output" \
             "$GITHUB_WORKSPACE/geocoder/search/target/release/place-search" "$RUNNER_TEMP/search.status" 0 \
             --device-budgets "$WORKDIR/device-budgets.json" --scratch-ledger "$WORKDIR/scratch.claims" \
             --scratch-reserve-kib "$("$TOOLS/scratch_reserve.sh" --place-search "$WORKDIR/place-search.status" \

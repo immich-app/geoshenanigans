@@ -162,6 +162,7 @@ FAKE_PLACE_SEARCH = """#!/bin/sh
 name=$(ls "$2")
 echo "start $$ $name $(date +%s.%N) ${5:-none}" >> "$FAKE_LOG"
 echo "group $$ $(ps -o pgid= -p $$ | tr -d ' ')" >> "$FAKE_LOG"
+echo "policy $$ $(chrt -p $$ | head -1 | awk '{print $NF}')" >> "$FAKE_LOG"
 case "$name" in
   stall*) exec sleep 60 ;;
   fail*) exit 1 ;;
@@ -266,6 +267,28 @@ class DeviceRunnerTest(unittest.TestCase):
         with mock.patch.object(sut, "deadline_seconds", return_value=1.5):
             self.assertIsNone(self.publish(["starved"], jobs=1, seconds=60))
         self.assertGreater(time.monotonic() - start, 1.5)
+
+    # The builds take only the CPU time the night's other work leaves, as does the hashing of their inputs, but the
+    # process that schedules them takes the scratch ledger's lock, which the patch scheduler waits for: it keeps its
+    # priority, or the patches would wait on a process the CPUs serve last.
+    def test_builds_and_hashing_run_at_idle_priority_and_their_scheduler_does_not(self):
+        from unittest import mock
+        cfg, out = self.catalog(["ok1", "ok2"])
+        hashed = []
+
+        def sha256(path):
+            hashed.append(os.sched_getscheduler(0))
+            return path.name
+        with mock.patch.object(sut, "sha256", side_effect=sha256):
+            files = sut.aggregate_files(cfg, out, "planet", 2)
+        self.assertEqual(sorted(files), ["planet/ok1/ok1.bin", "planet/ok2/ok2.bin"])
+        self.assertEqual(hashed, [os.SCHED_IDLE, os.SCHED_IDLE])
+        self.assertEqual(os.sched_getscheduler(0), os.SCHED_OTHER)
+
+        with mock.patch.dict(os.environ, FAKE_LOG=str(self.log)):
+            sut.measure_aggregate(cfg, out, "planet", str(self.binary), 2)
+        self.assertEqual([line[2] for line in self.lines("policy")], ["SCHED_IDLE"] * 4)
+        self.assertEqual(os.sched_getscheduler(0), os.SCHED_OTHER)
 
     # place_search_indexes.sh ends the measurements' process group once search_budgets.py ends, whatever ended it:
     # a build must be in it.

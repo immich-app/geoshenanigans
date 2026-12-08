@@ -900,9 +900,10 @@ class PostBuildTest(unittest.TestCase):
                                    "--scratch-ledger": os.path.join(work, "scratch.claims"),
                                    "--scratch-reserve-kib": str(16 << 20),
                                    "--previous-catalog": os.path.join(work, "prev-state", "configurations.json")})
-        # The measurements run at idle priority, the place search does not, and both run on the budget's CPUs, as
-        # does the step's own shell and so every step that starts while the measurements run.
-        self.assertIn("SCHED_IDLE", written(os.path.join(root, "device.policy")))
+        # Neither job starts at idle priority: the measurements put their own builds there (search_budgets.py), not
+        # the process that takes the scratch ledger's lock beside the patch scheduler. Both run on the budget's CPUs,
+        # as does the step's own shell and so every step that starts while the measurements run.
+        self.assertIn("SCHED_OTHER", written(os.path.join(root, "device.policy")))
         self.assertIn("SCHED_OTHER", written(os.path.join(root, "place.policy")))
         budget_cpus = written(os.path.join(work, "budget.cpus")).strip()
         expected = budget_cpus.split(",")

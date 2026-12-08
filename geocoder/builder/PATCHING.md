@@ -751,12 +751,16 @@ holds it as the admin boundary gate does (`latest.json` keeps the build
 before, the cleanup keeps every build) and fails the run at its end, which the
 watchdog retries. Standalone compression can measure synchronously.
 
-The device job runs at idle priority (`SCHED_IDLE`) on the budget's CPUs
-(`cpu_budget.sh --cpus`: the first in the job's affinity, as many as its CPU
-quota allows), one build per four of them at once. Each step that starts while
-it runs is pinned to the same CPUs. With no more CPUs than its quota the job is
-never throttled, so the device builds take only the CPU time that compression,
-the place search and the patches leave, and add none of theirs to it.
+The device job runs on the budget's CPUs (`cpu_budget.sh --cpus`: the first in
+the job's affinity, as many as its CPU quota allows), one build per four of
+them at once. Each step that starts while it runs is pinned to the same CPUs.
+Its builds and the hashing of their inputs run at idle priority (`SCHED_IDLE`).
+With no more CPUs than its quota the job is never throttled, so the device
+builds take only the CPU time that compression, the place search and the
+patches leave, and add none of theirs to it. The process that schedules the
+builds keeps its priority: it takes the scratch ledger's lock (below), which
+the patch scheduler waits for, and at idle priority it could hold the lock
+while the CPUs serve everything else first.
 
 Each build has a deadline: the compressor's child deadline for the bytes the
 search reads, counted in the time the build ran or was blocked, never the time

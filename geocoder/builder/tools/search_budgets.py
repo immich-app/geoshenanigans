@@ -45,8 +45,8 @@ REGIONAL_MARGIN_NUMERATOR = 5
 REGIONAL_MARGIN_DENOMINATOR = 4
 PORTABLE_CORE_FIELDS = ("entities", "terms", "postings", "bytes", "dataset")
 
-# Background measurements take the CPU time the night's other work leaves (idle priority on the job's
-# CPUs), one build per DEVICE_JOB_DIVISOR CPUs of its budget at once.
+# Background measurements take the CPU time the night's other work leaves (their builds and the hashing of their
+# inputs at idle priority on the job's CPUs), one build per DEVICE_JOB_DIVISOR CPUs of its budget at once.
 DEVICE_JOB_DIVISOR = 4
 # A build holds its staged index and its sort files until it ends. A selection without a figure in the
 # previous catalog is admitted at the largest planet build's, with headroom: planet Max measured
@@ -57,6 +57,7 @@ PREVIOUS_MARGIN_NUMERATOR = 5
 PREVIOUS_MARGIN_DENOMINATOR = 4
 POLL_SECONDS = 0.2
 CLOCK_TICKS = os.sysconf("SC_CLK_TCK")
+IDLE_PRIORITY = os.sched_param(0)
 LEDGER_HOLDER = "device"
 # Format 3 sizes its sort runs by the device's memory cap: a quarter of a cap of 64 MiB or less, down to
 # place-search's LEAN_MIN_RUN_BUDGET_MB (8 MiB) at 32 MiB. Smaller runs can cross the merge's fan-in and add a
@@ -147,6 +148,12 @@ def signature(paths, files):
     return hashlib.sha256(json.dumps(identity(paths, files), separators=(",", ":")).encode()).hexdigest()
 
 
+def idle():
+    """Moves the calling thread to idle priority (SCHED_IDLE), where it runs only on CPU time no other work wants. The
+    thread that takes the scratch ledger's lock, which the patch scheduler waits for, stays where it is."""
+    os.sched_setscheduler(0, os.SCHED_IDLE, IDLE_PRIORITY)
+
+
 def aggregate_files(cfg, out, aggregate, jobs):
     # Only immutable aggregate inputs enter the background read; shipped cores are still being written.
     paths = {str(Path(p).relative_to(out)) for p in index_files(Path(out) / aggregate, search=False)}
@@ -156,7 +163,7 @@ def aggregate_files(cfg, out, aggregate, jobs):
         src = Path(out) / path
         return {"size_raw": src.stat().st_size, "sha256": sha256(src)}
 
-    with ThreadPoolExecutor(max_workers=jobs) as pool:
+    with ThreadPoolExecutor(max_workers=jobs, initializer=idle) as pool:
         return dict(zip(needed, pool.map(describe, needed)))
 
 
@@ -202,7 +209,7 @@ class Child:
             cmd = [binary, "measure-device", self.directory / "dataset", self.directory / "index"]
             if task.memory_cap is not None:
                 cmd += ["--memory-cap", str(task.memory_cap)]
-            self.proc = subprocess.Popen(cmd, stdout=self.stdout, stderr=self.stderr)
+            self.proc = subprocess.Popen(cmd, stdout=self.stdout, stderr=self.stderr, preexec_fn=idle)
         except BaseException:
             self.close()
             raise
