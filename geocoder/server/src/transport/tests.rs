@@ -1108,7 +1108,7 @@ fn cities_place_coordinates_round_trip_through_transport_and_the_reader() {
     let scale = 1u32 << CITIES_GRID_K;
     let lat_base = 90 * scale + 5;
     let lng_base = 180 * scale - 9;
-    // One type (2), no names, and two coordinate deltas at widths 2 and 1.
+    // Both rows have type 2 and name rank 0. The delta widths are 2 and 1.
     // The rows have deltas (0, 0) and (3, 1) from the bases.
     let nodes = [
         &[4, 0, 0, 0, 0b0011_1000][..],
@@ -1118,7 +1118,7 @@ fn cities_place_coordinates_round_trip_through_transport_and_the_reader() {
         &2u32.to_le_bytes(),
         b"PNL6",
     ].concat();
-    let files = place_members(encode_cells(&[(0x100, 0)], 2).unwrap(), nodes, encode_hidden(&[]).unwrap(), 0);
+    let files = place_members(encode_cells(&[(0x100, 0)], 2).unwrap(), nodes, encode_hidden(&[]).unwrap(), 1);
     let dir = dir_of(&files);
     let unit = unit_of(Kind::Places, dir.path(), None);
     let (kind, members) = decoded(&unit).unwrap_or_else(|(e, _)| panic!("{e}"));
@@ -1135,6 +1135,7 @@ fn cities_place_coordinates_round_trip_through_transport_and_the_reader() {
     for (row, (lat, lng)) in [(5, -9), (8, -8)].into_iter().enumerate() {
         let node = places.node(row as u32).unwrap();
         assert_eq!((node.lat, node.lng), (lat as f32 / scale as f32, lng as f32 / scale as f32));
+        assert_eq!(node.name_id, 0);
     }
 }
 
