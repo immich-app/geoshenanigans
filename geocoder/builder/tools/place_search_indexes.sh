@@ -22,6 +22,8 @@
 # build's --full).
 # --device-budgets <result.json> runs the device measurements under the same tool wait,
 # process-group timeout and scratch cleanup. Its input is read-only, including shipped cores.
+# A <seconds> of 0 sets no limit (timeout's own rule): the nightly's device measurements, whose
+# builds have deadlines of their own and whose session the compress step ends.
 set -uo pipefail
 
 out=$1

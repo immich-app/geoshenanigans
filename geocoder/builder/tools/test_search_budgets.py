@@ -177,6 +177,23 @@ echo "end $$ $name $(date +%s.%N)" >> "$FAKE_LOG"
 echo "{\\"search_bytes\\": 1, \\"search_scratch\\": $scratch}"
 """
 
+# A CPU of this process's busy for SECONDS seconds at its priority.
+CPU_HOG = """import os, sys, time
+os.sched_setaffinity(0, {int(sys.argv[1])})
+end = time.monotonic() + float(sys.argv[2])
+while time.monotonic() < end:
+    pass
+"""
+# measure-device as a device build at idle priority on CPU {cpu}: it ends after {seconds}s of CPU time.
+STARVED_PLACE_SEARCH = """#!{python}
+import os, time
+os.sched_setaffinity(0, {{{cpu}}})
+os.sched_setscheduler(0, os.SCHED_IDLE, os.sched_param(0))
+while time.process_time() < {seconds}:
+    pass
+print('{{"search_bytes": 1, "search_scratch": 2}}')
+"""
+
 
 class DeviceRunnerTest(unittest.TestCase):
     def setUp(self):
@@ -236,7 +253,22 @@ class DeviceRunnerTest(unittest.TestCase):
         self.assertEqual(name, "stall.bin")
         self.assertFalse(os.path.exists(f"/proc/{pid}"))
 
-    # The nightly's timeout ends the measurements' process group (place_search_indexes.sh): a build must be in it.
+    # The builds run at idle priority while the night's other work holds the CPUs: the time a build spends waiting
+    # for a CPU never counts toward its deadline.
+    def test_a_build_that_waits_for_a_cpu_past_its_deadline_is_not_killed(self):
+        from unittest import mock
+        cpu = min(os.sched_getaffinity(0))
+        hog = subprocess.Popen([sys.executable, "-c", CPU_HOG, str(cpu), "4"])
+        self.addCleanup(hog.wait)
+        self.addCleanup(hog.kill)
+        self.binary.write_text(STARVED_PLACE_SEARCH.format(python=sys.executable, cpu=cpu, seconds=0.5))
+        start = time.monotonic()
+        with mock.patch.object(sut, "deadline_seconds", return_value=1.5):
+            self.assertIsNone(self.publish(["starved"], jobs=1, seconds=60))
+        self.assertGreater(time.monotonic() - start, 1.5)
+
+    # place_search_indexes.sh ends the measurements' process group once search_budgets.py ends, whatever ended it:
+    # a build must be in it.
     def test_builds_stay_in_the_publishers_process_group(self):
         self.assertIsNone(self.publish(["ok1"], jobs=2))
         for _, pid, group in self.lines("group"):

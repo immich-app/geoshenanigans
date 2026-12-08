@@ -328,6 +328,16 @@ class PlaceSearchJobTest(unittest.TestCase):
             self.assertTrue(os.path.isdir(self.index_dir("planet", sel)))
             self.assertFalse(os.path.exists(self.index_dir("europe", sel)))
 
+    # The nightly's device measurements run with no limit: their builds have deadlines of their own.
+    def test_a_limit_of_zero_sets_none(self):
+        self.write_output(["planet", "europe"])
+
+        code, out, _ = self.run_job("0\n", limit=0)
+
+        self.assertEqual(code, 0, out)
+        for sel in self.cfg["search_index"]["shipped"]:
+            self.assertTrue(os.path.isdir(self.index_dir("europe", sel)))
+
     def test_timed_out_measurements_release_scratch_and_keep_shipped_indexes(self):
         self.write_output(["planet"])
         with open(self.binary, "w") as f:

@@ -789,6 +789,22 @@ sut.compress = compress
         self.assertEqual(code, 0)
         self.assertIn("files", cfg)
 
+    # The measurements run at idle priority, so they end late on a night whose compression and place search hold the
+    # CPUs long: the wait for them starts once those are done.
+    def test_the_wait_for_background_measurements_starts_once_the_rest_is_done(self):
+        search, prefix = (os.path.join(self.tmp.name, name) for name in ("place-search.status", "device-budgets"))
+        start = time.monotonic()
+        child = self.start_late_run("--late-budgets", prefix, "--late-search", search, "--late-search-timeout", "4")
+        time.sleep(max(0.0, start + 2.5 - time.monotonic()))
+        write(search, b"0")
+        time.sleep(max(0.0, start + 5.2 - time.monotonic()))
+        self.assertIsNone(child.poll())
+        write(prefix + ".json", b"{}")
+        write(prefix + ".status", b"0")
+        code, cfg, _ = self.late_run_result(child)
+        self.assertEqual(code, 0)
+        self.assertIn("planet/full/geo_cells.bin", cfg["files"])
+
     # The nightly holds such a build but uploads it whole, tomorrow's patch base: its catalog is written, with no
     # search budget the measurements did not give.
     def test_missing_failed_or_unreadable_budget_results_write_the_catalog_without_budgets(self):

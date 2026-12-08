@@ -69,8 +69,10 @@ selection takes them. Without it no host file nor *.osm_ids is published,
 and the other *.osm_ids (the strategy-2 sidecars the next build reads) never
 are.
 
---late-budgets takes PREFIX.json only after PREFIX.status reports success. It uses the
-same deadline as --late-search. On failure, timeout, a malformed result or a mismatch
+--late-budgets takes PREFIX.json only after PREFIX.status reports success. Those
+measurements run at idle priority, beside this run and the place search, so the
+wait for them, --late-search-timeout seconds, starts once everything else is
+compressed. On failure, timeout, a malformed result or a mismatch
 with the compressed inputs the catalog is written without search_budgets and the
 status is 4 (ahead of 3): the nightly then publishes the build but holds it.
 
@@ -697,6 +699,7 @@ def main():
             try:
                 late = opts.late_search
                 pending_budgets = opts.late_budgets
+                budgets_deadline = None
                 device_status = None
                 add(ex, [os.path.relpath(p, out) for p in index_files(out, search=False if late else None, host=host)],
                     "files")
@@ -704,11 +707,13 @@ def main():
                 while running or late or pending_budgets:
                     if pending_budgets:
                         status_path = pending_budgets + ".status"
+                        if budgets_deadline is None and not running and not late:
+                            budgets_deadline = time.monotonic() + opts.late_search_timeout
                         if os.path.isfile(status_path) and os.path.getsize(status_path):
                             with open(status_path) as f:
                                 device_status = f.read().strip()
                             pending_budgets = None
-                        elif time.monotonic() >= deadline:
+                        elif budgets_deadline is not None and time.monotonic() >= budgets_deadline:
                             device_status = "none"
                             pending_budgets = None
                     if late and (os.path.exists(late) and os.path.getsize(late) or time.monotonic() > deadline):

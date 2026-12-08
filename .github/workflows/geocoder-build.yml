@@ -1295,11 +1295,15 @@ jobs:
           CPUS=$("$TOOLS/cpu_budget.sh" --cpus)
           echo "$CPUS" > "$WORKDIR/budget.cpus"
           taskset -pc "$CPUS" $$ > /dev/null
-          # Each job has its own session, timeout, scratch and exit status.
+          # Each job has its own session, timeout, scratch and exit status. The
+          # measurements have no time limit of their own: each build's deadline
+          # leaves out its waits for a CPU, and compression stops waiting for
+          # the job (Compress index files then ends it) a while after the rest
+          # of its work is done.
           # shellcheck disable=SC2016
           setsid nohup bash -c '"$@"; echo $? > "$0"' "$WORKDIR/device-budgets.status" \
             chrt --idle 0 "$TOOLS/place_search_indexes.sh" "$WORKDIR/output" \
-            "$GITHUB_WORKSPACE/geocoder/search/target/release/place-search" "$RUNNER_TEMP/search.status" 1800 \
+            "$GITHUB_WORKSPACE/geocoder/search/target/release/place-search" "$RUNNER_TEMP/search.status" 0 \
             --device-budgets "$WORKDIR/device-budgets.json" --scratch-ledger "$WORKDIR/scratch.claims" \
             --scratch-reserve-kib "$("$TOOLS/scratch_reserve.sh" --place-search "$WORKDIR/place-search.status" \
               --compression "$WORKDIR/output")" \
@@ -1566,12 +1570,14 @@ jobs:
           # its end (Fail run on device search measurement failure).
           budget_failure() {
             cat "$WORKDIR/device-budgets.log" 2>/dev/null || true
-            # A missing status can leave a whole session behind, including timeout's process group.
+            # A missing status can leave a whole session behind, including timeout's process group,
+            # and the scratch dir place_search_indexes.sh would have removed.
             if ! [ -s "$WORKDIR/device-budgets.status" ] && [ -s "$WORKDIR/device-budgets.pid" ]; then
               SESSION=$(cat "$WORKDIR/device-budgets.pid")
               pkill -KILL -s "$SESSION" 2>/dev/null || true
               WAIT_START=$(date +%s)
               while ps -o stat= -s "$SESSION" | grep -q '^[^Z]' && [ $(( $(date +%s) - WAIT_START )) -lt 60 ]; do sleep 1; done
+              rm -rf "${TMPDIR:-/tmp}"/device-search-indexes-*
             fi
             echo "::error::Device search measurements failed; this build is uploaded without search budgets and latest.json keeps the build before it"
             echo "DEVICE_BUDGET_FAILED=1" >> "$GITHUB_ENV"

@@ -56,6 +56,7 @@ DEVICE_BUILD_BOUND_KIB = 6 << 20
 PREVIOUS_MARGIN_NUMERATOR = 5
 PREVIOUS_MARGIN_DENOMINATOR = 4
 POLL_SECONDS = 0.2
+CLOCK_TICKS = os.sysconf("SC_CLK_TCK")
 LEDGER_HOLDER = "device"
 # Format 3 sizes its sort runs by the device's memory cap: a quarter of a cap of 64 MiB or less, down to
 # place-search's LEAN_MIN_RUN_BUDGET_MB (8 MiB) at 32 MiB. Smaller runs can cross the merge's fan-in and add a
@@ -171,9 +172,25 @@ class Task:
         self.memory_cap = memory_cap
 
 
+def usage(pid):
+    """Process `pid`'s CPU seconds, its ended threads' included, and whether a thread of it is runnable: running or
+    waiting for a CPU."""
+    with open(f"/proc/{pid}/stat") as f:
+        fields = f.read().rsplit(")", 1)[1].split()
+    cpu = (int(fields[11]) + int(fields[12])) / CLOCK_TICKS
+    for tid in os.listdir(f"/proc/{pid}/task"):
+        try:
+            with open(f"/proc/{pid}/task/{tid}/stat") as f:
+                if f.read().rsplit(")", 1)[1].split()[0] == "R":
+                    return cpu, True
+        except OSError:
+            continue
+    return cpu, False
+
+
 class Child:
     """A running measure-device process with its private dataset links and index. It stays in this process's group,
-    which the nightly's timeout ends (place_search_indexes.sh)."""
+    which place_search_indexes.sh ends once this process has ended."""
 
     def __init__(self, out, binary, task):
         self.task = task
@@ -189,20 +206,35 @@ class Child:
         except BaseException:
             self.close()
             raise
-        self.deadline = time.monotonic() + task.limit
+        self.looked = time.monotonic()
+        self.cpu = 0.0
+        self.ran = 0.0
+
+    def ran_seconds(self):
+        """Seconds the build has run or been blocked, as of this look; those it was runnable but waiting for a CPU,
+        which the night's other work holds ahead of it, do not count. Between two looks it ran its CPU time while a
+        thread is runnable at the second, else it was blocked throughout (a stall counts)."""
+        now = time.monotonic()
+        try:
+            cpu, runnable = usage(self.proc.pid)
+        except OSError:
+            cpu, runnable = self.cpu, False
+        self.ran += min(now - self.looked, cpu - self.cpu) if runnable else now - self.looked
+        self.looked, self.cpu = now, cpu
+        return self.ran
 
     def fail(self, why):
         return ValueError(f"Could not measure device search for {self.task.label}: {why}")
 
     def poll(self):
-        """The measurement once the build ends, None while it runs. A failed build, or one past its deadline (killed
-        and reaped), raises ValueError."""
+        """The measurement once the build ends, None while it runs. A failed build, or one past its deadline in
+        ran_seconds (killed and reaped), raises ValueError."""
         status = self.proc.poll()
         if status is None:
-            if time.monotonic() < self.deadline:
+            if self.ran_seconds() < self.task.limit:
                 return None
             self.kill()
-            raise self.fail(f"still running after {self.task.limit:.0f}s, killed")
+            raise self.fail(f"still running after {self.task.limit:.0f}s, waits for a CPU aside, killed")
         self.stderr.seek(0)
         report = self.stderr.read().decode(errors="replace").strip()
         if status != 0:
@@ -270,8 +302,8 @@ def measure_all(out, binary, tasks, slots, ledger, widest=None, poll=POLL_SECOND
 
 
 def deadline_seconds(paths, files):
-    """How long a build of these inputs runs before it counts as stalled: the compressor's child deadline for the
-    bytes the search reads."""
+    """How long a build of these inputs runs, waits for a CPU aside, before it counts as stalled: the compressor's
+    child deadline for the bytes the search reads."""
     return child_seconds(sum(files[p]["size_raw"] for p in paths if os.path.basename(p) not in REVERSE_ONLY))
 
 

@@ -889,10 +889,12 @@ class PostBuildTest(unittest.TestCase):
         while time.time() < deadline and not written(device_status):
             time.sleep(0.05)
         self.assertEqual(written(device_status), "3\n")
+        # With no limit of their own: their builds have deadlines that leave out waits for a CPU, and compression
+        # stops waiting for them in time (compress_index.py --late-budgets).
         device_args = written(os.path.join(root, "device.args")).split()
         self.assertEqual(device_args[:4], [os.path.join(work, "output"),
                                            os.path.join(root, "ws", "geocoder/search/target/release/place-search"),
-                                           os.path.join(root, "search.status"), "1800"])
+                                           os.path.join(root, "search.status"), "0"])
         options = dict(zip(device_args[4::2], device_args[5::2]))
         self.assertEqual(options, {"--device-budgets": os.path.join(work, "device-budgets.json"),
                                    "--scratch-ledger": os.path.join(work, "scratch.claims"),
