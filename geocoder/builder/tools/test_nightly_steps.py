@@ -948,6 +948,34 @@ class PostBuildTest(unittest.TestCase):
                 self.assertIn("planet/full/geo_cells.bin", cfg["files"])
                 self.assertNotIn("search_budgets", cfg)
 
+    # The measurements have no time limit of their own: when compression stopped waiting for them, the compress step
+    # ends their session and removes the scratch place_search_indexes.sh would have.
+    def test_measurements_compression_stopped_waiting_for_end_with_their_scratch(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        work = os.path.join(root, "work")
+        scratch = os.path.join(root, "device-search-indexes-a1b2c3")
+        os.makedirs(os.path.join(work, "output"))
+        os.makedirs(os.path.join(scratch, "dataset"))
+        for name, text in (("compress.done", ""), ("device-budgets.failed", ""), ("place-search.taken", "0\n")):
+            with open(os.path.join(work, name), "w") as f:
+                f.write(text)
+        # The session's leader exits at once; the job's process outlives it.
+        subprocess.run(["setsid", "sh", "-c", f"sleep 300 > /dev/null 2>&1 & echo $! > {root}/job.pid; "
+                                              f"echo $$ > {work}/device-budgets.pid"], check=True)
+        job = int(written(os.path.join(root, "job.pid")))
+        self.addCleanup(lambda: alive(job) and os.kill(job, 9))
+        env_file = os.path.join(root, "github_env")
+        env = {"PATH": os.environ["PATH"], "WORKDIR": work, "RUNNER_TEMP": root, "TMPDIR": root, "GITHUB_ENV": env_file}
+
+        done = subprocess.run(["bash", "-e", "-c", step_script("Compress index files")], env=env, capture_output=True,
+                              text=True, timeout=90)
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertFalse(alive(job))
+        self.assertFalse(os.path.exists(scratch))
+        self.assertEqual(written(env_file), "DEVICE_BUDGET_FAILED=1\n")
+
     def wait_for(self, script, status, env=None):
         """Runs `script` with a sleep that returns at once, and writes `status` (a file under the run's dir) "0" at
         its first call. Returns how many times it was called and what the script printed."""
