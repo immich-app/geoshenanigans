@@ -235,24 +235,35 @@ pub(super) struct PostingWriter {
 #[cfg(target_os = "linux")]
 fn reserve_importance_rows(file: &File, len: usize) -> io::Result<()> {
     use std::os::fd::AsRawFd;
-    let len = libc::off_t::try_from(len).map_err(|_| io::Error::other("importance rows too large"))?;
     // Reserve the rows before spending time building the sort runs.
-    let rc = unsafe { libc::posix_fallocate(file.as_raw_fd(), 0, len) };
-    if rc != 0 {
-        return Err(io::Error::from_raw_os_error(rc));
+    reserve_with(file, len, |size| unsafe { libc::posix_fallocate(file.as_raw_fd(), 0, size) })
+}
+
+#[cfg(target_os = "linux")]
+fn reserve_with(file: &File, len: usize, allocate: impl FnOnce(libc::off_t) -> libc::c_int) -> io::Result<()> {
+    let size = libc::off_t::try_from(len).map_err(|_| io::Error::other("importance rows too large"))?;
+    match allocate(size) {
+        0 => Ok(()),
+        libc::EOPNOTSUPP | libc::ENOSYS | libc::EINVAL => write_zero_rows(file, len),
+        errno => Err(io::Error::from_raw_os_error(errno)),
     }
-    Ok(())
 }
 
 #[cfg(not(target_os = "linux"))]
-fn reserve_importance_rows(mut file: &File, mut len: usize) -> io::Result<()> {
+fn reserve_importance_rows(file: &File, len: usize) -> io::Result<()> {
+    write_zero_rows(file, len)
+}
+
+fn write_zero_rows(mut file: &File, len: usize) -> io::Result<()> {
+    file.rewind()?;
     let zeros = [0; WRITE_BUFFER];
-    while len > 0 {
-        let bytes = len.min(zeros.len());
+    let mut remaining = len;
+    while remaining > 0 {
+        let bytes = remaining.min(zeros.len());
         file.write_all(&zeros[..bytes])?;
-        len -= bytes;
+        remaining -= bytes;
     }
-    Ok(())
+    file.set_len(len as u64)
 }
 
 impl PostingWriter {
@@ -375,6 +386,42 @@ mod tests {
         assert_eq!(meta.len(), len as u64);
         assert!(meta.blocks() * 512 >= meta.len());
         assert!(std::fs::read(dir.0.join("rows")).unwrap().iter().all(|&b| b == 0));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn unsupported_importance_allocation_writes_zero_rows() {
+        let dir = crate::fixture::TempDir::new("unsupported-importance-allocation");
+        let len = WRITE_BUFFER + IMPORTANCE_ROW_BYTES;
+        for errno in [libc::EOPNOTSUPP, libc::ENOSYS, libc::EINVAL] {
+            let mut file = tempfile::tempfile_in(&dir.0).unwrap();
+            file.write_all(&vec![1; len + IMPORTANCE_ROW_BYTES]).unwrap();
+            reserve_with(&file, len, |_| errno).unwrap();
+            file.rewind().unwrap();
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes).unwrap();
+            assert_eq!(bytes, vec![0; len]);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn other_importance_allocation_errors_are_returned() {
+        let dir = crate::fixture::TempDir::new("importance-allocation-errors");
+        let file = tempfile::tempfile_in(&dir.0).unwrap();
+        for errno in [libc::ENOSPC, libc::EIO] {
+            let err = reserve_with(&file, IMPORTANCE_ROW_BYTES, |_| errno).unwrap_err();
+            assert_eq!(err.raw_os_error(), Some(errno));
+            assert_eq!(file.metadata().unwrap().len(), 0);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_importance_allocation_fallback_write_error_is_returned() {
+        let file = File::options().write(true).open("/dev/full").unwrap();
+        let err = reserve_with(&file, IMPORTANCE_ROW_BYTES, |_| libc::EOPNOTSUPP).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::ENOSPC));
     }
 
     #[test]
