@@ -22,12 +22,12 @@ class SearchBudgetsTest(unittest.TestCase):
                 sut.validate(table)
 
     def test_regional_projection_uses_the_largest_share_and_rounds_up(self):
-        unit = sut.REGIONAL_FIXED_BYTES
+        unit = sut.REGIONAL_SHARE_OFFSET
         whole = {"place_nodes.bin": 100 * unit, "strings_tags_poi.bin": 200 * unit}
         part = {"place_nodes.bin": 10 * unit, "strings_tags_poi.bin": 71 * unit}
         numerator, denominator = 10001 * 71 * 5, 201 * 4
         self.assertNotEqual(numerator % denominator, 0)
-        self.assertEqual(sut.project(10001, whole, part), unit + numerator // denominator + 1)
+        self.assertEqual(sut.project(10001, whole, part), sut.REGIONAL_FIXED_BYTES + numerator // denominator + 1)
         self.assertGreater(sut.project(10001, whole, part), sut.project(10001, whole, {"place_nodes.bin": 10 * unit}))
         # An empty, 33-byte name dictionary is common to every region, including Cities in Europe.
         with_header = dict(whole, empty=33)
@@ -43,6 +43,14 @@ class SearchBudgetsTest(unittest.TestCase):
         self.assertEqual(sut.identity(base, files), sut.identity(full, files))
         self.assertNotEqual(sut.identity(base + ["world/search_chains.bin"], files),
                             sut.identity(full + ["world/search_chains.bin"], files))
+
+    def test_asian_native_polygon_names_cover_the_english_places_only_build(self):
+        # Planet-c, Full/exact/none/en: primary strings and rows alone miss both device measurements.
+        inputs = {"strings_core.bin": (33_796_067, 10_417_934), "place_nodes.bin": (49_285_349, 12_794_735),
+                  "admin_polygons.bin": (11_208_684, 3_309_170), "admin_own_names.bin": (243_400, 180_416)}
+        planet, asia = ({k: sizes[i] for k, sizes in inputs.items() if k in sut.REGIONAL_INPUTS} for i in (0, 1))
+        for whole, measured in [(64_056_443, 26_494_556), (98_311_684, 41_128_935)]:
+            self.assertGreaterEqual(sut.project(whole, planet, asia), measured)
 
     def test_portable_core_replaces_only_host_diagnostics(self):
         with tempfile.TemporaryDirectory() as tmp:

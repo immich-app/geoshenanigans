@@ -754,10 +754,11 @@ places and POIs in shared entity, dictionary, posting and membership tables.
 The publisher measures Custom combinations with the same engine as the device.
 
 For regions with distinct inputs, the publisher scales each aggregate figure
-by the largest regional share of the place rows, admin polygons, POI rows,
-primary-name pools and localized name bundles. For a regional input of length
+by the largest regional share of the place rows, admin polygons, polygon names
+retained alongside their English labels, POI rows, primary-name pools and
+localized name bundles. For a regional input of length
 `r` and its aggregate length `p`, the contribution is
-`ceil(aggregate_bytes * 5 * r / (4 * (p + 1 MiB)))`. It takes the largest
+`ceil(aggregate_bytes * 5 * r / (4 * (p + 256 KiB)))`. It takes the largest
 contribution and adds 1 MiB. The denominator offset keeps a shared empty
 dictionary from assigning a whole-planet budget to every region. The margin
 and fixed allowance cover the measured differences in name density, fixed

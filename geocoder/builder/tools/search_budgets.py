@@ -28,9 +28,11 @@ REVERSE_ONLY = {"geo_cells.bin", "geo_entries.bin", "street_ways.bin", "street_n
                 "interp_nodes.bin", "interp_ways.bin", "interp_postcodes.bin", "postcode_centroids.bin",
                 "postcode_centroid_cells.bin", "postcode_grid.bin", "postal_cities.bin"}
 # Features, primary names and alternate-name bundles can have very different geographic densities.
-REGIONAL_INPUTS = {"place_nodes.bin", "admin_polygons.bin", "poi_records.bin", "strings_core.bin",
+REGIONAL_INPUTS = {"place_nodes.bin", "admin_polygons.bin", "admin_own_names.bin", "poi_records.bin", "strings_core.bin",
                    "strings_poi.bin", "strings_tags_core.bin", "strings_tags_poi.bin"}
 REGIONAL_FIXED_BYTES = 1 << 20
+# Damp shared headers while preserving the geographic signal in sparse polygon name tables.
+REGIONAL_SHARE_OFFSET = 256 << 10
 REGIONAL_MARGIN_NUMERATOR = 5
 REGIONAL_MARGIN_DENOMINATOR = 4
 PORTABLE_CORE_FIELDS = ("entities", "terms", "postings", "bytes", "dataset")
@@ -61,7 +63,7 @@ def project(whole_bytes, whole_inputs, regional_inputs):
             if not total:
                 raise ValueError(f"Missing aggregate search input {name}")
             numerator = whole_bytes * size * REGIONAL_MARGIN_NUMERATOR
-            denominator = (total + REGIONAL_FIXED_BYTES) * REGIONAL_MARGIN_DENOMINATOR
+            denominator = (total + REGIONAL_SHARE_OFFSET) * REGIONAL_MARGIN_DENOMINATOR
             scaled = max(scaled, (numerator + denominator - 1) // denominator)
     return scaled + REGIONAL_FIXED_BYTES
 
