@@ -18,7 +18,10 @@ fn exposes_the_published_update_ranges_and_tier_counts() {
     let mut manifest = template();
     manifest["axes"]["poi_tier"]["values"]["major"]["count"] = json!(897_123);
     manifest["axes"]["water"]["values"]["all"]["count"] = json!(1_234_567);
+    manifest["axes"]["poi_tier"]["values"]["major"]["count_by_region"] = json!({"europe": 134});
     let catalog: Catalog = serde_json::from_value(manifest).unwrap();
+    let major = catalog.axes["poi_tier"].values["major"].as_ref().unwrap();
+    assert_eq!(major.count_by_region.as_ref().unwrap()["europe"], 134);
     let streets = catalog.presets.iter().find(|p| p.id == "streets").unwrap();
     let times = streets.update_estimates.as_ref().unwrap();
     assert_eq!(times.ssd_seconds, [115, 115]);
@@ -27,6 +30,34 @@ fn exposes_the_published_update_ranges_and_tier_counts() {
     assert_eq!(count("poi_tier", "major"), Some(897_123));
     assert_eq!(count("water", "all"), Some(1_234_567));
     assert_eq!(count("region", "planet"), None);
+}
+
+#[test]
+fn ignores_only_the_malformed_display_field() {
+    let mut manifest = template();
+    let streets = manifest["presets"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|p| p["id"] == "streets")
+        .unwrap();
+    streets["update_estimates"]["ssd_seconds"] = json!([115]);
+    streets["recommended_memory_bytes"] = json!(-1);
+    let values = &mut manifest["axes"]["water"]["values"];
+    values["all"]["count"] = json!(2.5);
+    values["all"]["count_by_region"] = json!({"europe": 7});
+    values["major"]["count"] = json!(42);
+    values["major"]["count_by_region"] = json!({"europe": "many"});
+    let catalog: Catalog = serde_json::from_value(manifest).unwrap();
+    let streets = catalog.presets.iter().find(|p| p.id == "streets").unwrap();
+    assert!(streets.update_estimates.is_none() && streets.recommended_memory_bytes.is_none());
+    let values = &catalog.axes["water"].values;
+    let all = values["all"].as_ref().unwrap();
+    assert_eq!(all.count, None);
+    assert_eq!(all.count_by_region.as_ref().unwrap()["europe"], 7);
+    let major = values["major"].as_ref().unwrap();
+    assert_eq!(major.count, Some(42));
+    assert!(major.count_by_region.is_none());
 }
 
 #[test]

@@ -2,7 +2,8 @@
 use crate::plan::Stamp;
 use crate::resolve::{Constraint, RegionSelection};
 use serde::de::value::{Error, MapDeserializer};
-use serde::{Deserialize, Serialize};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeMap;
 
 #[derive(Deserialize, Serialize, Debug, Clone)]
@@ -12,9 +13,27 @@ pub enum Audiences {
     Many(Vec<String>),
 }
 
+// Display metadata is independent of the axes that resolve a preset or identify its stamp.
+fn display_field<'de, D: Deserializer<'de>, T: DeserializeOwned>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(value).ok())
+}
+
+fn seconds_range<'de, D: Deserializer<'de>>(d: D) -> Result<[u32; 2], D::Error> {
+    let range = <[u32; 2]>::deserialize(d)?;
+    if range[0] > range[1] {
+        return Err(serde::de::Error::custom("reversed update estimate"));
+    }
+    Ok(range)
+}
+
 #[derive(Deserialize, Debug, Clone)]
 pub struct UpdateEstimates {
+    #[serde(deserialize_with = "seconds_range")]
     pub ssd_seconds: [u32; 2],
+    #[serde(deserialize_with = "seconds_range")]
     pub hdd_seconds: [u32; 2],
 }
 
@@ -24,7 +43,9 @@ pub struct Preset {
     pub label: Option<String>,
     pub description: Option<String>,
     pub audience: Option<Audiences>,
+    #[serde(default, deserialize_with = "display_field")]
     pub update_estimates: Option<UpdateEstimates>,
+    #[serde(default, deserialize_with = "display_field")]
     pub recommended_memory_bytes: Option<u64>,
     pub selections: BTreeMap<String, String>,
 }
@@ -56,7 +77,10 @@ impl Audiences {
 
 #[derive(Deserialize)]
 pub struct AxisValue {
+    #[serde(default, deserialize_with = "display_field")]
     pub count: Option<u64>,
+    #[serde(default, deserialize_with = "display_field")]
+    pub count_by_region: Option<BTreeMap<String, u64>>,
 }
 
 #[derive(Deserialize)]

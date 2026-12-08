@@ -32,13 +32,21 @@ async function useGeocoder(dir: string, req: geocoder.PlanRequest, probe: geocod
   // @ts-expect-error Cities omits the free-memory recommendation.
   const requiredMemory: number = manifest.presets[0].recommended_memory_bytes;
   const estimates = manifest.presets[0].update_estimates;
-  if (estimates) {
+  if (estimates?.ssd_seconds && estimates.hdd_seconds) {
     const ssd: [number, number] = estimates.ssd_seconds;
     const hdd: [number, number] = estimates.hdd_seconds;
     typed<typeof ssd[number]>(true);
   }
-  const pois: number = manifest.axes.poi_tier.values.major.count;
-  const water: number = manifest.axes.water.values.all.count;
+  // @ts-expect-error A mirror can omit the SSD range.
+  estimates?.ssd_seconds[0];
+  const major = manifest.axes.poi_tier.values.major;
+  // @ts-expect-error A manifest may omit the whole-world figure.
+  major.count.toLocaleString();
+  // @ts-expect-error A manifest may omit the region map.
+  major.count_by_region.europe;
+  const pois: number | undefined = major.count_by_region?.europe;
+  const water: number | undefined = manifest.axes.water.values.all.count;
+  if (major.count !== undefined) major.count.toLocaleString();
   const audience: string | string[] | undefined = manifest.presets[0].audience;
   typed<typeof manifest.axes.region.values[string]>(true);
   // @ts-expect-error The manifest keys its axes by Selection field names.

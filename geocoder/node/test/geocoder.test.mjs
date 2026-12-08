@@ -1392,19 +1392,22 @@ test('resolveSelection reads update ranges and numeric tier counts from the mirr
   manifest.axes.poi_tier.values.major.count = 123;
   manifest.axes.water.values.major.count = 4;
   assert.deepEqual(api.resolveSelection(manifest, 'streets', {}, 'immich'), preset.selections);
-  preset.update_estimates.ssd_seconds = [12];
-  assert.throws(() => api.resolveSelection(manifest, 'streets', {}, 'immich'), /length/);
-  preset.update_estimates.ssd_seconds = [12, 12];
-  manifest.axes.water.values.major.count = '4';
-  assert.throws(() => api.resolveSelection(manifest, 'streets', {}, 'immich'), /integer|u64/);
 });
 
-test('resolveSelection accepts optional free memory in bytes', () => {
+test('bad Streets display figures leave Cities resolution and stamp matching usable', () => {
   const manifest = catalogManifest();
-  const max = manifest.presets.find((p) => p.id === 'max');
-  assert.deepEqual(api.resolveSelection(manifest, 'max', {}, 'immich'), max.selections);
-  max.recommended_memory_bytes = '2 GiB';
-  assert.throws(() => api.resolveSelection(manifest, 'max', {}, 'immich'), /integer|u64/);
+  const cities = manifest.presets.find((p) => p.id === 'cities');
+  const streets = manifest.presets.find((p) => p.id === 'streets');
+  const stamp = { preset: cities.id, selection: cities.selections, buildDate: '2026-12-03', buildVersion: 1, patchVersion: 1 };
+  streets.update_estimates.ssd_seconds = [115];
+  assert.deepEqual(api.resolveSelection(manifest, 'cities', {}, 'immich'), cities.selections);
+  assert.equal(api.stampMatches(stamp, manifest, 'cities', {}), true);
+  streets.recommended_memory_bytes = '512 MiB';
+  manifest.axes.water.values.major.count = '4';
+  manifest.axes.poi_tier.values.major.count_by_region = { europe: -1 };
+  assert.deepEqual(api.resolveSelection(manifest, 'cities', {}, 'immich'), cities.selections);
+  assert.equal(api.stampMatches(stamp, manifest, 'cities', {}), true);
+  assert.deepEqual(api.resolveSelection(manifest, 'streets', {}, 'immich'), streets.selections);
 });
 
 test('stampMatches detects preset redefinitions and can match a bundled generation offline', () => {
