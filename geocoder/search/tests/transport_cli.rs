@@ -161,7 +161,11 @@ fn a_unit_decodes_from_a_file_and_from_stdin_to_its_members_and_verifies() {
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         assert!(String::from_utf8_lossy(&out.stdout).starts_with(&format!("verified {} unit: ", kind.name())));
         if kind == Kind::Places {
-            let out = run(&["verify", path.to_str().unwrap(), dir.0.to_str().unwrap(), "--scratch-bytes"], None);
+            let out = Command::new(env!("CARGO_BIN_EXE_geocoder-transport"))
+                .args(["verify", path.to_str().unwrap(), dir.0.to_str().unwrap(), "--scratch-bytes"])
+                .env("TMPDIR", &scratch.0)
+                .output()
+                .unwrap();
             assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
             assert!(std::str::from_utf8(&out.stdout).unwrap().trim().parse::<u64>().unwrap() > 0);
         }
