@@ -739,6 +739,20 @@ length of its temporary files, including unlinked open files. Staged output
 files become the installed index and count toward `search_bytes` only.
 Filesystem allocation units and directory overhead depend on the device.
 
+On a fresh or patch night, the device job starts at raw build exit beside the
+shipped search job. It atomically writes a private result keyed by the SHA-256
+signature of each distinct aggregate input. The compressor reads the result
+after the job reports success and checks its complete key set against the raw
+file hashes it is publishing. It then projects the regional figures using the
+shipped files it actually took. A failed or timed-out device job holds the
+catalog and trips the nightly's final place-search failure step. Standalone
+compression can measure synchronously.
+
+The device job uses up to a quarter of the quota-aware CPU budget at nice 19.
+Foreground work starting while it runs shares the other CPUs. On small hosts
+the foreground keeps the eight CPU slots needed to preserve zstd's thread
+settings, sharing one CPU with the device worker when necessary.
+
 The publisher runs `place-search measure-device SET NEW_INDEX` on Linux. It
 opens a fresh index through the binding's regional engine choice with portable
 metadata, one thread and the default 16 MiB sort. It measures every distinct

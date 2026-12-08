@@ -773,6 +773,35 @@ sut.compress = compress
         with open(os.path.join(self.tmp.name, "late-run.out")) as f:
             return status, cfg, f.read()
 
+    def test_waits_for_background_measurements_after_compressing_the_raw_files(self):
+        prefix = os.path.join(self.tmp.name, "device-budgets")
+        child = self.start_late_run("--late-budgets", prefix, "--late-search-timeout", "30")
+        deadline = time.monotonic() + 15
+        while not os.path.exists(self.path("planet/full/geo_cells.bin.zst")) and child.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(os.path.exists(self.path("planet/full/geo_cells.bin.zst")))
+        self.assertIsNone(child.poll())
+        with open(self.path("configurations.json")) as f:
+            self.assertNotIn("files", json.load(f))
+        write(prefix + ".json", b"{}")
+        write(prefix + ".status", b"0")
+        code, cfg, _ = self.late_run_result(child)
+        self.assertEqual(code, 0)
+        self.assertIn("files", cfg)
+
+    def test_missing_failed_or_unreadable_budget_results_leave_the_manifest_untouched(self):
+        for status, data in ((None, None), ("124", b"{}"), ("1", None), ("0", b"{"), ("0", None)):
+            with self.subTest(status=status, data=data):
+                prefix = os.path.join(self.tmp.name, "device-" + str(status) + str(len(data or b"")))
+                if status is not None:
+                    write(prefix + ".status", status.encode())
+                if data is not None:
+                    write(prefix + ".json", data)
+                child = self.start_late_run("--late-budgets", prefix, "--late-search-timeout", "0")
+                code, cfg, _ = self.late_run_result(child)
+                self.assertEqual(code, 4)
+                self.assertNotIn("files", cfg)
+
     # The nightly starts compression when build-index exits, beside the place search: everything else is
     # compressed while it runs, its files once its status is written, and the tables and bytes are those of a
     # run that had them all from the start.
@@ -1194,6 +1223,7 @@ class NightlyCompressTest(unittest.TestCase):
         for prefix, args in calls:
             self.assertIn('--late-search "$WORKDIR/place-search.status"', args)
             self.assertIn('--late-search-taken "$WORKDIR/place-search.taken"', args)
+            self.assertIn('--late-budgets "$WORKDIR/device-budgets"', args)
             self.assertEqual(prefix.split(), ["nice", "-n", "10"])
 
 

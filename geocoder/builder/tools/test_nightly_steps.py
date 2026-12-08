@@ -848,14 +848,18 @@ class PostBuildTest(unittest.TestCase):
                 with open(os.path.join(work, "place-search.pid")) as f:
                     subprocess.run(["pkill", "-KILL", "-s", f.read().strip()])
         self.addCleanup(end_job)
+        for helper in ("search_cpus.py", "cpu_budget.sh"):
+            shutil.copy(os.path.join(HERE, helper), tools)
         with open(os.path.join(tools, "place_search_indexes.sh"), "w") as f:
-            f.write(f'#!/bin/sh\necho "$@" > {root}/args\nuntil [ -e {release} ]; do /usr/bin/sleep 0.05; done\nexit 3\n')
+            f.write(f'#!/bin/sh\ncase "$*" in *--device-budgets*) kind=device;; *) kind=place;; esac\necho "$@" > {root}/$kind.args\nuntil [ -e {release} ]; do /usr/bin/sleep 0.05; done\nexit 3\n')
         os.chmod(os.path.join(tools, "place_search_indexes.sh"), 0o755)
-        env = {"PATH": os.environ["PATH"], "WORKDIR": work, "RUNNER_TEMP": root, "GITHUB_WORKSPACE": os.path.join(root, "ws")}
+        env = {"PATH": os.path.dirname(sys.executable) + ":" + os.environ["PATH"], "WORKDIR": work, "RUNNER_TEMP": root,
+               "GITHUB_WORKSPACE": os.path.join(root, "ws")}
         start = time.time()
         try:
-            subprocess.run(["bash", "-e", "-c", step_script("Build place search indexes")], env=env, check=True,
-                           capture_output=True, timeout=20)
+            done = subprocess.run(["bash", "-e", "-c", step_script("Build place search indexes")], env=env,
+                                  capture_output=True, text=True, timeout=20)
+            self.assertEqual(done.returncode, 0, done.stderr)
         except subprocess.TimeoutExpired:
             self.fail("the step waited for the place search")
         self.assertLess(time.time() - start, 10)
@@ -864,19 +868,43 @@ class PostBuildTest(unittest.TestCase):
             session = f.read().strip()
         # The job is in its session once the script it runs has started.
         deadline = time.time() + 10
-        while time.time() < deadline and not os.path.exists(os.path.join(root, "args")):
+        while time.time() < deadline and not os.path.exists(os.path.join(root, "place.args")):
             time.sleep(0.05)
         self.assertEqual(subprocess.run(["pgrep", "-s", session], capture_output=True).returncode, 0)
         self.assertFalse(os.path.exists(status))
+        self.assertFalse(os.path.exists(os.path.join(work, "device-budgets.status")))
         open(release, "w").close()
         deadline = time.time() + 10
         while time.time() < deadline and not written(status):
             time.sleep(0.05)
         self.assertEqual(written(status), "3\n")
-        with open(os.path.join(root, "args")) as f:
+        with open(os.path.join(root, "place.args")) as f:
             self.assertEqual(f.read().split(), [os.path.join(work, "output"),
                                                 os.path.join(root, "ws", "geocoder/search/target/release/place-search"),
                                                 os.path.join(root, "search.status"), "1800"])
+
+        device_status = os.path.join(work, "device-budgets.status")
+        while time.time() < deadline and not written(device_status):
+            time.sleep(0.05)
+        self.assertEqual(written(device_status), "3\n")
+        self.assertIn("--device-budgets " + os.path.join(work, "device-budgets.json"), written(os.path.join(root, "device.args")))
+
+    def test_failed_measurements_hold_the_catalog_and_fail_the_existing_search_gate(self):
+        patch = step_script("Generate patches and verify")
+        self.assertIn('if [ "$COMPRESS_RC" = 4 ]; then touch "$WORKDIR/device-budgets.failed"', patch)
+        script = step_script("Compress index files")
+        self.assertIn('elif [ "$COMPRESS_RC" = 4 ]; then\n    budget_failure', script)
+        with tempfile.TemporaryDirectory() as root:
+            open(os.path.join(root, "device-budgets.failed"), "w").close()
+            env_file = os.path.join(root, "env")
+            done = subprocess.run(["bash", "-e", "-c", script], env={**os.environ, "WORKDIR": root, "GITHUB_ENV": env_file},
+                                  capture_output=True, text=True, timeout=10)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertIn("SEARCH_INDEX_FAILED=1", written(env_file))
+            self.assertIn("DEVICE_BUDGET_FAILED=1", written(env_file))
+        for name in ("Check admin boundaries", "Finalize upload and configurations.json", "Cleanup old Tigris builds"):
+            self.assertIn("env.DEVICE_BUDGET_FAILED != '1'", step(name))
+        self.assertIn("env.SEARCH_INDEX_FAILED == '1'", step("Fail run on place search index failure"))
 
     def wait_for(self, script, status, env=None):
         """Runs `script` with a sleep that returns at once, and writes `status` (a file under the run's dir) "0" at
@@ -972,6 +1000,8 @@ class PostBuildTest(unittest.TestCase):
                  os.path.join(bin_dir, "sleep"): f"#!/bin/sh\n{at_sleep}\nexec /usr/bin/sleep 0.01\n",
                  os.path.join(bin_dir, "date"): FAKE_DATE.format(date=shutil.which("date")),
                  os.path.join(work, "place-search.status"): "0\n",
+                 os.path.join(work, "device-budgets.status"): "0\n",
+                 os.path.join(work, "device-budgets.json"): "{}",
                  os.path.join(root, "search.status"): "0\n"}
         if fetch_log is not None:
             fakes[os.path.join(work, "old-output.log")] = fetch_log

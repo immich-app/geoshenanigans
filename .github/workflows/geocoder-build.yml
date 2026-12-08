@@ -1284,6 +1284,19 @@ jobs:
           WORKDIR: ${{ steps.setup.outputs.workdir }}
           RUNNER_TEMP: ${{ runner.temp }}
         run: |
+          TOOLS="$GITHUB_WORKSPACE/geocoder/builder/tools"
+          rm -f "$WORKDIR"/device-budgets.{json,json.part,status,failed,pid}
+          read -r FOREGROUND DEVICE < <(python3 -I "$TOOLS/search_cpus.py")
+          echo "$FOREGROUND" > "$WORKDIR/foreground.cpus"
+          # Each job has its own session, timeout, scratch and exit status.
+          # shellcheck disable=SC2016
+          setsid nohup bash -c '"$@"; echo $? > "$0"' "$WORKDIR/device-budgets.status" \
+            taskset -c "$DEVICE" nice -n 19 "$TOOLS/place_search_indexes.sh" "$WORKDIR/output" \
+            "$GITHUB_WORKSPACE/geocoder/search/target/release/place-search" "$RUNNER_TEMP/search.status" 1800 \
+            --device-budgets "$WORKDIR/device-budgets.json" > "$WORKDIR/device-budgets.log" 2>&1 < /dev/null &
+          echo "$!" > "$WORKDIR/device-budgets.pid"
+          echo "$DEVICE" > "$WORKDIR/device.cpus"
+          taskset -pc "$FOREGROUND" $$ > /dev/null
           # The inner script expands its own arguments ($0 is the status file).
           # shellcheck disable=SC2016
           setsid nohup bash -c '"$@"; echo $? > "$0"' "$WORKDIR/place-search.status" \
@@ -1304,6 +1317,9 @@ jobs:
           NEW_DATE: ${{ steps.setup.outputs.today }}
           RUNNER_TEMP: ${{ runner.temp }}
         run: |
+          if [ -s "$WORKDIR/foreground.cpus" ] && ! [ -s "$WORKDIR/device-budgets.status" ]; then
+            taskset -pc "$(cat "$WORKDIR/foreground.cpus")" $$ > /dev/null
+          fi
           S5="s5cmd --endpoint-url $S3_ENDPOINT --retry-count 5 --numworkers 32"
 
           echo "Disk at start of patch step:"
@@ -1333,7 +1349,7 @@ jobs:
             COMPRESS_RC=0
             nice -n 10 python3 "$GITHUB_WORKSPACE/geocoder/builder/tools/compress_index.py" "$WORKDIR/output" \
               --transport-bin "$GITHUB_WORKSPACE/geocoder/search/target/release/geocoder-transport" \
-              --search-budget-bin "$GITHUB_WORKSPACE/geocoder/search/target/release/place-search" \
+              --late-budgets "$WORKDIR/device-budgets" \
               --late-search "$WORKDIR/place-search.status" --late-search-taken "$WORKDIR/place-search.taken" \
               --upload "s3://$S3_BUCKET/$S3_PREFIX/builds/$NEW_DATE" --upload-after "$WORKDIR/prefix.cleared" \
               --upload-cmd "s5cmd --endpoint-url $S3_ENDPOINT --retry-count 10 --numworkers 16 run" || COMPRESS_RC=$?
@@ -1421,6 +1437,12 @@ jobs:
             SEARCH_RESERVE_KIB=$((16 * 1024 * 1024))
             MEM_RESERVE_KIB=$((6 * 1024 * 1024))
           fi
+          if [ -s "$WORKDIR/device.cpus" ] && ! [ -s "$WORKDIR/device-budgets.status" ]; then
+            # Per device build, leave room for its staged index, sort files and private memory.
+            DEVICE_JOBS=$(awk -F, '{print NF}' "$WORKDIR/device.cpus")
+            SEARCH_RESERVE_KIB=$((SEARCH_RESERVE_KIB + DEVICE_JOBS * 6 * 1024 * 1024))
+            MEM_RESERVE_KIB=$((MEM_RESERVE_KIB + DEVICE_JOBS * 512 * 1024))
+          fi
           # The compressor writes into the volume the diffs and verifies use
           # for scratch: at most the bytes of the files it compresses (every
           # .bin, the JSON files, the search indexes), none once it has
@@ -1452,6 +1474,7 @@ jobs:
           # went as .zst; the run fails at its end.
           COMPRESS_RC=0
           wait $COMPRESS_PID || COMPRESS_RC=$?
+          if [ "$COMPRESS_RC" = 4 ]; then touch "$WORKDIR/device-budgets.failed"; fi
           if [ "$COMPRESS_RC" = 0 ] || [ "$COMPRESS_RC" = 3 ]; then
             touch "$WORKDIR/compress.done"
             echo "Compression finished $(($(date +%s) - START))s after patch generation started"
@@ -1528,10 +1551,28 @@ jobs:
           NEW_DATE: ${{ steps.setup.outputs.today }}
           RUNNER_TEMP: ${{ runner.temp }}
         run: |
+          if [ -s "$WORKDIR/foreground.cpus" ] && ! [ -s "$WORKDIR/device-budgets.status" ]; then
+            taskset -pc "$(cat "$WORKDIR/foreground.cpus")" $$ > /dev/null
+          fi
           # Patch generation compresses alongside its diffs; a fresh build
           # (or a failed background run) compresses here, streaming the
           # upload the same way: on a fresh night from build-index's exit
           # too, beside the place search (this step follows it at once).
+          budget_failure() {
+            cat "$WORKDIR/device-budgets.log" 2>/dev/null || true
+            # A missing status can leave a whole session behind, including timeout's process group.
+            if ! [ -s "$WORKDIR/device-budgets.status" ] && [ -s "$WORKDIR/device-budgets.pid" ]; then
+              SESSION=$(cat "$WORKDIR/device-budgets.pid")
+              pkill -KILL -s "$SESSION" 2>/dev/null || true
+              WAIT_START=$(date +%s)
+              while ps -o stat= -s "$SESSION" | grep -q '^[^Z]' && [ $(( $(date +%s) - WAIT_START )) -lt 60 ]; do sleep 1; done
+            fi
+            echo "::error::Device search measurements failed; withholding this catalog"
+            echo "DEVICE_BUDGET_FAILED=1" >> "$GITHUB_ENV"
+            echo "SEARCH_INDEX_FAILED=1" >> "$GITHUB_ENV"
+            exit 0
+          }
+          if [ -f "$WORKDIR/device-budgets.failed" ]; then budget_failure; fi
           if [ -f "$WORKDIR/compress.done" ]; then
             echo "Compressed during patch generation"
           else
@@ -1570,7 +1611,7 @@ jobs:
             COMPRESS_RC=0
             nice -n 10 python3 "$GITHUB_WORKSPACE/geocoder/builder/tools/compress_index.py" "$WORKDIR/output" \
               --transport-bin "$GITHUB_WORKSPACE/geocoder/search/target/release/geocoder-transport" \
-              --search-budget-bin "$GITHUB_WORKSPACE/geocoder/search/target/release/place-search" \
+              --late-budgets "$WORKDIR/device-budgets" \
               --late-search "$WORKDIR/place-search.status" --late-search-taken "$WORKDIR/place-search.taken" \
               --upload "s3://$S3_BUCKET/$S3_PREFIX/builds/$NEW_DATE" \
               --upload-cmd "s5cmd --endpoint-url $S3_ENDPOINT --retry-count 10 --numworkers 16 run" || COMPRESS_RC=$?
@@ -1578,6 +1619,8 @@ jobs:
             if [ "$COMPRESS_RC" = 3 ]; then
               echo "::error::A transport unit failed; its files were published as .zst"
               echo "TRANSPORT_UNIT_FAILED=1" >> "$GITHUB_ENV"
+            elif [ "$COMPRESS_RC" = 4 ]; then
+              budget_failure
             elif [ "$COMPRESS_RC" != 0 ]; then
               exit "$COMPRESS_RC"
             fi
@@ -1640,6 +1683,7 @@ jobs:
       # against the build before it (admin_gate.py --own-losses). This step
       # itself never fails the run.
       - name: Check admin boundaries
+        if: env.DEVICE_BUDGET_FAILED != '1'
         env:
           WORKDIR: ${{ steps.setup.outputs.workdir }}
           NEW_DATE: ${{ steps.setup.outputs.today }}
@@ -1717,6 +1761,7 @@ jobs:
           fi
 
       - name: Finalize upload and configurations.json
+        if: env.DEVICE_BUDGET_FAILED != '1'
         env:
           WORKDIR: ${{ steps.setup.outputs.workdir }}
           NEW_DATE: ${{ steps.setup.outputs.today }}
@@ -2005,7 +2050,7 @@ jobs:
       #     check — refuses to delete anything if the new data didn't
       #     actually land)
       - name: Cleanup old Tigris builds
-        if: env.PATCH_VERIFY_FAILED != '1' && env.TRANSPORT_UNIT_FAILED != '1' && env.ADMIN_GATE_FAILED != '1'
+        if: env.PATCH_VERIFY_FAILED != '1' && env.TRANSPORT_UNIT_FAILED != '1' && env.ADMIN_GATE_FAILED != '1' && env.DEVICE_BUDGET_FAILED != '1'
         env:
           NEW_DATE: ${{ steps.setup.outputs.today }}
         run: |
@@ -2173,6 +2218,7 @@ jobs:
             ${{ runner.temp }}/tools.log
             ${{ runner.temp }}/search.log
             ${{ runner.temp }}/geocoder/place-search.log
+            ${{ runner.temp }}/geocoder/device-budgets.log
             ${{ runner.temp }}/geocoder/compress.log
           if-no-files-found: ignore
           retention-days: 7
@@ -2184,7 +2230,7 @@ jobs:
       - name: Fail run on place search index failure
         if: env.SEARCH_INDEX_FAILED == '1'
         run: |
-          echo "::error::Place search indexes failed — see place-search.log in Compress index files"
+          echo "::error::Place search indexes or device measurements failed — see place-search.log and device-budgets.log"
           exit 1
 
       - name: Fail run on patch verify failure

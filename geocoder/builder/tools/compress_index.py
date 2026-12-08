@@ -2,7 +2,8 @@
 """Compresses a build's index files for publishing.
 
 Usage: compress_index.py <output dir> --transport-bin PATH [--upload DEST --upload-cmd CMD [--upload-after FILE]]
-           [--late-search STATUS [--late-search-timeout SECONDS] [--late-search-taken FILE]] [--host-files]
+           [--late-search STATUS [--late-search-timeout SECONDS] [--late-search-taken FILE]]
+           [--late-budgets PREFIX] [--host-files]
 
 Writes <file>.zst next to every .bin file and load sidecar under the output
 dir (files with identical content share one .zst through hard links) and
@@ -67,6 +68,10 @@ that a component of configurations.json lists, which a build with
 selection takes them. Without it no host file nor *.osm_ids is published,
 and the other *.osm_ids (the strategy-2 sidecars the next build reads) never
 are.
+
+--late-budgets takes PREFIX.json only after PREFIX.status reports success. It uses the
+same deadline as --late-search. Failure, timeout, a malformed result or a mismatch
+with the compressed inputs returns status 4 before the catalog is written.
 
 --late-search: the place search indexes (every file under a region's
 search/ dir) are still being built beside this run. Everything else is
@@ -137,6 +142,7 @@ CHILD_BYTES_PER_SECOND = 1 << 20
 
 # The exit status when a transport unit failed and its files went as .zst.
 UNIT_FAILED = 3
+DEVICE_BUDGET_FAILED = 4
 
 # Prints the CPUs the nightly's tools size their threads by.
 CPU_BUDGET = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cpu_budget.sh")
@@ -610,6 +616,7 @@ def main():
     args.add_argument("--upload", default="")
     args.add_argument("--upload-cmd", default="s5cmd run")
     args.add_argument("--upload-after", default="", help="the upload starts once this file exists")
+    args.add_argument("--late-budgets", help="prefix of the background device measurements (.json and .status)")
     args.add_argument("--late-search", default="", help="the place search job's status file: its files come late")
     args.add_argument("--late-search-timeout", type=seconds, default=3600)
     args.add_argument("--late-search-taken", default="", help="gets the status the place search files were taken on")
@@ -688,10 +695,21 @@ def main():
         with ThreadPoolExecutor(max_workers=budget) as ex:
             try:
                 late = opts.late_search
+                pending_budgets = opts.late_budgets
+                device_status = None
                 add(ex, [os.path.relpath(p, out) for p in index_files(out, search=False if late else None, host=host)],
                     "files")
                 deadline = time.monotonic() + opts.late_search_timeout
-                while running or late:
+                while running or late or pending_budgets:
+                    if pending_budgets:
+                        status_path = pending_budgets + ".status"
+                        if os.path.isfile(status_path) and os.path.getsize(status_path):
+                            with open(status_path) as f:
+                                device_status = f.read().strip()
+                            pending_budgets = None
+                        elif time.monotonic() >= deadline:
+                            device_status = "none"
+                            pending_budgets = None
                     if late and (os.path.exists(late) and os.path.getsize(late) or time.monotonic() > deadline):
                         if os.path.exists(late) and os.path.getsize(late):
                             with open(late) as f:
@@ -711,7 +729,7 @@ def main():
                     if not running:
                         time.sleep(LATE_SEARCH_POLL_SECONDS)
                         continue
-                    finished, _ = wait(list(running), timeout=LATE_SEARCH_POLL_SECONDS if late else None,
+                    finished, _ = wait(list(running), timeout=LATE_SEARCH_POLL_SECONDS if late or pending_budgets else None,
                                        return_when=FIRST_COMPLETED)
                     for future in finished:
                         done(future, uploader)
@@ -776,6 +794,19 @@ def main():
     # Stable ordering for deterministic diffs.
     cfg["files"] = dict(sorted(files.items()))
     cfg["units"] = dict(sorted(table.items()))
+    measured = None
+    if opts.late_budgets:
+        if device_status != "0":
+            print(f"::error::Device search measurements failed (status {device_status})")
+            return DEVICE_BUDGET_FAILED
+        try:
+            with open(opts.late_budgets + ".json") as f:
+                measured = json.load(f)
+            if not isinstance(measured, dict):
+                raise ValueError("expected a mapping of measured inputs")
+        except (OSError, ValueError) as error:
+            print(f"::error::Could not read device search measurements: {error}")
+            return DEVICE_BUDGET_FAILED
     if "search_index" in cfg:
         # Standalone publishers run Python in isolated mode; import this sibling from the tools directory.
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -784,7 +815,14 @@ def main():
             validate(cfg["search_budgets"])
         transport = shutil.which(opts.transport_bin) or opts.transport_bin
         binary = opts.search_budget_bin or os.path.join(os.path.dirname(transport), "place-search")
-        cfg["search_budgets"] = publish(cfg, out, opts.aggregate_region, binary, max(1, budget // CPUS_PER_DEVICE_BUILD))
+        try:
+            cfg["search_budgets"] = publish(cfg, out, opts.aggregate_region, binary,
+                                            max(1, budget // CPUS_PER_DEVICE_BUILD), measured=measured)
+        except ValueError as error:
+            if not opts.late_budgets:
+                raise
+            print(f"::error::Invalid background device measurements: {error}")
+            return DEVICE_BUDGET_FAILED
     cfg["component_sizes"] = component_sizes(cfg, cfg["files"], cfg["units"])
     if "presets" in cfg:
         published = published_presets(cfg, cfg["files"])

@@ -96,3 +96,40 @@ class SearchBudgetsTest(unittest.TestCase):
             self.assertEqual(got[f"planet/{axis}/exact/major/en"]["search_bytes"], 21)
             self.assertEqual(got[f"europe/{axis}/exact/major/en"]["search_bytes"], sut.project(
                 21, {"place_nodes.bin": 100}, {"place_nodes.bin": 20}))
+
+    def test_measurements_from_the_raw_build_match_only_its_final_content(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            raw = out / "planet" / "place_nodes.bin"
+            raw.parent.mkdir()
+            raw.write_bytes(b"places")
+            axes = {"mode": ["admin"], "quality": ["exact"], "names": ["en"], "poi_tier": ["none"], "region": ["planet"]}
+            cfg = {"axes": {k: {"values": dict.fromkeys(v)} for k, v in axes.items()},
+                   "components": {"mode.admin": {"files": ["{region}/place_nodes.bin"]}}, "search_index": {"shipped": []}}
+            files = sut.aggregate_files(cfg, out, "planet", 1)
+            cfg["files"] = files
+            budget = {"search_bytes": 200, "search_scratch": 400}
+            with mock.patch.object(sut, "measure", return_value=budget) as build:
+                measured = sut.measure_aggregate(cfg, out, "planet", "binary", 1)
+                table = sut.publish(cfg, out, "planet", None, 1, measured=measured)
+                self.assertEqual(build.call_count, 1)
+            self.assertEqual(list(table.values()), [budget])
+            for bad in ({}, {"obsolete": budget}, {k: {} for k in measured}):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    sut.publish(cfg, out, "planet", None, 1, measured=bad)
+            raw.write_bytes(b"change")
+            cfg["files"] = sut.aggregate_files(cfg, out, "planet", 1)
+            with self.assertRaises(ValueError):
+                sut.publish(cfg, out, "planet", None, 1, measured=measured)
+
+    def test_device_and_foreground_share_the_available_quota(self):
+        from search_cpus import partition
+        for quota in (1, 4, 8, 9, 36, 64):
+            with self.subTest(quota=quota):
+                foreground, device = partition(list(range(12, 100)), quota)
+                self.assertTrue(device and foreground)
+                self.assertEqual(len(set(foreground) | set(device)), quota)
+                self.assertGreaterEqual(len(foreground), min(8, quota))
+                if quota > 8:
+                    self.assertFalse(set(foreground) & set(device))

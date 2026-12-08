@@ -5,16 +5,21 @@ inputs. Format 3 writes places and POI outputs separately, but holds both sets o
 the places merge. A core shares its entity, dictionary, postings and membership tables. Therefore
 measure the combination for Custom as well. Identical effective search files share one measurement.
 """
+import argparse
+import hashlib
 import itertools
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build_search_indexes as indexes
+from compress_index import index_files, sha256
 
 FIELDS = ("search_bytes", "search_scratch")
 JS_INTEGER_LIMIT = 1 << 53
@@ -111,15 +116,30 @@ def measure(out, binary, paths):
         return checked(json.loads(result.stdout))
 
 
-def publish(cfg, out, aggregate, binary, jobs):
+def weights(paths, files):
+    return {os.path.basename(p): files[p]["size_raw"] for p in paths if os.path.basename(p) in REGIONAL_INPUTS}
+
+
+def signature(paths, files):
+    return hashlib.sha256(json.dumps(identity(paths, files), separators=(",", ":")).encode()).hexdigest()
+
+
+def aggregate_files(cfg, out, aggregate, jobs):
+    # Only immutable aggregate inputs enter the background read; shipped cores are still being written.
+    paths = {str(Path(p).relative_to(out)) for p in index_files(Path(out) / aggregate, search=False)}
+    needed = sorted({p for _, selected in selections(cfg, aggregate, paths) for p in selected})
+
+    def describe(path):
+        src = Path(out) / path
+        return {"size_raw": src.stat().st_size, "sha256": sha256(src)}
+
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        return dict(zip(needed, pool.map(describe, needed)))
+
+
+def measure_aggregate(cfg, out, aggregate, binary, jobs):
     files = cfg["files"]
-
-    def weights(paths):
-        return {os.path.basename(p): files[p]["size_raw"] for p in paths if os.path.basename(p) in REGIONAL_INPUTS}
-
-    aggregate_rows = list(selections(cfg, aggregate, files))
-    unique = {identity(paths, files): (sel, paths) for sel, paths in aggregate_rows}
-    start = time.monotonic()
+    unique = {signature(paths, files): (sel, paths) for sel, paths in selections(cfg, aggregate, files)}
 
     def build(job):
         sel, paths = job
@@ -130,20 +150,34 @@ def publish(cfg, out, aggregate, binary, jobs):
             raise ValueError(f"Could not measure device search for {label}: {error}") from error
 
     # Start long single-threaded cores first so they do not form a tail behind short format 3 builds.
-    def build_cost(signature):
-        uses_core = any(name == CORE_CHAINS for name, _ in signature)
-        return uses_core, sum(weights(unique[signature][1]).values())
+    def build_cost(key):
+        paths = unique[key][1]
+        uses_core = any(os.path.basename(p) == CORE_CHAINS for p in paths)
+        return uses_core, sum(weights(paths, files).values())
 
     order = sorted(unique, key=build_cost, reverse=True)
     print(f"Measuring {len(unique)} device search indexes for {aggregate}", flush=True)
     with ThreadPoolExecutor(max_workers=jobs) as pool:
-        measured = dict(zip(order, pool.map(build, (unique[key] for key in order))))
+        return dict(zip(order, pool.map(build, (unique[key] for key in order))))
+
+
+def publish(cfg, out, aggregate, binary, jobs, *, measured=None):
+    start = time.monotonic()
+    files = cfg["files"]
+    aggregate_rows = list(selections(cfg, aggregate, files))
+    if measured is None:
+        measured = measure_aggregate(cfg, out, aggregate, binary, jobs)
+    expected = {signature(paths, files) for _, paths in aggregate_rows}
+    if not isinstance(measured, dict) or measured.keys() != expected:
+        raise ValueError("Device measurements do not match the complete aggregate input")
+    for budget in measured.values():
+        checked(budget)
     sources = {}
     table = {}
     for sel, paths in aggregate_rows:
         key = "/".join(sel[a] for a in indexes.AXES)
-        budget = measured[identity(paths, files)]
-        sources[key] = (budget, weights(paths))
+        budget = measured[signature(paths, files)]
+        sources[key] = (budget, weights(paths, files))
         table[f"{aggregate}/{key}"] = budget
 
     search = cfg["search_index"]
@@ -152,12 +186,12 @@ def publish(cfg, out, aggregate, binary, jobs):
             continue
         for sel, paths in selections(cfg, region, files):
             key = "/".join(sel[a] for a in indexes.AXES)
-            exact = measured.get(identity(paths, files))
+            exact = measured.get(signature(paths, files))
             if exact is not None:
                 table[f"{region}/{key}"] = exact
                 continue
             base, inputs = sources[key]
-            regional = weights(paths)
+            regional = weights(paths, files)
             budget = {field: project(base[field], inputs, regional) for field in FIELDS}
             if any(all(sel[k] == v for k, v in spec.items()) for spec in search["shipped"]):
                 directory = indexes.substitute(search["dir"], sel)
@@ -166,3 +200,19 @@ def publish(cfg, out, aggregate, binary, jobs):
             table[f"{region}/{key}"] = checked(budget)
     print(f"Published {len(table)} device search budgets in {time.monotonic() - start:.1f}s", flush=True)
     return dict(sorted(table.items()))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Measure device indexes from a completed raw build")
+    parser.add_argument("out", type=Path)
+    parser.add_argument("binary")
+    parser.add_argument("result", type=Path)
+    parser.add_argument("--aggregate-region", default="planet")
+    args = parser.parse_args()
+    cfg = json.loads((args.out / "configurations.json").read_bytes())
+    jobs = indexes.cpu_budget()
+    cfg["files"] = aggregate_files(cfg, args.out, args.aggregate_region, jobs)
+    result = measure_aggregate(cfg, args.out, args.aggregate_region, args.binary, jobs)
+    partial = Path(str(args.result) + ".part")
+    partial.write_text(json.dumps(result))
+    partial.replace(args.result)
