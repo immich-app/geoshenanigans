@@ -321,13 +321,27 @@ fn names_resolve_new_repeated_unused_and_inherited_rows() {
 }
 
 #[test]
+fn unused_names_follow_the_row_references_on_the_wire() {
+    let pool = crate::strings::encode(b"a\0b\0c\0d\0");
+    let mut stream = Vec::new();
+    names::encode(&mut stream, &pool, &[2, 0, 2]).unwrap();
+    let expected = [
+        &2u32.to_le_bytes()[..], &4u32.to_le_bytes(), b"c\0a\0",
+        &3u32.to_le_bytes(), &[0b011], &1u32.to_le_bytes(),
+        &4u32.to_le_bytes(), b"b\0d\0",
+    ].concat();
+    assert_eq!(stream, expected);
+}
+
+#[test]
 fn a_name_reference_must_reach_an_earlier_first_use() {
     let pool = crate::strings::encode(b"a\0b\0");
     for (rows, bad_distance) in [(vec![0, 0], 1u32), (vec![0, 1, 0], 2)] {
         let mut stream = Vec::new();
         super::names::encode(&mut stream, &pool, &rows).unwrap();
-        let end = stream.len();
-        stream[end - 4..].copy_from_slice(&bad_distance.to_le_bytes());
+        let pool_bytes = u32::from_le_bytes(stream[4..8].try_into().unwrap()) as usize;
+        let distance = 8 + pool_bytes + 4 + 1; // past the pool, row count and flags
+        stream[distance..distance + 4].copy_from_slice(&bad_distance.to_le_bytes());
         let scratch = ScratchDir::new();
         assert!(super::names::decode(&mut Input::new(stream.as_slice()), scratch.path(), &mut io::sink())
             .err().unwrap().to_string().contains("back-reference"));
@@ -337,19 +351,21 @@ fn a_name_reference_must_reach_an_earlier_first_use() {
 
 #[test]
 fn incomplete_name_streams_and_noncanonical_pools_are_refused() {
-    fn wire(used: u32, names: &[u8], rows: u32, codes: &[u8]) -> Vec<u8> {
-        [&used.to_le_bytes()[..], &(names.len() as u32).to_le_bytes(), names, &rows.to_le_bytes(), codes].concat()
+    fn wire(used: u32, names: &[u8], rows: u32, codes: &[u8], unused: &[u8]) -> Vec<u8> {
+        [&used.to_le_bytes()[..], &(names.len() as u32).to_le_bytes(), names, &rows.to_le_bytes(), codes,
+         &(unused.len() as u32).to_le_bytes(), unused].concat()
     }
     let large = vec![b'x'; crate::strings::MAX_STRING + 1];
     for (stream, why) in [
-        (wire(1, b"x", 0, &[]), "unterminated"),
-        (wire(0, &large, 0, &[]), "oversized"),
-        (wire(1, b"", 0, &[]), "fewer names"),
-        (wire(0, b"b\0a\0", 0, &[]), "out of order"),
-        (wire(1, b"a\0a\0", 1, &[1]), "duplicate"),
-        (wire(1, b"a\0", 1, &[3]), "unused name flag bits"),
-        (wire(0, b"", 1, &[1]), "more first-use"),
-        (wire(1, b"a\0", 0, &[]), "unconsumed"),
+        (wire(1, b"x", 0, &[], b""), "unterminated"),
+        (wire(0, b"", 0, &[], &large), "oversized"),
+        (wire(1, b"", 0, &[], b""), "fewer names"),
+        (wire(0, b"a\0", 0, &[], b""), "too many first-use names"),
+        (wire(0, b"", 0, &[], b"b\0a\0"), "out of order"),
+        (wire(1, b"a\0", 1, &[1], b"a\0"), "duplicate"),
+        (wire(1, b"a\0", 1, &[3], b""), "unused name flag bits"),
+        (wire(0, b"", 1, &[1], b""), "more first-use"),
+        (wire(1, b"a\0", 0, &[], b""), "unconsumed"),
     ] {
         let scratch = ScratchDir::new();
         let e = names::decode(&mut Input::new(&stream[..]), scratch.path(), &mut io::sink()).err().unwrap();

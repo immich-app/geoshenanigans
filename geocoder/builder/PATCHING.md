@@ -953,8 +953,8 @@ them, whichever way a client got them.
   (lat, lng, parent + 1, type, name: NO_DATA for a label of its polygon's
   name), and the decoder packs each row at them, its name to a scratch file
   appended with the footer after the last row. Version 7 includes strings_core.bin
-  in the places unit. Its prefix sends first-use strings, the sorted unused strings,
-  and row flags and back-reference distances in place of the two name columns.
+  in the places unit. Its prefix sends first-use strings, row flags and back-reference
+  distances, then the unused strings in sorted order.
   The client externally sorts the pool to rebuild FCC4 and sorts the rank table
   back into first-use order before packing the place files.
 - **The stream**: `GTT1`, the transport version, the kind and the members'

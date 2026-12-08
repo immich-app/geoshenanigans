@@ -1,5 +1,5 @@
-//! The places unit rebuilds its FCC4 pool and row names first, then writes the cells,
-//! visible blocks and hidden rows in order. Their trailing tables spill to scratch.
+//! The places unit rebuilds its FCC4 pool, then writes the cells, visible blocks
+//! and hidden rows. Their names come from the rank table on disk.
 
 use super::names;
 use super::cols::{encode_rows, Layout};

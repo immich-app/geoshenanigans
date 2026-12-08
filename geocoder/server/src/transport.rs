@@ -26,12 +26,13 @@
 //!   (u64), in the kind's order;
 //! - cols only: the row's fields, their count (u16), then each one's width in bytes (u8: 1, 2, 4
 //!   or 8) and its column (u16): a column an earlier field of its width has, or the next one;
-//! - places only: the number of first uses and the pool's raw byte length (both u32), its
-//!   NUL-terminated strings in first-use order then the remaining strings in lexical order.
+//! - places only: the number of first uses and their raw byte length (both u32), then their
+//!   NUL-terminated strings in first-use order.
 //!   The row count (u32) follows, then groups of up to 8,192 rows: first-use flags (one bit per
 //!   row, least significant first), and the other rows' u32 back-reference distances in byte
 //!   planes. Zero repeats the newest first use; all ones denotes NO_DATA. Visible rows precede
-//!   hidden rows. Decode sorts strings into FCC4 order, then sorts their ranks into first-use
+//!   hidden rows. The unused strings follow as a u32 byte length and NUL-terminated names in
+//!   lexical order. Decode sorts strings into FCC4 order, then sorts their ranks into first-use
 //!   order on disk, so sequential reads and positional lookups recover the row names.
 //! - the kind's sections, in order. A section is its chunks, a zero u32, then its tail: the bytes
 //!   its member ends with that no column holds, a u32 length and the bytes.
