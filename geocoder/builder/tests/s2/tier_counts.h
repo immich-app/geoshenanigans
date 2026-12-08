@@ -8,8 +8,9 @@
 
 namespace gctest {
 
-inline std::map<std::string, std::map<std::string, size_t>> tier_counts(const std::string& dir) {
-    std::ifstream input(dir + "/tier-counts.tsv");
+inline std::map<std::string, std::map<std::string, size_t>> tier_counts(
+    const std::string& dir, const std::string& region = "planet") {
+    std::ifstream input(dir + "/" + region + "/tier-counts.tsv");
     REQUIRE(input.is_open());
     std::map<std::string, std::map<std::string, size_t>> counts;
     std::string axis, tier;

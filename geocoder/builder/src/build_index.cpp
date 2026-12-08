@@ -1226,7 +1226,7 @@ static void compute_s2_and_poi_cells(ParsedData& data, const BuildConfig& cfg,
 // Write all index files (full + multi-output variants + qualities + continents),
 // and from `islands` the small presets' island layers.
 static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool generate_continents,
-                std::map<std::string, size_t>& poi_counts,
+                std::optional<size_t> everything_count,
                 land::IslandSource* islands, std::chrono::steady_clock::time_point& _pt, CpuTicks& _cpu) {
     const std::string& output_dir = cfg.output_dir;
     const std::string& prev_output_dir = cfg.prev_output_dir;
@@ -1367,10 +1367,12 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
                 std::cerr << std::endl;
             }
         };
+        size_t landmark_count = 0;
+        std::map<std::string, size_t> poi_counts{{"major", 0}, {"notable", 0}, {"all", 0}};
         auto write_admin_minimal_set = [&] {
             // Written for a region without admin polygons too: every
             // configuration of the region lists the tier's files.
-            if (multi_output && !d.place_nodes.empty()) write_admin_minimal(d, base_dir, region_prev);
+            if (multi_output && !d.place_nodes.empty()) landmark_count = write_admin_minimal(d, base_dir, region_prev);
         };
         auto write_poi_tiers = [&] {
             // Write POI tier variants
@@ -1418,7 +1420,7 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
                     const PoiTierSelection selection =
                         select_poi_tier(d.poi_records, d.poi_sidecar_blob, tier_var.max_tier);
                     const auto& selected = selection.indices;
-                    if (run == RegionRun::Planet) poi_counts[tier_var.name] = selected.size() - selection.tombstones;
+                    poi_counts[tier_var.name] = count_poi_features(d, selected);
                     std::vector<uint32_t> id_remap;
                     parallel_resize(id_remap, d.poi_records.size(), NO_DATA);
                     parallel_for(selected.size(), [&](size_t b, size_t e, unsigned) {
@@ -1627,12 +1629,31 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
         };
         if (order == RunOrder::Serial) {
             for (const auto& stage : stages) run_stage(stage);
-            return;
+        } else {
+            std::vector<std::future<void>> running;
+            for (const auto& stage : stages)
+                running.push_back(std::async(std::launch::async, [&] { run_stage(stage); }));
+            for (auto& f : running) f.get();
         }
-        std::vector<std::future<void>> running;
-        for (const auto& stage : stages)
-            running.push_back(std::async(std::launch::async, [&] { run_stage(stage); }));
-        for (auto& f : running) f.get();
+
+        poi_counts["landmarks"] = landmark_count;
+        if (run == RegionRun::Planet && everything_count) poi_counts["everything"] = *everything_count;
+        // A region carries all polygons touching its cells. Several can belong to one water object.
+        const auto& objects = d.water.objects;
+        std::vector<uint8_t> seen;
+        if (!objects.empty()) seen.resize(size_t(*std::max_element(objects.begin(), objects.end())) + 1);
+        size_t all = 0, major = 0;
+        for (size_t p = 0; p < objects.size(); ++p) {
+            if (seen[objects[p]]) continue;
+            seen[objects[p]] = 1;
+            ++all;
+            major += d.water.major[p];
+        }
+        std::ofstream counts(base_dir + "/tier-counts.tsv");
+        for (const auto& [tier, n] : poi_counts) counts << "poi_tier\t" << tier << '\t' << n << '\n';
+        counts << "water\tmajor\t" << major << "\nwater\tall\t" << all << "\nwater\tall-exact\t" << all << '\n';
+        counts.close();
+        if (!counts) throw std::runtime_error("Cannot write tier counts for " + region);
     };
 
     // Postcode centroids are final before the split: a continent that
@@ -1686,10 +1707,7 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
         // the continent filters, which keep the planet's pick of the rows
         // they hold.
         if (multi_output)
-            timed_phase("    planet: cities landmarks", [&] {
-                const size_t selected = select_cities_landmarks(data, planet_prev);
-                poi_counts["landmarks"] = data.place_nodes.empty() ? 0 : selected;
-            });
+            timed_phase("    planet: cities landmarks", [&] { select_cities_landmarks(data, planet_prev); });
     }
 #ifdef __GLIBC__
     // The earlier phases' freed blocks sit in the malloc arenas; handed back,
@@ -2611,8 +2629,7 @@ static int run(int argc, char* argv[]) {
     // The island layer as the small presets' island layers start from it,
     // which take the admin dirs' answers too, written last.
     land::IslandSource island_source;
-    std::map<std::string, size_t> poi_counts{{"landmarks", 0}, {"major", 0}, {"notable", 0}, {"all", 0}};
-    water::ObjectCounts water_counts;
+    std::optional<size_t> everything_count;
     {
         // Parse PBF files (always collect everything)
         if (input_files.empty()) {
@@ -2621,7 +2638,7 @@ static int run(int argc, char* argv[]) {
         }
 
         if (everything) timed_phase("planet: extract everything POIs", [&] {
-            poi_counts["everything"] = everything->extract(input_files, output_dir + "/planet/poi/everything",
+            everything_count = everything->extract(input_files, output_dir + "/planet/poi/everything",
                 prev_output_dir, host_data, wikimedia_importance_path, data.search_importance->raster, num_threads);
         });
 
@@ -5366,7 +5383,7 @@ static int run(int argc, char* argv[]) {
             }
             water::key_lines(water_collected);
             data.water = water::build_layer(water_collected, cfg.prev_output_dir.empty() ? "" : cfg.prev_output_dir + "/planet",
-                                            sitelinks_of, num_threads, &water_counts);
+                                            sitelinks_of, num_threads);
             log_phase("    Water: layer", _pt, _cpu);
         }
 
@@ -5499,7 +5516,7 @@ static int run(int argc, char* argv[]) {
                               island_source.minimal_selection.cells);
 
     // --- Write index files ---
-    write_all_index_files(data, cfg, generate_continents, poi_counts, multi_output ? &island_source : nullptr, _pt, _cpu);
+    write_all_index_files(data, cfg, generate_continents, everything_count, multi_output ? &island_source : nullptr, _pt, _cpu);
 
     auto chains = [&](const std::string& region) {
         timed_phase(region + ": search chains", [&] {
@@ -5511,13 +5528,6 @@ static int run(int argc, char* argv[]) {
     if (generate_continents)
         for (size_t i = 0; i < kContinentCount; ++i) chains(kContinents[i].name);
 
-    // Private input to the publisher. Slot counts include deleted POIs and a water body can span several polygon slots.
-    std::ofstream counts(output_dir + "/tier-counts.tsv");
-    for (const auto& [tier, n] : poi_counts) counts << "poi_tier\t" << tier << '\t' << n << '\n';
-    counts << "water\tmajor\t" << water_counts.major << "\nwater\tall\t" << water_counts.all
-           << "\nwater\tall-exact\t" << water_counts.all << '\n';
-    counts.close();
-    if (!counts) throw std::runtime_error("Cannot write tier-counts.tsv");
     std::cerr << "Done." << std::endl;
     return 0;
 }

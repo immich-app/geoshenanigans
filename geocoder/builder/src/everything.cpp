@@ -390,7 +390,6 @@ size_t EverythingLayer::extract(const std::vector<std::string> &inputs, const st
         threads);
     order.erase(std::unique(order.begin(), order.end(), [&](Ref a, Ref b) { return row(a).id == row(b).id; }),
                 order.end());
-    const size_t live_rows = order.size();
     uint64_t objects = 0, points_count = 0, lines_count = 0, unnamed = 0;
     uint64_t previous_object = 0;
     for (const auto ref : order) {
@@ -581,7 +580,7 @@ size_t EverythingLayer::extract(const std::vector<std::string> &inputs, const st
     if (!meta.flush()) throw std::runtime_error("cannot write POI metadata");
     std::cerr << "POI everything: " << slots << " slots, " << vertex_count << " vertices, " << offset << " V2 bytes, "
               << logical_bytes << " logical bytes\n";
-    return live_rows;
+    return objects;
 }
 
 void EverythingLayer::load_records(const std::vector<uint32_t>& streets) {

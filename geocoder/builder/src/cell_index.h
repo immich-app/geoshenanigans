@@ -199,5 +199,8 @@ uint32_t shared_record_name(const ParsedData& data, uint32_t id);
 // a radius byte, their parents in its slots and their names in its core or
 // in a POI string tier of their own after it, in one layout both dirs
 // write. It holds the minimal set's arc sidecars and the landmarks'
-// (cities_landmarks.osm_ids).
-void write_admin_minimal(const ParsedData& data, const std::string& region_dir, const std::string& region_prev);
+// (cities_landmarks.osm_ids). Returns the distinct landmark feature count.
+size_t write_admin_minimal(const ParsedData& data, const std::string& region_dir, const std::string& region_prev);
+
+// Count the distinct live source features represented by these POI slots.
+size_t count_poi_features(const ParsedData& data, const std::vector<uint32_t>& rows);

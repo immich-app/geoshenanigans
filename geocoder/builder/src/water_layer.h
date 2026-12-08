@@ -306,10 +306,6 @@ struct PolygonIdentities {
 };
 PolygonIdentities polygon_identities(const Build& b);
 
-struct ObjectCounts {
-    size_t major = 0, all = 0;
-};
-
 // The major tier of the planet (water_classify.h): every marine area, each
 // other object by its own area and kind, and each river object by its
 // river's, the
@@ -323,7 +319,7 @@ struct ObjectCounts {
 // slots match it, by identity, else by its fallback key. Logs how many it
 // holds.
 std::vector<uint8_t> major_polygons(const Build& b, const AdminArcs& arcs, const PolygonIdentities& identities,
-                                    const std::string& prev_planet_dir, size_t& major_objects);
+                                    const std::string& prev_planet_dir);
 
 // The records, identities and names of the planet's layer (Layer), its
 // identities, arcs and cells moved in.
@@ -379,7 +375,7 @@ std::string write_water_dirs(const Layer& layer, const std::string& region_dir, 
 // none) for the fame rule's rows (sitelinks_rows). Logs each step and its
 // counts. Uses up `c`.
 Layer build_layer(Collected& c, const std::string& prev_planet_dir, const std::function<uint32_t(uint32_t)>& sitelinks,
-                  unsigned threads, ObjectCounts* object_counts = nullptr);
+                  unsigned threads);
 
 // The most slots of the previous build's polygon sidecars of a region's
 // water dirs under region_prev (water/all/exact's and

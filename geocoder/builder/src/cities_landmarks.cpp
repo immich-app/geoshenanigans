@@ -103,14 +103,13 @@ CitiesLandmarksPick pick_cities_landmarks(ParsedData& data, std::vector<uint64_t
     return pick;
 }
 
-size_t select_cities_landmarks(ParsedData& data, const std::string& planet_prev, unsigned threads) {
+void select_cities_landmarks(ParsedData& data, const std::string& planet_prev, unsigned threads) {
     const CitiesLandmarksPick pick =
         pick_cities_landmarks(data, previous_rows(planet_prev), kCitiesLandmarks, kCitiesLandmarksStay, threads);
     std::cerr << "  Cities landmarks: " << pick.selected << " of " << pick.candidates << " candidates, "
               << pick.sitelinks_at_cut << " sitelinks at rank " << kCitiesLandmarks << "; yesterday's "
               << pick.yesterday << ", kept " << pick.kept << ", entered " << pick.entered << ", left " << pick.left
               << std::endl;
-    return pick.selected;
 }
 
 namespace {

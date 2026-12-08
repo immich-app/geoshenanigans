@@ -37,9 +37,8 @@ variants and the files they replace, as a download does, and take each
 file once; then count each unit they name once, at its size, and each
 other file at its size_zst.
 
-The planet tier counts come from build-index's tier-counts.tsv. It counts live
-POI rows and whole water objects while it chooses each tier. Continents,
-precision variants and deleted slots do not add to those counts.
+Each region's tier-counts.tsv holds distinct live POI features and water
+objects from its layers. The aggregate region supplies the whole-world counts.
 
 configurations.json["presets"] keeps the presets whose selection the build
 holds every file of, as a client resolves it (each axis component's files,
@@ -378,18 +377,55 @@ def required_files(cfg, sel):
     return None if missing else files - replaced
 
 
-def add_tier_counts(cfg, out):
+def validate_preset_figures(presets):
+    def unsigned(n, bits):
+        return type(n) is int and 0 <= n < 1 << bits
+
+    for preset in presets:
+        if "recommended_memory_bytes" in preset and not unsigned(preset["recommended_memory_bytes"], 64):
+            raise ValueError(f"Invalid recommended_memory_bytes for {preset['id']}")
+        if "update_estimates" in preset:
+            estimates = preset["update_estimates"]
+            for key in ("ssd_seconds", "hdd_seconds"):
+                bounds = estimates.get(key) if isinstance(estimates, dict) else None
+                if not (isinstance(bounds, list) and len(bounds) == 2 and
+                        all(unsigned(n, 32) for n in bounds) and bounds[0] <= bounds[1]):
+                    raise ValueError(f"Invalid update_estimates.{key} for {preset['id']}")
+
+
+def add_tier_counts(cfg, out, aggregate_region):
     axes = cfg.get("axes", {})
     counted = ("poi_tier", "water")
     if not any(axis in axes for axis in counted):
         return
-    with open(os.path.join(out, "tier-counts.tsv")) as f:
-        counts = {(axis, tier): int(n) for axis, tier, n in (line.split() for line in f)}
+    regions = axes["region"]["values"]
+    by_region = {}
+    for region in regions:
+        if region != aggregate_region and not os.path.isdir(os.path.join(out, region)):
+            continue
+        counts = {}
+        with open(os.path.join(out, region, "tier-counts.tsv")) as f:
+            for line in f:
+                axis, tier, raw = line.split()
+                n = int(raw)
+                if not 0 <= n < 1 << 64 or (axis, tier) in counts:
+                    raise ValueError(f"Invalid count for {region}/{axis}/{tier}")
+                counts[axis, tier] = n
+        by_region[region] = counts
+    if aggregate_region not in by_region:
+        raise ValueError(f"Missing aggregate region {aggregate_region}")
     for axis in counted:
         for tier, value in axes.get(axis, {}).get("values", {}).items():
-            if tier == "none" or (axis == "poi_tier" and tier == "everything" and (axis, tier) not in counts):
-                continue  # The template supplies these even on a nightly without host data.
-            value["count"] = counts[axis, tier]
+            regional = {}
+            for region, counts in by_region.items():
+                if axis == "poi_tier" and tier == "everything" and (axis, tier) not in counts:
+                    continue  # This planet-only extraction is optional.
+                regional[region] = 0 if tier == "none" else counts[axis, tier]
+            value["count_by_region"] = regional
+            if aggregate_region in regional:
+                value["count"] = regional[aggregate_region]
+            elif type(value.get("count")) is not int or not 0 <= value["count"] < 1 << 64:
+                raise ValueError(f"Missing or invalid aggregate estimate for {axis}/{tier}")
 
 
 def published_presets(cfg, files):
@@ -566,6 +602,7 @@ def seconds(text):
 def main():
     args = argparse.ArgumentParser()
     args.add_argument("out")
+    args.add_argument("--aggregate-region", default="planet", help="published directory of the whole input extract")
     args.add_argument("--transport-bin", required=True, help="geocoder-transport, which encodes and verifies the units")
     args.add_argument("--upload", default="")
     args.add_argument("--upload-cmd", default="s5cmd run")
@@ -579,7 +616,8 @@ def main():
     cpath = os.path.join(out, "configurations.json")
     with open(cpath) as f:
         cfg = json.load(f)
-    add_tier_counts(cfg, out)
+    validate_preset_figures(cfg.get("presets", []))
+    add_tier_counts(cfg, out, opts.aggregate_region)
     at = lambda rel: os.path.join(out, rel)  # noqa: E731
     start = time.monotonic()
     budget = cpu_budget()

@@ -49,7 +49,7 @@ CitiesLandmarksPick pick_cities_landmarks(ParsedData& data, std::vector<uint64_t
 // The planet's pick: yesterday's rows from planet_prev's admin-minimal/poi
 // sidecar (none on a first build), kCitiesLandmarks and kCitiesLandmarksStay;
 // logs what it found.
-size_t select_cities_landmarks(ParsedData& data, const std::string& planet_prev, unsigned threads = 0);
+void select_cities_landmarks(ParsedData& data, const std::string& planet_prev, unsigned threads = 0);
 
 // A region's Cities landmarks (the records of data.poi_cities, in slot
 // order) and what admin-minimal's strings take in for them: the names of

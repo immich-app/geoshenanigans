@@ -278,6 +278,7 @@ TEST(build_index_writes_every_regions_water_dirs_and_a_chained_build_writes_them
         REQUIRE(pond != slots.end());
         *pond = "";
         CHECK(slot_names(after + dir) == slots);
+        CHECK_EQ(gctest::tier_counts(after, region).at("water").at("all"), size_t(3));
     }
 }
 
@@ -327,7 +328,7 @@ TEST(a_way_only_the_water_layer_reads_stays_out_of_the_other_layers) {
     std::set<std::string> outside_water;
     for (const auto* files : {&a, &b})
         for (const auto& [name, bytes] : *files)
-            if (name != "tier-counts.tsv" && name.rfind("planet/water/", 0) != 0) outside_water.insert(name);
+            if (name != "planet/tier-counts.tsv" && name.rfind("planet/water/", 0) != 0) outside_water.insert(name);
     size_t differing = 0;
     for (const std::string& f : outside_water)
         if (!a.count(f) || !b.count(f) || a.at(f) != b.at(f)) {

@@ -265,7 +265,7 @@
         "everything": {
           "label": "Everything (~77.6M features)",
           "count": 77600000,
-          "count_description": "Planet estimate when the nightly omits the host-only tier. Building it requires another planet extraction. A build with this tier supplies its live row count.",
+          "count_description": "Planet estimate when the nightly omits the host-only tier. Building it requires another planet extraction. A build with this tier supplies its distinct feature count.",
           "description": "+ every feature of Nominatim's POI lane, named or not (generic classes, buildings, open lines and features below rank 30), with its full geometry. Planet only, with full coverage.",
           "order": 6
         }

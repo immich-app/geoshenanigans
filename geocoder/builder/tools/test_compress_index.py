@@ -981,20 +981,55 @@ class PublishedPresetsTest(OutputTest):
             json.dump(cfg, f)
         counts = {"poi_tier": {"landmarks": 2, "major": 4, "notable": 8, "all": 12},
                   "water": {"major": 1, "all": 7, "all-exact": 7}}
-        with open(self.path("tier-counts.tsv"), "w") as f:
-            for axis, tiers in counts.items():
-                for tier, count in tiers.items():
-                    print(axis, tier, count, sep="\t", file=f)
+        for region, divisor in [("planet", 1), ("europe", 2)]:
+            os.makedirs(self.path(region), exist_ok=True)
+            with open(self.path(f"{region}/tier-counts.tsv"), "w") as f:
+                for axis, tiers in counts.items():
+                    for tier, count in tiers.items():
+                        print(axis, tier, count // divisor, sep="\t", file=f)
         published = self.run_main()
         for axis, tiers in counts.items():
             values = published["axes"][axis]["values"]
-            self.assertEqual({tier: values[tier]["count"] for tier in tiers}, tiers)
-            self.assertEqual(values["none"]["count"], 0)
-        self.assertEqual(published["axes"]["poi_tier"]["values"]["everything"]["count"], 77_600_000)
-        with open(self.path("tier-counts.tsv"), "a") as f:
+            for tier, count in tiers.items():
+                self.assertEqual(values[tier]["count"], count)
+                self.assertEqual(values[tier]["count_by_region"], {"planet": count, "europe": count // 2})
+            self.assertEqual(values["none"]["count_by_region"], {"planet": 0, "europe": 0})
+        everything = published["axes"]["poi_tier"]["values"]["everything"]
+        self.assertEqual(everything["count"], 77_600_000)
+        self.assertEqual(everything["count_by_region"], {})
+        with open(self.path("planet/tier-counts.tsv"), "a") as f:
             print("poi_tier", "everything", 19, sep="\t", file=f)
-        self.assertEqual(self.run_main()["axes"]["poi_tier"]["values"]["everything"]["count"], 19)
-        self.assertNotIn("tier-counts.tsv", published["files"])
+        everything = self.run_main()["axes"]["poi_tier"]["values"]["everything"]
+        self.assertEqual(everything["count"], 19)
+        self.assertEqual(everything["count_by_region"], {"planet": 19})
+        with open(self.path("europe/tier-counts.tsv"), "a") as f:
+            print("water", "all", -1, sep="\t", file=f)
+        with self.assertRaises(ValueError):
+            self.run_main()
+
+    def test_an_unbuilt_host_tier_needs_an_integer_planet_estimate(self):
+        cfg = load_template()
+        cfg["axes"]["poi_tier"]["values"]["everything"]["count"] = "77.6M"
+        with open(self.path("planet/tier-counts.tsv"), "w") as f:
+            for axis, tiers in [("poi_tier", ["major", "notable", "all", "landmarks"]),
+                                ("water", ["major", "all", "all-exact"])]:
+                for tier in tiers:
+                    print(axis, tier, 0, sep="\t", file=f)
+        with self.assertRaisesRegex(ValueError, "everything"):
+            sut.add_tier_counts(cfg, self.out, "planet")
+
+    def test_invalid_preset_figures_stop_publication(self):
+        for field, value in [("update_estimates", {"ssd_seconds": [115], "hdd_seconds": [1, 2]}),
+                             ("update_estimates", {"ssd_seconds": [2, 1], "hdd_seconds": [1, 2]}),
+                             ("recommended_memory_bytes", -1)]:
+            with self.subTest(field=field, value=value):
+                preset = self.preset("streets", "major")
+                preset[field] = value
+                with open(self.path("configurations.json"), "w") as f:
+                    json.dump({"presets": [preset], "components": self.COMPONENTS,
+                               "transport": load_template()["transport"]}, f)
+                with self.assertRaisesRegex(ValueError, field):
+                    self.run_main()
 
     def test_a_preset_whose_files_the_build_did_not_write_is_not_published(self):
         with open(self.path("configurations.json"), "w") as f:

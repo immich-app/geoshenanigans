@@ -76,6 +76,7 @@ class Fixture(unittest.TestCase):
                     self.assertEqual(set(manifest["axes"]["region"]["values"]), {"test"})
                     poi = manifest["axes"]["poi_tier"]["values"]
                     self.assertEqual(poi["landmarks"]["count"], 2)
+                    self.assertEqual(poi["landmarks"]["count_by_region"], {"test": 2})
                     water = manifest["axes"]["water"]["values"]
                     self.assertGreater(water["all"]["count"], 0)
                     self.assertEqual(water["all"]["count"], water["all-exact"]["count"])
