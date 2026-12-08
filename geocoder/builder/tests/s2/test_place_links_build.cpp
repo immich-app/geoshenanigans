@@ -40,6 +40,7 @@
 #include "string_files.h"
 #include "tag_columns.h"
 #include "test_framework.h"
+#include "tier_counts.h"
 #include "pool_strings.h"
 #include "types.h"
 
@@ -1573,10 +1574,14 @@ TEST(everything_keeps_open_waterways_and_unnamed_parking_in_its_own_planet_tier)
         if (out == on) args.emplace_back("--poi-everything");
         REQUIRE(gctest::run(args, out + ".log"));
     }
+    auto expected_counts = gctest::tier_counts(off);
+    REQUIRE(expected_counts.at("poi_tier").count("everything") == 0);
+    expected_counts.at("poi_tier")["everything"] = 7;
+    CHECK(gctest::tier_counts(on) == expected_counts);
     const auto sub = std::filesystem::path("planet/poi/everything");
     for (const auto& file : std::filesystem::recursive_directory_iterator(on)) {
         const auto path = file.path().lexically_relative(on);
-        if (file.is_regular_file() && path.string().find(sub.string() + "/") != 0 &&
+        if (file.is_regular_file() && path != "tier-counts.tsv" && path.string().find(sub.string() + "/") != 0 &&
             !(path.string().find("planet/chains/") == 0 && path.parent_path().filename() == "everything"))
             CHECK(file_bytes(file.path()) == file_bytes(std::filesystem::path(off) / path));
     }
