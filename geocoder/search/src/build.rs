@@ -976,15 +976,17 @@ pub fn build_all(geo: &Index, subs: &[&str], out: &Path, opts: &BuildOpts,
 }
 
 /// `build_all` into an index directory already held.
-pub fn build_held(geo: &Index, subs: &[&str], out: &HeldIndexDir, opts: &BuildOpts,
+pub fn build_held(geo: &Index, subs: &[&str], out_lock: &HeldIndexDir, opts: &BuildOpts,
                   meta: impl FnOnce() -> Result<serde_json::Value, String>) -> Result<Vec<(String, Stats)>, String> {
-    let out = out.path.as_path();
+    let out = out_lock.path.as_path();
     let meta = meta()?;
     let stage = out.join(BUILD_STAGE_DIR);
     if holds_replaced(&stage) {
         let aside = stage.join(BUILD_ASIDE_DIR);
         return Err(format!("{}: files a failed publish replaced; move them back into {} or remove them", aside.display(), out.display()));
     }
+    out_lock.clear_default_scratch(&opts.tmp)
+        .map_err(|e| format!("clear build scratch {}: {e}", opts.tmp.display()))?;
     let _ = std::fs::remove_dir_all(&stage);
     let built = build_staged(geo, subs, &stage, opts, meta)
         .and_then(|stats| publish(&stage, out, |from, to| std::fs::rename(from, to)).map(|_| stats).map_err(|e| format!("publish {}: {e}", out.display())));
@@ -1020,6 +1022,16 @@ pub struct HeldIndexDir {
 pub const INDEX_BEING_BUILT: &str = "search index is being built";
 
 impl HeldIndexDir {
+    fn clear_default_scratch(&self, tmp: &Path) -> std::io::Result<()> {
+        if tmp != self.path.join("tmp") {
+            return Ok(());
+        }
+        match std::fs::remove_dir_all(tmp) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
+    }
+
     /// The index directory at `path` held shared, for a read-only open: readers share it, and it
     /// fails at once (INDEX_BEING_BUILT) while a build holds it.
     pub(crate) fn open_existing(path: &Path) -> Result<Self, String> {
@@ -2050,7 +2062,7 @@ mod tests {
     }
 
     #[test]
-    fn a_build_is_refused_while_another_build_holds_the_index_directory() {
+    fn the_index_lock_preserves_staged_files_and_scratch_until_the_next_build() {
         use crate::fixture::{build_search, Geo, TempDir};
         let mut g = Geo::default();
         g.place("Testburg", 1, 10.1, 20.1);
@@ -2070,6 +2082,9 @@ mod tests {
             v.sort();
             v
         };
+        let stale = out.join("tmp").join("interrupted").join("places-0-0.run");
+        std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
+        std::fs::write(&stale, "abandoned sort run").unwrap();
         let before = entries(&out);
         let opts = BuildOpts {
             portable: false,
@@ -2087,6 +2102,7 @@ mod tests {
         assert!(!read_meta);
         assert_eq!(std::fs::read_to_string(&staged).ok().as_deref(), Some("staged by the other build"));
         assert_eq!(entries(&out), before);
+        assert_eq!(std::fs::read_to_string(&stale).unwrap(), "abandoned sort run");
         drop(other);
         build_all(&geo, &["places"], &out, &opts, || Ok(serde_json::json!({}))).unwrap();
         assert!(!out.join(BUILD_STAGE_DIR).exists());

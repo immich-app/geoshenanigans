@@ -787,6 +787,9 @@ fn a_build_cleans_its_default_scratch_and_preserves_shared_scratch() {
         )
         .unwrap()
     };
+    let stale = out.join("tmp").join("core-interrupted").join("terms.run");
+    fs::create_dir_all(stale.parent().unwrap()).unwrap();
+    fs::write(&stale, b"abandoned sort run").unwrap();
     run(&out.join("tmp"));
     assert!(!out.join("tmp").exists());
     let shared = tmp.0.join("shared");
