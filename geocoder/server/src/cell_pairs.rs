@@ -7,6 +7,7 @@
 
 use crate::FileBytes;
 use std::cell::Cell;
+use std::sync::OnceLock;
 
 const MAGIC: &[u8; 4] = b"GCP1";
 const HEADER_BYTES: usize = 8;
@@ -21,6 +22,11 @@ const BARE: u32 = 0x7FFF_FFFF;
 const END_OF_RECORDS: u32 = 0xFFFF_FFFF;
 const MIN_LEVEL: u64 = 5;
 const MAX_LEVEL: u64 = 13;
+/// The header flag of parent dictionaries (blocks kind).
+const DICT_FLAG: u8 = 4;
+/// The entries of a dictionary chunk.
+const DICT_CHUNK: usize = 8;
+const DICT_WIDTH_MAX: u32 = BARE.count_ones();
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -45,17 +51,22 @@ pub struct Format {
     /// The ids flagged INTERIOR_FLAG coded as a group of their own.
     pub groups: bool,
     pub gaps: Gaps,
+    /// A blocks index's lists hold indexes into a dictionary of ids per parent (Cities' admin
+    /// index). An index opened as ADMIN reads either form; the header says which.
+    pub dict: bool,
 }
 
 impl Format {
     fn flags(self) -> u8 {
-        self.groups as u8 | if self.gaps == Gaps::GroupVarint { 2 } else { 0 }
+        self.groups as u8 | if self.gaps == Gaps::GroupVarint { 2 } else { 0 } | if self.dict { DICT_FLAG } else { 0 }
     }
 }
 
-pub const ADMIN: Format = Format { kind: Kind::Blocks, groups: true, gaps: Gaps::Varint };
-pub const POI: Format = Format { kind: Kind::Direct, groups: true, gaps: Gaps::GroupVarint };
-pub const POSTCODE_CELLS: Format = Format { kind: Kind::Ranges, groups: false, gaps: Gaps::Varint };
+pub const ADMIN: Format = Format { kind: Kind::Blocks, groups: true, gaps: Gaps::Varint, dict: false };
+/// Cities' admin index (admin-minimal/): ADMIN with parent dictionaries.
+pub const ADMIN_DICT: Format = Format { dict: true, ..ADMIN };
+pub const POI: Format = Format { kind: Kind::Direct, groups: true, gaps: Gaps::GroupVarint, dict: false };
+pub const POSTCODE_CELLS: Format = Format { kind: Kind::Ranges, groups: false, gaps: Gaps::Varint, dict: false };
 
 /// A cell pair index's two files, checked at open.
 pub struct CellPairs {
@@ -63,6 +74,7 @@ pub struct CellPairs {
     entries: FileBytes,
     /// None: an index of no cells (both files empty).
     layout: Option<Layout>,
+    dictionaries: Box<[OnceLock<Option<Dict>>]>,
 }
 
 #[derive(Clone, Copy)]
@@ -109,14 +121,14 @@ fn varint(k: &[u8], p: &mut usize) -> Option<u64> {
     loop {
         let b = *k.get(*p)?;
         *p += 1;
+        if shift == 63 && b > 1 {
+            return None;
+        }
         v |= ((b & 0x7F) as u64) << shift;
         if b < 0x80 {
             return Some(v);
         }
         shift += 7;
-        if shift > 63 {
-            return None;
-        }
     }
 }
 
@@ -170,14 +182,20 @@ impl CellPairs {
             return Err("a ranges index opens with the rows it ranges over".into());
         }
         let layout = Self::checked(&cells, entries.as_slice(), format, level, 0)?;
-        Ok(CellPairs { cells, entries, layout })
+        let dictionaries = if layout.is_some_and(|l| l.format.dict) {
+            let c = cells.as_slice();
+            (0..rd32(c, c.len() - FOOTER_BYTES)).map(|_| OnceLock::new()).collect()
+        } else {
+            Box::default()
+        };
+        Ok(CellPairs { cells, entries, layout, dictionaries })
     }
 
     /// The ranges index at `level` of a file of `rows` rows in cell order: its cells' ranges must
     /// tile the rows, each cell holding at least one.
     pub fn open_ranges(cells: FileBytes, level: u64, rows: u32) -> Result<CellPairs, String> {
         let layout = Self::checked(&cells, &[], POSTCODE_CELLS, level, rows)?;
-        Ok(CellPairs { cells, entries: FileBytes::Owned(Vec::new()), layout })
+        Ok(CellPairs { cells, entries: FileBytes::Owned(Vec::new()), layout, dictionaries: Box::default() })
     }
 
     /// `check` over the cells file, which it reads whole, in order: read ahead of it while it
@@ -192,7 +210,12 @@ impl CellPairs {
 
     /// An index of no cells.
     pub fn none() -> CellPairs {
-        CellPairs { cells: FileBytes::Owned(Vec::new()), entries: FileBytes::Owned(Vec::new()), layout: None }
+        CellPairs {
+            cells: FileBytes::Owned(Vec::new()),
+            entries: FileBytes::Owned(Vec::new()),
+            layout: None,
+            dictionaries: Box::default(),
+        }
     }
 
     /// The layout of an index's files, checked; `rows`: the rows a ranges index ranges over.
@@ -207,11 +230,20 @@ impl CellPairs {
                 Ok(None)
             };
         }
-        if c.len() < HEADER_BYTES + 4 + FOOTER_BYTES || &c[0..4] != MAGIC {
+        if c.len() < HEADER_BYTES || &c[0..4] != MAGIC {
             return bad("no GCP1 header");
         }
+        let dict = format.kind == Kind::Blocks && format.groups && format.gaps == Gaps::Varint && c[5] & DICT_FLAG != 0;
+        let format = Format { dict, ..format };
         if c[4] != format.kind as u8 || c[5] != format.flags() || c[7] != 0 {
             return bad("another kind of index");
+        }
+        // A dictionary index of no cells: its header alone, at level 0.
+        if c.len() == HEADER_BYTES && dict && c[6] == 0 {
+            return if e.is_empty() { Ok(None) } else { Err("entries without cells".into()) };
+        }
+        if c.len() < HEADER_BYTES + 4 + FOOTER_BYTES {
+            return bad("no GCP1 header");
         }
         let file_level = c[6] as u64;
         if !(MIN_LEVEL..=MAX_LEVEL).contains(&file_level) {
@@ -298,9 +330,9 @@ impl CellPairs {
         Ok(Some(Layout { format, shift: 61 - 2 * level as u32, pbits_at, pwords, ranks_at, dir_at }))
     }
 
-    /// Where the cell's row is: its parent's record and its rank among the record's rows.
+    /// The parent's record number and offset, and the cell's rank among its rows.
     #[inline(always)]
-    fn locate(&self, l: &Layout, cell: u64) -> Option<(usize, usize)> {
+    fn locate(&self, l: &Layout, cell: u64) -> Option<(usize, usize, usize)> {
         if cell & ((1u64 << l.shift) - 1) != 1u64 << (l.shift - 1) {
             return None;
         }
@@ -326,7 +358,7 @@ impl CellPairs {
         for i in 0..child / 64 {
             rank += rd64(c, at + 4 + 8 * i).count_ones() as usize;
         }
-        Some((at, rank))
+        Some((record, at, rank))
     }
 
     /// Calls `f` with each id the cell lists, ascending: none for a cell the index doesn't hold
@@ -344,16 +376,21 @@ impl CellPairs {
         let (mut cur, mut prev) = SCRATCH.take();
         cur.clear();
         if let Some(l) = &self.layout {
-            if let Some((at, rank)) = self.locate(l, cell) {
+            if let Some((record, at, rank)) = self.locate(l, cell) {
                 let c = self.cells.as_slice();
                 match l.format.kind {
                     Kind::Direct => {
                         let off = rd32(c, at + 4 + LEAF_BYTES + 4 * rank) as usize;
                         let _ = self.direct_list(l.format, off, &mut |id| cur.push(id));
                     }
+                    Kind::Blocks if l.format.dict => {
+                        if self.dict_row(c, record, at, rank, &mut cur, &mut prev).is_none() {
+                            cur.clear();
+                        }
+                    }
                     Kind::Blocks => {
                         let off = rd32(c, at + 4 + LEAF_BYTES + 4 * (rank / BLOCK_ROWS)) as usize;
-                        if self.block_row(l.format, off, rank % BLOCK_ROWS, &mut cur, &mut prev).is_none() {
+                        if self.block_row::<false>(l.format, off, rank % BLOCK_ROWS, 0, &mut cur, &mut prev).is_none() {
                             cur.clear();
                         }
                     }
@@ -371,7 +408,7 @@ impl CellPairs {
     /// cell it doesn't hold (and any cell of an index of lists).
     pub fn range(&self, cell: u64) -> (u32, u32) {
         let Some(l) = self.layout.as_ref().filter(|l| l.format.kind == Kind::Ranges) else { return (0, 0) };
-        let Some((at, rank)) = self.locate(l, cell) else { return (0, 0) };
+        let Some((_, at, rank)) = self.locate(l, cell) else { return (0, 0) };
         let c = self.cells.as_slice();
         let payload = at + 4 + LEAF_BYTES + 4 * rank;
         (rd32(c, payload), rd32(c, payload + 4))
@@ -442,8 +479,28 @@ impl CellPairs {
         Some(())
     }
 
+    /// A dictionary parent's row `rank` (its record at `at`) into `cur`: the row's local indexes,
+    /// decoded as a block row, each then replaced by its dictionary entry (flags kept). The
+    /// record's first offset is the dictionary's, and its first block follows the dictionary.
+    #[inline(always)]
+    fn dict_row(&self, c: &[u8], record: usize, at: usize, rank: usize, cur: &mut Vec<u32>, prev: &mut Vec<u32>) -> Option<()> {
+        let k = self.entries.as_slice();
+        // Checking a whole dictionary on first use keeps opening an index from paging in its entries.
+        let d = self.dictionaries[record].get_or_init(|| {
+            let rows: usize = (0..LEAF_WORDS).map(|i| rd64(c, at + 4 + 8 * i).count_ones() as usize).sum();
+            Dict::at(k, rd32(c, at + 4 + LEAF_BYTES) as usize, rows * LIST_MAX as usize)
+        }).as_ref()?;
+        let m = rank / BLOCK_ROWS;
+        let off = if m == 0 { d.end } else { rd32(c, at + 4 + LEAF_BYTES + 4 * m) as usize };
+        self.block_row::<true>(ADMIN_DICT, off, rank % BLOCK_ROWS, d.n as u32, cur, prev)?;
+        d.map(k, cur);
+        Some(())
+    }
+
     /// Row `target` of the block at `off` into `cur` (`prev` is scratch).
-    fn block_row(&self, format: Format, off: usize, target: usize, cur: &mut Vec<u32>, prev: &mut Vec<u32>) -> Option<()> {
+    fn block_row<const DICT: bool>(
+        &self, format: Format, off: usize, target: usize, count: u32, cur: &mut Vec<u32>, prev: &mut Vec<u32>,
+    ) -> Option<()> {
         let k = self.entries.as_slice();
         let codes = u16::from_le_bytes([*k.get(off)?, *k.get(off + 1)?]);
         let mut p = off + 2;
@@ -457,8 +514,8 @@ impl CellPairs {
             std::mem::swap(cur, prev);
             cur.clear();
             match code {
-                0 => Self::plain(k, &mut p, format, &lf, cur)?,
-                2 => Self::edit(k, &mut p, format.groups, prev, cur)?,
+                0 => Self::plain::<DICT>(k, &mut p, format, &lf, count, cur)?,
+                2 => Self::edit::<DICT>(k, &mut p, format.groups, prev, count, cur)?,
                 _ => return None,
             }
             // The firsts later rows code theirs against.
@@ -474,7 +531,9 @@ impl CellPairs {
     }
 
     /// A block's PLAIN list, firsts against `lf`, into `out`.
-    fn plain(k: &[u8], p: &mut usize, format: Format, lf: &[u32; 2], out: &mut Vec<u32>) -> Option<()> {
+    fn plain<const DICT: bool>(
+        k: &[u8], p: &mut usize, format: Format, lf: &[u32; 2], count: u32, out: &mut Vec<u32>,
+    ) -> Option<()> {
         let h = varint(k, p)?;
         let inc = 1 - (h & 1) as u32;
         let n0 = h >> 1;
@@ -486,10 +545,18 @@ impl CellPairs {
             if n == 0 {
                 continue;
             }
-            let mut v = (lf[g] as i64).wrapping_add(unzigzag(varint(k, p)?)) as u32;
+            let first = u64::from(lf[g]).wrapping_add_signed(unzigzag(varint(k, p)?));
+            if DICT && first >= u64::from(count) {
+                return None;
+            }
+            let mut v = first as u32;
             out.push(v | flag);
             for _ in 1..n {
-                v = v.wrapping_add(varint(k, p)? as u32).wrapping_add(inc);
+                let gap = varint(k, p)?;
+                if DICT && gap >= u64::from(count - v - inc) {
+                    return None;
+                }
+                v = v.wrapping_add(gap as u32).wrapping_add(inc);
                 out.push(v | flag);
             }
         }
@@ -497,7 +564,9 @@ impl CellPairs {
     }
 
     /// The EDIT of `prev` into `out`.
-    fn edit(k: &[u8], p: &mut usize, groups: bool, prev: &[u32], out: &mut Vec<u32>) -> Option<()> {
+    fn edit<const DICT: bool>(
+        k: &[u8], p: &mut usize, groups: bool, prev: &[u32], count: u32, out: &mut Vec<u32>,
+    ) -> Option<()> {
         let bits = if groups { 2 } else { 1 };
         let ops = k.get(*p..*p + (prev.len() * bits).div_ceil(8))?;
         *p += ops.len();
@@ -516,10 +585,16 @@ impl CellPairs {
         if out.len() as u64 > LIST_MAX || adds > LIST_MAX - out.len() as u64 {
             return None;
         }
+        // Dictionary EDIT additions have the flag in bit zero of the encoded value.
+        let limit = u64::from(count) << 1;
         let mut t = 0u64;
         for j in 0..adds {
             let gap = varint(k, p)?;
-            t = if j == 0 { gap } else { t.wrapping_add(gap).wrapping_add(1) };
+            let inc = u64::from(j != 0);
+            if DICT && gap >= limit - t - inc {
+                return None;
+            }
+            t = t.wrapping_add(gap).wrapping_add(inc);
             let t = t as u32;
             out.push(if groups { t >> 1 | t << 31 } else { t });
         }
@@ -527,6 +602,125 @@ impl CellPairs {
             out.sort_unstable();
         }
         Some(())
+    }
+}
+
+/// A parent's dictionary (builder/src/cell_pairs.h): its entries and first entry, the widths of
+/// its chunks' firsts (w) and of their width sums (c), where its bits start, where in them the
+/// sums and the chunks' entries start, and where its first block starts.
+struct Dict {
+    n: usize,
+    min: u32,
+    w: u32,
+    c: u32,
+    bits: usize,
+    sums: usize,
+    rest: usize,
+    end: usize,
+}
+
+/// A field already known to fit in this payload, LSB first.
+#[inline(always)]
+fn bits_at(k: &[u8], bit: usize, width: u32) -> u32 {
+    let b = bit >> 3;
+    let word = match k.get(b..b + 8) {
+        Some(s) => u64::from_le_bytes(s.try_into().unwrap()),
+        None => k[b..].iter().rev().fold(0u64, |v, &x| v << 8 | x as u64),
+    };
+    ((word >> (bit & 7)) & ((1u64 << width) - 1)) as u32
+}
+
+impl Dict {
+    /// The canonical dictionary at `at`, with the same widths and padding as the Writer.
+    #[cold]
+    fn at(k: &[u8], at: usize, max_entries: usize) -> Option<Dict> {
+        let mut p = at;
+        let n = usize::try_from(varint(k, &mut p)?).ok()?;
+        if n > max_entries {
+            return None;
+        }
+        if n == 0 {
+            return Some(Dict { n, min: 0, w: 0, c: 0, bits: p, sums: 0, rest: 0, end: p });
+        }
+        let min = u32::try_from(varint(k, &mut p)?).ok()?;
+        let wc = varint(k, &mut p)?;
+        let (w, c) = ((wc & 31) as u32, (wc >> 5 & 31) as u32);
+        let bytes = usize::try_from(varint(k, &mut p)?).ok()?;
+        let end = p.checked_add(bytes)?;
+        let chunks = n.div_ceil(DICT_CHUNK);
+        let sums = chunks * w as usize;
+        let rest = sums + (chunks + 1) * c as usize;
+        let max_bytes = (rest + (n - chunks) * DICT_WIDTH_MAX as usize).div_ceil(8);
+        if min > BARE || wc >> 10 != 0 || bytes > max_bytes || rest > bytes * 8 {
+            return None;
+        }
+        let d = Dict { n, min, w, c, bits: p, sums, rest, end };
+        d.check(k.get(p..end)?, chunks)?;
+        Some(d)
+    }
+
+    fn check(&self, payload: &[u8], chunks: usize) -> Option<()> {
+        let width_of = |value: u32| u32::BITS - value.leading_zeros();
+        let (mut sum, mut bit, mut last) = (0, self.rest, self.min);
+        if bits_at(payload, self.sums, self.c) != 0 {
+            return None;
+        }
+        for chunk in 0..chunks {
+            let next = bits_at(payload, self.sums + (chunk + 1) * self.c as usize, self.c);
+            let width = next.checked_sub(sum)?;
+            let len = (self.n - chunk * DICT_CHUNK).min(DICT_CHUNK);
+            if width > DICT_WIDTH_MAX || bit + (len - 1) * width as usize > payload.len() * 8 {
+                return None;
+            }
+            let head = self.min + bits_at(payload, chunk * self.w as usize, self.w);
+            let ordered = if chunk == 0 { head == self.min } else { head > last };
+            if head > BARE || !ordered {
+                return None;
+            }
+            last = head;
+            for _ in 1..len {
+                let value = head + bits_at(payload, bit, width);
+                if value <= last || value > BARE {
+                    return None;
+                }
+                last = value;
+                bit += width as usize;
+            }
+            if width_of(last - head) != width {
+                return None;
+            }
+            sum = next;
+        }
+        if width_of(last - self.min) != self.w || width_of(sum) != self.c
+            || bit.div_ceil(8) != payload.len() || (bit % 8 != 0 && payload[bit / 8] >> (bit % 8) != 0)
+        {
+            return None;
+        }
+        Some(())
+    }
+
+    /// Entry `i` (< n): its chunk's first, plus its offset from it in the chunk's width.
+    #[inline(always)]
+    fn get(&self, payload: &[u8], i: usize) -> u32 {
+        let (chunk, j) = (i / DICT_CHUNK, i % DICT_CHUNK);
+        let first = self.min + bits_at(payload, chunk * self.w as usize, self.w);
+        if j == 0 {
+            return first;
+        }
+        let sum = bits_at(payload, self.sums + chunk * self.c as usize, self.c);
+        let width = bits_at(payload, self.sums + (chunk + 1) * self.c as usize, self.c) - sum;
+        let at = self.rest + (DICT_CHUNK - 1) * sum as usize + (j - 1) * width as usize;
+        first + bits_at(payload, at, width)
+    }
+
+    /// Replace the block decoder's checked local indexes with their entries, keeping flags.
+    #[inline(always)]
+    fn map(&self, k: &[u8], ids: &mut [u32]) {
+        let payload = &k[self.bits..self.end];
+        for id in ids.iter_mut() {
+            let t = (*id & BARE) as usize;
+            *id = self.get(payload, t) | (*id & FLAG);
+        }
     }
 }
 
@@ -653,7 +847,14 @@ pub fn write(lists: &[(u64, Vec<u32>)], format: Format) -> (Vec<u8>, Vec<u8>) {
     }
 
     let (mut cells, mut entries) = (Vec::new(), Vec::new());
-    let Some(&(first, _)) = lists.first() else { return (cells, entries) };
+    let Some(&(first, _)) = lists.first() else {
+        // An index of no cells: with parent dictionaries, its header at level 0.
+        if format.dict {
+            cells.extend_from_slice(MAGIC);
+            cells.extend_from_slice(&[format.kind as u8, format.flags(), 0, 0]);
+        }
+        return (cells, entries);
+    };
     let level = 30 - first.trailing_zeros() as u64 / 2;
     let shift = 61 - 2 * level as u32;
     cells.extend_from_slice(MAGIC);
@@ -676,8 +877,59 @@ pub fn write(lists: &[(u64, Vec<u32>)], format: Format) -> (Vec<u8>, Vec<u8>) {
         leaf.iter().for_each(|w| cells.extend(w.to_le_bytes()));
         match format.kind {
             Kind::Blocks => {
-                for block in lists[i..end].chunks(BLOCK_ROWS) {
-                    cells.extend((entries.len() as u32).to_le_bytes());
+                // Parent dictionaries: the dictionary first, where the first offset points, then
+                // the rows as local indexes.
+                let mut first_offset = None;
+                let local: Vec<(u64, Vec<u32>)>;
+                let rows = if format.dict {
+                    let bare = if format.groups { BARE } else { u32::MAX };
+                    let mut dict: Vec<u32> = lists[i..end].iter().flat_map(|(_, l)| l.iter().map(move |&id| id & bare)).collect();
+                    dict.sort_unstable();
+                    dict.dedup();
+                    first_offset = Some(entries.len() as u32);
+                    put_varint(&mut entries, dict.len() as u64);
+                    if let (Some(&min), Some(&max)) = (dict.first(), dict.last()) {
+                        let width = |v: u32| 32 - v.leading_zeros();
+                        let chunks: Vec<&[u32]> = dict.chunks(DICT_CHUNK).collect();
+                        let w = width(max - min);
+                        let mut sums = vec![0u32];
+                        for ch in &chunks {
+                            sums.push(sums.last().unwrap() + width(ch[ch.len() - 1] - ch[0]));
+                        }
+                        let c = width(*sums.last().unwrap());
+                        let (mut bits, mut acc, mut held) = (Vec::new(), 0u64, 0u32);
+                        let mut put = |v: u32, n: u32| {
+                            acc |= (v as u64) << held;
+                            held += n;
+                            while held >= 8 {
+                                bits.push(acc as u8);
+                                acc >>= 8;
+                                held -= 8;
+                            }
+                        };
+                        chunks.iter().for_each(|ch| put(ch[0] - min, w));
+                        sums.iter().for_each(|&s| put(s, c));
+                        for (ch, s) in chunks.iter().zip(sums.windows(2)) {
+                            ch[1..].iter().for_each(|&v| put(v - ch[0], s[1] - s[0]));
+                        }
+                        if held > 0 {
+                            bits.push(acc as u8);
+                        }
+                        put_varint(&mut entries, min as u64);
+                        put_varint(&mut entries, (w | c << 5) as u64);
+                        put_varint(&mut entries, bits.len() as u64);
+                        entries.extend(bits);
+                    }
+                    local = lists[i..end]
+                        .iter()
+                        .map(|(c, l)| (*c, l.iter().map(|&id| dict.binary_search(&(id & bare)).unwrap() as u32 | (id & !bare)).collect()))
+                        .collect();
+                    &local[..]
+                } else {
+                    &lists[i..end]
+                };
+                for block in rows.chunks(BLOCK_ROWS) {
+                    cells.extend(first_offset.take().unwrap_or(entries.len() as u32).to_le_bytes());
                     let mut out = vec![0u8; 2];
                     let mut codes = 0u16;
                     let mut lf = [0u32; 2];

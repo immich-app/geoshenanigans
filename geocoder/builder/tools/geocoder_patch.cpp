@@ -1700,7 +1700,9 @@ static int run(int argc, char* argv[]) {
         // An admin / POI index the old dir holds or the new one lists
         // is rebuilt and corrected by its cell index delta in one streaming
         // pass over the old files, holding one cell and the ids of the runs
-        // over it (at most 0xFFFF lost and 0xFFFF gained) at a time.
+        // over it (at most 0xFFFF lost and 0xFFFF gained) at a time, and is
+        // written in the old index's format: Cities' admin index with parent
+        // dictionaries, holding a parent's rows (cell_pairs::dict_writer_bound).
         auto rebuild_cell_index = [&](const char* label, PatchFileId entries_fid, const std::string& prefix,
                                       const CellChanges& changes, auto remap) {
             const std::string cells_name = prefix + "_cells.bin", entries_name = prefix + "_entries.bin";

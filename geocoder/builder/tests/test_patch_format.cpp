@@ -2117,7 +2117,7 @@ static CellLists at10(const CellLists& lists) {
 TEST(patch_format_empty_cell_lists_round_trip) {
     // An emptied cell keeps an empty list; parsing and rebuilding it copy
     // no ids (its vector's data() is null).
-    for (cell_pairs::Format format : {cell_pairs::ADMIN, cell_pairs::POI}) {
+    for (cell_pairs::Format format : {cell_pairs::ADMIN, cell_pairs::ADMIN_DICT, cell_pairs::POI}) {
         auto [cells, entries] = write_cell_lists(at10({{7, {}}, {9, {4}}}), format);
         CHECK(parse_cell_lists(cells, entries, format) == at10({{7, {}}, {9, {4}}}));
     }
@@ -2181,14 +2181,15 @@ static std::pair<std::vector<char>, std::vector<char>> apply_delta(
     return out;
 }
 
-// Applying the delta from old_lists to new_lists to the old index gives the new index, in each format.
+// Applying the delta from old_lists to new_lists to the old index gives the new index, in each format: the
+// admin index's with parent dictionaries too, read as the patcher reads it (as ADMIN, its header saying which).
 static bool delta_applies(const CellLists& old_lists, const CellLists& new_lists) {
     std::vector<char> delta;
     append_cell_list_delta(delta, old_lists, new_lists);
     bool ok = true;
-    for (cell_pairs::Format format : {cell_pairs::ADMIN, cell_pairs::POI})
-        ok &= apply_delta(write_cell_lists(old_lists, format), delta, delta.size(), format) ==
-              write_cell_lists(new_lists, format);
+    for (cell_pairs::Format format : {cell_pairs::ADMIN, cell_pairs::ADMIN_DICT, cell_pairs::POI})
+        ok &= apply_delta(write_cell_lists(old_lists, format), delta, delta.size(),
+                          format.dict ? cell_pairs::ADMIN : format) == write_cell_lists(new_lists, format);
     return ok;
 }
 
@@ -2458,8 +2459,10 @@ TEST(patch_format_stream_cell_index_matches_rebuild_then_delta) {
     // Cell k: two parents of 1024 cells and their neighbours apart, in steps of up to 300 cells.
     auto cell = [](uint64_t k) { return c10(k * 97); };
     ScratchDir dir("cell-index-test");
-    for (int round = 0; round < 200; round++) {
-        const cell_pairs::Format format = round % 2 ? cell_pairs::POI : cell_pairs::ADMIN;
+    for (int round = 0; round < 300; round++) {
+        // The admin index with parent dictionaries is read as ADMIN, as the patcher reads it: its header says.
+        const cell_pairs::Format format = round % 3 == 1 ? cell_pairs::POI : round % 3 ? cell_pairs::ADMIN_DICT : cell_pairs::ADMIN;
+        const cell_pairs::Format read_as = format.dict ? cell_pairs::ADMIN : format;
         CellLists old_lists;
         for (uint64_t cid = 1; cid < 30; cid++) {
             if (rnd(3) == 0) continue;
@@ -2477,7 +2480,7 @@ TEST(patch_format_stream_cell_index_matches_rebuild_then_delta) {
             else if (old_lists.count(cell(cid)) && rnd(6) == 0) removed.push_back(cell(cid));
         }
         auto [cells, entries] = write_cell_lists(old_lists, format);
-        const CellLists derived = rebuild_cell_lists(parse_cell_lists(cells, entries, format), rm, added, removed);
+        const CellLists derived = rebuild_cell_lists(parse_cell_lists(cells, entries, read_as), rm, added, removed);
         CellLists new_lists = derived;
         for (auto it = new_lists.begin(); it != new_lists.end();) {
             if (rnd(5) == 0) { it = new_lists.erase(it); continue; }
@@ -2489,7 +2492,7 @@ TEST(patch_format_stream_cell_index_matches_rebuild_then_delta) {
         std::vector<char> delta;
         append_cell_list_delta(delta, derived, new_lists);
         std::pair<std::vector<char>, std::vector<char>> got;
-        stream_cell_index(ByteSpan{cells.data(), cells.size()}, ByteSpan{entries.data(), entries.size()}, format,
+        stream_cell_index(ByteSpan{cells.data(), cells.size()}, ByteSpan{entries.data(), entries.size()}, read_as,
                           ascending(added), ascending(removed),
                           [&](uint32_t id) { auto f = rm.find(id); return f != rm.end() ? f->second : id; },
                           delta.data(), delta.size(),
@@ -2508,13 +2511,32 @@ TEST(patch_format_stream_cell_index_matches_rebuild_then_delta) {
         write_bytes(dir.path() + "/entries.bin", entries);
         SequentialFileReader cells_file(dir.path() + "/cells.bin", 16), entries_file(dir.path() + "/entries.bin", 16);
         std::pair<std::vector<char>, std::vector<char>> streamed;
-        stream_cell_index(cells_file, entries_file, format, ascending(added), ascending(removed),
+        stream_cell_index(cells_file, entries_file, read_as, ascending(added), ascending(removed),
                           [&](uint32_t id) { auto f = rm.find(id); return f != rm.end() ? f->second : id; },
                           delta.data(), delta.size(),
                           [&](const char* p, size_t n) { streamed.first.insert(streamed.first.end(), p, p + n); },
                           [&](const char* p, size_t n) { streamed.second.insert(streamed.second.end(), p, p + n); });
         CHECK(streamed == got);
         CHECK_EQ(cells_file.rewinds() + entries_file.rewinds(), uint64_t(0));
+    }
+}
+
+TEST(patch_format_stream_cell_index_keeps_the_old_index_format) {
+    // The patcher writes the next day's index in the old one's format, which its header says (read as ADMIN):
+    // Cities' admin index keeps its parent dictionaries, an index of none among them (its header alone), and
+    // another admin index stays without. Over parents of a list each, one of them empty.
+    constexpr uint32_t F = 0x80000000u;
+    const CellLists some = at10({{5, {2, 9}}, {6, {2, 9 | F}}, {1030, {}}, {2048, {4 | F}}});
+    const CellLists other = at10({{5, {2}}, {1030, {7}}, {4096, {1, 3}}});
+    const std::pair<CellLists, CellLists> days[] = {{{}, some}, {some, {}}, {some, other}, {{}, {}}};
+    for (const auto& [old_lists, new_lists] : days) {
+        std::vector<char> delta;
+        append_cell_list_delta(delta, old_lists, new_lists);
+        for (const cell_pairs::Format format : {cell_pairs::ADMIN, cell_pairs::ADMIN_DICT}) {
+            const auto got = apply_delta(write_cell_lists(old_lists, format), delta, delta.size(), cell_pairs::ADMIN);
+            CHECK(got == write_cell_lists(new_lists, format));
+            CHECK(cell_index_format(got.first, cell_pairs::ADMIN) == format);
+        }
     }
 }
 
@@ -2531,7 +2553,7 @@ TEST(patch_format_stream_cell_index_sorts_the_lists_a_remap_reorders) {
     std::vector<char> delta;
     append_cell_list_delta(delta, {}, {});
     const std::vector<uint64_t> none;
-    for (const cell_pairs::Format format : {cell_pairs::ADMIN, cell_pairs::POI}) {
+    for (const cell_pairs::Format format : {cell_pairs::ADMIN, cell_pairs::ADMIN_DICT, cell_pairs::POI}) {
         const auto old_index = write_cell_lists(old_lists, format);
         std::pair<std::vector<char>, std::vector<char>> got;
         stream_cell_index(ByteSpan{old_index.first.data(), old_index.first.size()},

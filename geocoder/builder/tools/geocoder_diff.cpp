@@ -2736,23 +2736,29 @@ static int run(int argc, char* argv[]) {
     // The delta from a cell index as the patcher rebuilds it from an id remap
     // to the new one, for every index the old or the new dir holds. Admin
     // polygons keep their slots, so the admin index's remap is the identity.
-    // The patcher writes through a cell_pairs::Writer: a new index it doesn't
-    // reproduce can't be rebuilt, and the diff never silently falls back.
+    // The patcher writes through a cell_pairs::Writer, in the old index's
+    // format (parent dictionaries or not, as its header says): a new index it
+    // doesn't reproduce can't be rebuilt, and the diff never silently falls
+    // back.
     auto emit_cell_index_delta = [&](PatchFileId entries_fid, const std::string& prefix,
                                      const std::unordered_map<uint32_t,uint32_t>& rm,
                                      const std::vector<uint64_t>& added, const std::vector<uint64_t>& removed) {
         const std::string cells = "/" + prefix + "_cells.bin", entries = "/" + prefix + "_entries.bin";
         struct stat st;
         if (stat((old_dir + cells).c_str(), &st) != 0 && stat((new_dir + cells).c_str(), &st) != 0) return;
-        const cell_pairs::Format format = cell_pairs::format_of(prefix);
+        const cell_pairs::Format base = cell_pairs::format_of(prefix);
         auto new_c = read_file(new_dir + cells);
         auto new_e = read_file(new_dir + entries);
-        auto new_lists = parse_cell_lists(new_c, new_e, format);
+        auto old_c = read_file(old_dir + cells);
+        const cell_pairs::Format format = cell_index_format(new_c, base);
+        if (!(cell_index_format(old_c, base) == format))
+            throw std::runtime_error("Cell index " + prefix + " has parent dictionaries on one day only: the patcher " +
+                                     "writes the old index's format");
+        auto new_lists = parse_cell_lists(new_c, new_e, base);
         if (write_cell_lists(new_lists, format) != std::make_pair(new_c, new_e))
             throw std::runtime_error("Cell index " + prefix + " has a layout write_cell_lists can't reproduce");
         const CellLists derived =
-            rebuild_cell_lists(parse_cell_lists(read_file(old_dir + cells), read_file(old_dir + entries), format), rm,
-                               added, removed);
+            rebuild_cell_lists(parse_cell_lists(old_c, read_file(old_dir + entries), base), rm, added, removed);
         std::vector<char> payload;
         const CellListDeltaCounts n = append_cell_list_delta(payload, derived, new_lists);
         SEC("celldelta:" << prefix);

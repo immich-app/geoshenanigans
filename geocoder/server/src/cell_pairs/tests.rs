@@ -2,7 +2,7 @@ use super::*;
 use crate::test_rng::Rng;
 use crate::DEFAULT_ADMIN_CELL_LEVEL;
 
-const FORMATS: [Format; 2] = [ADMIN, POI];
+const FORMATS: [Format; 3] = [ADMIN, ADMIN_DICT, POI];
 
 /// The level-10 cell of number n (face * 4^10 + its position).
 fn cell(n: u64) -> u64 {
@@ -109,17 +109,6 @@ fn every_level_reads_back() {
     }
 }
 
-#[test]
-fn an_index_of_no_cells_is_two_empty_files() {
-    for format in FORMATS {
-        let files = write(&[], format);
-        assert_eq!(files, (Vec::new(), Vec::new()));
-        let pairs = open(files, format).unwrap();
-        assert!(pairs.ids(cell(5)).is_empty());
-        assert!(CellPairs::none().ids(cell(5)).is_empty());
-    }
-}
-
 /// A small region's index holds its bitmap up to the word of its last parent, so a region of one
 /// cell has a few hundred bytes of cells file wherever it is: one at parent 0 holds one bitmap
 /// word, one at the last parent of the last face 96 (6 * 4^5 parents over 64-bit words), never
@@ -133,6 +122,153 @@ fn a_small_regions_bitmap_is_its_parents_words() {
         assert_eq!(entries.len(), 2 + 3);
         assert_eq!(open((cells, entries), ADMIN).unwrap().ids(cell(n)), [7]);
     }
+}
+
+/// An index of no cells is two empty files; with parent dictionaries, its header alone at level 0
+/// (the patcher keeps the format it reads), which opens as an index of none and nothing else does.
+#[test]
+fn an_index_of_no_cells_is_empty_files_or_a_dictionary_header() {
+    for format in FORMATS {
+        let (c, e) = write(&[], format);
+        let header = [MAGIC.as_slice(), &[format.kind as u8, format.flags(), 0, 0]].concat();
+        assert_eq!(c, if format.dict { header } else { Vec::new() }, "{format:?}");
+        assert!(e.is_empty());
+        let pairs = open((c, e), if format.dict { ADMIN } else { format }).unwrap();
+        assert!(pairs.ids(cell(5)).is_empty());
+        assert_eq!(pairs.level(7), 7);
+    }
+    assert!(CellPairs::none().ids(cell(5)).is_empty());
+    let (none, _) = write(&[], ADMIN_DICT);
+    let with = |at: usize, v: u8| {
+        let mut c = none.clone();
+        c[at] = v;
+        c
+    };
+    assert_eq!(open((none.clone(), vec![0]), ADMIN).err().unwrap(), "entries without cells");
+    assert!(open((with(6, 10), Vec::new()), ADMIN).err().unwrap().contains("no GCP1 header"));
+    assert!(open((with(5, 1), Vec::new()), ADMIN).err().unwrap().contains("no GCP1 header"));
+    assert!(open((with(7, 1), Vec::new()), ADMIN).err().unwrap().contains("another kind of index"));
+    assert!(open((none, Vec::new()), POI).err().unwrap().contains("another kind of index"));
+}
+
+#[test]
+fn open_refuses_parent_dictionaries_with_group_varint_gaps() {
+    let grouped = Format { gaps: Gaps::GroupVarint, ..ADMIN };
+    let unsupported = Format { dict: true, ..grouped };
+    let lists = [(cell(5), vec![10, 50]), (cell(6), vec![30])];
+    let (mut cells, _) = write(&lists, ADMIN_DICT);
+    cells[5] = unsupported.flags();
+    let entries = vec![3, 10, 102, 3, 0, 76, 161, 0, 0, 4, 0, 0, 0, 1, 2, 0, 2];
+    for format in [grouped, unsupported, ADMIN] {
+        assert!(open((cells.clone(), entries.clone()), format).is_err(), "{format:?}");
+    }
+}
+
+#[test]
+fn a_malformed_parent_dictionary_has_no_rows() {
+    let lists = [(cell(5), vec![100, 107])];
+    let (cells, entries) = write(&lists, ADMIN_DICT);
+    assert_eq!(&entries[..6], &[2, 100, 67, 2, 0xe0, 3]);
+    assert_eq!(open((cells.clone(), entries), ADMIN).unwrap().ids(cell(5)), [100, 107]);
+
+    let cases: &[(&str, &[u8])] = &[
+        ("n past the parent's lists", &[0x80, 0x80, 4, 100, 0, 0]),
+        ("bits past the payload", &[2, 100, 67, 1, 0xe0]),
+        ("first width sum is nonzero", &[2, 100, 67, 2, 0xe8, 3]),
+        ("width sums decrease", &[9, 100, 100, 5, 128, 152, 162, 177, 62]),
+        ("width greater than 31", &[2, 100, 0xc3, 1, 6, 0, 0x40, 0, 0, 0, 0]),
+        ("minimum past bare ids", &[2, 0x80, 0x80, 0x80, 0x80, 8, 67, 2, 0xe0, 3]),
+        ("minimum varint past 64 bits", &[2, 0xe4, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 2, 67, 2, 0xe0, 3]),
+        ("entry past bare ids", &[2, 0xff, 0xff, 0xff, 0xff, 7, 33, 1, 12]),
+        ("first entry differs from the minimum", &[2, 100, 67, 2, 0xe1, 3]),
+        ("entries do not increase", &[2, 100, 67, 2, 0x60, 0]),
+        ("chunk span is narrower than its width", &[2, 100, 67, 2, 0xc0, 3]),
+        ("first-entry offsets use an extra bit", &[2, 100, 68, 2, 0xc0, 7]),
+        ("sum widths use an extra bit", &[2, 100, 99, 2, 0xc0, 14]),
+        ("nonzero padding", &[2, 100, 67, 2, 0xe0, 7]),
+        ("whole padding byte", &[2, 100, 67, 3, 0xe0, 3, 0]),
+    ];
+    let mut listed = Vec::new();
+    for &(case, dictionary) in cases {
+        let entries = [dictionary, &[0, 0, 4, 0, 0, 0]].concat();
+        let index = open((cells.clone(), entries), ADMIN).unwrap();
+        for _ in 0..2 {
+            let row = index.ids(cell(5));
+            if !row.is_empty() {
+                listed.push((case, row));
+            }
+        }
+    }
+    assert!(listed.is_empty(), "malformed dictionaries listed {listed:?}");
+
+    let later = cell(1 << (2 * LEAF_LEVELS));
+    let (cells, mut entries) = write(&[(cell(5), vec![100, 107]), (later, vec![200])], ADMIN_DICT);
+    entries[4] ^= 1 << 5;
+    let index = open((cells, entries), ADMIN).unwrap();
+    assert!(index.ids(cell(5)).is_empty());
+    assert_eq!(index.ids(later), [200]);
+}
+
+#[test]
+fn dictionary_rejects_an_out_of_range_id_before_adding_the_interior_flag() {
+    let (cells, mut entries) = write(&[(cell(5), vec![BARE - 1, BARE | FLAG])], ADMIN_DICT);
+    assert_eq!(open((cells.clone(), entries.clone()), ADMIN).unwrap().ids(cell(5)), [BARE - 1, BARE | FLAG]);
+    const MINIMUM: usize = 1;
+    entries[MINIMUM] += 1; // BARE, with the second entry still one larger.
+    let row = open((cells, entries), ADMIN).unwrap().ids(cell(5));
+    assert!(row.is_empty(), "{row:?}");
+}
+
+#[test]
+fn the_dictionary_cache_has_one_slot_per_parent_shared_by_readers() {
+    let first = cell(5);
+    let later = cell(70 << (2 * LEAF_LEVELS));
+    let lists = [(first, vec![100, 107]), (later, vec![200 | FLAG])];
+    let (cells, mut entries) = write(&lists, ADMIN_DICT);
+    entries[4] ^= 1 << 5; // The first dictionary's initial width sum must be zero.
+    let index = open((cells, entries), ADMIN).unwrap();
+    assert_eq!(index.dictionaries.len(), 2);
+    assert!(index.dictionaries.iter().all(|slot| slot.get().is_none()));
+
+    const READERS: usize = 4;
+    let start = std::sync::Barrier::new(READERS);
+    std::thread::scope(|threads| {
+        for _ in 0..READERS {
+            threads.spawn(|| {
+                start.wait();
+                assert_eq!(index.ids(later), [200 | FLAG]);
+                assert!(index.ids(first).is_empty());
+            });
+        }
+    });
+    assert!(matches!(index.dictionaries[0].get(), Some(None)));
+    assert!(matches!(index.dictionaries[1].get(), Some(Some(_))));
+    assert!(open(write(&lists, ADMIN), ADMIN).unwrap().dictionaries.is_empty());
+    assert!(open(write(&[], ADMIN_DICT), ADMIN).unwrap().dictionaries.is_empty());
+}
+
+#[test]
+fn dictionary_lists_refuse_indexes_before_narrowing() {
+    let (cells, _) = write(&[(cell(5), vec![100]), (cell(6), vec![100])], ADMIN_DICT);
+    let cases: &[(&str, &[u8], u64)] = &[
+        ("first aliases the interior flag", &[0, 0, 2, 0, 0x80, 0x80, 0x80, 0x80, 0x10], 5),
+        ("negative first aliases zero", &[0, 0, 2, 0, 0xff, 0xff, 0xff, 0xff, 0x1f], 5),
+        ("gap wraps to zero", &[0, 0, 4, 0, 0, 0xff, 0xff, 0xff, 0xff, 0x0f], 5),
+        ("first in the interior group aliases zero", &[0, 0, 0, 1, 0x80, 0x80, 0x80, 0x80, 0x10], 5),
+        ("edit addition aliases zero", &[8, 0, 2, 0, 0, 1, 1, 0x80, 0x80, 0x80, 0x80, 0x10], 6),
+        ("edit gap wraps to zero", &[8, 0, 2, 0, 0, 1, 2, 0, 0xff, 0xff, 0xff, 0xff, 0x0f], 6),
+        ("edit drops an out-of-range first", &[8, 0, 2, 0, 2, 1, 1, 0], 6),
+    ];
+    let mut listed = Vec::new();
+    for &(case, block, target) in cases {
+        let entries = [&[1, 100, 0, 0], block].concat();
+        let index = open((cells.clone(), entries), ADMIN).unwrap();
+        let row = index.ids(cell(target));
+        if !row.is_empty() {
+            listed.push((case, row));
+        }
+    }
+    assert!(listed.is_empty(), "malformed lists decoded as {listed:?}");
 }
 
 /// The index of two parents, as `write` gives it, and where its tail starts.
@@ -196,6 +332,24 @@ fn a_lookup_past_its_entries_stops_there() {
     }
 }
 
+/// The cells file of the golden admin index with parent dictionaries, by hash.
+const GOLDEN_DICT_CELLS_HASH: u64 = 0x868aabf8b77caa0e;
+const GOLDEN_DICT_ENTRIES: &[u8] = &[4, 3, 100, 3, 0, 146, 37, 36, 0, 4, 0, 0, 1, 8, 1, 6, 5, 0, 2, 0, 0, 0, 0, 0, 0];
+
+fn golden_admin_lists() -> Vec<(u64, Vec<u32>)> {
+    vec![(cell(5), vec![3, 9]), (cell(6), vec![3, 9]), (cell(7), vec![3, 12, 9 | FLAG]), (cell(8), vec![7, 7]), (cell(1030), vec![])]
+}
+
+#[test]
+fn dictionary_fields_cannot_extend_into_the_first_block() {
+    let (cells, _) = write(&golden_admin_lists(), ADMIN_DICT);
+    let mut entries = GOLDEN_DICT_ENTRIES.to_vec();
+    const WIDTH_SUMS: usize = 5;
+    entries[WIDTH_SUMS] = 147; // Increase the chunk's width from four to six bits.
+    let row = open((cells, entries), ADMIN).unwrap().ids(cell(7));
+    assert!(row.is_empty(), "{row:?}");
+}
+
 /// FNV-1a 64 of bytes: the long cells files of the golden indexes, compared by hash.
 fn fnv1a(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
@@ -205,16 +359,18 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 /// cell_pairs_writer_bytes_are_fixed): `write` gives them, and they read back.
 #[test]
 fn the_builders_bytes_read_back_and_write_gives_them() {
-    let admin = vec![(cell(5), vec![3, 9]), (cell(6), vec![3, 9]), (cell(7), vec![3, 12, 9 | FLAG]), (cell(8), vec![7, 7]), (cell(1030), vec![])];
+    let admin = golden_admin_lists();
     let poi = vec![(cell(5), vec![1, 300, 70000, 20000000, 5 | FLAG]), (cell(6), vec![1, 300, 70000, 20000000, 5 | FLAG]), (cell(2048), vec![42])];
-    let cases: [(&Vec<(u64, Vec<u32>)>, Format, usize, u64, &[u8]); 2] = [
+    let cases: [(&Vec<(u64, Vec<u32>)>, Format, usize, u64, &[u8]); 3] = [
         (&admin, ADMIN, 312, 0x736b_d71a_2827_593b, &[36, 0, 4, 0, 6, 5, 8, 1, 24, 5, 0, 8, 0, 0, 0, 0, 0]),
+        (&admin, ADMIN_DICT, 312, GOLDEN_DICT_CELLS_HASH, GOLDEN_DICT_ENTRIES),
         (&poi, POI, 316, 0xa981_50bc_ae96_40a2, &[8, 1, 1, 57, 42, 1, 67, 16, 1, 143, 27, 48, 1, 5, 2, 0, 42]),
     ];
     for (lists, format, cells_bytes, cells_hash, entries) in cases {
         let (c, e) = write(lists, format);
         assert_eq!((c.len(), fnv1a(&c), &e[..]), (cells_bytes, cells_hash, entries), "{format:?}");
-        let pairs = open((c, e), format).unwrap();
+        // Opened as ADMIN or POI: an admin index's header says whether it has parent dictionaries.
+        let pairs = open((c, e), if format.dict { ADMIN } else { format }).unwrap();
         for (cell, l) in lists {
             assert_eq!(&pairs.ids(*cell), l, "{format:?}");
         }

@@ -1247,6 +1247,46 @@ TEST(patch_round_trip_rebuilds_a_cell_index_without_its_records) {
     }
 }
 
+// Cities' admin index, with parent dictionaries, patches into the same
+// format, an index of none among them (its header alone), on either day.
+TEST(patch_round_trip_keeps_an_admin_index_with_parent_dictionaries) {
+    const CellLists lists[] = {{}, {{CELL, {0, 1}}}, {{CELL, {0, 2 | INTERIOR_FLAG}}, {CELL_2, {1}}}};
+    for (const CellLists& old_lists : lists)
+        for (const CellLists& new_lists : lists) {
+            BuildDir old_d, new_d;
+            std::tie(old_d["admin_cells.bin"], old_d["admin_entries.bin"]) = write_cell_lists(old_lists, cell_pairs::ADMIN_DICT);
+            std::tie(new_d["admin_cells.bin"], new_d["admin_entries.bin"]) = write_cell_lists(new_lists, cell_pairs::ADMIN_DICT);
+            CHECK(round_trip(old_d, new_d).mismatches.empty());
+        }
+}
+
+// The patcher writes the next day's admin index in the old one's format, so
+// the diff refuses a day pair whose indexes have parent dictionaries on one
+// day only (a build.version change, which no patch spans), and writes no
+// patch.
+TEST(patch_diff_refuses_parent_dictionaries_on_one_day) {
+    for (const bool old_dict : {false, true}) {
+        ScratchDir dir("patch-diff-dict-day");
+        const std::string& root = dir.path();
+        const std::string patch = root + "/p.gcpatch", log = root + "/tools.log";
+        BuildDir old_d = with_pool(OLD_POOL), new_d = with_pool(NEW_POOL);
+        const CellLists lists = {{CELL, {0, 1}}};
+        std::tie(old_d["admin_cells.bin"], old_d["admin_entries.bin"]) =
+            write_cell_lists(lists, old_dict ? cell_pairs::ADMIN_DICT : cell_pairs::ADMIN);
+        std::tie(new_d["admin_cells.bin"], new_d["admin_entries.bin"]) =
+            write_cell_lists(lists, old_dict ? cell_pairs::ADMIN : cell_pairs::ADMIN_DICT);
+        REQUIRE(write_dir(root + "/old", old_d));
+        REQUIRE(write_dir(root + "/new", new_d));
+
+        CHECK(!run({GEOCODER_DIFF_BIN, root + "/old", root + "/new", "-o", patch}, log));
+
+        const std::vector<char> text = read_file(log);
+        CHECK(std::string(text.begin(), text.end()).find("Cell index admin has parent dictionaries on one day only") !=
+              std::string::npos);
+        CHECK(!std::filesystem::exists(patch));
+    }
+}
+
 // A postcode the new day moves to another tier, "10115" from the core tier to
 // the postcode tier, named by an address's housenumber, addr_postcodes and
 // postcode_centroids. "A" moves within the core tier (a run of the remap) and
