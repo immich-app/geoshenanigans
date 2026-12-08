@@ -275,6 +275,7 @@ dependencies = [
  "query-server",
  "serde_json",
  "sha2",
+ "tempfile",
  "unicode-normalization",
  "zstd",
 ]

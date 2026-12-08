@@ -14,8 +14,9 @@ pub(super) struct ImportanceBuilder {
 impl ImportanceBuilder {
     pub fn create(tmp: &Path, entities: u32) -> io::Result<Self> {
         let layout = std::alloc::Layout::array::<AtomicU16>(entities as usize).map_err(|_| io::Error::other("importance rows too large"))?;
-        let file = scratch_file(tmp)?;
-        file.set_len(layout.size().max(size_of::<AtomicU16>()) as u64)?;
+        let file = tempfile::tempfile_in(tmp)?;
+        reserve_importance_rows(&file, layout.size().max(size_of::<AtomicU16>()))
+            .map_err(|e| io::Error::new(e.kind(), format!("reserve importance rows in {}: {e}", tmp.display())))?;
         Ok(Self { raw: memmap2::MmapRaw::map_raw(&file)?, entities: entities as usize })
     }
 
@@ -99,29 +100,36 @@ pub(super) struct PostingWriter {
     held: u8,
 }
 
-fn scratch_file(tmp: &Path) -> io::Result<File> {
-    let mut options = File::options();
-    options.read(true).write(true).create_new(true);
-    let file = match options.open(tmp) {
-        // A process killed between open and unlink can leave the reserved name behind.
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-            std::fs::remove_file(tmp)?;
-            options.open(tmp)?
-        }
-        result => result?,
-    };
-    // The column lives only until it is appended to the post file.
-    std::fs::remove_file(tmp)?;
-    Ok(file)
+#[cfg(target_os = "linux")]
+fn reserve_importance_rows(file: &File, len: usize) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let len = libc::off_t::try_from(len).map_err(|_| io::Error::other("importance rows too large"))?;
+    // A sparse mapping can SIGBUS on a later store if the scratch volume fills.
+    let rc = unsafe { libc::posix_fallocate(file.as_raw_fd(), 0, len) };
+    if rc != 0 {
+        return Err(io::Error::from_raw_os_error(rc));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn reserve_importance_rows(mut file: &File, mut len: usize) -> io::Result<()> {
+    let zeros = [0; WRITE_BUFFER];
+    while len > 0 {
+        let bytes = len.min(zeros.len());
+        file.write_all(&zeros[..bytes])?;
+        len -= bytes;
+    }
+    Ok(())
 }
 
 impl PostingWriter {
     pub fn new(post: File, tmp: &Path, entities: u32) -> io::Result<Self> {
         Ok(Self {
             lists: BufWriter::with_capacity(WRITE_BUFFER, post),
-            singles: BufWriter::new(scratch_file(tmp)?),
+            singles: BufWriter::new(tempfile::tempfile_in(tmp)?),
             bitmap: BitmapBuilder::new(0),
-            samples: BufWriter::new(scratch_file(&tmp.with_extension("samples"))?),
+            samples: BufWriter::new(tempfile::tempfile_in(tmp)?),
             last_sample: 0,
             scratch: Vec::new(),
             length: 0,
@@ -210,21 +218,36 @@ mod tests {
     #[should_panic(expected = "two importances for one entity")]
     fn a_second_importance_for_an_entity_is_refused() {
         let dir = crate::fixture::TempDir::new("inconsistent-importance");
-        let imp = ImportanceBuilder::create(&dir.0.join("rows"), 3).unwrap();
+        let imp = ImportanceBuilder::create(&dir.0, 3).unwrap();
         imp.record(2, 26);
         imp.record(2, 26);
         imp.record(2, 70);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn importance_backing_file_reserves_every_row() {
+        use std::os::unix::fs::MetadataExt;
+
+        let dir = crate::fixture::TempDir::new("reserved-importance");
+        let file = File::create(dir.0.join("rows")).unwrap();
+        let len = 128 * 1024;
+        reserve_importance_rows(&file, len).unwrap();
+        let meta = file.metadata().unwrap();
+        assert_eq!(meta.len(), len as u64);
+        assert!(meta.blocks() * 512 >= meta.len());
+        assert!(std::fs::read(dir.0.join("rows")).unwrap().iter().all(|&b| b == 0));
     }
 
     #[test]
     fn rebuilding_the_importance_file_clears_untouched_entities() {
         let dir = crate::fixture::TempDir::new("importance-rebuild");
         let path = dir.0.join("poi.imp");
-        let scratch = dir.0.join("rows");
-        let first = ImportanceBuilder::create(&scratch, 10).unwrap();
+        let scratch = &dir.0;
+        let first = ImportanceBuilder::create(scratch, 10).unwrap();
         first.record(9, 26);
         assert_eq!(first.finish(&path, POI_CODE_BITS).unwrap(), 10);
-        let next = ImportanceBuilder::create(&scratch, 10).unwrap();
+        let next = ImportanceBuilder::create(scratch, 10).unwrap();
         next.record(3, 26);
         assert_eq!(next.finish(&path, POI_CODE_BITS).unwrap(), 4);
         let table = crate::postings::Importance::open(std::fs::read(path).unwrap()).unwrap();
@@ -233,16 +256,27 @@ mod tests {
     }
 
     #[test]
-    fn an_interrupted_singleton_spill_can_be_built_again() {
-        let dir = crate::fixture::TempDir::new("singleton-retry");
+    fn two_posting_writers_share_a_scratch_directory() {
+        let dir = crate::fixture::TempDir::new("shared-posting-scratch");
         let scratch = dir.0.join("singles");
-        std::fs::write(&scratch, b"abandoned column").unwrap();
-        std::fs::write(scratch.with_extension("samples"), b"abandoned directory").unwrap();
-        let post = File::create(dir.0.join("places.post")).unwrap();
-        PostingWriter::new(post, &scratch, 0).unwrap().finish().unwrap();
-        assert!(!scratch.exists());
-        assert!(!scratch.with_extension("samples").exists());
-        assert_eq!(std::fs::metadata(dir.0.join("places.post")).unwrap().len(), crate::postings::POST_FOOTER as u64);
+        let samples = scratch.with_extension("samples");
+        std::fs::write(&scratch, b"another builder's column").unwrap();
+        std::fs::write(&samples, b"another builder's directory").unwrap();
+        let first = dir.0.join("first.post");
+        let second = dir.0.join("second.post");
+        let mut a = PostingWriter::new(File::create(&first).unwrap(), &dir.0, 2).unwrap();
+        let mut b = PostingWriter::new(File::create(&second).unwrap(), &dir.0, 2).unwrap();
+        let post = |entity| Posting { entity, partial: false, class: 0, ord: 0, imp_q: 26 };
+        for _ in 0..257 {
+            a.add(&[post(0)]).unwrap();
+            b.add(&[post(1), post(0)]).unwrap();
+        }
+        b.finish().unwrap();
+        a.finish().unwrap();
+        assert_ne!(std::fs::read(first).unwrap(), std::fs::read(second).unwrap());
+        assert_eq!(std::fs::read(scratch).unwrap(), b"another builder's column");
+        assert_eq!(std::fs::read(samples).unwrap(), b"another builder's directory");
+        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 4);
     }
 
     #[test]
@@ -266,9 +300,9 @@ mod tests {
         let dir = crate::fixture::TempDir::new("ordinal-lists");
         let path = dir.0.join("places.post");
         let post = |entity, partial, class, ord| Posting { entity, partial, class, ord, imp_q: 70 };
-        let mut writer = PostingWriter::new(File::create(&path).unwrap(), &dir.0.join("singles"), 4096).unwrap();
+        let mut writer = PostingWriter::new(File::create(&path).unwrap(), &dir.0, 4096).unwrap();
         let ipath = dir.0.join("places.imp");
-        let imp = ImportanceBuilder::create(&dir.0.join("rows"), 4096).unwrap();
+        let imp = ImportanceBuilder::create(&dir.0, 4096).unwrap();
         let lists: Vec<_> = (0..535)
             .map(|i| match i % 5 {
                 0 => vec![post(i, true, 2, 7)],
@@ -299,7 +333,7 @@ mod tests {
         let dir = crate::fixture::TempDir::new("importance-codes");
         let path = dir.0.join("poi.imp");
         for values in [(26..=70).collect::<Vec<_>>(), (0..=255).collect()] {
-            let imp = ImportanceBuilder::create(&dir.0.join("rows"), values.len() as u32).unwrap();
+            let imp = ImportanceBuilder::create(&dir.0, values.len() as u32).unwrap();
             for (entity, &v) in values.iter().enumerate() {
                 imp.record(entity as u32, v);
             }

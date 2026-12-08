@@ -39,6 +39,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+#[derive(Clone)]
 pub struct BuildOpts {
     /// Write relocatable generation metadata without measurements of this build.
     pub portable: bool,
@@ -697,14 +698,18 @@ fn vm_hwm_kb() -> u64 {
 /// phase first, then every merge, so a merge's heap (the fst builder) is never held beside a key
 /// phase's sort buffers.
 pub fn build(geo: &Index, names: &[&str], out: &Path, opts: &BuildOpts) -> Result<Vec<(String, Stats)>, String> {
+    // Explicit --tmp paths can be shared by builds with different index locks.
+    std::fs::create_dir_all(&opts.tmp).map_err(|e| format!("{}: {e}", opts.tmp.display()))?;
+    let scratch = tempfile::tempdir_in(&opts.tmp).map_err(|e| e.to_string())?;
+    let opts = BuildOpts { tmp: scratch.path().into(), ..opts.clone() };
     let mut runs = Vec::with_capacity(names.len());
     for name in names {
-        runs.push(sort_keys(geo, name, out, opts).map_err(|e| format!("build {name}: {e}"))?);
+        runs.push(sort_keys(geo, name, out, &opts).map_err(|e| format!("build {name}: {e}"))?);
     }
     let mut stats = Vec::with_capacity(runs.len());
     for r in runs {
         let name = r.name.clone();
-        let st = merge(r, out, opts).map_err(|e| format!("build {name}: {e}"))?;
+        let st = merge(r, out, &opts).map_err(|e| format!("build {name}: {e}"))?;
         stats.push((name, st));
     }
     Ok(stats)
@@ -757,7 +762,7 @@ pub fn sort_keys(geo: &Index, name: &str, out: &Path, opts: &BuildOpts) -> Resul
         Source::Places(s) => (s.n_place_nodes.checked_add(geo.admin_polygon_count()).ok_or("too many entities")?, crate::postings::PLACES_CODE_BITS),
         Source::Poi(s) => (s.n, crate::postings::POI_CODE_BITS),
     };
-    let importance = ImportanceBuilder::create(&opts.tmp.join(format!("{name}-importance.tmp")), capacity).map_err(|e| e.to_string())?;
+    let importance = ImportanceBuilder::create(&opts.tmp, capacity).map_err(|e| e.to_string())?;
     type RunsOut = (SortedRuns<Posting>, u64, u64);
     let results: Vec<Result<RunsOut, String>> = std::thread::scope(|sc| {
         let handles: Vec<_> = (0..threads)
@@ -825,7 +830,7 @@ pub fn merge(runs: KeyRuns, out: &Path, opts: &BuildOpts) -> Result<Stats, Strin
     let mk = |path: &Path| File::create(path).map_err(|e| e.to_string());
     let mut w = Writer {
         fst: FstWriter::with_registry(BufWriter::with_capacity(WRITE_BUFFER, mk(&keys_path)?)).map_err(|e| e.to_string())?,
-        post: PostingWriter::new(mk(&post_path)?, &opts.tmp.join(format!("{name}-singles.tmp")), entities).map_err(|e| e.to_string())?,
+        post: PostingWriter::new(mk(&post_path)?, &opts.tmp, entities).map_err(|e| e.to_string())?,
         slots: (1..=PREFIX_TABLE_MAX_CHARS)
             .map(|chars| -> Result<PrefixSlot, String> {
                 let path = opts.tmp.join(format!("{name}-pfx{chars}.tmp"));
@@ -984,9 +989,10 @@ pub fn build_held(geo: &Index, subs: &[&str], out: &HeldIndexDir, opts: &BuildOp
     let built = build_staged(geo, subs, &stage, opts, meta)
         .and_then(|stats| publish(&stage, out, |from, to| std::fs::rename(from, to)).map(|_| stats).map_err(|e| format!("publish {}: {e}", out.display())));
     clear_stage(&stage);
-    // While `out` is still held: the temp directory is by default inside it, and removing it
-    // after would race the next build's.
-    let _ = std::fs::remove_dir(&opts.tmp);
+    // Only the default temp directory is owned by the held index.
+    if opts.tmp == out.join("tmp") {
+        let _ = std::fs::remove_dir(&opts.tmp);
+    }
     built
 }
 
@@ -1611,7 +1617,7 @@ mod tests {
         let mk = |n: &str| BufWriter::new(File::create(dir.join(n)).unwrap());
         Writer {
             fst: FstWriter::with_registry(mk("fst")).unwrap(),
-            post: PostingWriter::new(File::create(dir.join("post")).unwrap(), &dir.join("singles.tmp"), 3).unwrap(),
+            post: PostingWriter::new(File::create(dir.join("post")).unwrap(), &dir, 3).unwrap(),
             slots: (1..=PREFIX_TABLE_MAX_CHARS)
                 .map(|chars| PrefixSlot { prefix: String::new(), chars, keys: 0, hits: Vec::new(), out: mk(&format!("pfx{chars}")), path: dir.join(format!("pfx{chars}")), flushed: 0 })
                 .collect(),
@@ -1709,7 +1715,7 @@ mod tests {
     }
 
     #[test]
-    fn a_build_is_the_same_bytes_whatever_its_thread_count() {
+    fn builds_sharing_scratch_produce_the_same_files_at_every_thread_count() {
         use crate::fixture::{Geo, TempDir};
         let mut g = Geo::default();
         let land = g.boundary("Testland", 2, [0.0, 0.0, 60.0, 60.0]);
@@ -1722,9 +1728,13 @@ mod tests {
         }
         let dir = TempDir::new("threads");
         let geo = g.load(&dir.0.join("geo"));
+        let scratch = dir.0.join("tmp");
+        std::fs::create_dir(&scratch).unwrap();
+        let other_run = scratch.join("places-0-0.run");
+        std::fs::write(&other_run, b"another build's run").unwrap();
         let files = |threads: usize| {
             let out = dir.0.join(format!("idx-{threads}"));
-            let opts = BuildOpts { threads, ..BuildOpts::new(dir.0.join(format!("tmp-{threads}"))) };
+            let opts = BuildOpts { threads, ..BuildOpts::new(scratch.clone()) };
             build_all(&geo, &held_subs(&geo, PLACES_SUB_INDEXES), &out, &opts, || Ok(serde_json::json!({}))).unwrap();
             let mut v: Vec<(String, Vec<u8>)> = std::fs::read_dir(&out)
                 .unwrap()
@@ -1741,9 +1751,14 @@ mod tests {
         let mut expected = crate::dataset::Engine::V2.index_files();
         expected.sort();
         assert_eq!(one.iter().map(|(name, _)| name).collect::<Vec<_>>(), expected.iter().collect::<Vec<_>>());
-        for threads in [2, 3, 7] {
-            assert_eq!(files(threads), one, "{threads} threads");
-        }
+        std::thread::scope(|scope| {
+            let builds = [2, 3, 7].map(|threads| (threads, scope.spawn(move || files(threads))));
+            for (threads, build) in builds {
+                assert_eq!(build.join().unwrap(), one, "{threads} threads");
+            }
+        });
+        assert_eq!(std::fs::read(other_run).unwrap(), b"another build's run");
+        assert_eq!(std::fs::read_dir(scratch).unwrap().count(), 1);
     }
 
     #[test]

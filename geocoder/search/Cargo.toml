@@ -39,7 +39,7 @@ required-features = ["portal"]
 chain-writer = ["query-server/side-encoder"]
 # query-portal's server: the dependencies of query-server's own that its sources take.
 # float_roundtrip: the Immich column reads Natural Earth's GeoJSON to the bit, as JSON.parse does.
-portal = ["dep:axum", "dep:tokio", "dep:reqwest", "dep:arc-swap", "dep:bcrypt", "dep:getrandom", "dep:http-body", "dep:libc",
+portal = ["dep:axum", "dep:tokio", "dep:reqwest", "dep:arc-swap", "dep:bcrypt", "dep:getrandom", "dep:http-body",
           "dep:serde", "dep:futures-util", "dep:bytes", "serde_json/float_roundtrip"]
 
 [dependencies]
@@ -59,7 +59,8 @@ arc-swap = { version = "1", optional = true }
 bcrypt = { version = "0.19", optional = true }
 getrandom = { version = "0.4", optional = true }
 http-body = { version = "1", optional = true }
-libc = { version = "0.2", optional = true }
+libc = "0.2"
+tempfile = "3"
 serde = { version = "1", features = ["derive"], optional = true }
 futures-util = { version = "0.3", optional = true }
 bytes = { version = "1", optional = true }
