@@ -5511,15 +5511,13 @@ static int run(int argc, char* argv[]) {
     if (generate_continents)
         for (size_t i = 0; i < kContinentCount; ++i) chains(kContinents[i].name);
 
-    if (multi_output) {
-        // Private input to the publisher. Slot counts include deleted POIs and a water body can span several polygon slots.
-        std::ofstream counts(output_dir + "/tier-counts.tsv");
-        for (const auto& [tier, n] : poi_counts) counts << "poi_tier\t" << tier << '\t' << n << '\n';
-        counts << "water\tmajor\t" << water_counts.major << "\nwater\tall\t" << water_counts.all
-               << "\nwater\tall-exact\t" << water_counts.all << '\n';
-        counts.close();
-        if (!counts) throw std::runtime_error("Cannot write tier-counts.tsv");
-    }
+    // Private input to the publisher. Slot counts include deleted POIs and a water body can span several polygon slots.
+    std::ofstream counts(output_dir + "/tier-counts.tsv");
+    for (const auto& [tier, n] : poi_counts) counts << "poi_tier\t" << tier << '\t' << n << '\n';
+    counts << "water\tmajor\t" << water_counts.major << "\nwater\tall\t" << water_counts.all
+           << "\nwater\tall-exact\t" << water_counts.all << '\n';
+    counts.close();
+    if (!counts) throw std::runtime_error("Cannot write tier-counts.tsv");
     std::cerr << "Done." << std::endl;
     return 0;
 }

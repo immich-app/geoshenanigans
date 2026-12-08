@@ -1430,7 +1430,10 @@ TEST(a_bay_that_is_a_pier_is_a_pier_where_piers_ship_and_a_bay_where_only_bays_d
             {"major", wiki ? std::vector<int>{bay_kind} : std::vector<int>{}},
             {"notable", {wiki ? pier : bay_kind}},
             {"all", {pier}}};
+        const auto& count_bytes = files.at("tier-counts.tsv");
+        const std::string counts(count_bytes.begin(), count_bytes.end());
         for (const auto& [tier, categories] : want) {
+            CHECK(counts.find("poi_tier\t" + tier + "\t" + std::to_string(categories.size()) + "\n") != std::string::npos);
             const std::vector<PoiRecord> pois = poi_records_in(files, "planet/poi/" + tier);
             if (categories_of(pois) != categories) std::printf("    %s, wiki %d\n", tier.c_str(), int(wiki));
             CHECK(categories_of(pois) == categories);
