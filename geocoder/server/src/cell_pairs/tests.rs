@@ -210,6 +210,44 @@ fn a_malformed_parent_dictionary_has_no_rows() {
 }
 
 #[test]
+fn dictionary_rejects_an_out_of_range_id_before_adding_the_interior_flag() {
+    let (cells, mut entries) = write(&[(cell(5), vec![BARE - 1, BARE | FLAG])], ADMIN_DICT);
+    assert_eq!(open((cells.clone(), entries.clone()), ADMIN).unwrap().ids(cell(5)), [BARE - 1, BARE | FLAG]);
+    const MINIMUM: usize = 1;
+    entries[MINIMUM] += 1; // BARE, with the second entry still one larger.
+    let row = open((cells, entries), ADMIN).unwrap().ids(cell(5));
+    assert!(row.is_empty(), "{row:?}");
+}
+
+#[test]
+fn the_dictionary_cache_has_one_slot_per_parent_shared_by_readers() {
+    let first = cell(5);
+    let later = cell(70 << (2 * LEAF_LEVELS));
+    let lists = [(first, vec![100, 107]), (later, vec![200 | FLAG])];
+    let (cells, mut entries) = write(&lists, ADMIN_DICT);
+    entries[4] ^= 1 << 5; // The first dictionary's initial width sum must be zero.
+    let index = open((cells, entries), ADMIN).unwrap();
+    assert_eq!(index.dictionaries.len(), 2);
+    assert!(index.dictionaries.iter().all(|slot| slot.get().is_none()));
+
+    const READERS: usize = 4;
+    let start = std::sync::Barrier::new(READERS);
+    std::thread::scope(|threads| {
+        for _ in 0..READERS {
+            threads.spawn(|| {
+                start.wait();
+                assert_eq!(index.ids(later), [200 | FLAG]);
+                assert!(index.ids(first).is_empty());
+            });
+        }
+    });
+    assert!(matches!(index.dictionaries[0].get(), Some(None)));
+    assert!(matches!(index.dictionaries[1].get(), Some(Some(_))));
+    assert!(open(write(&lists, ADMIN), ADMIN).unwrap().dictionaries.is_empty());
+    assert!(open(write(&[], ADMIN_DICT), ADMIN).unwrap().dictionaries.is_empty());
+}
+
+#[test]
 fn dictionary_lists_refuse_indexes_before_narrowing() {
     let (cells, _) = write(&[(cell(5), vec![100]), (cell(6), vec![100])], ADMIN_DICT);
     let cases: &[(&str, &[u8], u64)] = &[
@@ -296,6 +334,21 @@ fn a_lookup_past_its_entries_stops_there() {
 
 /// The cells file of the golden admin index with parent dictionaries, by hash.
 const GOLDEN_DICT_CELLS_HASH: u64 = 0x868aabf8b77caa0e;
+const GOLDEN_DICT_ENTRIES: &[u8] = &[4, 3, 100, 3, 0, 146, 37, 36, 0, 4, 0, 0, 1, 8, 1, 6, 5, 0, 2, 0, 0, 0, 0, 0, 0];
+
+fn golden_admin_lists() -> Vec<(u64, Vec<u32>)> {
+    vec![(cell(5), vec![3, 9]), (cell(6), vec![3, 9]), (cell(7), vec![3, 12, 9 | FLAG]), (cell(8), vec![7, 7]), (cell(1030), vec![])]
+}
+
+#[test]
+fn dictionary_fields_cannot_extend_into_the_first_block() {
+    let (cells, _) = write(&golden_admin_lists(), ADMIN_DICT);
+    let mut entries = GOLDEN_DICT_ENTRIES.to_vec();
+    const WIDTH_SUMS: usize = 5;
+    entries[WIDTH_SUMS] = 147; // Increase the chunk's width from four to six bits.
+    let row = open((cells, entries), ADMIN).unwrap().ids(cell(7));
+    assert!(row.is_empty(), "{row:?}");
+}
 
 /// FNV-1a 64 of bytes: the long cells files of the golden indexes, compared by hash.
 fn fnv1a(bytes: &[u8]) -> u64 {
@@ -306,11 +359,11 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 /// cell_pairs_writer_bytes_are_fixed): `write` gives them, and they read back.
 #[test]
 fn the_builders_bytes_read_back_and_write_gives_them() {
-    let admin = vec![(cell(5), vec![3, 9]), (cell(6), vec![3, 9]), (cell(7), vec![3, 12, 9 | FLAG]), (cell(8), vec![7, 7]), (cell(1030), vec![])];
+    let admin = golden_admin_lists();
     let poi = vec![(cell(5), vec![1, 300, 70000, 20000000, 5 | FLAG]), (cell(6), vec![1, 300, 70000, 20000000, 5 | FLAG]), (cell(2048), vec![42])];
     let cases: [(&Vec<(u64, Vec<u32>)>, Format, usize, u64, &[u8]); 3] = [
         (&admin, ADMIN, 312, 0x736b_d71a_2827_593b, &[36, 0, 4, 0, 6, 5, 8, 1, 24, 5, 0, 8, 0, 0, 0, 0, 0]),
-        (&admin, ADMIN_DICT, 312, GOLDEN_DICT_CELLS_HASH, &[4, 3, 100, 3, 0, 146, 37, 36, 0, 4, 0, 0, 1, 8, 1, 6, 5, 0, 2, 0, 0, 0, 0, 0, 0]),
+        (&admin, ADMIN_DICT, 312, GOLDEN_DICT_CELLS_HASH, GOLDEN_DICT_ENTRIES),
         (&poi, POI, 316, 0xa981_50bc_ae96_40a2, &[8, 1, 1, 57, 42, 1, 67, 16, 1, 143, 27, 48, 1, 5, 2, 0, 42]),
     ];
     for (lists, format, cells_bytes, cells_hash, entries) in cases {
