@@ -1,6 +1,6 @@
 use crate::postings::{NARROW_OFFSET, SAMPLE_LISTS, WIDE_OFFSET};
 use crate::varint;
-use crate::{bitmap::BitmapBuilder, constants::WRITE_BUFFER, model::Posting};
+use crate::{bitmap::BitmapStream, constants::WRITE_BUFFER, model::Posting};
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Seek, Write};
 use std::path::Path;
@@ -83,12 +83,12 @@ fn write_samples(mut samples: impl Read, n: usize, last: u64, out: &mut impl Wri
     Ok(width)
 }
 
-/// The lists stream to the output. Spilling the offset and singleton columns leaves only
-/// the current list and the key bitmap in the merge heap.
+/// The lists stream to the output while their directory, the singletons and the
+/// completed key bitmap blocks spill to scratch files.
 pub(super) struct PostingWriter {
     lists: BufWriter<File>,
     singles: BufWriter<File>,
-    bitmap: BitmapBuilder,
+    bitmap: BitmapStream<BufWriter<File>>,
     samples: BufWriter<File>,
     last_sample: u64,
     scratch: Vec<u8>,
@@ -128,7 +128,7 @@ impl PostingWriter {
         Ok(Self {
             lists: BufWriter::with_capacity(WRITE_BUFFER, post),
             singles: BufWriter::new(tempfile::tempfile_in(tmp)?),
-            bitmap: BitmapBuilder::new(0),
+            bitmap: BitmapStream::new(BufWriter::new(tempfile::tempfile_in(tmp)?)),
             samples: BufWriter::new(tempfile::tempfile_in(tmp)?),
             last_sample: 0,
             scratch: Vec::new(),
@@ -145,7 +145,7 @@ impl PostingWriter {
         let key = self.keys;
         self.keys = key.checked_add(1).ok_or_else(|| io::Error::other("too many posting keys"))?;
         let single = group.len() == 1 && group[0].class_ord() == 0;
-        self.bitmap.push(single);
+        self.bitmap.push(single)?;
         if single {
             let p = group[0];
             self.acc |= ((u64::from(p.entity) << 1) | u64::from(p.partial)) << self.held;
@@ -200,7 +200,9 @@ impl PostingWriter {
         let mut singles = self.singles.into_inner().map_err(|e| e.into_error())?;
         singles.rewind()?;
         io::copy(&mut singles, &mut self.lists)?;
-        self.bitmap.write(&mut self.lists)?;
+        let mut bitmap = self.bitmap.finish()?.into_inner().map_err(|e| e.into_error())?;
+        bitmap.rewind()?;
+        io::copy(&mut bitmap, &mut self.lists)?;
         self.lists.write_all(&self.keys.to_le_bytes())?;
         self.lists.write_all(&self.n_single.to_le_bytes())?;
         self.lists.write_all(&[self.width, sample_width])?;

@@ -22,25 +22,53 @@ impl BitmapBuilder {
         self.words[i / WORD_BITS] |= mask;
     }
 
-    pub fn push(&mut self, set: bool) {
-        if self.len % WORD_BITS == 0 {
-            self.words.push(0);
-        }
-        *self.words.last_mut().unwrap() |= u64::from(set) << (self.len % WORD_BITS);
-        self.len += 1;
-    }
-
     pub fn write(&self, out: &mut impl Write) -> io::Result<()> {
-        let mut rank = 0u32;
+        let mut rank = 0;
         for words in self.words.chunks(BLOCK_WORDS) {
-            out.write_all(&rank.to_le_bytes())?;
-            for i in 0..BLOCK_WORDS {
-                let w = words.get(i).copied().unwrap_or(0);
-                out.write_all(&w.to_le_bytes())?;
-                rank += w.count_ones();
-            }
+            write_block(out, words, &mut rank)?;
         }
         Ok(())
+    }
+}
+
+fn write_block(out: &mut impl Write, words: &[u64], rank: &mut u32) -> io::Result<()> {
+    let mut bytes = [0; BLOCK_BYTES];
+    bytes[..4].copy_from_slice(&rank.to_le_bytes());
+    for (word, buf) in words.iter().zip(bytes[4..].chunks_exact_mut(8)) {
+        buf.copy_from_slice(&word.to_le_bytes());
+        *rank += word.count_ones();
+    }
+    out.write_all(&bytes)
+}
+
+pub(crate) struct BitmapStream<W> {
+    out: W,
+    words: [u64; BLOCK_WORDS],
+    bits: usize,
+    rank: u32,
+}
+
+impl<W: Write> BitmapStream<W> {
+    pub fn new(out: W) -> Self {
+        Self { out, words: [0; BLOCK_WORDS], bits: 0, rank: 0 }
+    }
+
+    pub fn push(&mut self, set: bool) -> io::Result<()> {
+        self.words[self.bits / WORD_BITS] |= u64::from(set) << (self.bits % WORD_BITS);
+        self.bits += 1;
+        if self.bits == BLOCK_BITS {
+            write_block(&mut self.out, &self.words, &mut self.rank)?;
+            self.words = [0; BLOCK_WORDS];
+            self.bits = 0;
+        }
+        Ok(())
+    }
+
+    pub fn finish(mut self) -> io::Result<W> {
+        if self.bits != 0 {
+            write_block(&mut self.out, &self.words, &mut self.rank)?;
+        }
+        Ok(self.out)
     }
 }
 
@@ -139,6 +167,41 @@ mod tests {
         }
         assert_eq!(bits.select(ids.len()), None);
         assert_eq!(bits.rank(len), None);
+    }
+
+    #[test]
+    fn streamed_blocks_match_ranked_bitmap_bytes() {
+        for len in [0, 1, BLOCK_BITS - 1, BLOCK_BITS, BLOCK_BITS + 1, 4 * BLOCK_BITS + 3] {
+            let mut expected = BitmapBuilder::new(len);
+            let mut stream = BitmapStream::new(Vec::new());
+            for i in 0..len {
+                let set = i / BLOCK_BITS % 2 == 0 && i % 7 == 0;
+                if set {
+                    expected.insert(i);
+                }
+                stream.push(set).unwrap();
+            }
+            let mut bytes = Vec::new();
+            expected.write(&mut bytes).unwrap();
+            assert_eq!(stream.finish().unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn a_full_block_is_spilled_on_the_last_bit() {
+        struct BrokenSink;
+        impl Write for BrokenSink {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::BrokenPipe.into())
+            }
+            fn flush(&mut self) -> io::Result<()> { Ok(()) }
+        }
+
+        let mut stream = BitmapStream::new(BrokenSink);
+        for _ in 1..BLOCK_BITS {
+            stream.push(false).unwrap();
+        }
+        assert_eq!(stream.push(true).unwrap_err().kind(), io::ErrorKind::BrokenPipe);
     }
 
     #[test]
