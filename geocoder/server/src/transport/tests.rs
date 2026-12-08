@@ -1118,17 +1118,19 @@ fn cities_place_coordinates_round_trip_through_transport_and_the_reader() {
         &2u32.to_le_bytes(),
         b"PNL6",
     ].concat();
-    let files = members_of(Kind::Places, vec![encode_cells(&[(0x100, 0)], 2).unwrap(), nodes, encode_hidden(&[]).unwrap()]);
+    let files = place_members(encode_cells(&[(0x100, 0)], 2).unwrap(), nodes, encode_hidden(&[]).unwrap(), 0);
     let dir = dir_of(&files);
     let unit = unit_of(Kind::Places, dir.path(), None);
     let (kind, members) = decoded(&unit).unwrap_or_else(|(e, _)| panic!("{e}"));
     assert_eq!(kind, Kind::Places);
+    assert_eq!(members.len(), files.len());
     let mut bytes = members.into_iter().zip(files).map(|((name, bytes), (want_name, want))| {
         assert_eq!(name, want_name);
         assert_eq!(bytes, want);
         FileBytes::Owned(bytes)
     });
-    let places = crate::PlaceFiles::open(bytes.next().unwrap(), bytes.next().unwrap(), bytes.next().unwrap()).unwrap();
+    let [cells, nodes, hidden, _core] = std::array::from_fn(|_| bytes.next().unwrap());
+    let places = crate::PlaceFiles::open(cells, nodes, hidden).unwrap();
     assert_eq!(places.visible(), 2);
     for (row, (lat, lng)) in [(5, -9), (8, -8)].into_iter().enumerate() {
         let node = places.node(row as u32).unwrap();
