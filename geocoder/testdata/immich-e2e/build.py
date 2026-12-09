@@ -22,7 +22,7 @@ from patch_sizes import manifest_sizes
 DAY_ONE = "2026-12-02"
 DAY_TWO = "2026-12-03"
 REGION = "test"
-PRESETS = {"cities", "standard", "streets", "addresses"}
+PRESETS = {"cities", "standard", "streets", "max"}
 SORT_MEMORY_MIB = 32
 CORE_BUILD_METRICS = {"chain_s", "emit_s", "fst_s", "members_s", "merge_s", "prefix_s", "sort_s", "vm_hwm_kb", "wall_s"}
 
@@ -55,10 +55,11 @@ def fixture_template():
     config["presets"] = [p for p in config["presets"] if p["id"] in PRESETS]
     for preset in config["presets"]:
         preset["selections"]["region"] = REGION
-    # Only the simplified Addresses selection ships here. The host profile has
-    # no fixture selection.
+    # The packs of the fixture's presets ship as in the nightly: Maximum
+    # quality's. The host profile has no fixture selection.
     config["search_index"]["shipped"] = [
-        s for s in config["search_index"]["shipped"] if s["quality"] == "simplified"
+        s for s in config["search_index"]["shipped"]
+        if any(s.items() <= p["selections"].items() for p in config["presets"])
     ]
     config["search_index"]["full"]["shipped"] = []
     config["attribution"] = [a for a in config["attribution"] if a["id"] == "osm"]

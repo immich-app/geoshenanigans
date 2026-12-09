@@ -38,6 +38,49 @@ for (const build of ['never', 'ifStale', 'never']) {
 await handle.close();
 console.log(JSON.stringify(opened));
 """
+# Searches a preset of the manifest on stdin as Immich does, through the node binding at argv[-3]: resolves it for
+# Immich, assembles its files and any search index the manifest ships for it from the decoded day argv[-2] into
+# argv[-1], opens place search and runs each [query, options] of stdin. Prints the open, the engine and each query's
+# first hit as [name, country_code], or its error.
+SEARCH_PRESET = """
+import { readFileSync } from 'node:fs';
+const [binding, raw, stage] = process.argv.slice(-3);
+const addon = { exports: {} };
+process.dlopen(addon, binding);
+const api = addon.exports.geocoder ?? addon.exports;
+const { manifest, preset, queries } = JSON.parse(readFileSync(0, 'utf8'));
+await api.assemble(raw, stage, api.resolveFiles(manifest, api.resolveSelection(manifest, preset, {}, 'immich'), true));
+const handle = await api.open(stage);
+const opened = await handle.openPlaceSearch({ build: 'ifStale' });
+const hits = [];
+for (const [query, options] of queries) {
+  hits.push(await handle.searchPlaces(query, 1, options ?? undefined)
+    .then((found) => JSON.parse(found).map((p) => [p.name, p.country_code]), (e) => e.message));
+}
+console.log(JSON.stringify({ opened, engine: handle.info().searchEngine, hits }));
+await handle.close();
+"""
+# Bias towards Rome, New York, over Rome, Italy.
+ROME_NY = {"lat": 43.21, "lon": -75.46, "zoom": 10}
+# Immich passes language and location only to the v3 engine: the immich-profile core Maximum quality ships, or
+# builds on the device when its pack is missing. The other presets ship no pack and build the format 3 index (v2)
+# on the device, which Immich sends the query alone. Per preset and its pack: how place search opens, its engine,
+# and each query's options with its first hit.
+MAX_QUERIES = [
+    ("Tokyo", {"lang": "ja"}, [["東京都", "JP"]]),
+    ("Tokyo", {"lang": "de"}, [["Tokio", "JP"]]),
+    ("Tokyo", {"lang": "en"}, [["Tokyo", "JP"]]),
+    ("Rome", {"lang": "en", **ROME_NY}, [["Rome", "US"]]),
+    ("Rome", {"lang": "en"}, [["Rome", "IT"]]),
+]
+PRESET_SEARCHES = {
+    ("max", "shipped"): ("current", "v3", MAX_QUERIES),
+    ("max", "missing"): ("built", "v3", MAX_QUERIES),
+    **{(name, "none"): ("built", "v2", [
+        ("Tokyo", None, [["Tokyo", "JP"]]),
+        ("Rome", None, [["Rome", "IT"]]),
+    ]) for name in ("standard", "streets")},
+}
 
 
 def rows(name):
@@ -51,6 +94,13 @@ def command(*args, stdin=None):
 
 def presets(manifest):
     return {preset["id"]: preset["selections"] for preset in manifest["presets"]}
+
+
+def without_search_pack(manifest, preset):
+    """The manifest of a nightly whose search build failed: it still advertises the preset's pack, without its
+    files, and its clients build theirs on the device."""
+    pack = manifest["search_index"]["dir"].format(**presets(manifest)[preset]) + "/"
+    return dict(manifest, files={rel: info for rel, info in manifest["files"].items() if not rel.startswith(pack)})
 
 
 class Fixture(unittest.TestCase):
@@ -130,7 +180,7 @@ class Fixture(unittest.TestCase):
                     command("place-search", "build", dataset, index,
                             "--threads", "1", "--mem-mb", str(SORT_MEMORY_MIB), "--tmp", work / "sort")
                     self.check_search(dataset, index, rows("cities.tsv") + rows("names.tsv"))
-                if name == "addresses":
+                if name == "max":
                     index = raw / manifest["search_index"]["dir"].format(**selection)
                     meta = read_json(index / "search_meta.json")["core"]
                     self.assertFalse(CORE_BUILD_METRICS & meta.keys())
@@ -140,10 +190,12 @@ class Fixture(unittest.TestCase):
                     self.check_search(dataset, index, [query], "--profile", "immich")
                 self.check_reverse(dataset, name, first_day)
 
-        water = work / f"{raw.name}-water"
-        copy_selection(raw, water, manifest, dict(presets(manifest)["addresses"], water="all"))
-        answer, = self.reverse(water, [{"latitude": "51.5052", "longitude": "-0.1658"}])
-        self.assertEqual(answer["water"]["name"], "The Serpentine")
+        for tier in ("all", "all-exact"):
+            with self.subTest(water=tier):
+                water = work / f"{raw.name}-water-{tier}"
+                copy_selection(raw, water, manifest, dict(presets(manifest)["max"], water=tier))
+                answer, = self.reverse(water, [{"latitude": "51.5052", "longitude": "-0.1658"}])
+                self.assertEqual(answer["water"]["name"], "The Serpentine")
 
     def test_seed(self):
         seed = self.bundle / "seed/cities"
@@ -190,6 +242,25 @@ class Fixture(unittest.TestCase):
             self.check_search(relocated, index, rows("cities.tsv") + [LANDMARK])
             self.check_reverse(relocated, "cities", True)
 
+    def test_preset_search(self):
+        builds = self.bundle / "mirror/builds"
+        root = builds / read_json(builds / "latest.json")["latest"]
+        manifest = read_json(root / "configurations.json")
+        with TemporaryDirectory(dir=self.scratch) as work:
+            raw = Path(work) / "raw"
+            self.decode(root, raw, manifest)
+            for (preset, pack), (opened, engine, cases) in PRESET_SEARCHES.items():
+                with self.subTest(preset=preset, pack=pack):
+                    published = without_search_pack(manifest, preset) if pack == "missing" else manifest
+                    request = {"manifest": published, "preset": preset, "queries": [case[:2] for case in cases]}
+                    found = json.loads(command("node", "--input-type=module", "-e", SEARCH_PRESET, "--",
+                                               os.environ["GEOCODER_NODE"], raw, Path(work) / f"{preset}-{pack}",
+                                               stdin=json.dumps(request).encode()))
+                    self.assertEqual((found["opened"], found["engine"]), (opened, engine))
+                    for (query, options, hit), got in zip(cases, found["hits"], strict=True):
+                        with self.subTest(query=query, options=options):
+                            self.assertEqual(got, hit)
+
     def check_search(self, dataset, index, cases, *options):
         queries = "".join(f"{case['query']}\n" for case in cases).encode()
         ranks = [int(case["rank"]) for case in cases]
@@ -226,7 +297,7 @@ class Fixture(unittest.TestCase):
         if preset == "streets":
             self.assertEqual(photo["address"]["road"], "Fixture Lane")
             self.assertNotIn("house_number", photo["address"])
-        if preset == "addresses":
+        if preset == "max":
             self.assertEqual(photo["address"]["road"], "Fixture Lane")
             self.assertEqual(photo["address"]["house_number"], "17")
         # Alcatraz lies near a city. Lundy is sparse enough for the island to
