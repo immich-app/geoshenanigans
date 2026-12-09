@@ -1421,3 +1421,167 @@ fn frequent_prefix_candidates_supply_their_indexed_spellings_on_the_first_lookup
         assert!(std::ptr::eq(first, keys), "each identical spelling list occupied its own index pages");
     }
 }
+
+/// Cities and regions of eight countries, each country a degree square of its own, named in their
+/// own language, English and Japanese as OSM names them, the areas linked to their nodes as the
+/// builder links them; `check` runs on an Immich engine over them.
+fn named_world(check: impl FnOnce(&CoreSearch<'_>)) {
+    fn stored(tags: &[(&str, &str)]) -> String {
+        tags.iter().find(|(k, _)| *k == "name:en").unwrap().1.to_string()
+    }
+    fn country(f: &mut Geo, cc: [u8; 2], west: f32, tags: &[(&str, &str)]) {
+        let c = f.boundary(&stored(tags), 2, [0., west, 1., west + 1.]);
+        f.country(c, cc);
+        f.area_tags(c, tags);
+    }
+    // A boundary of admin level `level` and `area` tags round (lat, lng) linking its node there of
+    // place type `place_type` and `node` tags, each stored by its name:en, the area's tags holding
+    // the node's other names as _place_ names.
+    fn linked(
+        f: &mut Geo,
+        (level, place_type): (u8, u8),
+        (lat, lng): (f32, f32),
+        area: &[(&str, &str)],
+        node: &[(&str, &str)],
+    ) {
+        let poly = f.boundary(&stored(area), level, [lat - 0.1, lng - 0.1, lat + 0.1, lng + 0.1]);
+        let mut merged = area.to_vec();
+        let place_keys: Vec<_> = node.iter().map(|(k, _)| format!("_place_{k}")).collect();
+        let theirs = node.iter().zip(&place_keys).filter(|(pair, _)| !area.contains(pair));
+        merged.extend(theirs.map(|((_, v), k)| (k.as_str(), *v)));
+        f.area_tags(poly, &merged);
+        let label = f.place(&stored(node), place_type, lat, lng);
+        f.place_tags(label, node);
+        f.claim(poly, label);
+    }
+    fn linked_city(f: &mut Geo, point: (f32, f32), area: &[(&str, &str)], node: &[(&str, &str)]) {
+        linked(f, (8, 0), point, area, node);
+    }
+    // A region of `area` tags linking a label node of `node` tags.
+    fn linked_region(f: &mut Geo, point: (f32, f32), area: &[(&str, &str)], node: &[(&str, &str)]) {
+        linked(f, (4, query_server::PLACE_NODE_LABEL_TYPE), point, area, node);
+    }
+    let tmp = TempDir::new("named-world");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    country(&mut f, *b"EG", 0., &[("name", "مصر"), ("name:en", "Egypt"), ("name:ja", "エジプト")]);
+    let cairo = [("name", "القاهرة"), ("name:en", "Cairo"), ("name:ja", "カイロ")];
+    linked_city(&mut f, (0.5, 0.5), &cairo, &cairo);
+    country(&mut f, *b"US", 10., &[("name", "United States"), ("name:en", "United States"), ("name:ja", "アメリカ合衆国")]);
+    let village = f.place("Cairo", 2, 0.5, 10.5);
+    f.place_tags(village, &[("name", "Cairo")]);
+    let athens = f.place("Athens", 0, 0.3, 10.3);
+    f.place_tags(athens, &[("name", "Athens")]);
+    country(&mut f, *b"DE", 20., &[("name", "Deutschland"), ("name:en", "Germany"), ("name:ja", "ドイツ")]);
+    let cologne = [("name", "Köln"), ("name:en", "Cologne"), ("name:ja", "ケルン")];
+    linked_city(&mut f, (0.5, 20.5), &cologne, &cologne);
+    let munich = [("name", "München"), ("name:en", "Munich"), ("name:ja", "ミュンヘン")];
+    linked_city(&mut f, (0.2, 20.2), &munich, &munich);
+    let airport = f.poi("Munich International Airport", 0.8, 20.8, 0);
+    f.poi_tags(airport, &[("name", "Flughafen München"), ("name:en", "Munich International Airport")]);
+    country(&mut f, *b"FR", 30., &[("name", "France"), ("name:en", "France"), ("name:ja", "フランス")]);
+    let village = f.place("Cologne", 2, 0.5, 30.5);
+    f.place_tags(village, &[("name", "Cologne")]);
+    country(&mut f, *b"GR", 40., &[("name", "Ελλάς"), ("name:en", "Greece"), ("name:ja", "ギリシャ")]);
+    let athens = f.place("Athens", 0, 0.5, 40.5);
+    f.place_tags(athens, &[("name", "Αθήνα"), ("name:en", "Athens"), ("name:ja", "アテネ")]);
+    country(&mut f, *b"GB", 50., &[("name", "United Kingdom"), ("name:en", "United Kingdom"), ("name:ja", "イギリス")]);
+    linked_city(
+        &mut f,
+        (0.5, 50.5),
+        &[("name", "Greater London"), ("name:en", "Greater London"), ("name:ja", "グレーター・ロンドン")],
+        &[("name", "London"), ("name:en", "London"), ("name:ja", "ロンドン")],
+    );
+    // Regions whose label nodes have no Japanese or German name, where their boundaries have one.
+    country(&mut f, *b"RU", 60., &[("name", "Россия"), ("name:en", "Russia"), ("name:ja", "ロシア")]);
+    let moscow = f.place("Moscow", 0, 0.5, 60.5);
+    f.place_tags(moscow, &[("name", "Москва"), ("name:en", "Moscow"), ("name:ja", "モスクワ")]);
+    linked_region(
+        &mut f,
+        (0.3, 60.3),
+        &[("name", "Москва"), ("name:en", "Moscow"), ("name:ja", "モスクワ市")],
+        &[("name", "Москва"), ("name:en", "Moscow")],
+    );
+    country(&mut f, *b"UA", 70., &[("name", "Україна"), ("name:en", "Ukraine"), ("name:ja", "ウクライナ")]);
+    linked_region(
+        &mut f,
+        (0.5, 70.5),
+        &[("name", "Київська область"), ("name:en", "Kyiv Oblast"), ("name:ja", "キエフ州"), ("name:de", "Oblast Kiew")],
+        &[("name", "Київська область"), ("name:en", "Kyiv Oblast")],
+    );
+    let geo = f.load(&set);
+    // Each city outranks its namesakes by less than a whole word's display penalty.
+    let units = |importance: f64| (importance / crate::constants::IMP_UNIT) as u32;
+    let places: Vec<_> = (0..geo.place_node_count())
+        .map(|id| geo.place_node_record(id).unwrap())
+        .map(|p| match (geo.get_string(p.name_id).as_ref(), p.lng as u32 / 10) {
+            ("Cairo", 1) | ("Cologne", 3) => units(0.35),
+            ("Athens", 1) => units(0.4),
+            ("Athens", 4) => units(0.6),
+            ("Moscow", 6) => units(0.6),
+            _ => 0,
+        })
+        .collect();
+    let areas: Vec<_> = (0..geo.admin_polygon_count())
+        .map(|slot| match geo.get_string(geo.admin_polygon(slot).unwrap().name_id).as_ref() {
+            "Cairo" | "Cologne" => units(0.5),
+            "Munich" => units(0.55),
+            "Greater London" => units(0.6),
+            "Moscow" => units(0.4),
+            _ => 0,
+        })
+        .collect();
+    let pois = [units(0.45)];
+    for (file, values) in crate::constants::IMPORTANCE_FILES.iter().zip([&places[..], &areas, &pois]) {
+        std::fs::write(set.join(file), query_server::side_blocks::encode(values)).unwrap();
+    }
+    let profile = Profile::Immich;
+    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    let core = CoreIndex::open(&tmp.0).unwrap();
+    check(&CoreSearch::new(&core, &geo, &set).unwrap());
+}
+
+/// The results of `q` asked in `langs`: each one's name and country as Immich shows them.
+fn shown(engine: &CoreSearch<'_>, q: &str, langs: &[&str]) -> Vec<(String, String)> {
+    let langs = langs.iter().map(|l| l.to_string()).collect();
+    let req = SearchRequest { langs, ..SearchRequest::new(q, Profile::Immich) };
+    engine.search(&req).unwrap().results.into_iter().map(|m| (m.immich.name, m.immich.country)).collect()
+}
+
+fn pair(name: &str, country: &str) -> (String, String) {
+    (name.to_string(), country.to_string())
+}
+
+#[test]
+fn a_linked_area_is_shown_by_its_label_node_in_every_language() {
+    named_world(|engine| {
+        let langs: [&[&str]; 4] = [&[], &["en"], &["ja"], &["ja", "en"]];
+        assert_eq!(
+            langs.map(|langs| shown(engine, "London", langs).swap_remove(0)),
+            [
+                pair("London", "United Kingdom"),
+                pair("London", "United Kingdom"),
+                pair("ロンドン", "イギリス"),
+                pair("ロンドン", "イギリス")
+            ]
+        );
+    });
+}
+
+#[test]
+fn a_linked_area_goes_by_its_own_name_in_a_language_its_label_node_has_none_in() {
+    named_world(|engine| {
+        let langs: [&[&str]; 4] = [&[], &["ja"], &["de", "en"], &["ko"]];
+        assert_eq!(
+            langs.map(|langs| shown(engine, "Kyiv Oblast", langs).swap_remove(0).0),
+            ["Kyiv Oblast", "キエフ州", "Oblast Kiew", "Київська область"]
+        );
+    });
+}
+
+#[test]
+fn a_query_in_the_local_script_keeps_the_city_first_where_its_region_has_the_language() {
+    named_world(|engine| {
+        assert_eq!(shown(engine, "Москва", &["ja"]), [pair("モスクワ", "ロシア"), pair("モスクワ市", "ロシア")]);
+    });
+}

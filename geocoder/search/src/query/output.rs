@@ -174,24 +174,52 @@ fn localized<'a>(
     tags: Option<&crate::tags::TagBundle>,
     country: Option<[u8; 2]>,
 ) -> Cow<'a, str> {
+    localized_in(&req.langs, req.policy().default_name, NamesFirst::Own, fallback, tags, country)
+}
+
+/// Whose names a linked boundary goes by first, in each language and after them: its own, as
+/// Nominatim's (Locales: `name:<lang>`, then `_place_name:<lang>`), or its label node's, which it
+/// holds as `_place_*` names where they differ from its own (placex_indexing_prepare).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NamesFirst {
+    Own,
+    Label,
+}
+
+impl NamesFirst {
+    fn pick<'t>(self, own: Option<&'t str>, label: Option<&'t str>) -> Option<&'t str> {
+        match self {
+            Self::Own => own.or(label),
+            Self::Label => label.or(own),
+        }
+    }
+}
+
+/// localized in the languages `langs` of a profile showing `default_name` without them, a linked
+/// boundary by the names `first` gives first.
+fn localized_in<'a>(
+    langs: &[String],
+    default_name: DefaultName,
+    first: NamesFirst,
+    fallback: Cow<'a, str>,
+    tags: Option<&crate::tags::TagBundle>,
+    country: Option<[u8; 2]>,
+) -> Cow<'a, str> {
     let Some(tags) = tags else { return fallback };
-    if req.langs.is_empty() && req.policy().default_name == DefaultName::Stored {
+    if langs.is_empty() && default_name == DefaultName::Stored {
         return fallback;
     }
     let default = default_language(country);
     let own = |lang: &str| {
         tags.get(&format!("name:{lang}")).or_else(|| (default == Some(lang)).then(|| tags.get("name")).flatten())
     };
-    for lang in &req.langs {
-        if let Some(n) = own(lang).or_else(|| tags.get(&format!("_place_name:{lang}"))) {
+    for lang in langs {
+        if let Some(n) = first.pick(own(lang), tags.get(&format!("_place_name:{lang}"))) {
             return Cow::Owned(n.into());
         }
     }
-    tags.get("name")
-        .or_else(|| default.and_then(|lang| tags.get(&format!("name:{lang}"))))
-        .or_else(|| tags.get("_place_name"))
-        .map(|s| Cow::Owned(s.to_owned()))
-        .unwrap_or(fallback)
+    let own = tags.get("name").or_else(|| default.and_then(|lang| tags.get(&format!("name:{lang}"))));
+    first.pick(own, tags.get("_place_name")).map(|s| Cow::Owned(s.to_owned())).unwrap_or(fallback)
 }
 
 fn grow(bbox: &mut Option<BBox>, (lat, lon): (f64, f64)) {
@@ -332,11 +360,19 @@ pub(super) fn describe<'a>(
     };
     let point = PlaceFeature::Point(lat, lon);
     let mut admin = geo.find_admin_in(&mut scan, point);
-    if req.langs.is_empty() && req.policy().default_name == DefaultName::Stored {
+    // A profile showing stored names shows a linked boundary by its label node: by the node's
+    // stored name without languages, with them by its name in each, else the boundary's.
+    if req.policy().default_name == DefaultName::Stored {
         if let Some(node) = label.as_ref().filter(|p| p.name_id != query_server::NO_DATA) {
             let name = geo.get_string(node.name_id);
             if !name.is_empty() {
-                r.name = name;
+                r.name = if req.langs.is_empty() {
+                    name
+                } else {
+                    let tags = area.and_then(|e| records.tags(e));
+                    let cc = r.country_code;
+                    localized_in(&req.langs, DefaultName::Stored, NamesFirst::Label, name, tags.as_ref(), cc)
+                };
             }
         }
     }
