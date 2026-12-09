@@ -4,9 +4,9 @@
 // its label node lies in carry ADMIN_RANK_SECONDARY_PART in their rank byte,
 // beside their rank, in every tier, the kept one with its rings; a boundary
 // of one part carries none; of a multipolygon POI of two rings, the smaller
-// carries POI_FLAG_SECONDARY_RING in every tier's records; and the server
-// reads a flagged part's rank as it is, so a point in any part is in the
-// boundary.
+// carries POI_FLAG_SECONDARY_RING in every tier's records and in Cities'
+// landmarks; and the server reads a flagged part's rank as it is, so a point
+// in any part is in the boundary.
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
@@ -126,9 +126,13 @@ TEST(object_parts_a_boundary_flags_its_parts_but_the_label_s_and_a_park_its_smal
     REQUIRE(admins.count(ring_of(parts.single, 0)));
     CHECK_EQ(admins.at(ring_of(parts.single, 0))[15] & ADMIN_RANK_SECONDARY_PART, 0);
 
+    // The POI tiers' records by the full set's slots, and Cities' landmarks by their own rows'.
     const std::string sidecar = out + "/planet/poi/all/poi_records.osm_ids";
-    for (const std::string dir : {"/planet/poi/all", "/planet/poi/all/exact"}) {
-        const auto pois = poi_flags_by_id(out + dir, sidecar);
+    for (const auto& [dir, slots] : std::vector<std::pair<std::string, std::string>>{
+             {"/planet/poi/all", sidecar},
+             {"/planet/poi/all/exact", sidecar},
+             {"/planet/admin-minimal/poi", out + "/planet/admin-minimal/poi/cities_landmarks.osm_ids"}}) {
+        const auto pois = poi_flags_by_id(out + dir, slots);
         REQUIRE(pois.count(ring_of(parts.park, 0)) && pois.count(ring_of(parts.park, 1)));
         CHECK_EQ(pois.at(ring_of(parts.park, 0)) & POI_FLAG_SECONDARY_RING, 0);
         CHECK_EQ(pois.at(ring_of(parts.park, 1)) & POI_FLAG_SECONDARY_RING, POI_FLAG_SECONDARY_RING);
