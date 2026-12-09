@@ -85,6 +85,19 @@ pub struct PlaceMatch<'a> {
     pub full: NominatimJsonV2,
     pub kind: Kind,
     country_names: Vec<String>,
+    /// Where the request asks for languages, the display_name a request without them gives it,
+    /// which the rerank matches the query against beside its own (finish).
+    unlocalized_display: Option<String>,
+}
+
+impl PlaceMatch<'_> {
+    /// Knows the result by the names it has as `plain`, described for the request without its
+    /// languages, too: the rerank matches the query against its display_name and, of a country,
+    /// its names there (finish).
+    pub(super) fn know_unlocalized(&mut self, plain: PlaceMatch<'_>) {
+        self.country_names.extend(plain.country_names);
+        self.unlocalized_display = Some(plain.full.display_name);
+    }
 }
 
 struct Description {
@@ -119,6 +132,7 @@ impl Descriptions {
                 full: d.full.clone(),
                 kind: d.kind,
                 country_names: d.country_names.clone(),
+                unlocalized_display: None,
             };
         }
         let m = describe(records, None, boxes, req, r, chain);
@@ -158,6 +172,15 @@ pub(super) fn name<'a>(req: &SearchRequest, row: &EntityRecord<'a>) -> Cow<'a, s
     localized(req, row.name.clone(), row.tags.as_ref(), row.country_code)
 }
 
+/// The name a request without languages shows `row` by (name), where `req` asks for some.
+pub(super) fn unlocalized_name<'a>(req: &SearchRequest, row: &EntityRecord<'a>) -> Option<Cow<'a, str>> {
+    if req.langs.is_empty() {
+        return None;
+    }
+    let tags = row.tags.as_ref();
+    Some(localized_in(&[], req.policy().default_name, NamesFirst::Own, row.name.clone(), tags, row.country_code))
+}
+
 /// The language Nominatim takes as the default of `country` (either case), if it has one.
 fn default_language(country: Option<[u8; 2]>) -> Option<&'static str> {
     let cc = country?.map(|b| b.to_ascii_lowercase());
@@ -174,24 +197,54 @@ fn localized<'a>(
     tags: Option<&crate::tags::TagBundle>,
     country: Option<[u8; 2]>,
 ) -> Cow<'a, str> {
+    localized_in(&req.langs, req.policy().default_name, NamesFirst::Own, fallback, tags, country)
+}
+
+/// Whose names a linked boundary goes by first, in each language and after them: its own, as
+/// Nominatim's (Locales: `name:<lang>`, then `_place_name:<lang>`), or its label node's, which it
+/// holds as `_place_*` names where they differ from its own (placex_indexing_prepare).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NamesFirst {
+    Own,
+    Label,
+}
+
+impl NamesFirst {
+    fn pick<'t>(self, own: Option<&'t str>, label: Option<&'t str>) -> Option<&'t str> {
+        match self {
+            Self::Own => own.or(label),
+            Self::Label => label.or(own),
+        }
+    }
+}
+
+/// localized in the languages `langs` of a profile showing `default_name` without them, a linked
+/// boundary by the names `first` gives first.
+fn localized_in<'a>(
+    langs: &[String],
+    default_name: DefaultName,
+    first: NamesFirst,
+    fallback: Cow<'a, str>,
+    tags: Option<&crate::tags::TagBundle>,
+    country: Option<[u8; 2]>,
+) -> Cow<'a, str> {
     let Some(tags) = tags else { return fallback };
-    if req.langs.is_empty() && req.policy().default_name == DefaultName::Stored {
+    if langs.is_empty() && default_name == DefaultName::Stored {
         return fallback;
     }
     let default = default_language(country);
+    // Language tags are case-insensitive (BCP 47): Taiwan's zh-hant is a client's zh-Hant.
+    let is_default = |lang: &str| default.is_some_and(|d| d.eq_ignore_ascii_case(lang));
     let own = |lang: &str| {
-        tags.get(&format!("name:{lang}")).or_else(|| (default == Some(lang)).then(|| tags.get("name")).flatten())
+        tags.get(&format!("name:{lang}")).or_else(|| is_default(lang).then(|| tags.get("name")).flatten())
     };
-    for lang in &req.langs {
-        if let Some(n) = own(lang).or_else(|| tags.get(&format!("_place_name:{lang}"))) {
+    for lang in langs {
+        if let Some(n) = first.pick(own(lang), tags.get(&format!("_place_name:{lang}"))) {
             return Cow::Owned(n.into());
         }
     }
-    tags.get("name")
-        .or_else(|| default.and_then(|lang| tags.get(&format!("name:{lang}"))))
-        .or_else(|| tags.get("_place_name"))
-        .map(|s| Cow::Owned(s.to_owned()))
-        .unwrap_or(fallback)
+    let own = tags.get("name").or_else(|| default.and_then(|lang| tags.get(&format!("name:{lang}"))));
+    first.pick(own, tags.get("_place_name")).map(|s| Cow::Owned(s.to_owned())).unwrap_or(fallback)
 }
 
 fn grow(bbox: &mut Option<BBox>, (lat, lon): (f64, f64)) {
@@ -332,11 +385,19 @@ pub(super) fn describe<'a>(
     };
     let point = PlaceFeature::Point(lat, lon);
     let mut admin = geo.find_admin_in(&mut scan, point);
-    if req.langs.is_empty() && req.policy().default_name == DefaultName::Stored {
+    // A profile showing stored names shows a linked boundary by its label node: by the node's
+    // stored name without languages, with them by its name in each, else the boundary's.
+    if req.policy().default_name == DefaultName::Stored {
         if let Some(node) = label.as_ref().filter(|p| p.name_id != query_server::NO_DATA) {
             let name = geo.get_string(node.name_id);
             if !name.is_empty() {
-                r.name = name;
+                r.name = if req.langs.is_empty() {
+                    name
+                } else {
+                    let tags = area.and_then(|e| records.tags(e));
+                    let cc = r.country_code;
+                    localized_in(&req.langs, DefaultName::Stored, NamesFirst::Label, name, tags.as_ref(), cc)
+                };
             }
         }
     }
@@ -578,7 +639,8 @@ pub(super) fn describe<'a>(
         }
         country_names.push(r.name.to_string());
     }
-    PlaceMatch { result: r, kind, immich, full: NominatimJsonV2 { display_name, address, address_type }, country_names }
+    let full = NominatimJsonV2 { display_name, address, address_type };
+    PlaceMatch { result: r, kind, immich, full, country_names, unlocalized_display: None }
 }
 
 /// The address key and value Nominatim gives the ISO 3166-2 code of polygon `p`, keyed by its
@@ -719,12 +781,18 @@ pub(super) fn finish(req: &SearchRequest, results: &mut Vec<PlaceMatch>) {
         req.q.clone()
     };
     for item in results.iter_mut() {
+        // A result is known by its names in every language: the query matches the words of its
+        // display in the request's languages and of the one without them alike.
+        let display = match &item.unlocalized_display {
+            Some(unlocalized) => Cow::Owned(format!("{}, {unlocalized}", item.full.display_name)),
+            None => Cow::Borrowed(item.full.display_name.as_str()),
+        };
         let r = &mut item.result;
         let cc = r.country_code.unwrap_or_default();
         let cc = std::str::from_utf8(&cc).unwrap_or("").trim_matches('\0');
         r.accuracy += super::rank::display_penalty(
             &q,
-            &item.full.display_name,
+            &display,
             cc,
             r.rank_address == COUNTRY_ADDRESS_RANK,
             r.importance,
@@ -954,6 +1022,7 @@ mod tests {
                 kind: ResultKind::Poi,
                 target: Target::Entity(e),
                 name: "label".into(),
+                unlocalized_name: None,
                 point: (0., 0.),
                 category: Category { class: "amenity".into(), typ: "cafe".into() },
                 rank_search: rank,
@@ -983,6 +1052,7 @@ mod tests {
                 address_type: "amenity".into(),
             },
             country_names: Vec::new(),
+            unlocalized_display: None,
         }
     }
     #[test]

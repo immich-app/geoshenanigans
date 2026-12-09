@@ -133,6 +133,25 @@ impl<'a> CoreSearch<'a> {
         output::describe(&self.records, self.full.as_ref().map(|(f, ways)| (&f.addr, ways)), &self.boxes, req, r, None)
     }
 
+    /// describe, knowing the result by the names the request without its languages (`unlocalized`,
+    /// where `req` asks for some) shows it by too, which the rerank matches.
+    fn describe_ranked<'s>(
+        &'s self,
+        req: &SearchRequest,
+        unlocalized: Option<&SearchRequest>,
+        r: SearchResult<'s>,
+        id: Option<u32>,
+    ) -> PlaceMatch<'s> {
+        let plain = unlocalized
+            .zip(r.unlocalized_name.clone())
+            .map(|(plain, name)| self.describe(plain, SearchResult { name, unlocalized_name: None, ..r.clone() }, id));
+        let mut described = self.describe(req, r, id);
+        if let Some(plain) = plain {
+            described.know_unlocalized(plain);
+        }
+        described
+    }
+
     /// The street group of street way `way`: the first holding it of the postings of the way's
     /// names, the rarest first.
     fn street_of_way(&self, way: u32) -> Option<crate::index::entities::EntityRef> {
@@ -288,11 +307,12 @@ impl<'a> CoreSearch<'a> {
             }
         }
         rank::pre_cut(&mut merged);
+        let unlocalized = (!req.langs.is_empty()).then(|| SearchRequest { langs: Vec::new(), ..req.clone() });
         let mut results: Vec<_> = merged
             .into_iter()
             .map(|r| {
                 let id = r.target.entity().and_then(|e| core_rows.get(&e).copied());
-                self.describe(req, r, id)
+                self.describe_ranked(req, unlocalized.as_ref(), r, id)
             })
             .collect();
         output::finish(req, &mut results);
@@ -1188,6 +1208,7 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             },
             target: Target::Entity(e),
             name: output::name(req, &row),
+            unlocalized_name: output::unlocalized_name(req, &row),
             point: row.point,
             category: row.category,
             country_code: row.country_code,

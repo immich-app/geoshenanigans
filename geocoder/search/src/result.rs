@@ -128,6 +128,8 @@ pub struct SearchResult<'a> {
     pub point: (f64, f64),
     /// The name it is shown by, in the request's languages.
     pub name: Cow<'a, str>,
+    /// Where the request asks for languages, the name a request without them shows it by.
+    pub unlocalized_name: Option<Cow<'a, str>>,
     pub category: Category<'a>,
     pub rank_search: u8,
     pub rank_address: u8,
