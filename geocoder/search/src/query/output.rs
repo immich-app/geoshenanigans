@@ -85,6 +85,19 @@ pub struct PlaceMatch<'a> {
     pub full: NominatimJsonV2,
     pub kind: Kind,
     country_names: Vec<String>,
+    /// Where the request asks for languages, the display_name a request without them gives it,
+    /// which the rerank matches the query against beside its own (finish).
+    unlocalized_display: Option<String>,
+}
+
+impl PlaceMatch<'_> {
+    /// Knows the result by the names it has as `plain`, described for the request without its
+    /// languages, too: the rerank matches the query against its display_name and, of a country,
+    /// its names there (finish).
+    pub(super) fn know_unlocalized(&mut self, plain: PlaceMatch<'_>) {
+        self.country_names.extend(plain.country_names);
+        self.unlocalized_display = Some(plain.full.display_name);
+    }
 }
 
 struct Description {
@@ -119,6 +132,7 @@ impl Descriptions {
                 full: d.full.clone(),
                 kind: d.kind,
                 country_names: d.country_names.clone(),
+                unlocalized_display: None,
             };
         }
         let m = describe(records, None, boxes, req, r, chain);
@@ -156,6 +170,15 @@ impl Descriptions {
 
 pub(super) fn name<'a>(req: &SearchRequest, row: &EntityRecord<'a>) -> Cow<'a, str> {
     localized(req, row.name.clone(), row.tags.as_ref(), row.country_code)
+}
+
+/// The name a request without languages shows `row` by (name), where `req` asks for some.
+pub(super) fn unlocalized_name<'a>(req: &SearchRequest, row: &EntityRecord<'a>) -> Option<Cow<'a, str>> {
+    if req.langs.is_empty() {
+        return None;
+    }
+    let tags = row.tags.as_ref();
+    Some(localized_in(&[], req.policy().default_name, NamesFirst::Own, row.name.clone(), tags, row.country_code))
 }
 
 /// The language Nominatim takes as the default of `country` (either case), if it has one.
@@ -614,7 +637,8 @@ pub(super) fn describe<'a>(
         }
         country_names.push(r.name.to_string());
     }
-    PlaceMatch { result: r, kind, immich, full: NominatimJsonV2 { display_name, address, address_type }, country_names }
+    let full = NominatimJsonV2 { display_name, address, address_type };
+    PlaceMatch { result: r, kind, immich, full, country_names, unlocalized_display: None }
 }
 
 /// The address key and value Nominatim gives the ISO 3166-2 code of polygon `p`, keyed by its
@@ -755,12 +779,18 @@ pub(super) fn finish(req: &SearchRequest, results: &mut Vec<PlaceMatch>) {
         req.q.clone()
     };
     for item in results.iter_mut() {
+        // A result is known by its names in every language: the query matches the words of its
+        // display in the request's languages and of the one without them alike.
+        let display = match &item.unlocalized_display {
+            Some(unlocalized) => Cow::Owned(format!("{}, {unlocalized}", item.full.display_name)),
+            None => Cow::Borrowed(item.full.display_name.as_str()),
+        };
         let r = &mut item.result;
         let cc = r.country_code.unwrap_or_default();
         let cc = std::str::from_utf8(&cc).unwrap_or("").trim_matches('\0');
         r.accuracy += super::rank::display_penalty(
             &q,
-            &item.full.display_name,
+            &display,
             cc,
             r.rank_address == COUNTRY_ADDRESS_RANK,
             r.importance,
@@ -990,6 +1020,7 @@ mod tests {
                 kind: ResultKind::Poi,
                 target: Target::Entity(e),
                 name: "label".into(),
+                unlocalized_name: None,
                 point: (0., 0.),
                 category: Category { class: "amenity".into(), typ: "cafe".into() },
                 rank_search: rank,
@@ -1019,6 +1050,7 @@ mod tests {
                 address_type: "amenity".into(),
             },
             country_names: Vec::new(),
+            unlocalized_display: None,
         }
     }
     #[test]

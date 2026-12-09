@@ -1472,6 +1472,8 @@ fn named_world(check: impl FnOnce(&CoreSearch<'_>)) {
     f.place_tags(village, &[("name", "Cairo")]);
     let athens = f.place("Athens", 0, 0.3, 10.3);
     f.place_tags(athens, &[("name", "Athens")]);
+    let town = f.place("Greece", 1, 0.7, 10.7);
+    f.place_tags(town, &[("name", "Greece")]);
     country(&mut f, *b"DE", 20., &[("name", "Deutschland"), ("name:en", "Germany"), ("name:ja", "ドイツ")]);
     let cologne = [("name", "Köln"), ("name:en", "Cologne"), ("name:ja", "ケルン")];
     linked_city(&mut f, (0.5, 20.5), &cologne, &cologne);
@@ -1510,7 +1512,8 @@ fn named_world(check: impl FnOnce(&CoreSearch<'_>)) {
         &[("name", "Київська область"), ("name:en", "Kyiv Oblast")],
     );
     let geo = f.load(&set);
-    // Each city outranks its namesakes by less than a whole word's display penalty.
+    // Each city outranks its namesakes by less than a whole word's display penalty, a country its
+    // namesake by less than half its importance.
     let units = |importance: f64| (importance / crate::constants::IMP_UNIT) as u32;
     let places: Vec<_> = (0..geo.place_node_count())
         .map(|id| geo.place_node_record(id).unwrap())
@@ -1518,6 +1521,7 @@ fn named_world(check: impl FnOnce(&CoreSearch<'_>)) {
             ("Cairo", 1) | ("Cologne", 3) => units(0.35),
             ("Athens", 1) => units(0.4),
             ("Athens", 4) => units(0.6),
+            ("Greece", 1) => units(0.45),
             ("Moscow", 6) => units(0.6),
             _ => 0,
         })
@@ -1528,6 +1532,7 @@ fn named_world(check: impl FnOnce(&CoreSearch<'_>)) {
             "Munich" => units(0.55),
             "Greater London" => units(0.6),
             "Moscow" => units(0.4),
+            "Greece" => units(0.8),
             _ => 0,
         })
         .collect();
@@ -1550,6 +1555,31 @@ fn shown(engine: &CoreSearch<'_>, q: &str, langs: &[&str]) -> Vec<(String, Strin
 
 fn pair(name: &str, country: &str) -> (String, String) {
     (name.to_string(), country.to_string())
+}
+
+#[test]
+fn a_city_shown_in_another_script_keeps_its_place_for_a_query_of_its_stored_name() {
+    named_world(|engine| {
+        let first = |langs: &[&str]| ["Cairo", "Cologne"].map(|q| shown(engine, q, langs).swap_remove(0));
+        assert_eq!(first(&[]), [pair("Cairo", "Egypt"), pair("Cologne", "Germany")]);
+        assert_eq!(first(&["ja", "en"]), [pair("カイロ", "エジプト"), pair("ケルン", "ドイツ")]);
+    });
+}
+
+#[test]
+fn a_poi_named_after_a_city_stays_below_the_city_in_any_language() {
+    named_world(|engine| {
+        assert_eq!(shown(engine, "Munich", &[])[0], pair("Munich", "Germany"));
+        assert_eq!(shown(engine, "Munich", &["ja", "en"])[0], pair("ミュンヘン", "ドイツ"));
+    });
+}
+
+#[test]
+fn a_bare_language_keeps_the_city_its_stored_name_matches_first() {
+    named_world(|engine| {
+        assert_eq!(shown(engine, "Athens", &[])[0], pair("Athens", "Greece"));
+        assert_eq!(shown(engine, "Athens", &["ja"])[0], pair("アテネ", "ギリシャ"));
+    });
 }
 
 #[test]
@@ -1583,5 +1613,13 @@ fn a_linked_area_goes_by_its_own_name_in_a_language_its_label_node_has_none_in()
 fn a_query_in_the_local_script_keeps_the_city_first_where_its_region_has_the_language() {
     named_world(|engine| {
         assert_eq!(shown(engine, "Москва", &["ja"]), [pair("モスクワ", "ロシア"), pair("モスクワ市", "ロシア")]);
+    });
+}
+
+#[test]
+fn a_country_asked_by_its_stored_name_comes_first_in_any_language() {
+    named_world(|engine| {
+        assert_eq!(shown(engine, "Greece", &[])[0], pair("Greece", "Greece"));
+        assert_eq!(shown(engine, "Greece", &["ja"])[0], pair("ギリシャ", "ギリシャ"));
     });
 }

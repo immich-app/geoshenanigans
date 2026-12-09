@@ -281,6 +281,7 @@ impl<'a> Vectors<'a, '_, '_> {
             target,
             kind,
             name: output::name(req, &row),
+            unlocalized_name: output::unlocalized_name(req, &row),
             point: row.point,
             category: row.category,
             country_code: row.country_code,
