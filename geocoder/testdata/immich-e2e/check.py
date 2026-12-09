@@ -68,6 +68,7 @@ ROME_NY = {"lat": 43.21, "lon": -75.46, "zoom": 10}
 PRESET_SEARCHES = {
     "max": ("current", "v3", [
         ("Tokyo", {"lang": "ja"}, [["東京都", "JP"]]),
+        ("Tokyo", {"lang": "de"}, [["Tokio", "JP"]]),
         ("Tokyo", {"lang": "en"}, [["Tokyo", "JP"]]),
         ("Rome", {"lang": "en", **ROME_NY}, [["Rome", "US"]]),
         ("Rome", {"lang": "en"}, [["Rome", "IT"]]),

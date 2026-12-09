@@ -55,7 +55,8 @@ Maximum quality ships its place search index, as the nightly does: the
 immich-profile core under `test/search/full/exact/all/`, which the binding
 resolves with the preset's files and opens as the `v3` engine without a
 build. Only that engine takes Immich's language and location options.
-`Tokyo` gives **東京都** with `lang: 'ja'` and **Tokyo** with `lang: 'en'`.
+`Tokyo` gives **東京都** with `lang: 'ja'`, **Tokio** with `lang: 'de'`,
+and **Tokyo** with `lang: 'en'`.
 `Rome` gives Rome, Italy first, and Rome, New York first with the bias
 `lat: 43.21, lon: -75.46, zoom: 10`. Standard and Streets build the format 3
 index (`v2`) on the device, which finds Tokyo, Japan and Rome, Italy and
