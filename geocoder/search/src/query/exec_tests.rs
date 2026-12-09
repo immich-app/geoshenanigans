@@ -594,6 +594,45 @@ fn a_boundary_whose_label_lies_in_a_smaller_part_answers_once_there() {
 }
 
 #[test]
+fn an_area_leaves_its_own_rank_out_of_its_admin_fields_and_a_node_keeps_a_county_of_its_rank() {
+    // São Paulo state (rank 8) holds Campinas, a county of rank 12, and Yiwu County, a county the
+    // builder ranks 18 (as it ranks Yiwu and Pingshan), round the city node Yiwu, promoted to 18.
+    // An area's fields name what holds it: the state has no admin1name, though the polygons at its
+    // point (the fallback where no address row fills a field) hold it, and a county no
+    // admin2name. A country keeps its own country field, which is no admin field. A node is no
+    // polygon of the address, and the county of its rank holds it.
+    let tmp = TempDir::new("own-admin-fields");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    // Each result's point, the centre of its box, on the grid of points whose cells list every
+    // box round it (fixture.rs GRID).
+    let brazil = f.boundary("Brazil", 2, [0., 0., 4., 4.]);
+    f.country(brazil, *b"BR");
+    f.boundary("Sao Paulo", 4, [0., 0., 2., 2.]);
+    f.boundary("Campinas", 6, [0.5, 0.5, 0.75, 0.75]);
+    let county = f.place_area("Yiwu County", 10, [1.25, 1.25, 1.5, 1.5]);
+    f.area_rank(county, 18);
+    let city = f.place("Yiwu", 0, 1.375, 1.375);
+    f.place_rank(city, 18);
+    let geo = f.load(&set);
+    let profile = Profile::Immich;
+    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    let core = CoreIndex::open(&tmp.0).unwrap();
+    let engine = CoreSearch::new(&core, &geo, &set).unwrap();
+    let fields = |q: &str| {
+        let found = engine.search(&SearchRequest::new(q, profile)).unwrap();
+        let m = found.results.iter().find(|m| m.immich.name == q).unwrap_or_else(|| panic!("no {q}"));
+        (m.immich.admin1name.clone(), m.immich.admin2name.clone(), m.immich.country.clone())
+    };
+    let (none, brazil) = (String::new(), "Brazil".to_owned());
+    assert_eq!(fields("Brazil"), (none.clone(), none.clone(), brazil.clone()));
+    assert_eq!(fields("Sao Paulo"), (none.clone(), none.clone(), brazil.clone()));
+    assert_eq!(fields("Campinas"), ("Sao Paulo".to_owned(), none.clone(), brazil.clone()));
+    assert_eq!(fields("Yiwu County"), ("Sao Paulo".to_owned(), none.clone(), brazil.clone()));
+    assert_eq!(fields("Yiwu"), ("Sao Paulo".to_owned(), "Yiwu County".to_owned(), brazil));
+}
+
+#[test]
 fn only_the_device_prefers_a_settlement_and_only_on_an_importance_tie() {
     use crate::model::Kind;
     let tmp = TempDir::new("eastport-ranking");

@@ -185,6 +185,12 @@ impl Geo {
         self.nodes.len() as u32 - 1
     }
 
+    /// Place node `node` at rank `rank`, as the builder ranks a node two above its type's inside
+    /// a relation of that rank.
+    pub fn place_rank(&mut self, node: u32, rank: u8) {
+        self.nodes[node as usize].rank_address = rank;
+    }
+
     /// Boundary `poly`'s own name, where it goes by the English name of the place node it links.
     pub fn own_name(&mut self, poly: u32, name: &str) {
         let name_id = self.string(name);
