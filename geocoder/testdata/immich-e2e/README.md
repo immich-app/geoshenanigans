@@ -62,8 +62,10 @@ and **Tokyo** with `lang: 'en'`.
 still advertises the pack, without its files: the binding then builds the
 same core on the device and opens it as `v3` with the same answers. The
 check takes that path by dropping the pack's files from the manifest.
-Standard and Streets build the format 3 index (`v2`) on the device, which
-finds Tokyo, Japan and Rome, Italy and rejects every option.
+Standard and Streets build the format 3 index (`v2`) on the device. Immich
+sends it the query alone, and it finds Tokyo, Japan and Rome, Italy. The
+binding refuses a `v2` search with any option, naming the first it checks:
+`langs`, then `bias`, so `lang` with a bias fails on `langs`.
 
 ## Regenerate and publish
 

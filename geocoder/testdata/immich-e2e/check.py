@@ -63,9 +63,9 @@ await handle.close();
 # Bias towards Rome, New York, over Rome, Italy.
 ROME_NY = {"lat": 43.21, "lon": -75.46, "zoom": 10}
 # Immich passes language and location only to the v3 engine: the immich-profile core Maximum quality ships, or
-# builds on the device when its pack is missing. The other presets ship no pack and build the format 3 index on the
-# device, which rejects every option. Per preset and its pack: how place search opens, its engine, and each query's
-# options with its first hit, or the error the options get.
+# builds on the device when its pack is missing. The other presets ship no pack and build the format 3 index (v2)
+# on the device, which Immich sends the query alone. Per preset and its pack: how place search opens, its engine,
+# and each query's options with its first hit.
 MAX_QUERIES = [
     ("Tokyo", {"lang": "ja"}, [["東京都", "JP"]]),
     ("Tokyo", {"lang": "de"}, [["Tokio", "JP"]]),
@@ -79,7 +79,6 @@ PRESET_SEARCHES = {
     **{(name, "none"): ("built", "v2", [
         ("Tokyo", None, [["Tokyo", "JP"]]),
         ("Rome", None, [["Rome", "IT"]]),
-        ("Rome", ROME_NY, "Option not supported: bias"),
     ]) for name in ("standard", "streets")},
 }
 
