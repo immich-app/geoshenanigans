@@ -1936,7 +1936,7 @@ mod tests {
             assert_eq!(f.hit.entity, poly, "{q}");
             let label = AdminPoint::new(f.lat as f64, f.lng as f64);
             assert!(geo.admin_geometry.contains_once(&polygon_raw(&geo, poly).unwrap(), label), "{q} at {} {}", f.lat, f.lng);
-            assert_eq!(f.ctx.county, q);
+            assert_eq!(geo.find_admin(f.lat as f64, f.lng as f64).name("county"), Some(q), "{q}");
         }
     }
 

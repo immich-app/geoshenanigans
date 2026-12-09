@@ -3,7 +3,7 @@
 //! before same-named POIs) over the mapped index. Context is not stored: a candidate's country /
 //! state / county / city come from reverse geocoding its point with the geocoder itself, only for
 //! the candidates that need it.
-pub(crate) mod admin_fields;
+pub mod admin_fields;
 pub mod assign;
 pub mod exec;
 #[cfg(test)]
@@ -25,10 +25,10 @@ use crate::model::*;
 use crate::text::normalize::{is_ideographic, join, normalize, tokens, Token};
 use crate::entities::{cc_of, polygon_raw, Entities};
 use crate::reader::{SearchIndex, SubIndex};
-use query_server::{cell_id_at_level, polygon_field, AdminPoint, AdminPolygon, Index, ID_MASK, INTERIOR_FLAG, NO_DATA};
+use admin_fields::{AdminAt, AdminFields, Own};
+use query_server::{cell_id_at_level, AdminPoint, AdminPolygon, Index, RankedPoly, ID_MASK, INTERIOR_FLAG, NO_DATA};
 use fst::{Automaton, Streamer};
 use levenshtein_automata::{Distance, LevenshteinAutomatonBuilder, DFA, SINK_STATE};
-use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
@@ -75,13 +75,11 @@ pub struct Hit {
     pub split: u8,
 }
 
-/// A result's context for display: the geocoder's admin lookup at its point.
+/// A result's context for display: its country code and the admin fields (admin_fields) the
+/// geocoder's admin lookup at its point gives it.
 pub struct Ctx<'g> {
     pub cc: [u8; 2],
-    pub country: Cow<'g, str>,
-    pub state: Cow<'g, str>,
-    pub county: Cow<'g, str>,
-    pub district: Cow<'g, str>,
+    pub fields: AdminFields<'g>,
 }
 
 #[derive(Default)]
@@ -125,17 +123,18 @@ pub struct Found<'g> {
 }
 
 impl Found<'_> {
-    /// The result as callers get it: the name that matched, the point, the state as admin1name,
-    /// the county (else the district) as admin2name, the country and the type.
+    /// The result as callers get it: the name that matched, the point, its admin fields (the
+    /// state as admin1name, the county, else the district, else the town round it as admin2name,
+    /// the country) and the type.
     pub fn to_json(&self) -> serde_json::Value {
         let c = &self.ctx;
         serde_json::json!({
             "name": self.name,
             "latitude": self.lat,
             "longitude": self.lng,
-            "admin1name": c.state,
-            "admin2name": if !c.county.is_empty() { &c.county } else { &c.district },
-            "country": c.country,
+            "admin1name": c.fields.admin1name,
+            "admin2name": c.fields.admin2name,
+            "country": c.fields.country,
             "country_code": std::str::from_utf8(&c.cc).unwrap_or(""),
             "type": self.typ,
         })
@@ -482,32 +481,30 @@ impl<'a, 'g> Searcher<'a, 'g> {
         Searcher { idx, lev: [LevenshteinAutomatonBuilder::new(1, true), LevenshteinAutomatonBuilder::new(2, true)], limits: Limits::default() }
     }
 
-    /// Display context of a point: the geocoder's admin lookup (country, state, county). A label
-    /// no address row has is that of the first polygon of the address it labels: a rank shows one
-    /// polygon, and a county sharing its rank with a place=district area the address shows is
-    /// still the county.
-    pub fn context_at(&self, lat: f32, lng: f32) -> Ctx<'g> {
+    /// Display context of the result `own` at a point: the geocoder's admin lookup there, its
+    /// country code and the admin fields it gives the result (admin_fields).
+    pub fn context_at(&self, lat: f32, lng: f32, own: Own) -> Ctx<'g> {
         let geo: &'g Index = self.idx.geo;
         let admin = geo.find_admin(lat as f64, lng as f64);
-        let field = |label: &str| admin.row(label).map(|row| row.name.clone()).or_else(|| {
-            admin.ranked.iter().find(|r| polygon_field(r) == Some(label)).map(|r| geo.get_string(r.poly.name_id))
-        });
+        let at = AdminAt { rows: &admin.rows, ranked: &admin.ranked, name: |p: &RankedPoly| geo.get_string(p.poly.name_id) };
         Ctx {
             cc: admin.country_code.map(|c| [c[0].to_ascii_uppercase(), c[1].to_ascii_uppercase()]).unwrap_or([0, 0]),
-            country: field("country").unwrap_or_default(),
-            state: field("state").or_else(|| field("province")).unwrap_or_default(),
-            county: field("county").unwrap_or_default(),
-            district: field("state_district").or_else(|| field("district")).unwrap_or_default(),
+            fields: at.fields(own),
         }
     }
 
     /// Display context of entity `e`, which is at (`lat`, `lng`).
-    fn ctx_of(&self, st: &mut State<'g>, e: u32, (lat, lng): (f32, f32)) -> Rc<Ctx<'g>> {
+    pub fn context_of(&self, e: u32, (lat, lng): (f32, f32)) -> Ctx<'g> {
+        self.context_at(lat, lng, self.idx.ents.own(e))
+    }
+
+    /// `context_of` entity `e`, once a search.
+    fn ctx_of(&self, st: &mut State<'g>, e: u32, point: (f32, f32)) -> Rc<Ctx<'g>> {
         if let Some(c) = st.ctx.get(&e) {
             return c.clone();
         }
         st.stats.reverse_lookups += 1;
-        let c = Rc::new(self.context_at(lat, lng));
+        let c = Rc::new(self.context_of(e, point));
         st.ctx.insert(e, c.clone());
         c
     }
@@ -1321,7 +1318,7 @@ mod tests {
             assert_eq!(found.iter().map(|f| f.hit.entity).collect::<Vec<_>>(), [poi | POI_BIT], "{q}");
             assert_eq!((found[0].lat, found[0].lng), (lat, lng), "{q}");
             assert!(geo.poi_verts(&geo.poi_record(poi).unwrap()).is_none(), "{q}: a point, no outline");
-            assert_eq!((&*found[0].ctx.country, found[0].ctx.cc), ("Testland", *b"TL"), "{q}");
+            assert_eq!((&*found[0].ctx.fields.country, found[0].ctx.cc), ("Testland", *b"TL"), "{q}");
         }
     }
 
@@ -1331,7 +1328,7 @@ mod tests {
         let mut g = Geo::default();
         // A county (rank 12) and a place=district area (rank 12) both hold the town. The county's
         // centre is the nearer, so the address walk accepts it and the district is the rank's
-        // address row; the context's county is still the county's.
+        // address row; the context's admin2name is still the county's.
         g.boundary("Southcounty", 6, [10.0, 20.0, 11.0, 21.0]);
         g.place_area("Northdistrict", 11, [10.2, 20.2, 12.0, 22.0]);
         g.place("Testville", 1, 10.3, 20.3);
@@ -1344,8 +1341,47 @@ mod tests {
         let (found, _) = Searcher::new(&idx).search("testville", 5);
 
         assert_eq!(found[0].name, "Testville");
-        assert_eq!((&*found[0].ctx.county, &*found[0].ctx.district), ("Southcounty", "Northdistrict"));
+        assert_eq!(found[0].ctx.fields.admin2name, "Southcounty");
         assert!(results_json(&found).contains(r#""admin2name":"Southcounty""#), "{}", results_json(&found));
+    }
+
+    /// The admin fields each result of `cases` answers with from the format 3 index of `world`, as
+    /// (name, admin1name, admin2name) beside the case's.
+    fn format_3_fields(world: crate::fixture::Geo, cases: &[crate::fixture::FieldCase]) -> (Vec<[String; 3]>, Vec<[String; 3]>) {
+        use crate::fixture::{build_search, TempDir};
+        let dir = TempDir::new("format-3-fields");
+        let geo = world.load(&dir.0.join("geo"));
+        build_search(&geo, &dir.0.join("idx"), None);
+        let idx = SearchIndex::open(&geo, &dir.0.join("idx"), None, None).unwrap();
+        let s = Searcher::new(&idx);
+        let (mut got, mut want) = (Vec::new(), Vec::new());
+        for &(q, kind, admin1, admin2, country) in cases {
+            let (found, _) = s.search(q, 20);
+            let f = found.iter().find(|f| f.name == q && f.kind == kind).unwrap_or_else(|| panic!("no {q}"));
+            let fields = &f.ctx.fields;
+            got.push([q, &fields.admin1name, &fields.admin2name].map(str::to_owned));
+            want.push([q, admin1, admin2].map(str::to_owned));
+            assert_eq!(fields.country, country, "{q}");
+        }
+        (got, want)
+    }
+
+    #[test]
+    fn an_area_leaves_its_own_rank_out_of_its_admin_fields_on_the_format_3_index_too() {
+        use crate::fixture::{own_rank_world, OWN_RANK_CASES};
+
+        let (got, want) = format_3_fields(own_rank_world(), &OWN_RANK_CASES);
+
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn admin2name_is_the_town_round_a_result_in_no_county_on_the_format_3_index_too() {
+        use crate::fixture::{town_world, TOWN_CASES};
+
+        let (got, want) = format_3_fields(town_world(), &TOWN_CASES);
+
+        assert_eq!(got, want);
     }
 
     // The answers as the node binding's searchPlaces (results_json) and `place-search query`

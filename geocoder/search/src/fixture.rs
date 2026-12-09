@@ -267,6 +267,12 @@ impl Geo {
         self.polygons[poly as usize].0.country_code = packed_country(code);
     }
 
+    /// Boundary `poly` of place type `place_type` (query_server::place_type_to_field's), as the
+    /// builder types a boundary by the place node it links.
+    pub fn place_type(&mut self, poly: u32, place_type: u8) {
+        self.polygons[poly as usize].0.place_type_override = place_type;
+    }
+
     pub fn area_rank(&mut self, poly: u32, rank: u8) {
         self.polygons[poly as usize].0.rank_address = rank;
     }
@@ -559,6 +565,38 @@ impl Geo {
 /// A result of a world of the admin fields' rule (query::admin_fields) and the fields it answers
 /// with: its name, its kind, its admin1name, its admin2name and its country.
 pub type FieldCase = (&'static str, Kind, &'static str, &'static str, &'static str);
+
+/// The results of `own_rank_world` and their admin fields.
+pub const OWN_RANK_CASES: [FieldCase; 5] = [
+    ("Brazil", Kind::Area, "", "", "Brazil"),
+    ("Sao Paulo", Kind::Area, "", "", "Brazil"),
+    ("Campinas", Kind::Area, "Sao Paulo", "", "Brazil"),
+    ("Yiwu County", Kind::Area, "Sao Paulo", "", "Brazil"),
+    ("Yiwu", Kind::Place, "Sao Paulo", "Yiwu County", "Brazil"),
+];
+
+/// São Paulo, a state of Brazil (rank 8), and in it Campinas, a county of rank 12, and Yiwu County,
+/// a county the builder ranks 18 (as it ranks Yiwu and Pingshan), round the city node Yiwu,
+/// promoted to 18. An area's admin fields name what holds it, though the polygons at its point
+/// (the fallback where no address row fills a field) hold it too; a node is no polygon of the
+/// address, and the county of its rank holds it; a country keeps its own country field. Each
+/// result's point is on the grid of the boxes round it (GRID).
+pub fn own_rank_world() -> Geo {
+    const CITY_NODE: u8 = 0;
+    const COUNTY_TYPE: u8 = 10;
+    const PROMOTED_RANK: u8 = 18;
+    let mut f = Geo::default();
+    let brazil = f.boundary("Brazil", 2, [0., 0., 4., 4.]);
+    f.country(brazil, *b"BR");
+    f.boundary("Sao Paulo", 4, [0., 0., 2., 2.]);
+    f.boundary("Campinas", 6, [0.5, 0.5, 0.75, 0.75]);
+    let county = f.boundary("Yiwu County", 6, [1.25, 1.25, 1.5, 1.5]);
+    f.place_type(county, COUNTY_TYPE);
+    f.area_rank(county, PROMOTED_RANK);
+    let city = f.place("Yiwu", CITY_NODE, 1.375, 1.375);
+    f.place_rank(city, PROMOTED_RANK);
+    f
+}
 
 /// The results of `town_world` and their admin fields.
 pub const TOWN_CASES: [FieldCase; 8] = [

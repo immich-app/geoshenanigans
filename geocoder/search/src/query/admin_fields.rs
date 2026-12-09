@@ -1,6 +1,8 @@
 //! A place search result's admin fields, Immich's admin1name and admin2name and its country, from
-//! the admin lookup at its point (output.rs describe). Reverse geocoding reads the same lookup and
-//! fills its address from it on its own, so nothing here reaches its answers.
+//! the admin lookup at its point: one rule for the core index's answers (output.rs describe) and
+//! the format 3 index's (query.rs Searcher::context_at). Reverse geocoding reads the same lookup
+//! and fills its address from it on its own, so nothing here reaches its answers.
+use crate::constants::POI_SEARCH_RANK;
 use query_server::{polygon_field, AddressRow, RankedPoly};
 use std::borrow::Cow;
 
@@ -22,6 +24,11 @@ pub struct Own {
     /// Whether it is an area (a boundary or a place area): the polygons at its point of its rank
     /// and finer are then itself and units inside it.
     pub area: bool,
+}
+
+impl Own {
+    /// A POI's: of the finest rank, no area.
+    pub const POI: Own = Own { rank: POI_SEARCH_RANK, area: false };
 }
 
 /// What the admin lookup at a result's point gives its fields: the address rows, finest first,

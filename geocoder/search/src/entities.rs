@@ -4,6 +4,7 @@
 use crate::bitmap::Bitmap;
 use crate::extras::{record_ref, Extras, KIND_PLACE_NODE, KIND_POI, KIND_POLYGON};
 use crate::model::*;
+use crate::query::admin_fields::Own;
 use memmap2::Mmap;
 use query_server::{coords_in_range, AdminPolygon, Index, PlaceNode, PoiRecord, NO_DATA};
 use std::borrow::Cow;
@@ -290,6 +291,26 @@ impl<'a> Entities<'a> {
             Some((n, _)) => Cow::Owned(n.to_string()),
             None => self.base_name(e),
         }
+    }
+
+    /// Entity `e` as its admin fields see it (query::admin_fields): a boundary an area at its
+    /// rank_address, else at its search rank in its country, as the core ranks one; a place node
+    /// at its rank_address; a POI, and an entity that is nowhere (`point`), as a POI.
+    pub fn own(&self, e: u32) -> Own {
+        if Self::is_poi(e) {
+            return Own::POI;
+        }
+        if e < self.n_place_nodes {
+            return place_node_raw(self.geo, e).map_or(Own::POI, |p| Own { rank: p.rank_address, area: false });
+        }
+        let Some((s, ap)) = self.slot(e - self.n_place_nodes).and_then(|s| Some((s, polygon_raw(self.geo, s.poly)?))) else {
+            return Own::POI;
+        };
+        let rank = match ap.rank_address {
+            0 => query_server::area_search_rank(&ap, cc_str(&parent_cc(self.geo, s.poly, Some((s.lat, s.lng))))),
+            rank => rank,
+        };
+        Own { rank, area: true }
     }
 
     /// The kind and type of entity `e`; None for one that is nowhere (`point`).
