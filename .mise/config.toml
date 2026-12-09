@@ -2,7 +2,7 @@
 "1password-cli" = "2.42.0"
 opentofu = "1.13.9"
 rclone = "1.76.0"
-terragrunt = "1.2.2"
+terragrunt = "1.2.4"
 
 [tasks.tg]
 run = "op run '--env-file={{config_root}}/deployment/.env' -- terragrunt"
