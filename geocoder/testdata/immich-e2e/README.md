@@ -73,8 +73,11 @@ Use the geocoder revision under test. Put the nightly's release
 `build-index`, `pbf-apply`, `geocoder-diff`, `geocoder-patch`,
 `geocoder-transport`, `place-search`, and zstd 1.5.7 on `PATH`.
 For verification also build the server's `grid_query` example and the
-node binding, and put `node` on `PATH`: the check builds the seed's index
-through the binding (`GEOCODER_NODE`), as Immich does. The fixture
+node binding, and put `node` on `PATH`: the check runs Immich's steps
+through the binding (`GEOCODER_NODE`). `test_seed` builds the seed's
+index. `test_preset_search` decodes December 3, then assembles Maximum
+quality (with its pack and without it), Standard and Streets, opens their
+place search and searches each. The fixture
 workflow has the build commands and pins for S2, zstd, Rust and Node. The
 build is offline once the tools and this directory are available.
 
