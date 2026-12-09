@@ -11,7 +11,8 @@ Verify `immich-geocoder-fixture.tar.gz` against the SHA-256 pinned in the
 consumer before extracting it. The archive has two top-level directories.
 
 - Serve `mirror/` as the HTTP root. Use region `test` with the Cities,
-  Standard, Streets, and Addresses presets from `builds/2026-12-03/configurations.json`.
+  Standard, Streets, and Maximum quality (`max`) presets from
+  `builds/2026-12-03/configurations.json`.
   `builds/latest.json` points to December 3. Both build dates remain available
   for full installs. The December 3 build has patches from December 2.
 - Copy `seed/cities/` to `/build/geocoder/cities/` for offline startup.
@@ -33,14 +34,15 @@ The same point is the archived map photo's EXIF location. Use a new
 writable generation for each test that changes datasets.
 
 `reverse.tsv` holds the verified Cities answers. The Palisade photo is also
-a preset-switch case. Streets gives **Fixture Lane** and Addresses gives
-**17 Fixture Lane**. Lundy is an island landmark in all four presets.
+a preset-switch case. Streets gives **Fixture Lane** and Maximum quality
+gives **17 Fixture Lane**. Lundy is an island landmark in all four presets.
 Cities holds its landmarks tier: with no sitelinks on this extract, every
 landmark of its region, Gamla stan (a point) and Alcatraz Island (a circle
 of 96 m). At Gamla stan Cities answers **Gamla stan, Stockholm, Sweden**, and
 the format-3 index built from the seed holds the POI sub-index, which
 finds it by name.
-The Serpentine is a named water case with an explicit `water=all` selection.
+The Serpentine is a named water case with Maximum quality and an explicit
+`water=all` or `water=all-exact` selection.
 The four presets use the template's `water=none`. The open-ocean point
 `(0, 0)` gives an empty address with those presets.
 
@@ -48,6 +50,16 @@ The four presets use the template's `water=none`. The open-ocean point
 The intended hit is first for 47 queries. Sydney, Australia is second
 behind Sydney, Nova Scotia. `names.tsv` tests ten native spellings and three
 alternate names with Standard and Streets, which use `names=all`.
+
+Maximum quality ships its place search index, as the nightly does: the
+immich-profile core under `test/search/full/exact/all/`, which the binding
+resolves with the preset's files and opens as the `v3` engine without a
+build. Only that engine takes Immich's language and location options.
+`Tokyo` gives **東京都** with `lang: 'ja'` and **Tokyo** with `lang: 'en'`.
+`Rome` gives Rome, Italy first, and Rome, New York first with the bias
+`lat: 43.21, lon: -75.46, zoom: 10`. Standard and Streets build the format 3
+index (`v2`) on the device, which finds Tokyo, Japan and Rome, Italy and
+rejects every option.
 
 ## Regenerate and publish
 
