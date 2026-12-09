@@ -529,6 +529,70 @@ fn a_boundary_displays_its_settlement_on_the_part_containing_its_label() {
     assert_eq!((hit(island).kind, hit(island).immich.name.as_str()), (crate::model::Kind::Area, "Westport"));
 }
 
+/// The area entities of the core index at `dir`, by polygon slot.
+fn area_slots(dir: &std::path::Path) -> Vec<u32> {
+    let core = CoreIndex::open(dir).unwrap();
+    let mut slots: Vec<u32> = (0..core.entities.len())
+        .filter_map(|id| core.entities.get(id))
+        .filter(|e| e.kind() == crate::index::entities::EntityKind::Area)
+        .map(|e| e.record())
+        .collect();
+    slots.sort_unstable();
+    slots
+}
+
+#[test]
+fn a_boundary_of_parts_answers_once_by_the_part_it_keeps_and_its_namesake_still_answers() {
+    // Tokyo keeps its mainland; the builder flags its island and a sliver. Another relation of
+    // the same name, level and rank (every US "Milan" township shares them) is a place of its own.
+    let tmp = TempDir::new("one-row-per-area");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    let mainland = f.boundary("Tokyo", 4, [0., 0., 1., 1.]);
+    let island = f.boundary_part(mainland, [10., 10., 10.5, 10.5]);
+    let sliver = f.boundary_part(mainland, [1.2, 1.2, 1.21, 1.21]);
+    f.secondary_part(island);
+    f.secondary_part(sliver);
+    let namesake = f.boundary("Tokyo", 4, [20., 20., 21., 21.]);
+    let geo = f.load(&set);
+    let profile = Profile::Immich;
+    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    assert_eq!(area_slots(&tmp.0), [mainland, namesake]);
+    let core = CoreIndex::open(&tmp.0).unwrap();
+    let engine = CoreSearch::new(&core, &geo, &set).unwrap();
+    let found = engine.search(&SearchRequest::new("Tokyo", profile)).unwrap();
+    let mut slots: Vec<u32> = found.results.iter().map(|m| m.result.target.entity().unwrap().record()).collect();
+    slots.sort_unstable();
+    assert_eq!(slots, [mainland, namesake]);
+}
+
+#[test]
+fn a_boundary_whose_label_lies_in_a_smaller_part_answers_once_there() {
+    // The node claims the largest part, the island, but lies in the mainland, the part the builder
+    // keeps: the one answer is the settlement at its node.
+    let tmp = TempDir::new("one-row-label-part");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    let island = f.boundary("Westport", 8, [10., 10., 12., 12.]);
+    let mainland = f.boundary_part(island, [0., 0., 1., 1.]);
+    f.secondary_part(island);
+    let label = f.place("Westport City", 0, 0.25, 0.25);
+    f.claim(island, label);
+    let geo = f.load(&set);
+    let profile = Profile::Immich;
+    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    assert_eq!(area_slots(&tmp.0), [mainland]);
+    let core = CoreIndex::open(&tmp.0).unwrap();
+    let engine = CoreSearch::new(&core, &geo, &set).unwrap();
+    let found = engine.search(&SearchRequest::new("Westport", profile)).unwrap();
+    let answers: Vec<_> = found
+        .results
+        .iter()
+        .map(|m| (m.result.target.entity().unwrap().record(), m.kind, m.immich.name.as_str(), m.result.point))
+        .collect();
+    assert_eq!(answers, [(mainland, crate::model::Kind::Linked, "Westport City", (0.25, 0.25))]);
+}
+
 #[test]
 fn only_the_device_prefers_a_settlement_and_only_on_an_importance_tie() {
     use crate::model::Kind;

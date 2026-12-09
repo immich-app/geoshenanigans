@@ -39,10 +39,13 @@ impl SourceRow {
                 .place_node_record(i)
                 .filter(|p| p.is_visible() && p.name_id != NO_DATA && (p.place_type as usize) < PLACE_NODE_TYPES.len())
                 .map(SourceRow::Place),
+            // One result per OSM object: the parts of a multi-part boundary but the one the builder
+            // keeps, like a multipolygon POI's rings but one, are no entities of their own.
             EntityKind::Area => geo
                 .admin_polygon(i)
                 .filter(|p| {
                     ((COUNTRY_LEVEL..=ADMIN_LEVEL_MAX).contains(&p.admin_level) || p.admin_level == PLACE_AREA_LEVEL)
+                        && !p.secondary_part
                         && geo.admin_geometry.has_rings(p)
                 })
                 .map(SourceRow::Area),
@@ -205,7 +208,7 @@ impl Candidate {
 
 /// A hidden node claims the largest part of its boundary. Its search result belongs to
 /// the part at the node, which can be a different island of the same multipolygon.
-fn label_part(geo: &Index, node: &query_server::PlaceNode) -> u32 {
+pub(crate) fn label_part(geo: &Index, node: &query_server::PlaceNode) -> u32 {
     use query_server::{boundary_key, AdminPoint, ID_MASK, INTERIOR_FLAG};
     let owner = node.parent_poly_id;
     let point = AdminPoint::new(node.lat.into(), node.lng.into());

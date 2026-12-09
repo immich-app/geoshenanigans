@@ -171,6 +171,12 @@ impl Geo {
         part
     }
 
+    /// Polygon `poly` as a part of its boundary that place search leaves out, as the builder flags
+    /// every part of a multi-part boundary but the one it keeps.
+    pub fn secondary_part(&mut self, poly: u32) {
+        self.polygons[poly as usize].0.secondary_part = true;
+    }
+
     /// A place node of PlaceNode type `place_type` (0 city .. 6 quarter); returns its index.
     pub fn place(&mut self, name: &str, place_type: u8, lat: f32, lng: f32) -> u32 {
         let name_id = self.string(name);

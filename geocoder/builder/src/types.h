@@ -227,6 +227,17 @@ static_assert(sizeof(AdminPolygon) == 24, "AdminPolygon must be 24 bytes");
 // A place area whose boundary tag Nominatim keeps as a category of its own
 // (boundary=historic, ceremonial: relation_import.h is_boundary_category).
 static constexpr uint8_t ADMIN_FLAG_BOUNDARY = 0x02;
+// A part of a multi-part boundary other than the one place search keeps
+// (object_parts.h). The one flag the dirs hold: in the record's rank byte
+// (ADMIN_RANK_SECONDARY_PART).
+static constexpr uint8_t ADMIN_FLAG_SECONDARY_PART = 0x04;
+
+// The bit of an AdminPolygonRecord's rank_address byte that holds
+// ADMIN_FLAG_SECONDARY_PART. The rank takes the bits below it (ranks run to
+// 30), and every reader masks it off where it decodes the record, so reverse
+// geocoding reads a flagged part as any other (server/src/lib.rs
+// AdminPolygon::from_parts); only the place search index build reads it.
+static constexpr uint8_t ADMIN_RANK_SECONDARY_PART = 0x80;
 
 // An admin polygon's record as the patch carries it (admin_polygons.bin and
 // admin_ring_index.bin hold it in their own form, admin_polygon_files.h). Its
@@ -235,7 +246,8 @@ static constexpr uint8_t ADMIN_FLAG_BOUNDARY = 0x02;
 // record's offset is the running one, a tombstone's included, whose block is
 // empty, as is that of a polygon a tier left without rings. A tombstone's
 // name_id is NO_DATA. level_override is admin_level << 4 | the
-// place_type_override, both under 16, and rank_address is the polygon's.
+// place_type_override, both under 16, and rank_address is the polygon's,
+// ADMIN_RANK_SECONDARY_PART added for a part place search leaves out.
 struct AdminPolygonRecord {
     uint32_t ring_offset;
     uint32_t name_id;
@@ -262,13 +274,14 @@ static_assert(sizeof(AdminOwnName) == 8, "AdminOwnName must be 8 bytes");
 inline AdminPolygonRecord admin_polygon_record(const AdminPolygon& p, uint32_t ring_offset) {
     if (p.admin_level > 15 || p.place_type_override > 15)
         throw std::logic_error("an admin level or place type past 4 bits");
+    if (p.rank_address & ADMIN_RANK_SECONDARY_PART) throw std::logic_error("a rank_address past 7 bits");
     AdminPolygonRecord r;
     r.ring_offset = ring_offset;
     r.name_id = p.name_id;
     r.area = p.area;
     r.country_code = p.country_code;
     r.level_override = static_cast<uint8_t>(p.admin_level << 4 | p.place_type_override);
-    r.rank_address = p.rank_address;
+    r.rank_address = p.rank_address | (p.flags & ADMIN_FLAG_SECONDARY_PART ? ADMIN_RANK_SECONDARY_PART : 0);
     return r;
 }
 
@@ -970,9 +983,11 @@ static constexpr uint8_t POI_FLAG_WIKIDATA  = 0x02;
 // tourism=attraction, rank 30 in nominatim) — both land in our POI index
 // as PoiCategory::ATTRACTION.
 static constexpr uint8_t POI_FLAG_HIGHWAY   = 0x04;
-// A secondary ring of a multi-ring POI, which the place-search index leaves
-// out (server/src/lib.rs POI_FLAG_SECONDARY_RING). No build writes it yet,
-// but no other bit of a file may take it.
+// A ring of a multipolygon POI other than the one place search keeps, which
+// the place-search index leaves out (server/src/lib.rs
+// POI_FLAG_SECONDARY_RING). A file's bit: a POI tier dir writes it
+// (object_parts.h secondary_poi_rings) after poi_record_in_tier, as the water
+// bits hold it while the build runs.
 static constexpr uint8_t POI_FLAG_SECONDARY_RING = 0x08;
 // A generic rank-30 feature (PoiCategory::GENERIC_RANK30) of a tag
 // address-levels.json ranks below 30 alone: a natural=* other than tree,

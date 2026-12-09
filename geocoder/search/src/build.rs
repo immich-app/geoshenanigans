@@ -173,14 +173,23 @@ impl<'a> PlacesSource<'a> {
             link_buf.push(NO_DATA);
         }
         let link = link_buf.as_mut_slice();
+        // One result per OSM object: the builder keeps one part of a multi-part boundary and flags
+        // the others (secondary_part), which no slot holds. A label node names its boundary's
+        // largest part, and where that part is flagged the node lies in the part kept, which the
+        // label's slot then stands for.
+        let mut labelled_elsewhere = Vec::new();
         geo.for_each_place_node(0, n_place_nodes, |i, pn| {
             if !pn.is_visible() && pn._pad1 & PLACE_FLAG_LABEL_OF != 0 && pn.parent_poly_id < n_poly {
                 let l = &mut link[pn.parent_poly_id as usize];
                 if *l == NO_DATA {
                     *l = i;
                 }
+                if polygon_raw(geo, pn.parent_poly_id).is_some_and(|ap| ap.secondary_part) {
+                    labelled_elsewhere.push(sources::label_part(geo, &pn));
+                }
             }
         });
+        labelled_elsewhere.sort_unstable();
         let mut w = BufWriter::with_capacity(WRITE_BUFFER, File::create(bnd_path)?);
         let mut labelled = BitmapBuilder::new(n_poly as usize);
         let mut unlabelled = BitmapBuilder::new(n_poly as usize);
@@ -202,7 +211,11 @@ impl<'a> PlacesSource<'a> {
                 continue;
             }
             let Some(ap) = polygon_raw(geo, p) else { continue };
-            let searchable = ap.name_id != NO_DATA && (BOUNDARY_MIN_LEVEL..=BOUNDARY_MAX_LEVEL).contains(&ap.admin_level) && ap.area > 0.0;
+            let searchable = ap.name_id != NO_DATA
+                && (BOUNDARY_MIN_LEVEL..=BOUNDARY_MAX_LEVEL).contains(&ap.admin_level)
+                && ap.area > 0.0
+                && !ap.secondary_part
+                && labelled_elsewhere.binary_search(&p).is_err();
             if !searchable {
                 continue;
             }
@@ -2238,6 +2251,43 @@ mod tests {
 
         assert_eq!(found("Hartley Brook"), [brook | POI_BIT]);
         assert_eq!(found("Quenby Mere"), [0u32; 0]);
+    }
+
+    #[test]
+    fn a_boundary_of_parts_is_one_entity_and_its_namesake_another() {
+        use crate::fixture::{build_search, Geo, TempDir};
+        use crate::query::Searcher;
+        use crate::reader::SearchIndex;
+        // Tokyo keeps its mainland; the builder flags its island and a sliver. Another relation of
+        // the same name, level and rank is a place of its own. Weston's node names its largest
+        // part, the island, which the builder flags, and lies in the mainland, which it keeps: the
+        // label's slot stands for Weston alone.
+        let mut g = Geo::default();
+        let tokyo = g.boundary("Tokyo", 4, [0.0, 0.0, 1.0, 1.0]);
+        let island = g.boundary_part(tokyo, [10.0, 10.0, 10.5, 10.5]);
+        let sliver = g.boundary_part(tokyo, [1.2, 1.2, 1.21, 1.21]);
+        g.secondary_part(island);
+        g.secondary_part(sliver);
+        let namesake = g.boundary("Tokyo", 4, [20.0, 20.0, 21.0, 21.0]);
+        let weston = g.boundary("Weston", 8, [30.0, 30.0, 32.0, 32.0]);
+        g.boundary_part(weston, [40.0, 40.0, 40.5, 40.5]);
+        g.secondary_part(weston);
+        let node = g.place("Weston", 0, 40.25, 40.25);
+        g.claim(weston, node);
+        let dir = TempDir::new("one-entity-per-boundary");
+        let geo = g.load(&dir.0.join("geo"));
+        let out = dir.0.join("idx");
+        build_search(&geo, &out, None);
+        let idx = SearchIndex::open(&geo, &out, None, None).unwrap();
+        let s = Searcher::new(&idx);
+        let found = |q: &str| {
+            let mut e = s.search(q, 10).0.iter().map(|f| f.hit.entity).collect::<Vec<_>>();
+            e.sort_unstable();
+            e
+        };
+        let n = geo.place_node_count();
+        assert_eq!(found("Tokyo"), [n + tokyo, n + namesake]);
+        assert_eq!(found("Weston"), [n + weston]);
     }
 
     #[test]

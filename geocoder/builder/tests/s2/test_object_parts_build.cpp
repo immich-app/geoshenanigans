@@ -1,0 +1,117 @@
+// build-index's flags of the parts of a multi-part object that place search
+// leaves out (object_parts.h), from a PBF to the files and the server's
+// answers: of a boundary relation of three parts, the two other than the one
+// its label node lies in carry ADMIN_RANK_SECONDARY_PART in their rank byte,
+// beside their rank; a boundary of one part carries none; of a multipolygon
+// POI of two rings, the smaller carries POI_FLAG_SECONDARY_RING in every
+// tier's records; and the server reads a flagged part's rank as it is, so a
+// point in any part is in the boundary.
+#include <algorithm>
+#include <cstring>
+#include <map>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "admin_polygon_files.h"
+#include "id_allocator.h"
+#include "pbf_fixture.h"
+#include "poi_files.h"
+#include "scratch_dir.h"
+#include "test_framework.h"
+#include "types.h"
+
+namespace {
+
+// The rows of a dir's admin_polygons.bin by the stable id its sidecar gives each slot.
+std::map<uint64_t, std::vector<uint8_t>> admin_rows_by_id(const std::string& dir) {
+    gc::id_alloc::IdAllocator alloc;
+    REQUIRE(alloc.load_previous(dir + "/admin_polygons.osm_ids"));
+    const std::vector<uint8_t> rows = admin_polygon_files::read_rows(dir);
+    REQUIRE(rows.size() == alloc.slots().size() * admin_polygon_files::ROW);
+    std::map<uint64_t, std::vector<uint8_t>> out;
+    for (size_t s = 0; s < alloc.slots().size(); s++) {
+        const uint8_t* row = rows.data() + s * admin_polygon_files::ROW;
+        out[alloc.slots()[s].stable_id].assign(row, row + admin_polygon_files::ROW);
+    }
+    return out;
+}
+
+// The flags byte of each record of a POI dir, by the stable id of its slot in the full set's
+// sidecar (poi/all/poi_records.osm_ids), the dir holding a record of every slot.
+std::map<uint64_t, uint8_t> poi_flags_by_id(const std::string& dir, const std::string& sidecar) {
+    gc::id_alloc::IdAllocator alloc;
+    REQUIRE(alloc.load_previous(sidecar));
+    const std::vector<char> rows = read_file(dir + "/poi_records.bin"), verts = read_file(dir + "/poi_vertices.bin");
+    std::vector<uint8_t> flags;
+    poi_files::decode(
+        reinterpret_cast<const uint8_t*>(rows.data()), rows.size(), reinterpret_cast<const uint8_t*>(verts.data()),
+        verts.size(), [&](const uint8_t* rec) { flags.push_back(rec[poi_files::OFF_COMBO + 2]); },
+        [](const uint8_t*, size_t) {});
+    REQUIRE(flags.size() == alloc.slots().size());
+    std::map<uint64_t, uint8_t> out;
+    for (size_t s = 0; s < flags.size(); s++) out[alloc.slots()[s].stable_id] = flags[s];
+    return out;
+}
+
+uint64_t ring_of(int64_t relation, uint16_t ring) { return (static_cast<uint64_t>(relation) << 16) | ring; }
+
+// Tokyo, a state of three parts, its label node in the middle-sized one; Single, a boundary of
+// one; Big Bend, a park of two rings, the second smaller.
+struct Parts {
+    Fixture f;
+    int64_t tokyo = 0, single = 0, park = 0;
+    Parts() {
+        f.country(0, 0, 10, 10, "Testland", "US");
+        const int64_t label = f.node(5.5, 5.5, {{"name", "Tokyo"}, {"place", "state"}});
+        tokyo = f.relation(Fixture::boundary_tags(4, "Tokyo"),
+                           {f.square(1, 1, 3, 3), f.square(5, 5, 6.5, 6.5), f.square(8, 8, 8.5, 8.5)},
+                           {{OsmType::Node, label, "label"}});
+        single = f.boundary(1.5, 1.5, 2, 2, 8, "Single");
+        park = f.relation({{"type", "multipolygon"}, {"leisure", "park"}, {"name", "Big Bend"}, {"wikidata", "Q1"}},
+                          {f.square(2.2, 2.2, 2.6, 2.6), f.square(2.7, 2.7, 2.8, 2.8)});
+    }
+};
+
+}  // namespace
+
+TEST(object_parts_a_boundary_flags_its_parts_but_the_label_s_and_a_park_its_smaller_ring) {
+    const Parts parts;
+    const ScratchDir root("object-parts");
+    const std::string pbf = root.path() + "/fixture.osm.pbf", out = root.path() + "/out";
+    write_test_pbf(pbf, parts.f.objects(), 1000);
+    REQUIRE(gctest::run({GEOCODER_BUILD_INDEX_BIN, out, pbf, "--multi-output", "--multi-quality"}, root.path() + "/build.log"));
+
+    const auto admins = admin_rows_by_id(out + "/planet/quality/exact");
+    // Tokyo's parts by area: 4, 2.25 (the label's) and 0.25 square degrees.
+    std::vector<std::pair<float, uint8_t>> tokyo;
+    for (const auto& [id, row] : admins) {
+        if (id >> 16 != static_cast<uint64_t>(parts.tokyo)) continue;
+        float area;
+        std::memcpy(&area, row.data() + 8, 4);
+        tokyo.push_back({area, row[15]});
+    }
+    std::sort(tokyo.begin(), tokyo.end());
+    REQUIRE(tokyo.size() == 3u);
+    CHECK_EQ(tokyo[0].second, ADMIN_RANK_SECONDARY_PART | 8);
+    CHECK_EQ(tokyo[1].second, 8);
+    CHECK_EQ(tokyo[2].second, ADMIN_RANK_SECONDARY_PART | 8);
+    REQUIRE(admins.count(ring_of(parts.single, 0)));
+    CHECK_EQ(admins.at(ring_of(parts.single, 0))[15] & ADMIN_RANK_SECONDARY_PART, 0);
+
+    const std::string sidecar = out + "/planet/poi/all/poi_records.osm_ids";
+    for (const std::string dir : {"/planet/poi/all", "/planet/poi/all/exact"}) {
+        const auto pois = poi_flags_by_id(out + dir, sidecar);
+        REQUIRE(pois.count(ring_of(parts.park, 0)) && pois.count(ring_of(parts.park, 1)));
+        CHECK_EQ(pois.at(ring_of(parts.park, 0)) & POI_FLAG_SECONDARY_RING, 0);
+        CHECK_EQ(pois.at(ring_of(parts.park, 1)) & POI_FLAG_SECONDARY_RING, POI_FLAG_SECONDARY_RING);
+    }
+}
+
+TEST(object_parts_a_point_in_every_part_of_a_boundary_is_in_it) {
+    const Parts parts;
+    const std::vector<std::pair<double, double>> points = {{2.9, 2.9}, {6, 6}, {8.25, 8.25}};
+    const std::vector<std::string> answers = answers_of(parts.f, "object-parts-answers", points);
+    REQUIRE(answers.size() == points.size());
+    for (const std::string& answer : answers) CHECK(names(answer, "state", "Tokyo"));
+}

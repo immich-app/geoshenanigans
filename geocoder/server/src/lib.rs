@@ -677,6 +677,10 @@ pub const ADMIN_POLYGON_ROW_BYTES: u64 = 16;
 /// admin_rings.bin, as a fixed index (fixed_index.rs, ring_codec).
 pub const ADMIN_POLYGON_RECORD_BYTES: u64 = 10;
 pub const ADMIN_CODE_BYTES: u64 = 4;
+/// The bit of a logical row's rank byte that marks a part of a multi-part boundary other than the
+/// one place search keeps (builder types.h ADMIN_RANK_SECONDARY_PART): AdminPolygon::from_parts
+/// takes it off rank_address into secondary_part, so that no reader of the rank sees it.
+pub const ADMIN_RANK_SECONDARY_PART: u8 = 0x80;
 pub const ADMIN_RING_INDEX_FILE: &str = "admin_ring_index.bin";
 /// The most codes admin_polygons.bin holds: its count is a u16.
 pub const ADMIN_CODES_MAX: usize = 65_535;
@@ -707,6 +711,9 @@ pub struct AdminPolygon {
     /// every tier.
     pub area: f32,
     pub country_code: u16,
+    /// A part of a multi-part boundary other than the one place search keeps, which it leaves out
+    /// (builder object_parts.h); reverse geocoding reads it as any other.
+    pub secondary_part: bool,
 }
 
 impl AdminPolygon {
@@ -729,9 +736,10 @@ impl AdminPolygon {
             name_id: u32::from_le_bytes([record[0], record[1], record[2], record[3]]),
             admin_level: triple[2] >> 4,
             place_type_override: triple[2] & 15,
-            rank_address: triple[3],
+            rank_address: triple[3] & !ADMIN_RANK_SECONDARY_PART,
             area: f32::from_le_bytes([record[4], record[5], record[6], record[7]]),
             country_code: u16::from_le_bytes([triple[0], triple[1]]),
+            secondary_part: triple[3] & ADMIN_RANK_SECONDARY_PART != 0,
         }
     }
 
@@ -743,7 +751,7 @@ impl AdminPolygon {
         b[8..12].copy_from_slice(&self.area.to_le_bytes());
         b[12..14].copy_from_slice(&self.country_code.to_le_bytes());
         b[14] = self.admin_level << 4 | self.place_type_override;
-        b[15] = self.rank_address;
+        b[15] = self.rank_address | if self.secondary_part { ADMIN_RANK_SECONDARY_PART } else { 0 };
         b
     }
 }
@@ -863,7 +871,7 @@ mod admin_records_tests {
     use super::*;
 
     fn row(name_id: u32, cc: u16, admin_level: u8, rank: u8, ring_offset: u32) -> AdminPolygon {
-        AdminPolygon { ring_offset, ring_bytes: 0, name_id, admin_level, place_type_override: 1, rank_address: rank, area: name_id as f32 * 0.5, country_code: cc }
+        AdminPolygon { ring_offset, ring_bytes: 0, name_id, admin_level, place_type_override: 1, rank_address: rank, area: name_id as f32 * 0.5, country_code: cc, secondary_part: false }
     }
 
     // The files hold each row as it was, its ring block running to the next one's offset, the
@@ -889,6 +897,21 @@ mod admin_records_tests {
         let (none, end) = admin_polygon_files(&[], 0);
         assert!(none.is_empty());
         assert!(AdminRecords::open(FileBytes::Owned(none), FileBytes::Owned(end), "t").unwrap().is_empty());
+    }
+
+    // A part place search leaves out carries the mark in its rank byte, and reads back with its
+    // rank as it is: a triple of its own, the rank of the part it shares a relation with.
+    #[test]
+    fn a_secondary_part_reads_back_with_the_rank_of_its_boundary() {
+        let rows = [row(7, 528, 4, 8, 0), AdminPolygon { secondary_part: true, ..row(7, 528, 4, 8, 10) }];
+        let (polygons, ring_index) = admin_polygon_files(&rows, 20);
+        let table = &polygons[polygons.len() - 2 - 2 * ADMIN_CODE_BYTES as usize..polygons.len() - 2];
+        assert_eq!((table[3], table[7]), (8, 8 | ADMIN_RANK_SECONDARY_PART));
+        let records = AdminRecords::open(FileBytes::Owned(polygons), FileBytes::Owned(ring_index), "t").unwrap();
+        let (kept, part) = (records.record(0).unwrap(), records.record(1).unwrap());
+        assert_eq!((kept.rank_address, kept.secondary_part), (8, false));
+        assert_eq!((part.rank_address, part.secondary_part), (8, true));
+        assert_eq!(part.record_bytes()[15], 8 | ADMIN_RANK_SECONDARY_PART);
     }
 
     // A table its file can't hold, records it doesn't end on, records without codes, a ring index
@@ -9019,7 +9042,7 @@ mod pure_helper_tests {
     fn boundary(name_id: u32, admin_level: u8) -> AdminPolygon {
         AdminPolygon {
             ring_offset: 0, ring_bytes: 0, name_id, admin_level, place_type_override: 0, rank_address: 0, area: 1.0,
-            country_code: 0,
+            country_code: 0, secondary_part: false,
         }
     }
 
@@ -10000,6 +10023,12 @@ mod query_path_tests {
         /// The rank_address of the last polygon, as the builder gives it (rank_address.h).
         fn rank(&mut self, rank_address: u8) -> &mut Self {
             self.polygons.last_mut().unwrap().0.rank_address = rank_address;
+            self
+        }
+
+        /// The polygon added last as a part of its boundary that place search leaves out.
+        fn secondary_part(&mut self) -> &mut Self {
+            self.polygons.last_mut().unwrap().0.secondary_part = true;
             self
         }
 

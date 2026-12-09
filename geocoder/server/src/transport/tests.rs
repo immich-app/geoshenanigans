@@ -831,7 +831,7 @@ fn golden_sets() -> Vec<(&'static str, Kind, Option<&'static str>, Files)> {
     for (ring_offset, name_id, area, country_code, admin_level) in [(0, 7, 0.5f32, 528u16, 2u8), (96, 11, 0.0625, 528, 8), (160, 12, 3.25, 528, 8), (160, NO_DATA, 0.0, 0, 0)] {
         rows.push(AdminPolygon {
             ring_offset, ring_bytes: 0, name_id, admin_level, place_type_override: (admin_level == 8) as u8, rank_address: 2 * admin_level, area,
-            country_code,
+            country_code, secondary_part: false,
         });
     }
     let (polygons, ring_index) = crate::admin_polygon_files(&rows, 200);
@@ -1489,7 +1489,7 @@ fn a_polygons_unit_of_the_formats_most_triples_comes_back_and_one_more_is_refuse
     let rows: Vec<AdminPolygon> = (0..65_535u32)
         .map(|i| AdminPolygon {
             ring_offset: i * 3, ring_bytes: 0, name_id: i, admin_level: (i >> 16) as u8, place_type_override: 0, rank_address: 0,
-            area: i as f32, country_code: i as u16,
+            area: i as f32, country_code: i as u16, secondary_part: false,
         })
         .collect();
     let (polygons, ring_index) = crate::admin_polygon_files(&rows, 3 * 65_535);
@@ -1518,7 +1518,7 @@ fn polygon_files_the_stream_cant_give_back_are_refused_by_encode() {
         encode(Kind::Polygons, dir.path(), None, io::sink()).err().unwrap_or_else(|| panic!("encoded")).to_string()
     };
     let rows: Vec<AdminPolygon> = (0..3u32)
-        .map(|i| AdminPolygon { ring_offset: 4 * i, ring_bytes: 0, name_id: i, admin_level: 2 + i as u8, place_type_override: 0, rank_address: 0, area: 1.0, country_code: 0 })
+        .map(|i| AdminPolygon { ring_offset: 4 * i, ring_bytes: 0, name_id: i, admin_level: 2 + i as u8, place_type_override: 0, rank_address: 0, area: 1.0, country_code: 0, secondary_part: false })
         .collect();
     let (polygons, ring_index) = crate::admin_polygon_files(&rows, 12);
     // Codes in another order than the triples come: records 0 and 1 swap codes, and the table.
