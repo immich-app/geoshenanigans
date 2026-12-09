@@ -2,14 +2,17 @@
 // leaves out (object_parts.h), from a PBF to the files and the server's
 // answers: of a boundary relation of three parts, the two other than the one
 // its label node lies in carry ADMIN_RANK_SECONDARY_PART in their rank byte,
-// beside their rank; a boundary of one part carries none; of a multipolygon
-// POI of two rings, the smaller carries POI_FLAG_SECONDARY_RING in every
-// tier's records; and the server reads a flagged part's rank as it is, so a
-// point in any part is in the boundary.
+// beside their rank, in every tier, the kept one with its rings; a boundary
+// of one part carries none; of a multipolygon POI of two rings, the smaller
+// carries POI_FLAG_SECONDARY_RING in every tier's records; and the server
+// reads a flagged part's rank as it is, so a point in any part is in the
+// boundary.
 #include <algorithm>
 #include <cstring>
+#include <filesystem>
 #include <map>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -33,6 +36,30 @@ std::map<uint64_t, std::vector<uint8_t>> admin_rows_by_id(const std::string& dir
     for (size_t s = 0; s < alloc.slots().size(); s++) {
         const uint8_t* row = rows.data() + s * admin_polygon_files::ROW;
         out[alloc.slots()[s].stable_id].assign(row, row + admin_polygon_files::ROW);
+    }
+    return out;
+}
+
+// A record of a dir's admin_polygons.bin and the bytes of its ring block, which runs to the next
+// record's offset (admin_rings.bin's end for the last).
+struct AdminPart {
+    std::vector<uint8_t> row;
+    uint64_t ring_bytes;
+};
+
+// The records of a dir by the stable id the sidecar of `slots_dir` gives each slot.
+std::map<uint64_t, AdminPart> admin_parts_by_id(const std::string& dir, std::string slots_dir) {
+    gc::id_alloc::IdAllocator alloc;
+    REQUIRE(alloc.load_previous((slots_dir.empty() ? dir : slots_dir) + "/admin_polygons.osm_ids"));
+    const std::vector<uint8_t> rows = admin_polygon_files::read_rows(dir);
+    const size_t n = alloc.slots().size(), row = admin_polygon_files::ROW;
+    REQUIRE(rows.size() == n * row);
+    const uint64_t rings = std::filesystem::file_size(dir + "/admin_rings.bin");
+    std::map<uint64_t, AdminPart> out;
+    for (size_t s = 0; s < n; s++) {
+        const uint8_t* at = rows.data() + s * row;
+        const uint64_t end = s + 1 < n ? admin_polygon_files::get32(at + row) : rings;
+        out[alloc.slots()[s].stable_id] = {std::vector<uint8_t>(at, at + row), end - admin_polygon_files::get32(at)};
     }
     return out;
 }
@@ -105,6 +132,36 @@ TEST(object_parts_a_boundary_flags_its_parts_but_the_label_s_and_a_park_its_smal
         REQUIRE(pois.count(ring_of(parts.park, 0)) && pois.count(ring_of(parts.park, 1)));
         CHECK_EQ(pois.at(ring_of(parts.park, 0)) & POI_FLAG_SECONDARY_RING, 0);
         CHECK_EQ(pois.at(ring_of(parts.park, 1)) & POI_FLAG_SECONDARY_RING, POI_FLAG_SECONDARY_RING);
+    }
+}
+
+TEST(object_parts_every_tier_flags_the_parts_the_exact_tier_flags_and_keeps_one_with_rings) {
+    // Place search reads a boundary in whichever tier the preset ships: each must keep the part the
+    // exact tier keeps, rings and all, or the boundary answers in none of its parts there.
+    const Parts parts;
+    const ScratchDir root("object-parts-tiers");
+    const std::string pbf = root.path() + "/fixture.osm.pbf", out = root.path() + "/out";
+    write_test_pbf(pbf, parts.f.objects(), 1000);
+    REQUIRE(gctest::run({GEOCODER_BUILD_INDEX_BIN, out, pbf, "--multi-output", "--multi-quality"}, root.path() + "/build.log"));
+
+    const std::string exact = out + "/planet/quality/exact";
+    for (const auto& [dir, slots] : std::vector<std::pair<std::string, std::string>>{
+             {exact, exact}, {out + "/planet/quality/simplified", exact}, {out + "/planet/admin-minimal", ""}}) {
+        // Tokyo's parts by area: whether each is flagged, and whether its ring block holds any rings.
+        std::vector<std::tuple<float, bool, bool>> tokyo;
+        for (const auto& [id, part] : admin_parts_by_id(dir, slots)) {
+            if (id >> 16 != static_cast<uint64_t>(parts.tokyo)) continue;
+            float area;
+            std::memcpy(&area, part.row.data() + 8, 4);
+            tokyo.push_back({area, (part.row[15] & ADMIN_RANK_SECONDARY_PART) != 0, part.ring_bytes > 0});
+        }
+        std::sort(tokyo.begin(), tokyo.end());
+        REQUIRE(tokyo.size() == 3u);
+        // The label's part, the middle one, kept; every part with its rings.
+        for (size_t k = 0; k < 3; k++) {
+            CHECK_EQ(std::get<1>(tokyo[k]), k != 1);
+            CHECK(std::get<2>(tokyo[k]));
+        }
     }
 }
 
