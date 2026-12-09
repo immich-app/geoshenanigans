@@ -848,14 +848,20 @@ class PostBuildTest(unittest.TestCase):
                 with open(os.path.join(work, "place-search.pid")) as f:
                     subprocess.run(["pkill", "-KILL", "-s", f.read().strip()])
         self.addCleanup(end_job)
+        for helper in ("cpu_budget.sh", "scratch_reserve.sh"):
+            shutil.copy(os.path.join(HERE, helper), tools)
         with open(os.path.join(tools, "place_search_indexes.sh"), "w") as f:
-            f.write(f'#!/bin/sh\necho "$@" > {root}/args\nuntil [ -e {release} ]; do /usr/bin/sleep 0.05; done\nexit 3\n')
+            f.write(f'#!/bin/sh\ncase "$*" in *--device-budgets*) kind=device;; *) kind=place;; esac\n'
+                    f'chrt -p $$ > {root}/$kind.policy\ntaskset -pc $$ > {root}/$kind.cpus\n'
+                    f'echo "$@" > {root}/$kind.args\nuntil [ -e {release} ]; do /usr/bin/sleep 0.05; done\nexit 3\n')
         os.chmod(os.path.join(tools, "place_search_indexes.sh"), 0o755)
-        env = {"PATH": os.environ["PATH"], "WORKDIR": work, "RUNNER_TEMP": root, "GITHUB_WORKSPACE": os.path.join(root, "ws")}
+        env = {"PATH": os.path.dirname(sys.executable) + ":" + os.environ["PATH"], "WORKDIR": work, "RUNNER_TEMP": root,
+               "GITHUB_WORKSPACE": os.path.join(root, "ws")}
         start = time.time()
         try:
-            subprocess.run(["bash", "-e", "-c", step_script("Build place search indexes")], env=env, check=True,
-                           capture_output=True, timeout=20)
+            done = subprocess.run(["bash", "-e", "-c", step_script("Build place search indexes")], env=env,
+                                  capture_output=True, text=True, timeout=20)
+            self.assertEqual(done.returncode, 0, done.stderr)
         except subprocess.TimeoutExpired:
             self.fail("the step waited for the place search")
         self.assertLess(time.time() - start, 10)
@@ -864,19 +870,111 @@ class PostBuildTest(unittest.TestCase):
             session = f.read().strip()
         # The job is in its session once the script it runs has started.
         deadline = time.time() + 10
-        while time.time() < deadline and not os.path.exists(os.path.join(root, "args")):
+        while time.time() < deadline and not os.path.exists(os.path.join(root, "place.args")):
             time.sleep(0.05)
         self.assertEqual(subprocess.run(["pgrep", "-s", session], capture_output=True).returncode, 0)
         self.assertFalse(os.path.exists(status))
+        self.assertFalse(os.path.exists(os.path.join(work, "device-budgets.status")))
         open(release, "w").close()
         deadline = time.time() + 10
         while time.time() < deadline and not written(status):
             time.sleep(0.05)
         self.assertEqual(written(status), "3\n")
-        with open(os.path.join(root, "args")) as f:
+        with open(os.path.join(root, "place.args")) as f:
             self.assertEqual(f.read().split(), [os.path.join(work, "output"),
                                                 os.path.join(root, "ws", "geocoder/search/target/release/place-search"),
                                                 os.path.join(root, "search.status"), "1800"])
+
+        device_status = os.path.join(work, "device-budgets.status")
+        while time.time() < deadline and not written(device_status):
+            time.sleep(0.05)
+        self.assertEqual(written(device_status), "3\n")
+        # With no limit of their own: their builds have deadlines that leave out waits for a CPU, and compression
+        # stops waiting for them in time (compress_index.py --late-budgets).
+        device_args = written(os.path.join(root, "device.args")).split()
+        self.assertEqual(device_args[:4], [os.path.join(work, "output"),
+                                           os.path.join(root, "ws", "geocoder/search/target/release/place-search"),
+                                           os.path.join(root, "search.status"), "0"])
+        options = dict(zip(device_args[4::2], device_args[5::2]))
+        self.assertEqual(options, {"--device-budgets": os.path.join(work, "device-budgets.json"),
+                                   "--scratch-ledger": os.path.join(work, "scratch.claims"),
+                                   "--scratch-reserve-kib": str(16 << 20),
+                                   "--previous-catalog": os.path.join(work, "prev-state", "configurations.json")})
+        # Neither job starts at idle priority: the measurements put their own builds there (search_budgets.py), not
+        # the process that takes the scratch ledger's lock beside the patch scheduler. Both run on the budget's CPUs,
+        # as does the step's own shell and so every step that starts while the measurements run.
+        self.assertIn("SCHED_OTHER", written(os.path.join(root, "device.policy")))
+        self.assertIn("SCHED_OTHER", written(os.path.join(root, "place.policy")))
+        budget_cpus = written(os.path.join(work, "budget.cpus")).strip()
+        expected = budget_cpus.split(",")
+        for kind in ("device", "place"):
+            listed = written(os.path.join(root, f"{kind}.cpus")).rsplit(":", 1)[1].strip()
+            cpus = [str(c) for part in listed.split(",") for c in (
+                range(int(part.split("-")[0]), int(part.split("-")[-1]) + 1))]
+            self.assertEqual(cpus, expected, kind)
+
+    # Failed measurements leave compression done, on a patch night and a fresh one alike: the catalog is written
+    # without search budgets, for a held build that Finalize uploads whole.
+    def test_failed_measurements_write_the_catalog_without_budgets_and_hold_the_build(self):
+        done, work = self.run_patch_step(fetch_status="0\n", budget_status="124\n")
+        self.assertIsNotNone(done)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        failed, compressed = (os.path.join(work, name) for name in ("device-budgets.failed", "compress.done"))
+        self.assertTrue(os.path.exists(failed))
+        self.assertTrue(os.path.exists(compressed))
+        root = os.path.dirname(work)
+        env = {**os.environ, "WORKDIR": work, "RUNNER_TEMP": root, "GITHUB_WORKSPACE": os.path.join(root, "ws"),
+               "PATH": os.path.join(root, "bin") + ":" + os.environ["PATH"], "FAKE_CLOCK": os.path.join(work, "clock"),
+               "S3_ENDPOINT": "https://s3.invalid", "S3_BUCKET": "bucket", "S3_PREFIX": "geocoder",
+               "NEW_DATE": "2026-11-21", "TMPDIR": root}
+        for fresh in (False, True):
+            with self.subTest(fresh=fresh):
+                if fresh:
+                    # The night's raw files and catalog as build-index left them.
+                    os.remove(failed)
+                    os.remove(compressed)
+                    for name, text in (("configurations.json", '{"version": 1}\n'),
+                                       ("planet/full/geo_cells.bin", "cells " * 1000)):
+                        with open(os.path.join(work, "output", name), "w") as f:
+                            f.write(text)
+                env_file = os.path.join(root, f"env-{fresh}")
+                done = subprocess.run(["bash", "-e", "-c", step_script("Compress index files")],
+                                      env={**env, "GITHUB_ENV": env_file}, capture_output=True, text=True, timeout=30)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertIn("DEVICE_BUDGET_FAILED=1", written(env_file))
+                self.assertNotIn("SEARCH_INDEX_FAILED", written(env_file))
+                with open(os.path.join(work, "output", "configurations.json")) as f:
+                    cfg = json.load(f)
+                self.assertIn("planet/full/geo_cells.bin", cfg["files"])
+                self.assertNotIn("search_budgets", cfg)
+
+    # The measurements have no time limit of their own: when compression stopped waiting for them, the compress step
+    # ends their session and removes the scratch place_search_indexes.sh would have.
+    def test_measurements_compression_stopped_waiting_for_end_with_their_scratch(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        work = os.path.join(root, "work")
+        scratch = os.path.join(root, "device-search-indexes-a1b2c3")
+        os.makedirs(os.path.join(work, "output"))
+        os.makedirs(os.path.join(scratch, "dataset"))
+        for name, text in (("compress.done", ""), ("device-budgets.failed", ""), ("place-search.taken", "0\n")):
+            with open(os.path.join(work, name), "w") as f:
+                f.write(text)
+        # The session's leader exits at once; the job's process outlives it.
+        subprocess.run(["setsid", "sh", "-c", f"sleep 300 > /dev/null 2>&1 & echo $! > {root}/job.pid; "
+                                              f"echo $$ > {work}/device-budgets.pid"], check=True)
+        job = int(written(os.path.join(root, "job.pid")))
+        self.addCleanup(lambda: alive(job) and os.kill(job, 9))
+        env_file = os.path.join(root, "github_env")
+        env = {"PATH": os.environ["PATH"], "WORKDIR": work, "RUNNER_TEMP": root, "TMPDIR": root, "GITHUB_ENV": env_file}
+
+        done = subprocess.run(["bash", "-e", "-c", step_script("Compress index files")], env=env, capture_output=True,
+                              text=True, timeout=90)
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertFalse(alive(job))
+        self.assertFalse(os.path.exists(scratch))
+        self.assertEqual(written(env_file), "DEVICE_BUDGET_FAILED=1\n")
 
     def wait_for(self, script, status, env=None):
         """Runs `script` with a sleep that returns at once, and writes `status` (a file under the run's dir) "0" at
@@ -949,7 +1047,7 @@ class PostBuildTest(unittest.TestCase):
                 self.assertEqual(upload.wait(timeout=10), -9)
                 self.assertIn("::warning::", done.stdout)
 
-    def run_patch_step(self, compress=None, fetch_status=None, slow_setsid=False, at_sleep="", fetch_log=""):
+    def run_patch_step(self, compress=None, fetch_status=None, slow_setsid=False, at_sleep="", fetch_log="", budget_status="0\n"):
         """Runs Generate patches and verify as Actions runs it, with geocoder-transport built and the place search
         done, a generate_patches.sh and checksums.sh that do nothing else, LOGGING_S5CMD, sleeps of 10 ms that first run
         `at_sleep` (shell), a clock that runs the seconds in $WORKDIR/clock ahead, and as compress_index.py
@@ -972,9 +1070,12 @@ class PostBuildTest(unittest.TestCase):
                  os.path.join(bin_dir, "sleep"): f"#!/bin/sh\n{at_sleep}\nexec /usr/bin/sleep 0.01\n",
                  os.path.join(bin_dir, "date"): FAKE_DATE.format(date=shutil.which("date")),
                  os.path.join(work, "place-search.status"): "0\n",
+                 os.path.join(work, "device-budgets.status"): budget_status,
+                 os.path.join(work, "device-budgets.json"): "{}",
                  os.path.join(root, "search.status"): "0\n"}
         if fetch_log is not None:
             fakes[os.path.join(work, "old-output.log")] = fetch_log
+        shutil.copy(os.path.join(HERE, "scratch_reserve.sh"), tools)
         if compress is None:
             for name in ("compress_index.py", "cpu_budget.sh"):
                 shutil.copy(os.path.join(HERE, name), tools)
@@ -1156,7 +1257,7 @@ class AdminGateStepTest(unittest.TestCase):
         finalize = step_script("Finalize upload and configurations.json")
         latest = finalize[finalize.index("# ── Update latest.json ──"):]
         self.assertIn('if [ -z "${PATCH_VERIFY_FAILED:-}" ] && [ -z "${TRANSPORT_UNIT_FAILED:-}" ] && '
-                      '[ -z "${ADMIN_GATE_FAILED:-}" ]; then', latest)
+                      '[ -z "${ADMIN_GATE_FAILED:-}" ] && [ -z "${DEVICE_BUDGET_FAILED:-}" ]; then', latest)
         self.assertIn("env.ADMIN_GATE_FAILED != '1'", step("Cleanup old Tigris builds"))
         fail = step("Fail run on admin boundary loss")
         self.assertIn("if: env.ADMIN_GATE_FAILED == '1'", fail)
@@ -1688,6 +1789,7 @@ class WatchdogTest(unittest.TestCase):
             (passed[:2] + [("Fail run on patch verify failure", "failure")], False),
             (passed[:2] + [("Fail run on place search index failure", "failure")], False),
             (passed[:2] + [("Fail run on admin boundary loss", "failure")], False),
+            (passed[:2] + [("Fail run on device search measurement failure", "failure")], True),
             (passed[:2] + [("Check the Rust toolchain", "failure")], True),
             ([], True),
         ]:

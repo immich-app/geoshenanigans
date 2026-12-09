@@ -237,6 +237,7 @@
       "order": 4,
       "values": {
         "none": {
+          "count": 0,
           "label": "None",
           "description": "No POI data.",
           "order": 1
@@ -263,6 +264,8 @@
         },
         "everything": {
           "label": "Everything (~77.6M features)",
+          "count": 77600000,
+          "count_description": "Planet estimate when the nightly omits the host-only tier. Building it requires another planet extraction. A build with this tier supplies its distinct feature count.",
           "description": "+ every feature of Nominatim's POI lane, named or not (generic classes, buildings, open lines and features below rank 30), with its full geometry. Planet only, with full coverage.",
           "order": 6
         }
@@ -274,6 +277,7 @@
       "order": 5,
       "values": {
         "none": {
+          "count": 0,
           "label": "None",
           "description": "No water areas.",
           "order": 1
@@ -1301,6 +1305,11 @@
       "id": "cities",
       "label": "Cities",
       "description": "Admin boundaries down to the city + city, town, village and hamlet names + the 250,000 landmarks with the most sitelinks.",
+      "update_estimates": {
+        "ssd_seconds": [15, 15],
+        "hdd_seconds": [29, 29],
+        "description": "G7 daily update b to c, tiers/facts.md §7.2 (wall seconds, nearest integer). Measured before the Cities size changes."
+      },
       "audience": ["host", "immich"],
       "default": true,
       "selections": {
@@ -1316,6 +1325,13 @@
       "id": "standard",
       "label": "Places and landmarks",
       "description": "Admin + major POIs (airports, parks, palaces). Best balance for photo apps.",
+      "recommended_memory_bytes": 536870912,
+      "recommended_memory_description": "G7, tiers/facts.md §7.4 item 3. The recommended 512 MiB of free page cache lies between the measured 256 MiB and 1 GiB.",
+      "update_estimates": {
+        "ssd_seconds": [47, 47],
+        "hdd_seconds": [102, 102],
+        "description": "G7 daily update b to c, tiers/facts.md §7.2 (wall seconds, nearest integer)."
+      },
       "audience": "immich",
       "selections": {
         "region": "planet",
@@ -1330,6 +1346,13 @@
       "id": "streets",
       "label": "Streets",
       "description": "Admin + streets + postcodes + major POIs: the street name, without house numbers.",
+      "recommended_memory_bytes": 536870912,
+      "recommended_memory_description": "G7, tiers/facts.md §7.4 item 3. The recommended 512 MiB of free page cache lies between the measured 256 MiB and 1 GiB.",
+      "update_estimates": {
+        "ssd_seconds": [115, 115],
+        "hdd_seconds": [235, 913],
+        "description": "G7 daily update b to c, tiers/facts.md §7.2 (wall seconds, nearest integer)."
+      },
       "audience": "immich",
       "selections": {
         "region": "planet",
@@ -1344,6 +1367,13 @@
       "id": "addresses",
       "label": "Street addresses",
       "description": "Streets + addresses + interpolation. House-number resolution where tagged.",
+      "recommended_memory_bytes": 2147483648,
+      "recommended_memory_description": "G7, tiers/facts.md §7.4 item 3. Recommended free memory on an SSD host.",
+      "update_estimates": {
+        "ssd_seconds": [606, 606],
+        "hdd_seconds": [1953, 8425],
+        "description": "G7 daily update b to c, tiers/facts.md §7.2 (wall seconds, nearest integer)."
+      },
       "audience": "immich",
       "selections": {
         "region": "planet",
@@ -1358,6 +1388,13 @@
       "id": "max",
       "label": "Maximum quality",
       "description": "Full mode with exact boundaries, every OSM point and all POIs, without water.",
+      "recommended_memory_bytes": 2147483648,
+      "recommended_memory_description": "G7, tiers/facts.md §7.4 item 3. Recommended free memory on an SSD host.",
+      "update_estimates": {
+        "ssd_seconds": [657, 657],
+        "hdd_seconds": [1953, 8425],
+        "description": "G7 daily update b to c, tiers/facts.md §7.2 (wall seconds, nearest integer). HDD uses the Street addresses range as a proxy for the same full-address index rebuild."
+      },
       "audience": "immich",
       "selections": {
         "region": "planet",

@@ -81,7 +81,8 @@ def publish_day(raw, dest, config, day, previous, scratch, patch_sizes):
         for field in CORE_BUILD_METRICS:
             del meta["core"][field]
         write_json(path, meta)
-    tool("compress_index.py", raw, "--transport-bin", shutil.which("geocoder-transport"))
+    tool("compress_index.py", raw, "--aggregate-region", REGION, "--transport-bin", shutil.which("geocoder-transport"),
+         "--search-budget-bin", shutil.which("place-search"))
 
     manifest = read_json(raw / "configurations.json")
     manifest.update(patch_sizes)

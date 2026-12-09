@@ -1386,6 +1386,76 @@ test('resolveSelection uses the published audiences, axes and constraints', () =
   assert.throws(() => api.resolveSelection(manifest, 'cities', {}, 'other'), /audience|immich.*host|host.*immich/i);
 });
 
+test('resolveSelection reads update ranges and numeric tier counts from the mirror', () => {
+  const manifest = catalogManifest();
+  const preset = manifest.presets.find((p) => p.id === 'streets');
+  manifest.axes.poi_tier.values.major.count = 123;
+  manifest.axes.water.values.major.count = 4;
+  assert.deepEqual(api.resolveSelection(manifest, 'streets', {}, 'immich'), preset.selections);
+});
+
+test('bad Streets display figures leave Cities resolution and stamp matching usable', () => {
+  const manifest = catalogManifest();
+  const cities = manifest.presets.find((p) => p.id === 'cities');
+  const streets = manifest.presets.find((p) => p.id === 'streets');
+  const stamp = { preset: cities.id, selection: cities.selections, buildDate: '2026-12-03', buildVersion: 1, patchVersion: 1 };
+  streets.update_estimates.ssd_seconds = [115];
+  assert.deepEqual(api.resolveSelection(manifest, 'cities', {}, 'immich'), cities.selections);
+  assert.equal(api.stampMatches(stamp, manifest, 'cities', {}), true);
+  streets.recommended_memory_bytes = '512 MiB';
+  manifest.axes.water.values.major.count = '4';
+  manifest.axes.poi_tier.values.major.count_by_region = { europe: -1 };
+  assert.deepEqual(api.resolveSelection(manifest, 'cities', {}, 'immich'), cities.selections);
+  assert.equal(api.stampMatches(stamp, manifest, 'cities', {}), true);
+  assert.deepEqual(api.resolveSelection(manifest, 'streets', {}, 'immich'), streets.selections);
+});
+
+test('a display figure no JavaScript number holds is dropped alone, in the catalog and in each build manifest', () => {
+  const date = '2026-12-03';
+  const latest = { latest: date, oldest_patches: date, build_version: 3, patch_version: 4 };
+  const locations = {
+    'a search budget row': (m, bad) => { m.search_budgets['planet/no-addresses/simplified/major/all'].search_bytes = bad; },
+    'an update estimate': (m, bad) => { m.presets.find((p) => p.id === 'streets').update_estimates.ssd_seconds = [bad, bad]; },
+    'a recommended memory': (m, bad) => { m.presets.find((p) => p.id === 'streets').recommended_memory_bytes = bad; },
+    'a tier count': (m, bad) => { m.axes.poi_tier.values.major.count = bad; },
+    'a regional tier count': (m, bad) => { m.axes.poi_tier.values.major.count_by_region = { europe: bad }; },
+  };
+  for (const bad of [2 ** 54, JSON.parse('1e400')]) {
+    for (const [where, spoil] of Object.entries(locations)) {
+      const manifest = catalogManifest();
+      const cities = manifest.presets.find((p) => p.id === 'cities');
+      manifest.build = { date, version: 3, patch_version: 4 };
+      manifest.files = {};
+      manifest.search_budgets = {
+        'planet/admin-minimal/simplified/landmarks/en': { search_bytes: 20, search_scratch: 35 },
+        'planet/no-addresses/simplified/major/all': { search_bytes: 1, search_scratch: 2 },
+      };
+      spoil(manifest, bad);
+      const label = `${where} of ${bad}`;
+      const selection = api.resolveSelection(manifest, 'cities', {}, 'immich');
+      assert.deepEqual(selection, cities.selections, label);
+      const stamp = { preset: 'cities', selection, buildDate: date, buildVersion: 3, patchVersion: 4 };
+      assert.equal(api.stampMatches(stamp, manifest, 'cities', {}), true, label);
+      assert.deepEqual(api.searchBudget(manifest, selection), { searchBytes: 20, searchScratch: 35 }, label);
+      const path = 'test/admin/place_nodes.bin';
+      const planned = {
+        ...manifest,
+        files: { [path]: { sha256: 'a'.repeat(64), size_raw: 0, size_zst: 0 } },
+        components: { 'mode.admin': { files: [path] }, 'quality.exact': {}, 'poi_tier.none': {}, 'water.none': {}, 'names.en': {} },
+      };
+      const wanted = { region: 'test', mode: 'admin', quality: 'exact', poi_tier: 'none', water: 'none', names: 'en' };
+      const request = { latest, builds: { [date]: { manifest: planned } }, local: null, wanted, searchBytes: 0, searchScratch: 0 };
+      assert.equal(api.planUpdate(request).kind, 'fresh', label);
+    }
+  }
+  // Planner and dataset figures stay exact.
+  for (const [bad, error] of [[2 ** 54, /2\^53|9007199254740992/], [JSON.parse('1e400'), /finite/i]]) {
+    const manifest = catalogManifest();
+    manifest.files = { 'planet/admin/place_nodes.bin': { sha256: 'a'.repeat(64), size_raw: bad, size_zst: 1 } };
+    assert.throws(() => api.resolveSelection(manifest, 'cities', {}, 'immich'), error);
+  }
+});
+
 test('stampMatches detects preset redefinitions and can match a bundled generation offline', () => {
   const manifest = catalogManifest();
   const preset = manifest.presets.find((p) => p.id === 'cities');
@@ -1398,4 +1468,39 @@ test('stampMatches detects preset redefinitions and can match a bundled generati
   assert.equal(api.stampMatches(stamp, null, 'cities', { names: 'en' }), true);
   assert.equal(api.stampMatches(stamp, null, 'cities', { names: 'all' }), false);
   assert.equal(api.stampMatches(stamp, null, 'standard', {}), false);
+});
+
+test('the mirror search budget can be passed directly to the update planner', () => {
+  const manifest = JSON.parse(readFileSync(join(here, '../../builder/configurations.template.json')));
+  const selection = api.resolveSelection(manifest, 'cities', { region: 'europe' }, 'immich');
+  manifest.search_budgets = {
+    'europe/admin-minimal/simplified/landmarks/en': { search_bytes: 20, search_scratch: 35 },
+    'planet/no-addresses/simplified/major/all': { search_bytes: 'unknown', search_scratch: 45 },
+  };
+  assert.deepEqual(api.searchBudget(manifest, selection), { searchBytes: 20, searchScratch: 35 });
+  const streets = api.resolveSelection(manifest, 'streets', {}, 'immich');
+  assert.equal(api.searchBudget(manifest, streets), null);
+  manifest.search_budgets['planet/no-addresses/simplified/major/all'].search_bytes = 2 ** 54;
+  assert.deepEqual(api.resolveSelection(manifest, 'cities', { region: 'europe' }, 'immich'), selection);
+  assert.equal(api.searchBudget(manifest, streets), null);
+  assert.deepEqual(api.searchBudget(manifest, selection), { searchBytes: 20, searchScratch: 35 });
+  delete manifest.search_budgets;
+  assert.equal(api.searchBudget(manifest, selection), null);
+
+  const date = '2026-12-03';
+  const wanted = { region: 'test', mode: 'admin', quality: 'exact', poi_tier: 'none', water: 'none', names: 'en' };
+  const path = 'test/admin/place_nodes.bin';
+  const planned = {
+    build: { date, version: 3, patch_version: 4 },
+    files: { [path]: { sha256: 'a'.repeat(64), size_raw: 0, size_zst: 0 } },
+    components: { 'mode.admin': { files: [path] }, 'quality.exact': {}, 'poi_tier.none': {}, 'water.none': {}, 'names.en': {} },
+    search_budgets: { 'test/admin/exact/none/en': { search_bytes: 20, search_scratch: 35 } },
+  };
+  const latest = { latest: date, oldest_patches: date, build_version: 3, patch_version: 4 };
+  const plan = api.planUpdate({
+    latest, builds: { [date]: { manifest: planned } }, local: null, wanted, ...api.searchBudget(planned, wanted),
+  });
+  assert.equal(plan.kind, 'fresh');
+  assert.equal(plan.disk.staging, 20);
+  assert.equal(plan.disk.searchScratch, 35);
 });

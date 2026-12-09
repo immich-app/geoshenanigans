@@ -1226,6 +1226,7 @@ static void compute_s2_and_poi_cells(ParsedData& data, const BuildConfig& cfg,
 // Write all index files (full + multi-output variants + qualities + continents),
 // and from `islands` the small presets' island layers.
 static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool generate_continents,
+                std::optional<size_t> everything_count,
                 land::IslandSource* islands, std::chrono::steady_clock::time_point& _pt, CpuTicks& _cpu) {
     const std::string& output_dir = cfg.output_dir;
     const std::string& prev_output_dir = cfg.prev_output_dir;
@@ -1366,10 +1367,12 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
                 std::cerr << std::endl;
             }
         };
+        size_t landmark_count = 0;
+        std::map<std::string, size_t> poi_counts{{"major", 0}, {"notable", 0}, {"all", 0}};
         auto write_admin_minimal_set = [&] {
             // Written for a region without admin polygons too: every
             // configuration of the region lists the tier's files.
-            if (multi_output && !d.place_nodes.empty()) write_admin_minimal(d, base_dir, region_prev);
+            if (multi_output && !d.place_nodes.empty()) landmark_count = write_admin_minimal(d, base_dir, region_prev);
         };
         auto write_poi_tiers = [&] {
             // Write POI tier variants
@@ -1379,9 +1382,9 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
                     uint8_t max_tier;
                 };
                 PoiTierVariant poi_tiers[] = {
-                    {"poi/major",   1},
-                    {"poi/notable", 2},
-                    {"poi/all",     POI_MAX_SHIPPED_TIER},
+                    {"major",   1},
+                    {"notable", 2},
+                    {"all",     POI_MAX_SHIPPED_TIER},
                 };
 
                 // Canonical FULL-set POI sidecar that apply_strategy2_pois
@@ -1404,7 +1407,8 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
                 for (const auto& tier_var : poi_tiers) {
                     auto _pt = std::chrono::steady_clock::now();
                     auto _pc = CpuTicks::now();
-                    std::string poi_dir = base_dir + "/" + tier_var.name;
+                    const std::string tier_path = std::string("poi/") + tier_var.name;
+                    std::string poi_dir = base_dir + "/" + tier_path;
                     ensure_dir(poi_dir);
 
                     // Filter records by tier. A tombstone keeps its bytes but
@@ -1416,6 +1420,7 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
                     const PoiTierSelection selection =
                         select_poi_tier(d.poi_records, d.poi_sidecar_blob, tier_var.max_tier);
                     const auto& selected = selection.indices;
+                    poi_counts[tier_var.name] = count_poi_features(d, selected);
                     std::vector<uint32_t> id_remap;
                     parallel_resize(id_remap, d.poi_records.size(), NO_DATA);
                     parallel_for(selected.size(), [&](size_t b, size_t e, unsigned) {
@@ -1514,7 +1519,7 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
                         write_cell_index_sorted(dir + "/poi_cells.bin", dir + "/poi_entries.bin",
                                                 cell_pairs::POI, filtered_cells);
 
-                        const std::string name = std::string(tier_var.name) + (exact ? "/exact" : "");
+                        const std::string name = tier_path + (exact ? "/exact" : "");
                         std::cerr << "  POI " << name << ": "
                                   << filtered_records.size() << " records ("
                                   << selection.tombstones << " tombstones), "
@@ -1584,7 +1589,7 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
                                                        std::filesystem::copy_options::overwrite_existing);
                     }
 
-                    log_phase(("    " + region + ": " + tier_var.name).c_str(), _pt, _pc);
+                    log_phase(("    " + region + ": " + tier_path).c_str(), _pt, _pc);
                 }
             }
         };
@@ -1624,12 +1629,31 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
         };
         if (order == RunOrder::Serial) {
             for (const auto& stage : stages) run_stage(stage);
-            return;
+        } else {
+            std::vector<std::future<void>> running;
+            for (const auto& stage : stages)
+                running.push_back(std::async(std::launch::async, [&] { run_stage(stage); }));
+            for (auto& f : running) f.get();
         }
-        std::vector<std::future<void>> running;
-        for (const auto& stage : stages)
-            running.push_back(std::async(std::launch::async, [&] { run_stage(stage); }));
-        for (auto& f : running) f.get();
+
+        poi_counts["landmarks"] = landmark_count;
+        if (run == RegionRun::Planet && everything_count) poi_counts["everything"] = *everything_count;
+        // A region carries all polygons touching its cells. Several can belong to one water object.
+        const auto& objects = d.water.objects;
+        std::vector<uint8_t> seen;
+        if (!objects.empty()) seen.resize(size_t(*std::max_element(objects.begin(), objects.end())) + 1);
+        size_t all = 0, major = 0;
+        for (size_t p = 0; p < objects.size(); ++p) {
+            if (seen[objects[p]]) continue;
+            seen[objects[p]] = 1;
+            ++all;
+            major += d.water.major[p];
+        }
+        std::ofstream counts(base_dir + "/tier-counts.tsv");
+        for (const auto& [tier, n] : poi_counts) counts << "poi_tier\t" << tier << '\t' << n << '\n';
+        counts << "water\tmajor\t" << major << "\nwater\tall\t" << all << "\nwater\tall-exact\t" << all << '\n';
+        counts.close();
+        if (!counts) throw std::runtime_error("Cannot write tier counts for " + region);
     };
 
     // Postcode centroids are final before the split: a continent that
@@ -2605,6 +2629,7 @@ static int run(int argc, char* argv[]) {
     // The island layer as the small presets' island layers start from it,
     // which take the admin dirs' answers too, written last.
     land::IslandSource island_source;
+    std::optional<size_t> everything_count;
     {
         // Parse PBF files (always collect everything)
         if (input_files.empty()) {
@@ -2613,8 +2638,8 @@ static int run(int argc, char* argv[]) {
         }
 
         if (everything) timed_phase("planet: extract everything POIs", [&] {
-            everything->extract(input_files, output_dir + "/planet/poi/everything", prev_output_dir,
-                                host_data, wikimedia_importance_path, data.search_importance->raster, num_threads);
+            everything_count = everything->extract(input_files, output_dir + "/planet/poi/everything",
+                prev_output_dir, host_data, wikimedia_importance_path, data.search_importance->raster, num_threads);
         });
 
         // The TIGER tarball extracts (a core and the disk) during the PBF passes.
@@ -5491,7 +5516,7 @@ static int run(int argc, char* argv[]) {
                               island_source.minimal_selection.cells);
 
     // --- Write index files ---
-    write_all_index_files(data, cfg, generate_continents, multi_output ? &island_source : nullptr, _pt, _cpu);
+    write_all_index_files(data, cfg, generate_continents, everything_count, multi_output ? &island_source : nullptr, _pt, _cpu);
 
     auto chains = [&](const std::string& region) {
         timed_phase(region + ": search chains", [&] {

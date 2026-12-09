@@ -671,6 +671,8 @@ pub fn relative(path: &str) -> bool {
 
 #[derive(Deserialize, Debug)]
 pub struct Manifest {
+    #[serde(flatten)]
+    pub device: crate::selection::SearchBudgets,
     #[serde(default)]
     pub patch_raw_sizes: BTreeMap<String, u64>,
     #[serde(default)]
@@ -705,6 +707,11 @@ pub struct SelectionFiles {
 }
 
 impl Manifest {
+    /// Planner inputs for a device build of this selection; absent on older mirrors.
+    pub fn search_budget(&self, selection: &RegionSelection) -> Option<crate::selection::SearchBudget> {
+        self.device.for_selection(selection)
+    }
+
     pub fn resolve(
         &self,
         sel: &RegionSelection,

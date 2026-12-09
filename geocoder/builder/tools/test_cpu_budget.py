@@ -131,6 +131,14 @@ class CpuBudgetTest(unittest.TestCase):
         self.assertEqual(budget(fake_v1_cpus(self, 88, "5:cpuset:/job\n6:cpuacct:/job\n", {"/job": ("200000", "100000")},
                                              controllers="cpuset")), 88)
 
+    def test_the_budgets_cpus_are_the_first_of_the_real_affinity(self):
+        allowed = sorted(os.sched_getaffinity(0))
+        for quota in (1, 4, 9, 64):
+            with self.subTest(quota=quota):
+                env = fake_cpus(self, 88, "/job", {"/job": f"{quota}00000 100000"})
+                result = subprocess.check_output([BUDGET, "--cpus"], env={**os.environ, **env}, text=True)
+                self.assertEqual(result.strip(), ",".join(map(str, allowed[:quota])))
+
     # This host's own /proc and /sys, quota or none.
     def test_on_this_host_the_budget_is_a_count_of_cpus(self):
         self.assertGreaterEqual(budget({}), 1)

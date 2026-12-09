@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: cpu_budget.sh
+# Usage: cpu_budget.sh [--cpus]
 #
 # The CPUs the nightly's tools size their threads and jobs by: those this
 # process may run on (nproc), or fewer under a CPU quota, the tightest from
@@ -47,4 +47,10 @@ while IFS=: read -r _ controllers at; do
     at=${at%/*}
   done
 done < <(cat "$root/proc/self/cgroup" 2> /dev/null)
+if [ "${1:-}" = --cpus ]; then
+  # The budget's CPUs, the first in this process's affinity, for taskset: a job
+  # pinned to no more CPUs than its quota is never throttled, so work it runs at
+  # idle priority takes only the CPU time its other work leaves.
+  exec python3 -I -c 'import os, sys; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:int(sys.argv[1])])))' "$budget"
+fi
 echo "$budget"

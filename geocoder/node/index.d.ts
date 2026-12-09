@@ -123,9 +123,15 @@ export interface LocationLine {
 export declare function open(directory: string): Promise<Geocoder>;
 export declare function immichLine(answer: ReverseAnswer): LocationLine;
 
+export interface UpdateEstimates {
+  ssd_seconds?: [number, number];
+  hdd_seconds?: [number, number];
+}
 export interface Manifest {
-  presets: Array<{ id: string; label?: string; description?: string; audience?: string | string[]; default?: boolean; selections: Selection }>;
-  axes: Record<keyof Selection, { values: Record<string, unknown> }>;
+  presets: Array<{ id: string; label?: string; description?: string; audience?: string | string[]; default?: boolean; update_estimates?: UpdateEstimates; recommended_memory_bytes?: number; selections: Selection }>;
+  axes: Record<keyof Selection, { values: Record<string, { [key: string]: unknown; count?: number; count_by_region?: Partial<Record<string, number>> }> }>;
+  /** Device footprints keyed by region/mode/quality/poi_tier/names. */
+  search_budgets?: Partial<Record<string, { search_bytes?: number; search_scratch?: number }>>;
   patch_raw_sizes?: Record<string, number>;
   /** Peak additional bytes during a verified apply, including its raw patch. */
   patch_scratch_sizes?: Record<string, number>;
@@ -170,6 +176,8 @@ export type UpdatePlan = {kind: 'ahead'; disk: DiskBudget} | {kind: 'current'; d
 export declare function resolveSelection(manifest: Manifest, preset: string, overrides: Partial<Selection>, audience: 'immich' | 'host'): Selection;
 /** Compare the preset and all effective axes. Offline, compare the preset and the explicit overrides. */
 export declare function stampMatches(stamp: Stamp, manifest: Manifest | null, preset: string, overrides: Partial<Selection>): boolean;
+/** Planner inputs for the effective selection, or null when its mirror figures are unavailable. */
+export declare function searchBudget(manifest: Manifest, selection: Selection): { searchBytes: number; searchScratch: number } | null;
 export declare function resolveFiles(manifest: Manifest, selection: Selection, shippedSearch: boolean): SelectionFiles;
 /** Dataset byte counts, including computed totals, are integer JavaScript numbers from zero through 2^53 inclusive. */
 export declare function planUpdate(request: PlanRequest): UpdatePlan;

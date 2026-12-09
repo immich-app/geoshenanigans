@@ -2,7 +2,8 @@
 """Compresses a build's index files for publishing.
 
 Usage: compress_index.py <output dir> --transport-bin PATH [--upload DEST --upload-cmd CMD [--upload-after FILE]]
-           [--late-search STATUS [--late-search-timeout SECONDS] [--late-search-taken FILE]] [--host-files]
+           [--late-search STATUS [--late-search-timeout SECONDS] [--late-search-taken FILE]]
+           [--late-budgets PREFIX] [--host-files]
 
 Writes <file>.zst next to every .bin file and load sidecar under the output
 dir (files with identical content share one .zst through hard links) and
@@ -37,6 +38,9 @@ variants and the files they replace, as a download does, and take each
 file once; then count each unit they name once, at its size, and each
 other file at its size_zst.
 
+Each region's tier-counts.tsv holds distinct live POI features and water
+objects from its layers. The aggregate region supplies the whole-world counts.
+
 configurations.json["presets"] keeps the presets whose selection the build
 holds every file of, as a client resolves it (each axis component's files,
 those of the component it extends and of the first variant its selection
@@ -64,6 +68,13 @@ that a component of configurations.json lists, which a build with
 selection takes them. Without it no host file nor *.osm_ids is published,
 and the other *.osm_ids (the strategy-2 sidecars the next build reads) never
 are.
+
+--late-budgets takes PREFIX.json only after PREFIX.status reports success. Those
+measurements run at idle priority, beside this run and the place search, so the
+wait for them, --late-search-timeout seconds, starts once everything else is
+compressed. On failure, timeout, a malformed result or a mismatch
+with the compressed inputs the catalog is written without search_budgets and the
+status is 4 (ahead of 3): the nightly then publishes the build but holds it.
 
 --late-search: the place search indexes (every file under a region's
 search/ dir) are still being built beside this run. Everything else is
@@ -111,6 +122,7 @@ import json
 import math
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -122,6 +134,7 @@ from itertools import count
 LEVEL = "-18"
 BYTES_PER_THREAD = 32 << 20
 MAX_THREADS_PER_FILE = 8
+CPUS_PER_DEVICE_BUILD = 4
 
 # A child (a file's zstd, a unit's encode and its zstd, its verify) still running past CHILD_SECONDS and a second
 # per CHILD_BYTES_PER_SECOND of its item has stalled: it is killed and waited for, and its item fails. Far past a
@@ -132,6 +145,7 @@ CHILD_BYTES_PER_SECOND = 1 << 20
 
 # The exit status when a transport unit failed and its files went as .zst.
 UNIT_FAILED = 3
+DEVICE_BUDGET_FAILED = 4
 
 # Prints the CPUs the nightly's tools size their threads by.
 CPU_BUDGET = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cpu_budget.sh")
@@ -374,6 +388,57 @@ def required_files(cfg, sel):
     return None if missing else files - replaced
 
 
+def validate_preset_figures(presets):
+    def unsigned(n, bits):
+        return type(n) is int and 0 <= n < 1 << bits
+
+    for preset in presets:
+        if "recommended_memory_bytes" in preset and not unsigned(preset["recommended_memory_bytes"], 64):
+            raise ValueError(f"Invalid recommended_memory_bytes for {preset['id']}")
+        if "update_estimates" in preset:
+            estimates = preset["update_estimates"]
+            for key in ("ssd_seconds", "hdd_seconds"):
+                bounds = estimates.get(key) if isinstance(estimates, dict) else None
+                if not (isinstance(bounds, list) and len(bounds) == 2 and
+                        all(unsigned(n, 32) for n in bounds) and bounds[0] <= bounds[1]):
+                    raise ValueError(f"Invalid update_estimates.{key} for {preset['id']}")
+
+
+def add_tier_counts(cfg, out, aggregate_region):
+    axes = cfg.get("axes", {})
+    counted = ("poi_tier", "water")
+    if not any(axis in axes for axis in counted):
+        return
+    regions = axes["region"]["values"]
+    by_region = {}
+    for region in regions:
+        if region != aggregate_region and not os.path.isdir(os.path.join(out, region)):
+            continue
+        counts = {}
+        with open(os.path.join(out, region, "tier-counts.tsv")) as f:
+            for line in f:
+                axis, tier, raw = line.split()
+                n = int(raw)
+                if not 0 <= n < 1 << 64 or (axis, tier) in counts:
+                    raise ValueError(f"Invalid count for {region}/{axis}/{tier}")
+                counts[axis, tier] = n
+        by_region[region] = counts
+    if aggregate_region not in by_region:
+        raise ValueError(f"Missing aggregate region {aggregate_region}")
+    for axis in counted:
+        for tier, value in axes.get(axis, {}).get("values", {}).items():
+            regional = {}
+            for region, counts in by_region.items():
+                if axis == "poi_tier" and tier == "everything" and (axis, tier) not in counts:
+                    continue  # This planet-only extraction is optional.
+                regional[region] = 0 if tier == "none" else counts[axis, tier]
+            value["count_by_region"] = regional
+            if aggregate_region in regional:
+                value["count"] = regional[aggregate_region]
+            elif type(value.get("count")) is not int or not 0 <= value["count"] < 1 << 64:
+                raise ValueError(f"Missing or invalid aggregate estimate for {axis}/{tier}")
+
+
 def published_presets(cfg, files):
     """Keep complete presets, including their audience and default, whenever all required files are present."""
     def held(preset):
@@ -548,10 +613,13 @@ def seconds(text):
 def main():
     args = argparse.ArgumentParser()
     args.add_argument("out")
+    args.add_argument("--search-budget-bin", help="place-search executable (default: beside geocoder-transport)")
+    args.add_argument("--aggregate-region", default="planet", help="published directory of the whole input extract")
     args.add_argument("--transport-bin", required=True, help="geocoder-transport, which encodes and verifies the units")
     args.add_argument("--upload", default="")
     args.add_argument("--upload-cmd", default="s5cmd run")
     args.add_argument("--upload-after", default="", help="the upload starts once this file exists")
+    args.add_argument("--late-budgets", help="prefix of the background device measurements (.json and .status)")
     args.add_argument("--late-search", default="", help="the place search job's status file: its files come late")
     args.add_argument("--late-search-timeout", type=seconds, default=3600)
     args.add_argument("--late-search-taken", default="", help="gets the status the place search files were taken on")
@@ -561,6 +629,8 @@ def main():
     cpath = os.path.join(out, "configurations.json")
     with open(cpath) as f:
         cfg = json.load(f)
+    validate_preset_figures(cfg.get("presets", []))
+    add_tier_counts(cfg, out, opts.aggregate_region)
     at = lambda rel: os.path.join(out, rel)  # noqa: E731
     start = time.monotonic()
     budget = cpu_budget()
@@ -628,10 +698,24 @@ def main():
         with ThreadPoolExecutor(max_workers=budget) as ex:
             try:
                 late = opts.late_search
+                pending_budgets = opts.late_budgets
+                budgets_deadline = None
+                device_status = None
                 add(ex, [os.path.relpath(p, out) for p in index_files(out, search=False if late else None, host=host)],
                     "files")
                 deadline = time.monotonic() + opts.late_search_timeout
-                while running or late:
+                while running or late or pending_budgets:
+                    if pending_budgets:
+                        status_path = pending_budgets + ".status"
+                        if budgets_deadline is None and not running and not late:
+                            budgets_deadline = time.monotonic() + opts.late_search_timeout
+                        if os.path.isfile(status_path) and os.path.getsize(status_path):
+                            with open(status_path) as f:
+                                device_status = f.read().strip()
+                            pending_budgets = None
+                        elif budgets_deadline is not None and time.monotonic() >= budgets_deadline:
+                            device_status = "none"
+                            pending_budgets = None
                     if late and (os.path.exists(late) and os.path.getsize(late) or time.monotonic() > deadline):
                         if os.path.exists(late) and os.path.getsize(late):
                             with open(late) as f:
@@ -651,7 +735,7 @@ def main():
                     if not running:
                         time.sleep(LATE_SEARCH_POLL_SECONDS)
                         continue
-                    finished, _ = wait(list(running), timeout=LATE_SEARCH_POLL_SECONDS if late else None,
+                    finished, _ = wait(list(running), timeout=LATE_SEARCH_POLL_SECONDS if late or pending_budgets else None,
                                        return_when=FIRST_COMPLETED)
                     for future in finished:
                         done(future, uploader)
@@ -716,6 +800,39 @@ def main():
     # Stable ordering for deterministic diffs.
     cfg["files"] = dict(sorted(files.items()))
     cfg["units"] = dict(sorted(table.items()))
+    measured = None
+    budgets_failed = False
+    if opts.late_budgets:
+        if device_status != "0":
+            print(f"::error::Device search measurements failed (status {device_status})")
+            budgets_failed = True
+        else:
+            try:
+                with open(opts.late_budgets + ".json") as f:
+                    measured = json.load(f)
+                if not isinstance(measured, dict):
+                    raise ValueError("expected a mapping of measured inputs")
+            except (OSError, ValueError) as error:
+                print(f"::error::Could not read device search measurements: {error}")
+                budgets_failed = True
+    if "search_index" in cfg and not budgets_failed:
+        # Standalone publishers run Python in isolated mode; import this sibling from the tools directory.
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from search_budgets import publish, validate
+        if "search_budgets" in cfg:
+            validate(cfg["search_budgets"])
+        transport = shutil.which(opts.transport_bin) or opts.transport_bin
+        binary = opts.search_budget_bin or os.path.join(os.path.dirname(transport), "place-search")
+        try:
+            cfg["search_budgets"] = publish(cfg, out, opts.aggregate_region, binary,
+                                            max(1, budget // CPUS_PER_DEVICE_BUILD), measured=measured)
+        except ValueError as error:
+            if not opts.late_budgets:
+                raise
+            print(f"::error::Invalid background device measurements: {error}")
+            budgets_failed = True
+    if budgets_failed:
+        cfg.pop("search_budgets", None)
     cfg["component_sizes"] = component_sizes(cfg, cfg["files"], cfg["units"])
     if "presets" in cfg:
         published = published_presets(cfg, cfg["files"])
@@ -732,8 +849,9 @@ def main():
         print(f"Total: {total_raw / 1e9:.2f} GB raw -> {total_zst / 1e9:.2f} GB compressed ({100 * total_zst / total_raw:.0f}%)")
     if failed:
         print(f"{len(failed)} transport unit(s) failed; their files went as .zst", flush=True)
-        return UNIT_FAILED
-    return 0
+    if budgets_failed:
+        return DEVICE_BUDGET_FAILED
+    return UNIT_FAILED if failed else 0
 
 
 if __name__ == "__main__":

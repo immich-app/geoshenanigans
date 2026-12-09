@@ -307,3 +307,21 @@ fn explicit_scratch_at_the_reserved_path_is_caller_owned() {
     place_search(&["build", set_arg, out_arg, "--tmp", scratch_arg, "--profile", "immich"], "");
     assert_eq!(std::fs::read(keep).unwrap(), b"caller data");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn measures_a_fresh_portable_device_index_and_allows_no_reuse() {
+    let root = TempDir::new("device-budget");
+    let dataset = root.0.join("set");
+    let index = root.0.join("index");
+    write_dataset(&dataset);
+    let args = ["measure-device", dataset.to_str().unwrap(), index.to_str().unwrap()];
+    let budget: serde_json::Value = serde_json::from_str(&place_search(&args, "")).unwrap();
+    let bytes: u64 = index.read_dir().unwrap().map(|entry| entry.unwrap().metadata().unwrap().len()).sum();
+    assert_eq!(budget["search_bytes"], bytes);
+    assert!(budget["search_scratch"].as_u64().unwrap() > 0);
+    let meta: serde_json::Value = serde_json::from_slice(&std::fs::read(index.join("search_meta.json")).unwrap()).unwrap();
+    assert!(meta.get("places").is_none());
+    let retry = Command::new(env!("CARGO_BIN_EXE_place-search")).args(args).output().unwrap();
+    assert!(!retry.status.success());
+}

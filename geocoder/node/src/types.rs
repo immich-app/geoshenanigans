@@ -91,11 +91,20 @@ interface! { LocationLine {
     pub landmark_source: Value,
 } }
 
+interface! { UpdateEstimates {
+    #[napi(js_name = "ssd_seconds", ts_type = "[number, number]")]
+    pub ssd_seconds: Option<Value>,
+    #[napi(js_name = "hdd_seconds", ts_type = "[number, number]")]
+    pub hdd_seconds: Option<Value>,
+} }
+
 interface! { Manifest {
-    #[napi(ts_type = "Array<{ id: string; label?: string; description?: string; audience?: string | string[]; default?: boolean; selections: Selection }>")]
+    #[napi(ts_type = "Array<{ id: string; label?: string; description?: string; audience?: string | string[]; default?: boolean; update_estimates?: UpdateEstimates; recommended_memory_bytes?: number; selections: Selection }>")]
     pub presets: Value,
-    #[napi(ts_type = "Record<keyof Selection, { values: Record<string, unknown> }>")]
+    #[napi(ts_type = "Record<keyof Selection, { values: Record<string, { [key: string]: unknown; count?: number; count_by_region?: Partial<Record<string, number>> }> }>")]
     pub axes: Value,
+    #[napi(js_name = "search_budgets", ts_type = "Partial<Record<string, { search_bytes?: number; search_scratch?: number }>>")]
+    pub search_budgets: Option<Value>,
     #[napi(js_name = "patch_raw_sizes", ts_type = "Record<string, number>")]
     pub patch_raw_sizes: Option<Value>,
     /// Peak additional bytes during a verified apply, including its raw patch.

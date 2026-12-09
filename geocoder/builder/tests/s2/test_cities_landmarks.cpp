@@ -67,6 +67,15 @@ uint64_t node(int64_t id) { return pack_osm_id(ObjectType::OSM_NODE, id); }
 
 }  // namespace
 
+TEST(live_poi_features_keep_osm_types_separate_and_discard_deleted_slots) {
+    ParsedData d;
+    d.poi_osm_ids = {node(8), way_boundary_id(8), admin_ring_id(8, 0), admin_ring_id(8, 1), node(9)};
+    d.poi_sidecar_blob.resize(d.poi_osm_ids.size());
+    d.poi_sidecar_blob.back().flags = gc::id_alloc::SLOT_FLAG_TOMBSTONE;
+    CHECK_EQ(count_poi_features(d, {0, 1, 2, 3, 4}), size_t(3));
+    CHECK_EQ(count_poi_features(d, {1, 3}), size_t(2));
+}
+
 TEST(cities_landmarks_rank_by_sitelinks_then_yesterday_then_importance_then_osm_id) {
     // 0: 5 sitelinks; 1: 3, a newcomer of importance 90; 2: 3, yesterday's,
     // importance 10; 3: 3, newcomer, importance 90, a higher osm id than 1;

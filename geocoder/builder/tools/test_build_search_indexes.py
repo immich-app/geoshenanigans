@@ -267,14 +267,14 @@ class PlaceSearchJobTest(unittest.TestCase):
     write_output = BuildSearchIndexesTest.write_output
     call = BuildSearchIndexesTest.call
 
-    def run_job(self, build_status, limit=600, env=None, write_status_after=None):
+    def run_job(self, build_status, limit=600, env=None, write_status_after=None, options=()):
         status = os.path.join(self.tmp.name, "search.status")
         if build_status is not None and write_status_after is None:
             with open(status, "w") as f:
                 f.write(build_status)
         # In a session of its own, so that a job past the test's wait ends whole, timeout's process group and
         # place-search's too, before the test's dir goes.
-        job = subprocess.Popen(["bash", JOB, self.out, self.binary, status, str(limit)],
+        job = subprocess.Popen(["bash", JOB, self.out, self.binary, status, str(limit), *options],
                                env={**os.environ, "TMPDIR": self.tmp.name, **(env or {})},
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
         if write_status_after is not None:
@@ -327,6 +327,29 @@ class PlaceSearchJobTest(unittest.TestCase):
         for sel in self.cfg["search_index"]["shipped"]:
             self.assertTrue(os.path.isdir(self.index_dir("planet", sel)))
             self.assertFalse(os.path.exists(self.index_dir("europe", sel)))
+
+    # The nightly's device measurements run with no limit: their builds have deadlines of their own.
+    def test_a_limit_of_zero_sets_none(self):
+        self.write_output(["planet", "europe"])
+
+        code, out, _ = self.run_job("0\n", limit=0)
+
+        self.assertEqual(code, 0, out)
+        for sel in self.cfg["search_index"]["shipped"]:
+            self.assertTrue(os.path.isdir(self.index_dir("europe", sel)))
+
+    def test_timed_out_measurements_release_scratch_and_keep_shipped_indexes(self):
+        self.write_output(["planet"])
+        with open(self.binary, "w") as f:
+            f.write("#!/bin/sh\nexec sleep 120\n")
+        shipped = self.index_dir("planet", self.cfg["search_index"]["shipped"][0])
+        os.makedirs(shipped)
+        result = os.path.join(self.tmp.name, "device.json")
+        code, out, _ = self.run_job("0\n", limit=2, options=("--device-budgets", result))
+        self.assertEqual(code, 124, out)
+        self.assertTrue(os.path.isdir(shipped))
+        self.assertFalse(os.path.exists(result))
+        self.assertEqual(self.scratch_left(), [])
 
     # A build that hangs is stopped at the limit, and the indexes it may have left half-written go with it: their
     # clients build theirs on the device. Its scratch goes too, though the stopped build_search_indexes.py removes

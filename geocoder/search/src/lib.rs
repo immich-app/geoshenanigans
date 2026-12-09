@@ -9,6 +9,7 @@ pub mod constants;
 pub mod dataset;
 pub mod entities;
 pub mod extras;
+pub mod footprint;
 #[cfg(test)]
 mod fixture;
 pub mod index;

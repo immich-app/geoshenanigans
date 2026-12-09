@@ -40,6 +40,7 @@
 #include "string_files.h"
 #include "tag_columns.h"
 #include "test_framework.h"
+#include "tier_counts.h"
 #include "pool_strings.h"
 #include "types.h"
 
@@ -1547,6 +1548,34 @@ TEST(the_chain_lookup_uses_the_builders_selected_cell_levels) {
     CHECK(file_bytes(out + "/planet/search_chains.bin") == country_chain);
 }
 
+TEST(multipart_features_count_once_in_each_region_that_holds_them) {
+    Fixture f;
+    const auto park1 = f.square(47.0, 8.0, 47.01, 8.01);
+    const auto park2 = f.square(47.02, 8.02, 47.03, 8.03);
+    f.relation({{"type", "multipolygon"}, {"leisure", "park"}, {"name", "Two Meadows"}, {"wikidata", "Q123"}},
+               {park1, park2});
+    const auto lake1 = f.square(-32.0, 149.0, -31.9, 149.1);
+    const auto lake2 = f.square(-31.8, 149.0, -31.7, 149.1);
+    f.relation({{"type", "multipolygon"}, {"natural", "water"}, {"water", "lake"}, {"name", "Twin Lake"}},
+               {lake1, lake2});
+    ScratchDir scratch("multipart-counts");
+    const auto pbf = scratch.path() + "/fixture.pbf", out = scratch.path() + "/out";
+    write_test_pbf(pbf, f.objects(), 1000);
+    REQUIRE(gctest::run({GEOCODER_BUILD_INDEX_BIN, out, pbf, "--multi-output", "--multi-quality", "--continents",
+                         "--host-data", "--poi-everything"}, out + ".log"));
+    const auto europe = gctest::tier_counts(out, "europe"), oceania = gctest::tier_counts(out, "oceania");
+    const auto planet = gctest::tier_counts(out);
+    const auto rows = importance_values(out + "/europe/poi/all/poi_imp.bin");
+    CHECK_EQ(rows.size(), size_t(2));
+    CHECK_EQ(europe.at("poi_tier").at("all"), size_t(1));
+    CHECK_EQ(planet.at("poi_tier").at("all"), 1 + oceania.at("poi_tier").at("all"));
+    CHECK_EQ(planet.at("poi_tier").at("everything"), size_t(2));
+    CHECK_EQ(europe.at("water").at("all"), size_t(0));
+    CHECK_EQ(oceania.at("water").at("all"), size_t(1));
+    CHECK_EQ(oceania.at("water").at("major"), size_t(1));
+    CHECK_EQ(planet.at("water").at("all-exact"), size_t(1));
+}
+
 TEST(everything_keeps_open_waterways_and_unnamed_parking_in_its_own_planet_tier) {
     Fixture f;
     f.country(29, -99, 31, -97, "United States", "US");
@@ -1573,10 +1602,14 @@ TEST(everything_keeps_open_waterways_and_unnamed_parking_in_its_own_planet_tier)
         if (out == on) args.emplace_back("--poi-everything");
         REQUIRE(gctest::run(args, out + ".log"));
     }
+    auto expected_counts = gctest::tier_counts(off);
+    REQUIRE(expected_counts.at("poi_tier").count("everything") == 0);
+    expected_counts.at("poi_tier")["everything"] = 7;
+    CHECK(gctest::tier_counts(on) == expected_counts);
     const auto sub = std::filesystem::path("planet/poi/everything");
     for (const auto& file : std::filesystem::recursive_directory_iterator(on)) {
         const auto path = file.path().lexically_relative(on);
-        if (file.is_regular_file() && path.string().find(sub.string() + "/") != 0 &&
+        if (file.is_regular_file() && path != "planet/tier-counts.tsv" && path.string().find(sub.string() + "/") != 0 &&
             !(path.string().find("planet/chains/") == 0 && path.parent_path().filename() == "everything"))
             CHECK(file_bytes(file.path()) == file_bytes(std::filesystem::path(off) / path));
     }

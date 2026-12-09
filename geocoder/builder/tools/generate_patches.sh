@@ -52,6 +52,9 @@
 # safe side. A job that needs more than the free space less the reserve with
 # no job running never starts: its variant fails, the reason in
 # <name>.mismatches, in place of a volume filled under its other writers.
+# With a scratch ledger (scratch_ledger.py) the room other schedulers' running
+# jobs claim there comes off the free space too, and this script claims what
+# its own jobs hold: a job that fits once their jobs end waits for them.
 #
 # Env: GEOCODER_DIFF, GEOCODER_PATCH (default: on PATH).
 #   GEOCODER_PATCH_MEM_BUDGET_KIB: the memory budget, in place of the 3/4 of
@@ -62,6 +65,8 @@
 #     place of reading it: the jobs' needs are then counted against this
 #     figure alone.
 #   GEOCODER_PATCH_SCRATCH_RESERVE_KIB: the reserve (default 0).
+#   GEOCODER_SCRATCH_LEDGER: the ledger's dir, shared with the device search
+#     measurements (search_budgets.py).
 set -uo pipefail
 
 # The memory-aware scheduler needs `wait -n -p` (bash 5.1).
@@ -81,6 +86,9 @@ verify=$tools/verify_patch.sh
 link=$tools/link_client_files.sh
 scratch_root=${TMPDIR:-/tmp}
 reserve_kib=${GEOCODER_PATCH_SCRATCH_RESERVE_KIB:-0}
+ledger=${GEOCODER_SCRATCH_LEDGER:-}
+# How often a job that waits for another scheduler's claims looks again.
+ledger_poll_seconds=1
 # What a verify holds for the patcher's spills. The decompressed patch, which
 # the patcher writes to scratch too, is added when the variant's diff ends
 # (queue_verify).
@@ -322,15 +330,62 @@ declare -A running=() held=() stage=() name=() began=()
 running_kib=0
 held_kib=0
 
-# Whether a job that writes $1 KiB to scratch may start. 1: not beside the
-# running jobs. 2: not even alone; no_room then says why.
+# The ledger: this script's claim is the scratch its running jobs hold
+# (held_kib), and other holders' live claims come off the free space.
+if [ -n "$ledger" ]; then
+  mkdir -p "$ledger"
+  exec {ledger_fd}>>"$ledger/lock"
+  trap 'rm -f "$ledger/patches.claim"' EXIT
+fi
+# Whether process $1 runs: one that ended and waits to be reaped holds nothing.
+holder_runs() {
+  local stat
+  stat=$(cat "/proc/$1/stat" 2> /dev/null) || return 1
+  stat=${stat##*) }
+  [ "${stat%% *}" != Z ]
+}
+ledger_others_kib() {
+  local f pid kib sum=0
+  for f in "$ledger"/*.claim; do
+    [ -f "$f" ] && [ "$f" != "$ledger/patches.claim" ] || continue
+    read -r pid kib < "$f" 2> /dev/null || continue
+    [[ "$pid" =~ ^[0-9]+$ && "$kib" =~ ^[0-9]+$ ]] && holder_runs "$pid" || continue
+    sum=$((sum + kib))
+  done
+  echo "$sum"
+}
+ledger_write() {
+  echo "$$ $held_kib" > "$ledger/patches.claim.part" && mv "$ledger/patches.claim.part" "$ledger/patches.claim"
+}
+# The ledger's lock around a change of held_kib.
+ledger_lock() { [ -z "$ledger" ] || flock "$ledger_fd"; }
+ledger_unlock() { [ -z "$ledger" ] || { ledger_write; flock -u "$ledger_fd"; }; }
+
+# Whether a job that writes $1 KiB to scratch may start; when it may, its need
+# is held (held_kib) from here. 1: not beside the running jobs. 3: not beside
+# other schedulers' running jobs, none of this script's running. 2: not even
+# alone; no_room then says why.
 scratch_fits() {
-  local need=$1 free
+  local need=$1 free others=0 fits=1
+  ledger_lock
   free=$(scratch_free_kib)
-  [ $((held_kib + need)) -le $((free - reserve_kib)) ] && return 0
+  [ -n "$ledger" ] && others=$(ledger_others_kib)
+  if [ $((held_kib + need)) -le $((free - reserve_kib - others)) ]; then
+    held_kib=$((held_kib + need))
+    fits=0
+  fi
+  ledger_unlock
+  [ $fits = 0 ] && return 0
   [ ${#running[@]} -gt 0 ] && return 1
+  [ "$others" -gt 0 ] && return 3
   no_room="needs $need KiB of scratch, more than the $free KiB free less the reserve of $reserve_kib KiB"
   return 2
+}
+# A job that held $1 KiB of scratch ended.
+scratch_release() {
+  ledger_lock
+  held_kib=$((held_kib - $1))
+  ledger_unlock
 }
 
 # Largest first, so the planet-scale diffs never pile up at the end.
@@ -338,6 +393,7 @@ pending=($(for v in "${!weight[@]}"; do echo "${weight[$v]} $v"; done | sort -rn
 next=0
 verifies=()
 while [ $next -lt ${#pending[@]} ] || [ ${#verifies[@]} -gt 0 ] || [ ${#running[@]} -gt 0 ]; do
+  waiting=""
   while [ ${#verifies[@]} -gt 0 ] && [ ${#running[@]} -lt "$max_jobs" ]; do
     variant=${verifies[0]}
     # Its diff failed: the result is written.
@@ -345,6 +401,7 @@ while [ $next -lt ${#pending[@]} ] || [ ${#verifies[@]} -gt 0 ] || [ ${#running[
     scratch_fits "${verify_scratch[$variant]}"
     case $? in
       1) break ;;
+      3) waiting=1; break ;;
       2)
         fail_variant "$variant" $(( $(stat -c%s "$new_root/$variant/patch.gcpatch") / 1024 )) "the verify $no_room"
         verifies=("${verifies[@]:1}")
@@ -352,10 +409,9 @@ while [ $next -lt ${#pending[@]} ] || [ ${#verifies[@]} -gt 0 ] || [ ${#running[
         ;;
     esac
     log_job "start verify $variant: ${verify_scratch[$variant]} KiB of scratch" \
-      "(running: ${#running[@]} jobs, $running_kib KiB of memory, $held_kib KiB of scratch)"
+      "(running: ${#running[@]} jobs, $running_kib KiB of memory, $((held_kib - verify_scratch[$variant])) KiB of scratch)"
     verify_variant "$variant" &
     running[$!]=0; held[$!]=${verify_scratch[$variant]}; stage[$!]=verify; name[$!]=$variant; began[$!]=$SECONDS
-    held_kib=$((held_kib + verify_scratch[$variant]))
     verifies=("${verifies[@]:1}")
   done
   while [ $next -lt ${#pending[@]} ] && [ ${#running[@]} -lt "$max_jobs" ]; do
@@ -366,6 +422,7 @@ while [ $next -lt ${#pending[@]} ] || [ ${#verifies[@]} -gt 0 ] || [ ${#running[
     scratch_fits "${diff_scratch[$variant]}"
     case $? in
       1) break ;;
+      3) waiting=1; break ;;
       2)
         fail_variant "$variant" 0 "the diff $no_room"
         next=$((next + 1))
@@ -373,15 +430,18 @@ while [ $next -lt ${#pending[@]} ] || [ ${#verifies[@]} -gt 0 ] || [ ${#running[
         ;;
     esac
     log_job "start diff $variant: $w KiB of memory and ${diff_scratch[$variant]} KiB of scratch" \
-      "(running: ${#running[@]} jobs, $running_kib KiB of memory, $held_kib KiB of scratch)"
+      "(running: ${#running[@]} jobs, $running_kib KiB of memory, $((held_kib - diff_scratch[$variant])) KiB of scratch)"
     diff_variant "$variant" &
     running[$!]=$w; held[$!]=${diff_scratch[$variant]}; stage[$!]=diff; name[$!]=$variant; began[$!]=$SECONDS
     running_kib=$((running_kib + w))
-    held_kib=$((held_kib + diff_scratch[$variant]))
     next=$((next + 1))
   done
-  # Every job left to start failed for its scratch.
-  [ ${#running[@]} -eq 0 ] && continue
+  # Every job left to start failed for its scratch, or waits for the room
+  # other schedulers' jobs hold.
+  if [ ${#running[@]} -eq 0 ]; then
+    [ -n "$waiting" ] && sleep "$ledger_poll_seconds"
+    continue
+  fi
   # Only tracked jobs: bash 5.3's bare wait -n also returns process substitutions.
   finished=""
   wait -n -p finished "${!running[@]}" || true
@@ -395,12 +455,12 @@ while [ $next -lt ${#pending[@]} ] || [ ${#verifies[@]} -gt 0 ] || [ ${#running[
     done
     running=(); held=(); stage=(); name=(); began=()
     running_kib=0
-    held_kib=0
+    scratch_release "$held_kib"
     continue
   fi
   log_job "end ${stage[$finished]} ${name[$finished]} after $((SECONDS - began[$finished]))s"
   running_kib=$((running_kib - running[$finished]))
-  held_kib=$((held_kib - held[$finished]))
+  scratch_release "${held[$finished]}"
   [ "${stage[$finished]}" = diff ] && queue_verify "${name[$finished]}"
   unset "running[$finished]" "held[$finished]" "stage[$finished]" "name[$finished]" "began[$finished]"
 done

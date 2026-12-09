@@ -71,6 +71,7 @@ impl ImportanceBuilder {
         }
         out.write_all(&[0])?;
         out.flush()?;
+        crate::footprint::before_release();
         Ok(end)
     }
 }
@@ -336,6 +337,7 @@ impl PostingWriter {
         let mut samples = self.samples.into_inner().map_err(|e| e.into_error())?;
         samples.rewind()?;
         let n = ((self.keys - self.n_single) as usize).div_ceil(SAMPLE_LISTS);
+        crate::footprint::before_release();
         let sample_width = write_samples(BufReader::new(samples), n, self.last_sample, &mut self.lists)?;
         if self.held > 0 {
             self.singles.write_all(&[self.acc as u8])?;
@@ -345,6 +347,7 @@ impl PostingWriter {
         io::copy(&mut singles, &mut self.lists)?;
         let mut bitmap = self.bitmap.finish()?.into_inner().map_err(|e| e.into_error())?;
         bitmap.rewind()?;
+        crate::footprint::before_release();
         io::copy(&mut bitmap, &mut self.lists)?;
         self.lists.write_all(&self.keys.to_le_bytes())?;
         self.lists.write_all(&self.n_single.to_le_bytes())?;

@@ -25,6 +25,7 @@
 #include "string_files.h"
 #include "pool_strings.h"
 #include "test_framework.h"
+#include "tier_counts.h"
 #include "tool_runs.h"
 #include "types.h"
 #include "water_types.h"
@@ -277,6 +278,7 @@ TEST(build_index_writes_every_regions_water_dirs_and_a_chained_build_writes_them
         REQUIRE(pond != slots.end());
         *pond = "";
         CHECK(slot_names(after + dir) == slots);
+        CHECK_EQ(gctest::tier_counts(after, region).at("water").at("all"), size_t(3));
     }
 }
 
@@ -316,13 +318,17 @@ TEST(a_way_only_the_water_layer_reads_stays_out_of_the_other_layers) {
     const std::vector<std::string> names = names_in(a.at("planet/water/all/exact/strings_core.bin"));
     CHECK(std::find(names.begin(), names.end(), "English Pond") != names.end());
     CHECK(std::find(names.begin(), names.end(), "Ried") != names.end());
+    auto expected_counts = gctest::tier_counts(without);
+    expected_counts.at("water").at("all") += 2;
+    expected_counts.at("water").at("all-exact") += 2;
+    CHECK(gctest::tier_counts(with) == expected_counts);
     // ... and every other file is as it is without them, byte for byte: the
     // same POIs and streets, slot by slot, and their strings and geometry.
     REQUIRE(a.count("planet/poi/all/poi_records.osm_ids") && a.count("planet/full/street_ways.osm_ids"));
     std::set<std::string> outside_water;
     for (const auto* files : {&a, &b})
         for (const auto& [name, bytes] : *files)
-            if (name.rfind("planet/water/", 0) != 0) outside_water.insert(name);
+            if (name != "planet/tier-counts.tsv" && name.rfind("planet/water/", 0) != 0) outside_water.insert(name);
     size_t differing = 0;
     for (const std::string& f : outside_water)
         if (!a.count(f) || !b.count(f) || a.at(f) != b.at(f)) {

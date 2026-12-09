@@ -1,0 +1,418 @@
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import search_budgets as sut
+
+
+class SearchBudgetsTest(unittest.TestCase):
+    def test_bad_or_incomplete_measurements_fail_publication(self):
+        for bad in [None, [], {}, {"search_bytes": 0}, {"search_bytes": True, "search_scratch": 0},
+                    {"search_bytes": 0, "search_scratch": -1}, {"search_bytes": 2**53 + 1, "search_scratch": 0}]:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                sut.checked(bad)
+
+    def test_a_stale_or_malformed_budget_table_is_rejected(self):
+        for table in [[], {"planet/admin": {"search_bytes": 4, "search_scratch": 8}},
+                      {"planet/admin/exact/major/all": {"search_scratch": "8", "search_bytes": 4}}]:
+            with self.subTest(table=table), self.assertRaises(ValueError):
+                sut.validate(table)
+
+    def test_regional_projection_uses_the_largest_share_and_rounds_up(self):
+        unit = sut.REGIONAL_SHARE_OFFSET
+        whole = {"place_nodes.bin": 100 * unit, "strings_tags_poi.bin": 200 * unit}
+        part = {"place_nodes.bin": 10 * unit, "strings_tags_poi.bin": 71 * unit}
+        numerator, denominator = 10001 * 71 * 5, 201 * 4
+        self.assertNotEqual(numerator % denominator, 0)
+        self.assertEqual(sut.project(10001, whole, part), sut.REGIONAL_FIXED_BYTES + numerator // denominator + 1)
+        self.assertGreater(sut.project(10001, whole, part), sut.project(10001, whole, {"place_nodes.bin": 10 * unit}))
+        # An empty, 33-byte name dictionary is common to every region, including Cities in Europe.
+        with_header = dict(whole, empty=33)
+        self.assertEqual(sut.project(10001, with_header, dict(part, empty=33)), sut.project(10001, whole, part))
+        self.assertGreater(sut.project(10001, whole, {}), 0)
+        with self.assertRaises(ValueError):
+            sut.project(10001, {"poi_records.bin": 0}, {"poi_records.bin": 9})
+
+    def test_a_core_reads_the_directory_of_every_loaded_string_tier_when_sizing_sort_runs(self):
+        files = {p: {"sha256": p} for p in ("world/search_chains.bin", "full/strings_addr.bin", "world/place_nodes.bin")}
+        base = ["world/place_nodes.bin"]
+        full = base + ["full/strings_addr.bin"]
+        self.assertEqual(sut.identity(base, files), sut.identity(full, files))
+        self.assertNotEqual(sut.identity(base + ["world/search_chains.bin"], files),
+                            sut.identity(full + ["world/search_chains.bin"], files))
+
+    def test_asian_native_polygon_names_cover_the_english_places_only_build(self):
+        # Planet-c, Full/exact/none/en: primary strings and rows alone miss both device measurements.
+        inputs = {"strings_core.bin": (33_796_067, 10_417_934), "place_nodes.bin": (49_285_349, 12_794_735),
+                  "admin_polygons.bin": (11_208_684, 3_309_170), "admin_own_names.bin": (243_400, 180_416)}
+        planet, asia = ({k: sizes[i] for k, sizes in inputs.items() if k in sut.REGIONAL_INPUTS} for i in (0, 1))
+        for whole, measured in [(64_056_443, 26_494_556), (98_311_684, 41_128_935)]:
+            self.assertGreaterEqual(sut.project(whole, planet, asia), measured)
+
+    def test_portable_core_replaces_only_host_diagnostics(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            core = {"entities": 3, "terms": 5, "postings": 7, "bytes": {"core.ent": 4}, "dataset": {"a": "123"}}
+            portable = {"core": core.copy(), "format": 5, "profile": "immich", "poi_max_tier": 3}
+            expected = len(json.dumps(portable, indent=2, sort_keys=True).encode()) + 4
+            core["sort_runs"] = 567
+            (directory / "core.ent").write_bytes(b"data")
+            (directory / "search_meta.json").write_text(json.dumps(dict(portable, core=core)))
+            self.assertEqual(sut.portable_bytes(directory, ["search_meta.json", "core.ent"], {"a": "123"}), expected)
+            core["bytes"]["core.ent"] = 5
+            (directory / "search_meta.json").write_text(json.dumps(dict(portable, core=core)))
+            with self.assertRaises(ValueError):
+                sut.portable_bytes(directory, ["search_meta.json", "core.ent"], {"a": "123"})
+
+    def test_measures_each_aggregate_input_once_and_projects_each_available_selection(self):
+        from unittest import mock
+        axes = {"mode": ["admin", "full"], "region": ["planet", "europe", "copy", "empty"], "quality": ["exact"],
+                "poi_tier": ["major"], "names": ["en", "all"]}
+        cfg = {"axes": {a: {"values": dict.fromkeys(v, {})} for a, v in axes.items()},
+               "components": {"mode.admin": {"files": ["{region}/admin/place_nodes.bin"]},
+                              "mode.full": {"files": ["{region}/full/place_nodes.bin", "{region}/full/addr_points.bin"]},
+                              "names.all": {"files": ["{region}/all/place_tags.bin"]},
+                              "names.en": {"files": ["{region}/en/place_tags.bin"]}},
+               "constraints": [], "search_index": {"shipped": []}, "files": {}}
+        for region in ("planet", "europe", "copy"):
+            for name in ("admin/place_nodes.bin", "full/place_nodes.bin", "full/addr_points.bin", "all/place_tags.bin",
+                         "en/place_tags.bin"):
+                digest = name if "place_tags" in name else Path(name).name
+                cfg["files"][f"{region}/{name}"] = {"size_raw": 20 if region == "europe" else 100,
+                                                          "sha256": ("planet" if region == "copy" else region) + digest}
+        built = []
+
+        def fake(out, binary, tasks, slots, ledger, widest=None):
+            built.extend(tasks)
+            self.assertTrue(all(p.startswith("planet/") for t in tasks for p in t.paths))
+            return {t.key: {"search_bytes": 21 if "planet/en/place_tags.bin" in t.paths else 56, "search_scratch": 64}
+                    for t in tasks}
+        with mock.patch.object(sut, "measure_all", side_effect=fake):
+            got = sut.publish(cfg, ".", "planet", "place-search", 1)
+        self.assertEqual(len({t.key[0] for t in built}), 2)
+        self.assertEqual(len(got), 12)
+        self.assertEqual(got["copy/admin/exact/major/en"], got["planet/admin/exact/major/en"])
+        for axis in ("admin", "full"):
+            self.assertEqual(got[f"planet/{axis}/exact/major/all"]["search_bytes"], 56)
+            self.assertEqual(got[f"planet/{axis}/exact/major/en"]["search_bytes"], 21)
+            self.assertEqual(got[f"europe/{axis}/exact/major/en"]["search_bytes"], sut.project(
+                21, {"place_nodes.bin": 100}, {"place_nodes.bin": 20}))
+
+    def test_format_3_scratch_covers_the_least_sort_budget_a_device_picks(self):
+        from unittest import mock
+        axes = {"mode": ["core", "plain"], "region": ["planet"], "quality": ["exact"], "poi_tier": ["major"],
+                "names": ["en"]}
+        cfg = {"axes": {a: {"values": dict.fromkeys(v, {})} for a, v in axes.items()},
+               "components": {"mode.core": {"files": ["{region}/core/place_nodes.bin", "{region}/core/search_chains.bin"]},
+                              "mode.plain": {"files": ["{region}/plain/place_nodes.bin"]}},
+               "constraints": [], "search_index": {"shipped": []},
+               "files": {f"planet/{m}/{n}": {"size_raw": 100, "sha256": m + n}
+                         for m, n in [("core", "place_nodes.bin"), ("core", "search_chains.bin"),
+                                      ("plain", "place_nodes.bin")]}}
+        caps = {}
+
+        def fake(out, binary, tasks, slots, ledger, widest=None):
+            for t in tasks:
+                caps.setdefault(t.label.split(" ")[0], []).append(t.memory_cap)
+            return {t.key: {"search_bytes": 10, "search_scratch": 150 if t.memory_cap else 100} for t in tasks}
+        with mock.patch.object(sut, "measure_all", side_effect=fake):
+            got = sut.publish(cfg, ".", "planet", "place-search", 1)
+        self.assertEqual(caps, {"planet/core/exact/major/en": [None],
+                                "planet/plain/exact/major/en": [None, sut.LEAN_DEVICE_CAP_BYTES]})
+        self.assertEqual(got["planet/plain/exact/major/en"], {"search_bytes": 10, "search_scratch": 150})
+        self.assertEqual(got["planet/core/exact/major/en"], {"search_bytes": 10, "search_scratch": 100})
+
+    def test_measurements_from_the_raw_build_match_only_its_final_content(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            raw = out / "planet" / "place_nodes.bin"
+            raw.parent.mkdir()
+            raw.write_bytes(b"places")
+            axes = {"mode": ["admin"], "quality": ["exact"], "names": ["en"], "poi_tier": ["none"], "region": ["planet"]}
+            cfg = {"axes": {k: {"values": dict.fromkeys(v)} for k, v in axes.items()},
+                   "components": {"mode.admin": {"files": ["{region}/place_nodes.bin"]}}, "search_index": {"shipped": []}}
+            files = sut.aggregate_files(cfg, out, "planet", 1)
+            cfg["files"] = files
+            budget = {"search_bytes": 200, "search_scratch": 400}
+            with mock.patch.object(sut, "measure_all", side_effect=lambda o, b, tasks, *_: {
+                    t.key: budget for t in tasks}) as build:
+                measured = sut.measure_aggregate(cfg, out, "planet", "binary", 1)
+                table = sut.publish(cfg, out, "planet", None, 1, measured=measured)
+                self.assertEqual(build.call_count, 1)
+            self.assertEqual(list(table.values()), [budget])
+            for bad in ({}, {"obsolete": budget}, {k: {} for k in measured}):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    sut.publish(cfg, out, "planet", None, 1, measured=bad)
+            raw.write_bytes(b"change")
+            cfg["files"] = sut.aggregate_files(cfg, out, "planet", 1)
+            with self.assertRaises(ValueError):
+                sut.publish(cfg, out, "planet", None, 1, measured=measured)
+
+
+FAKE_PLACE_SEARCH = """#!/bin/sh
+# measure-device DATASET INDEX [--memory-cap BYTES]: the dataset's one file names the behaviour. A "wide" one
+# spills 200 runs of a 64 fan-in at a 32 MiB cap and peaks at a 48 MiB one.
+name=$(ls "$2")
+echo "start $$ $name $(date +%s.%N) ${5:-none}" >> "$FAKE_LOG"
+echo "group $$ $(ps -o pgid= -p $$ | tr -d ' ')" >> "$FAKE_LOG"
+echo "policy $$ $(chrt -p $$ | head -1 | awk '{print $NF}')" >> "$FAKE_LOG"
+case "$name" in
+  stall*) exec sleep 60 ;;
+  fail*) exit 1 ;;
+esac
+sleep "${FAKE_DELAY:-0}"
+runs=30 scratch=2
+case "$name:${5:-}" in
+  wide*:33554432) runs=200 ;;
+  wide*:50331648) scratch=9 ;;
+esac
+echo "sort places: $runs runs (fan-in 64), 1 passes, 0 bytes rewritten" >&2
+echo "end $$ $name $(date +%s.%N)" >> "$FAKE_LOG"
+echo "{\\"search_bytes\\": 1, \\"search_scratch\\": $scratch}"
+"""
+
+# A CPU of this process's busy for SECONDS seconds at its priority.
+CPU_HOG = """import os, sys, time
+os.sched_setaffinity(0, {int(sys.argv[1])})
+end = time.monotonic() + float(sys.argv[2])
+while time.monotonic() < end:
+    pass
+"""
+# measure-device as a device build at idle priority on CPU {cpu}: it ends after {seconds}s of CPU time.
+STARVED_PLACE_SEARCH = """#!{python}
+import os, time
+os.sched_setaffinity(0, {{{cpu}}})
+os.sched_setscheduler(0, os.SCHED_IDLE, os.sched_param(0))
+while time.process_time() < {seconds}:
+    pass
+print('{{"search_bytes": 1, "search_scratch": 2}}')
+"""
+
+
+class DeviceRunnerTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, self.root)
+        self.binary = self.root / "place-search"
+        self.binary.write_text(FAKE_PLACE_SEARCH)
+        self.binary.chmod(0o755)
+        self.log = self.root / "log"
+        self.log.touch()
+
+    def catalog(self, names):
+        out = self.root / "out"
+        axes = {"mode": names, "quality": ["exact"], "poi_tier": ["none"], "names": ["en"], "region": ["planet"]}
+        cfg = {"axes": {a: {"values": dict.fromkeys(v, {})} for a, v in axes.items()},
+               "components": {f"mode.{n}": {"files": [f"{{region}}/{n}/{n}.bin"]} for n in names},
+               "constraints": [], "search_index": {"shipped": []}, "files": {}}
+        for n in names:
+            path = out / "planet" / n / f"{n}.bin"
+            path.parent.mkdir(parents=True)
+            path.write_bytes(n.encode())
+            cfg["files"][f"planet/{n}/{n}.bin"] = {"size_raw": len(n), "sha256": n}
+        return cfg, out
+
+    def lines(self, kind):
+        return [line.split() for line in self.log.read_text().splitlines() if line.startswith(kind)]
+
+    def publish(self, names, jobs, seconds=60, delay="0", **measure):
+        """Publishes in a thread; the exception it raised, None, or the thread if it is still running after `seconds`."""
+        import threading
+        from unittest import mock
+        cfg, out = self.catalog(names)
+        outcome = []
+
+        def run():
+            try:
+                sut.measure_aggregate(cfg, out, "planet", str(self.binary), jobs, **measure)
+                outcome.append(None)
+            except Exception as error:
+                outcome.append(error)
+        with mock.patch.dict(os.environ, FAKE_LOG=str(self.log), FAKE_DELAY=delay):
+            thread = threading.Thread(target=run, daemon=True)
+            thread.start()
+            thread.join(seconds)
+        return outcome[0] if outcome else thread
+
+    def test_a_stalled_build_is_killed_at_its_deadline_and_fails_publication_by_name(self):
+        from unittest import mock
+        with mock.patch.object(sut, "deadline_seconds", create=True, return_value=0.5):
+            start = time.monotonic()
+            error = self.publish(["stall", "ok1"], jobs=1, seconds=20)
+        self.assertIsInstance(error, ValueError)
+        self.assertLess(time.monotonic() - start, 15)
+        self.assertIn("planet/stall/exact/none/en", str(error))
+        self.assertIn("killed", str(error))
+        (_, pid, name, _, _), = self.lines("start")
+        self.assertEqual(name, "stall.bin")
+        self.assertFalse(os.path.exists(f"/proc/{pid}"))
+
+    # The builds run at idle priority while the night's other work holds the CPUs: the time a build spends waiting
+    # for a CPU never counts toward its deadline.
+    def test_a_build_that_waits_for_a_cpu_past_its_deadline_is_not_killed(self):
+        from unittest import mock
+        cpu = min(os.sched_getaffinity(0))
+        hog = subprocess.Popen([sys.executable, "-c", CPU_HOG, str(cpu), "4"])
+        self.addCleanup(hog.wait)
+        self.addCleanup(hog.kill)
+        self.binary.write_text(STARVED_PLACE_SEARCH.format(python=sys.executable, cpu=cpu, seconds=0.5))
+        start = time.monotonic()
+        with mock.patch.object(sut, "deadline_seconds", return_value=1.5):
+            self.assertIsNone(self.publish(["starved"], jobs=1, seconds=60))
+        self.assertGreater(time.monotonic() - start, 1.5)
+
+    # The builds take only the CPU time the night's other work leaves, as does the hashing of their inputs, but the
+    # process that schedules them takes the scratch ledger's lock, which the patch scheduler waits for: it keeps its
+    # priority, or the patches would wait on a process the CPUs serve last.
+    def test_builds_and_hashing_run_at_idle_priority_and_their_scheduler_does_not(self):
+        from unittest import mock
+        cfg, out = self.catalog(["ok1", "ok2"])
+        hashed = []
+
+        def sha256(path):
+            hashed.append(os.sched_getscheduler(0))
+            return path.name
+        with mock.patch.object(sut, "sha256", side_effect=sha256):
+            files = sut.aggregate_files(cfg, out, "planet", 2)
+        self.assertEqual(sorted(files), ["planet/ok1/ok1.bin", "planet/ok2/ok2.bin"])
+        self.assertEqual(hashed, [os.SCHED_IDLE, os.SCHED_IDLE])
+        self.assertEqual(os.sched_getscheduler(0), os.SCHED_OTHER)
+
+        with mock.patch.dict(os.environ, FAKE_LOG=str(self.log)):
+            sut.measure_aggregate(cfg, out, "planet", str(self.binary), 2)
+        self.assertEqual([line[2] for line in self.lines("policy")], ["SCHED_IDLE"] * 4)
+        self.assertEqual(os.sched_getscheduler(0), os.SCHED_OTHER)
+
+    # place_search_indexes.sh ends the measurements' process group once search_budgets.py ends, whatever ended it:
+    # a build must be in it.
+    def test_builds_stay_in_the_publishers_process_group(self):
+        self.assertIsNone(self.publish(["ok1"], jobs=2))
+        for _, pid, group in self.lines("group"):
+            self.assertEqual(int(group), os.getpgid(0), pid)
+
+    def test_a_failed_build_leaves_the_queued_builds_unstarted(self):
+        error = self.publish(["fail", "ok1", "ok2"], jobs=1, seconds=30, delay="1")
+        self.assertIsInstance(error, ValueError)
+        self.assertIn("planet/fail/exact/none/en", str(error))
+        self.assertEqual([line[2] for line in self.lines("start")], ["fail.bin"])
+
+    def test_a_failed_build_kills_and_reaps_the_running_ones(self):
+        start = time.monotonic()
+        # The two builds of "stall" (with no memory cap and the lean one) run beside the first of "fail".
+        error = self.publish(["stall", "fail", "ok1"], jobs=3, seconds=30)
+        self.assertIsInstance(error, ValueError)
+        self.assertLess(time.monotonic() - start, 15)
+        self.assertIn("planet/fail/exact/none/en", str(error))
+        started = self.lines("start")
+        self.assertEqual(sorted(line[2] for line in started), ["fail.bin", "stall.bin", "stall.bin"])
+        for _, pid, *_ in started:
+            self.assertFalse(os.path.exists(f"/proc/{pid}"))
+
+    def test_builds_whose_scratch_does_not_fit_together_run_one_after_the_other(self):
+        from scratch_ledger import Ledger
+        previous = {f"planet/{n}/exact/none/en": {"search_bytes": 4 << 20, "search_scratch": 0} for n in ("ok1", "ok2")}
+        need = sut.previous_need_kib(previous, "planet/ok1/exact/none/en")
+        self.assertEqual(need, 5 << 10)
+        ledger = Ledger(None, "device", str(self.root), free=lambda _: 2 * need - 1)
+        self.assertIsNone(self.publish(["ok1", "ok2"], jobs=2, delay="0.3", ledger=ledger, previous=previous))
+        starts, ends = self.lines("start"), self.lines("end")
+        self.assertEqual(len(starts), 4)
+        for started, ended in zip(starts[1:], ends):
+            self.assertGreaterEqual(float(started[3]), float(ended[3]))
+        self.assertEqual(ledger.held_kib, 0)
+
+    def test_a_build_waits_for_the_patch_jobs_claim_and_fails_by_name_without_room(self):
+        from scratch_ledger import Ledger
+        claims = self.root / "claims"
+        claims.mkdir()
+        patches = claims / "patches.claim"
+        patches.write_text(f"{os.getpid()} {1 << 20}\n")
+        ledger = Ledger(str(claims), "device", str(self.root), free=lambda _: sut.DEVICE_BUILD_BOUND_KIB + (1 << 20) - 1)
+        import threading
+        timer = threading.Timer(1.0, patches.unlink)
+        timer.start()
+        self.addCleanup(timer.cancel)
+        start = time.time()
+        self.assertIsNone(self.publish(["ok1"], jobs=1, ledger=ledger))
+        self.assertGreaterEqual(min(float(line[3]) for line in self.lines("start")), start + 1.0)
+        self.assertFalse((claims / "device.claim").exists() and (claims / "device.claim").read_text().split()[1] != "0")
+
+        tight = Ledger(str(claims), "device", str(self.root), free=lambda _: sut.DEVICE_BUILD_BOUND_KIB - 1)
+        error = self.publish(["ok2"], jobs=1, seconds=10, ledger=tight)
+        self.assertIsInstance(error, ValueError)
+        self.assertIn("planet/ok2/exact/none/en", str(error))
+        self.assertEqual(len(self.lines("start")), 2)
+
+    def test_runs_past_twice_the_fan_in_at_the_least_budget_measure_every_budget(self):
+        from unittest import mock
+        cfg, out = self.catalog(["wide", "narrow"])
+        with mock.patch.dict(os.environ, FAKE_LOG=str(self.log), FAKE_DELAY="0"):
+            got = sut.measure_aggregate(cfg, out, "planet", str(self.binary), 4)
+        caps = sorted((line[2], line[4]) for line in self.lines("start"))
+        lean = str(sut.LEAN_DEVICE_CAP_BYTES)
+        self.assertEqual([cap for name, cap in caps if name == "narrow.bin"], [lean, "none"])
+        self.assertEqual(sorted(cap for name, cap in caps if name == "wide.bin"),
+                         sorted([lean, "none"] + [str(c) for c in sut.INTERMEDIATE_DEVICE_CAPS]))
+        scratch = {sut.signature([f"planet/{n}/{n}.bin"], cfg["files"]): s for n, s in (("wide", 9), ("narrow", 2))}
+        self.assertEqual({k: v["search_scratch"] for k, v in got.items()}, scratch)
+
+    def test_a_dead_holders_claim_leaves_its_room_free(self):
+        from scratch_ledger import Admission, Ledger
+        claims = self.root / "claims"
+        claims.mkdir()
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        (claims / "patches.claim").write_text(f"{dead.pid} 100\n")
+        ledger = Ledger(str(claims), "device", str(self.root), free=lambda _: 100)
+        self.assertIs(ledger.claim(100), Admission.FITS)
+
+
+class RegionalEstimateTest(unittest.TestCase):
+    def test_hidden_place_rows_count_toward_a_regions_share(self):
+        files = {f"{r}/full/{n}": {"size_raw": size, "sha256": r + n}
+                 for r, n, size in [("planet", "place_nodes.bin", 100 << 20), ("planet", "place_hidden.bin", 100 << 20),
+                                    ("europe", "place_nodes.bin", 10 << 20), ("europe", "place_hidden.bin", 90 << 20)]}
+        planet = sut.weights([p for p in files if p.startswith("planet/")], files)
+        europe = sut.weights([p for p in files if p.startswith("europe/")], files)
+        self.assertGreater(sut.project(1 << 30, planet, europe),
+                           sut.project(1 << 30, {"place_nodes.bin": 100 << 20}, {"place_nodes.bin": 10 << 20}))
+
+    def test_a_shipped_core_built_from_other_files_keeps_the_projection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            axes = {"mode": ["full"], "quality": ["exact"], "poi_tier": ["all"], "names": ["all"],
+                    "region": ["planet", "europe"]}
+            cfg = {"axes": {a: {"values": dict.fromkeys(v, {})} for a, v in axes.items()},
+                   "components": {"mode.full": {"files": ["{region}/full/place_nodes.bin", "{region}/full/search_chains.bin"]}},
+                   "constraints": [],
+                   "search_index": {"dir": "{region}/search/{mode}", "files": ["core.ent", "search_meta.json"],
+                                    "shipped": [{"mode": "full", "quality": "exact", "poi_tier": "all", "names": "all"}]},
+                   "files": {}}
+            for region, size in (("planet", 1000), ("europe", 100)):
+                for name in ("place_nodes.bin", "search_chains.bin"):
+                    cfg["files"][f"{region}/full/{name}"] = {"size_raw": size, "sha256": region + name}
+            core = out / "europe" / "search" / "full"
+            core.mkdir(parents=True)
+            (core / "core.ent").write_bytes(b"entities")
+            for path in ("europe/search/full/core.ent", "europe/search/full/search_meta.json"):
+                cfg["files"][path] = {"size_raw": 1, "sha256": path}
+            planet = ["planet/full/place_nodes.bin", "planet/full/search_chains.bin"]
+            measured = {sut.signature(planet, cfg["files"]): {"search_bytes": 1 << 20, "search_scratch": 1 << 21}}
+
+            def published(dataset):
+                meta = {"core": {"entities": 1, "terms": 1, "postings": 1, "bytes": {"core.ent": 8}, "dataset": dataset},
+                        "format": 14}
+                (core / "search_meta.json").write_text(json.dumps(meta))
+                table = sut.publish(cfg, out, "planet", None, 1, measured=measured)
+                return table["europe/full/exact/all/all"]["search_bytes"]
+            current = {"place_nodes.bin": "europeplace_nodes.bin", "search_chains.bin": "europesearch_chains.bin"}
+            self.assertLess(published(current), 1 << 10)
+            projected = sut.project(1 << 20, {"place_nodes.bin": 1000}, {"place_nodes.bin": 100})
+            self.assertEqual(published(dict(current, **{"place_nodes.bin": "yesterday"})), projected)

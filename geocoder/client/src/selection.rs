@@ -2,7 +2,8 @@
 use crate::plan::Stamp;
 use crate::resolve::{Constraint, RegionSelection};
 use serde::de::value::{Error, MapDeserializer};
-use serde::{Deserialize, Serialize};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeMap;
 
 #[derive(Deserialize, Serialize, Debug, Clone)]
@@ -12,12 +13,88 @@ pub enum Audiences {
     Many(Vec<String>),
 }
 
+// Display metadata is independent of the axes that resolve a preset or identify its stamp.
+fn display_field<'de, D: Deserializer<'de>, T: DeserializeOwned>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(value).ok())
+}
+
+fn seconds_range<'de, D: Deserializer<'de>>(d: D) -> Result<[u32; 2], D::Error> {
+    let range = <[u32; 2]>::deserialize(d)?;
+    if range[0] > range[1] {
+        return Err(serde::de::Error::custom("reversed update estimate"));
+    }
+    Ok(range)
+}
+
+#[derive(Deserialize, Debug, Clone)]
+pub struct UpdateEstimates {
+    #[serde(deserialize_with = "seconds_range")]
+    pub ssd_seconds: [u32; 2],
+    #[serde(deserialize_with = "seconds_range")]
+    pub hdd_seconds: [u32; 2],
+}
+
+/// Logical bytes of the installed device index and peak simultaneous temporary files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct SearchBudget {
+    #[serde(rename(serialize = "searchBytes"))]
+    pub search_bytes: u64,
+    #[serde(rename(serialize = "searchScratch"))]
+    pub search_scratch: u64,
+}
+
+#[derive(Default, Deserialize, Debug)]
+pub struct SearchBudgets {
+    #[serde(default, deserialize_with = "display_field")]
+    search_budgets: Option<BTreeMap<String, BudgetEntry>>,
+}
+
+#[derive(Debug)]
+struct BudgetEntry(Option<SearchBudget>);
+impl<'de> Deserialize<'de> for BudgetEntry {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        const JS_INTEGER_LIMIT: u64 = 1 << 53;
+        // Serde also reads a struct from a sequence: [0, 0] would be a budget of nothing.
+        let value = serde_json::Value::deserialize(d)?;
+        if !value.is_object() {
+            return Ok(Self(None));
+        }
+        let row: Option<SearchBudget> = serde_json::from_value(value).ok();
+        Ok(Self(row.filter(|r| {
+            r.search_bytes <= JS_INTEGER_LIMIT && r.search_scratch <= JS_INTEGER_LIMIT
+        })))
+    }
+}
+
+impl SearchBudgets {
+    pub fn for_selection(&self, selection: &RegionSelection) -> Option<SearchBudget> {
+        // Water is a reverse-only subdirectory, excluded from both search fingerprints.
+        let key = [
+            &selection.region,
+            &selection.mode,
+            &selection.quality,
+            &selection.poi_tier,
+            &selection.names,
+        ]
+        .map(String::as_str)
+        .join("/");
+        self.search_budgets.as_ref()?.get(&key)?.0
+    }
+}
+
 #[derive(Deserialize, Debug, Clone)]
 pub struct Preset {
     pub id: String,
     pub label: Option<String>,
     pub description: Option<String>,
     pub audience: Option<Audiences>,
+    #[serde(default, deserialize_with = "display_field")]
+    pub update_estimates: Option<UpdateEstimates>,
+    #[serde(default, deserialize_with = "display_field")]
+    pub recommended_memory_bytes: Option<u64>,
     pub selections: BTreeMap<String, String>,
 }
 
@@ -47,15 +124,23 @@ impl Audiences {
 }
 
 #[derive(Deserialize)]
-struct Axis {
-    values: BTreeMap<String, serde::de::IgnoredAny>,
+pub struct AxisValue {
+    #[serde(default, deserialize_with = "display_field")]
+    pub count: Option<u64>,
+    #[serde(default, deserialize_with = "display_field")]
+    pub count_by_region: Option<BTreeMap<String, u64>>,
+}
+
+#[derive(Deserialize)]
+pub struct Axis {
+    pub values: BTreeMap<String, Option<AxisValue>>,
 }
 
 /// The part of configurations.json needed to choose a dataset.
 #[derive(Deserialize)]
 pub struct Catalog {
-    presets: Vec<Preset>,
-    axes: BTreeMap<String, Axis>,
+    pub presets: Vec<Preset>,
+    pub axes: BTreeMap<String, Axis>,
     #[serde(default)]
     constraints: Vec<Constraint>,
 }

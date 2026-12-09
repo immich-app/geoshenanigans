@@ -725,6 +725,110 @@ streets) builds the format 3 index described below on the device and takes no
 chain files. The binding (`openPlaceSearch`) searches a dataset holding
 `search_chains.bin` with the core, and any other with the format 3 index.
 
+### Device disk figures
+
+`configurations.json.search_budgets` keys each pair of byte counts by
+`region/mode/quality/poi_tier/names`. Water uses a separate reverse-geocoding
+directory and never enters the device index or its fingerprint. The binding's
+`searchBudget(manifest, selection)` returns the planner's `searchBytes` and
+`searchScratch`, or `null` when the mirror lacks a usable row.
+
+`search_bytes` counts the logical file lengths of the installed portable index,
+including its metadata. `search_scratch` counts the maximum simultaneous logical
+length of its temporary files, including unlinked open files. Staged output
+files become the installed index and count toward `search_bytes` only.
+Filesystem allocation units and directory overhead depend on the device.
+
+On a fresh or patch night, the device job starts at raw build exit beside the
+shipped search job. It atomically writes a private result keyed by the SHA-256
+signature of each distinct aggregate input. The compressor reads the result
+after the job reports success and checks its complete key set against the raw
+file hashes it is publishing. It then projects the regional figures using the
+shipped files it actually took. After a failed or timed-out device job the
+compressor writes the catalog without `search_budgets` and exits 4: the
+nightly uploads the dated build whole, so the next night patches from it, but
+holds it as the admin boundary gate does (`latest.json` keeps the build
+before, the cleanup keeps every build) and fails the run at its end, which the
+watchdog retries. Standalone compression can measure synchronously.
+
+The device job runs on the budget's CPUs (`cpu_budget.sh --cpus`: the first in
+the job's affinity, as many as its CPU quota allows), one build per four of
+them at once. Each step that starts while it runs is pinned to the same CPUs.
+Its builds and the hashing of their inputs run at idle priority (`SCHED_IDLE`).
+With no more CPUs than its quota the job is never throttled, so the device
+builds take only the CPU time that compression, the place search and the
+patches leave, and add none of theirs to it. The process that schedules the
+builds keeps its priority: it takes the scratch ledger's lock (below), which
+the patch scheduler waits for, and at idle priority it could hold the lock
+while the CPUs serve everything else first.
+
+Each build has a deadline: the compressor's child deadline for the bytes the
+search reads, counted in the time the build ran or was blocked, never the time
+it waited for a CPU (sampled from `/proc` as it runs). A build past it is
+killed and reaped. The first failure kills and reaps the running builds and
+leaves the queued ones unstarted, so the job's status comes at once. The job
+itself has no time limit: the compressor waits for it at most
+`--late-search-timeout` seconds once everything else is compressed, and the
+compress step then ends its session. A build is admitted by its
+installed index plus peak scratch: the previous night's published figure for
+its selection with a quarter added, or 6 GiB without one (planet Max measured
+5.28 GB). The device builds share the scratch volume with the patch jobs
+through a ledger of claims (`scratch_ledger.py`, `generate_patches.sh`
+`GEOCODER_SCRATCH_LEDGER`): each scheduler records what its running jobs
+hold, and a job starts while the volume's free space, less what compression and
+the place search may still write (`scratch_reserve.sh`), covers every live
+claim and its own need. A job that fits once the other scheduler's jobs end
+waits for them; one that cannot fit even then fails.
+
+The publisher runs `place-search measure-device SET NEW_INDEX` on Linux. It
+opens a fresh index through the binding's regional engine choice with portable
+metadata, one thread and the default 16 MiB sort. It measures every distinct
+search input in the aggregate region, comparing file names and SHA-256 hashes
+for the complete flat dataset of a core. Its string-directory footprint affects
+the available sort memory even for an address tier whose strings are never
+searched. Format 3 can omit reverse-only street and address data from this
+comparison. It stores separate
+places and POI output groups with one shared metadata file. Their installed
+payload lengths add. Their scratch lifetimes overlap because `build::build`
+retains both groups' sort runs before merging either. Format 14 interleaves
+places and POIs in shared entity, dictionary, posting and membership tables.
+The publisher measures Custom combinations with the same engine as the device.
+
+Under a memory cap of 64 MiB or less a device gives format 3 a quarter of the
+cap for its sort runs and reads place names in smaller batches. It never sizes
+the runs below 8 MiB, the budget at the 32 MiB cap the binding is validated
+under. Smaller runs can cross the posting merge's fan-in of 64 and add a merge
+pass while the runs are still on disk. The publisher therefore measures each
+format 3 input again with `measure-device --memory-cap 33554432` and publishes
+the larger of each figure; a core sizes its runs without the cap. While no sort
+spills more than twice its fan-in at 32 MiB, a larger budget rewrites a smaller
+share of fewer runs, so the two measurements bound every budget. Past that the
+publisher also measures each budget between, at caps of 36 to 64 MiB.
+`measure-device` reports each sort's runs, fan-in, passes and rewritten bytes,
+which the nightly's log keeps. On planet-c (2026-10-19) all 26 distinct format 3
+inputs installed the same bytes at every budget from 8 to 16 MiB and peaked at
+8 MiB, 0.86 to 1.33% above the 16 MiB figure. None took an extra merge pass.
+The notable selections with all names spilled 64 places runs at 8 MiB, exactly
+the fan-in.
+
+For regions with distinct inputs, the publisher scales each aggregate figure
+by the largest regional share of the place rows, hidden place rows, admin
+polygons, polygon names
+retained alongside their English labels, POI rows, primary-name pools and
+localized name bundles. For a regional input of length
+`r` and its aggregate length `p`, the contribution is
+`ceil(aggregate_bytes * 5 * r / (4 * (p + 256 KiB)))`. It takes the largest
+contribution and adds 1 MiB. The denominator offset keeps a shared empty
+dictionary from assigning a whole-planet budget to every region. The margin
+and fixed allowance cover the measured differences in name density, fixed
+tables and sort runs. This is an empirical regional bound. Recheck it against
+fresh device builds across all regions when changing the formats or datasets.
+Where inputs match an aggregate measurement, use it directly. A shipped
+regional core provides its exact installed size from the payload files and the
+portable form of `search_meta.json`, when the dataset fingerprint there matches
+the selection's files; a core built from other files keeps the projection. Its
+scratch still uses the device rule.
+
 On planet-b, the eleven format 14 files for Addresses (full mode, all
 POIs) total 680.20 MiB to download with zstd 1.5.7 at level 18 and
 1,477.81 MiB on disk. The two polygon membership files account for

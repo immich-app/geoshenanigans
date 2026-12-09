@@ -53,7 +53,10 @@ def run_job(me, seen):
         time.sleep(0.01)
     time.sleep(scenario["hold"].get(me, 0))
     beside |= running(me)
-    seen.update(job=me, beside=sorted(beside), met=met)
+    seen.update(job=me, beside=sorted(beside), met=met, at=time.time())
+    if scenario.get("ledger"):
+        with open(os.path.join(scenario["ledger"], "patches.claim")) as f:
+            seen["claim"] = f.read().split()
     with open(scenario["events"], "a") as f:
         f.write(json.dumps(seen) + "\\n")
     open(mark("ended", me), "w").close()
@@ -303,6 +306,44 @@ class GeneratePatchesTest(unittest.TestCase):
                   GEOCODER_PATCH_SCRATCH_RESERVE_KIB=GIB + 200 * MIB, **fake_cpus(self, 2))
 
         self.assert_the_diffs_took_turns(night)
+
+    # The device search measurements' live claim in the shared ledger comes off the free space like the reserve,
+    # and the script claims what its running jobs hold.
+    def test_another_schedulers_claim_comes_off_the_free_space(self):
+        night = self.two_diffs_of_600_mib()
+        night.scenario["hold"] = {"diff:r/a": 0.3, "diff:r/b": 0.3}
+        ledger = os.path.join(night.root, "claims")
+        os.makedirs(ledger)
+        with open(os.path.join(ledger, "device.claim"), "w") as f:
+            f.write(f"{os.getpid()} {GIB + 200 * MIB}\n")
+        night.scenario["ledger"] = ledger
+
+        night.run(GEOCODER_PATCH_MEM_BUDGET_KIB=AMPLE_MEMORY_KIB, GEOCODER_PATCH_SCRATCH_FREE_KIB=2 * GIB + 300 * MIB,
+                  GEOCODER_SCRATCH_LEDGER=ledger, **fake_cpus(self, 2))
+
+        self.assert_the_diffs_took_turns(night)
+        self.assertEqual(night.events["diff:r/a"]["claim"][1], str(600 * MIB))
+        self.assertEqual(night.events["verify:r/a"]["claim"][1], str(1 + PATCHER_SCRATCH_KIB))
+        self.assertFalse(os.path.exists(os.path.join(ledger, "patches.claim")))
+
+    # A diff that fits once the other scheduler's jobs end waits for them in place of failing its variant; a claim
+    # whose holder is gone holds nothing.
+    def test_a_job_waits_for_the_room_another_scheduler_holds(self):
+        night = Night(self, ["r/big"])
+        night.sizes("r/big", 1, GIB)
+        ledger = os.path.join(night.root, "claims")
+        os.makedirs(ledger)
+        holder = subprocess.Popen(["sleep", "1.5"])
+        self.addCleanup(holder.wait)
+        with open(os.path.join(ledger, "device.claim"), "w") as f:
+            f.write(f"{holder.pid} {GIB}\n")
+        start = __import__("time").time()
+
+        night.run(GEOCODER_PATCH_MEM_BUDGET_KIB=AMPLE_MEMORY_KIB, GEOCODER_PATCH_SCRATCH_FREE_KIB=2 * GIB + 100 * MIB,
+                  GEOCODER_SCRATCH_LEDGER=ledger)
+
+        self.assertEqual(night.result("r/big")[0], "PASS")
+        self.assertGreaterEqual(night.events["diff:r/big"]["at"], start + 1.5)
 
     # Each diff's estimate is 129 MiB (512 KiB mapped a day): over a budget of
     # 200 MiB they take turns, and over one of 100 MiB each still runs, alone.
@@ -822,7 +863,7 @@ def nightly_reserves():
 def reserves(workdir, path=None, compressing=True):
     """The reserves the patch step gives generate_patches.sh for what `workdir` holds, with `path` first on PATH,
     while compression runs or once it has ended."""
-    env = dict(os.environ, WORKDIR=workdir)
+    env = dict(os.environ, WORKDIR=workdir, GITHUB_WORKSPACE=os.path.join(HERE, "..", "..", ".."))
     if path:
         env["PATH"] = f"{path}:{env['PATH']}"
     script = f"compressing() {{ {'true' if compressing else 'false'}; }}\n" + nightly_reserves()
@@ -853,13 +894,30 @@ class NightlyReserveTest(unittest.TestCase):
                 write_file(os.path.join(out, name), size)
 
             compressed = sum(os.path.getsize(path) for path in compress_index.index_files(out))
-            printed = subprocess.run(["bash", "-c", reserve + '\necho "$RESERVE_KIB"'], env=dict(os.environ, WORKDIR=workdir),
-                                     check=True, capture_output=True, text=True).stdout
+            # The place search has ended: the reserve is the compressor's alone.
+            with open(os.path.join(workdir, "place-search.status"), "w") as f:
+                f.write("0\n")
+            printed = reserves(workdir)[0]
 
+        self.assertIn("scratch_reserve.sh", reserve)
         self.assertEqual(compressed, 300 * 1024 + 1700 + 1900 + 1500 + 5000 + 2048 + 1800 + 1600 + 40 * 1024 + 1 + 3000)
-        self.assertEqual(printed, "%d\n" % -(-compressed // 1024))
+        self.assertEqual(printed, -(-compressed // 1024))
         self.assertEqual(assignments, ['GEOCODER_PATCH_SCRATCH_RESERVE_KIB="$RESERVE_KIB"',
-                                       'GEOCODER_PATCH_MEM_RESERVE_KIB="$MEM_RESERVE_KIB"'])
+                                       'GEOCODER_PATCH_MEM_RESERVE_KIB="$MEM_RESERVE_KIB"',
+                                       'GEOCODER_SCRATCH_LEDGER="$WORKDIR/scratch.claims"'])
+
+    # While the device search measurements run, each of their builds holds private memory: 512 MiB a build, a
+    # build a quarter of the budget's CPUs. Their scratch is in the ledger, not the reserve.
+    def test_running_device_measurements_hold_memory_and_claim_their_scratch_in_the_ledger(self):
+        for status, memory in (("", 8 * 128 * MIB), ("0\n", 0)):
+            with tempfile.TemporaryDirectory() as workdir:
+                write_file(os.path.join(workdir, "output", "planet", "full", "street_ways.bin"), 7 * 1024)
+                for name, text in (("place-search.status", "0\n"), ("budget.cpus", "0,1,2,3,4,5,6,7\n"),
+                                   ("device-budgets.status", status)):
+                    with open(os.path.join(workdir, name), "w") as f:
+                        f.write(text)
+
+                self.assertEqual(reserves(workdir), (7, memory), status)
 
     # The patch step starts when build-index exits, beside the place search: until its status is written, the
     # indexes, their scratch and their .zst may still land on the volume (~16 GB of writes on a planet night,

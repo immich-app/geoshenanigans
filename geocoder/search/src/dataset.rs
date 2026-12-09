@@ -358,6 +358,8 @@ pub struct BuildOnDevice<'a> {
     pub threads: usize,
     /// Maximum sort-run memory in MiB. The v2 builder also accounts for a tight cgroup limit.
     pub mem_mb: usize,
+    /// That cgroup limit: this process's, or the device's a publisher measurement stands in for.
+    pub memory_cap: Option<u64>,
 }
 
 impl BuildOnDevice<'_> {
@@ -369,7 +371,14 @@ impl BuildOnDevice<'_> {
 
 impl Default for BuildOnDevice<'_> {
     fn default() -> Self {
-        BuildOnDevice { verified: None, never_build: false, portable: false, threads: 1, mem_mb: DEFAULT_RUN_BUDGET_MB }
+        BuildOnDevice {
+            verified: None,
+            never_build: false,
+            portable: false,
+            threads: 1,
+            mem_mb: DEFAULT_RUN_BUDGET_MB,
+            memory_cap: query_server::memory_cap(),
+        }
     }
 }
 
@@ -461,6 +470,7 @@ pub fn open<'g>(geo: &'g Index, loaded: &Stamps, dir: &Path, index: &Path, on_de
         let _ = std::fs::remove_dir_all(index.join(BUILD_STAGE_DIR));
         let opts = BuildOpts {
             portable: on_device.portable, threads: on_device.threads, mem_mb: on_device.mem_mb, name_bundles: Some(search_files.clone()),
+            memory_cap: on_device.memory_cap,
             ..BuildOpts::for_index(index)
         };
         let meta = index_meta(geo, &opts, &have);
@@ -1181,7 +1191,7 @@ mod tests {
         drop(open(&geo, &stamps, &ds.0, &index, &BuildOnDevice::default()).unwrap());
         cut_off_publish(&geo, &ds.0, &index);
         // A sort budget no build can run with: the build over the cut-off publish fails.
-        let failing = BuildOnDevice { verified: None, never_build: false, portable: false, threads: 1, mem_mb: 0 };
+        let failing = BuildOnDevice { mem_mb: 0, ..BuildOnDevice::default() };
         assert!(open(&geo, &stamps, &ds.0, &index, &failing).is_err());
 
         let (idx, origin) = open(&geo, &stamps, &ds.0, &index, &BuildOnDevice::default()).unwrap();

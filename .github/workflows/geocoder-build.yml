@@ -1279,11 +1279,39 @@ jobs:
       # the build is stopped. A failed one is left out (its clients build
       # theirs on the device) and fails the run once the data is up: Compress
       # index files reads the status.
+      # The device search measurements (search_budgets.py) start beside it, on
+      # the budget's CPUs (cpu_budget.sh --cpus), as does all of the night's
+      # work from here while they run: no more CPUs than the quota. Their
+      # builds and hashing run at idle priority, so they take only the CPU
+      # time the rest leaves; the process that schedules them does not, as it
+      # takes the scratch ledger's lock the patch jobs wait for. Their scratch
+      # leaves compression's and the place search's (scratch_reserve.sh) and
+      # shares the rest with the patch jobs (scratch_ledger.py).
       - name: Build place search indexes
         env:
           WORKDIR: ${{ steps.setup.outputs.workdir }}
           RUNNER_TEMP: ${{ runner.temp }}
         run: |
+          TOOLS="$GITHUB_WORKSPACE/geocoder/builder/tools"
+          rm -f "$WORKDIR"/device-budgets.{json,json.part,status,failed,pid}
+          CPUS=$("$TOOLS/cpu_budget.sh" --cpus)
+          echo "$CPUS" > "$WORKDIR/budget.cpus"
+          taskset -pc "$CPUS" $$ > /dev/null
+          # Each job has its own session, timeout, scratch and exit status. The
+          # measurements have no time limit of their own: each build's deadline
+          # leaves out its waits for a CPU, and compression stops waiting for
+          # the job (Compress index files then ends it) a while after the rest
+          # of its work is done.
+          # shellcheck disable=SC2016
+          setsid nohup bash -c '"$@"; echo $? > "$0"' "$WORKDIR/device-budgets.status" \
+            "$TOOLS/place_search_indexes.sh" "$WORKDIR/output" \
+            "$GITHUB_WORKSPACE/geocoder/search/target/release/place-search" "$RUNNER_TEMP/search.status" 0 \
+            --device-budgets "$WORKDIR/device-budgets.json" --scratch-ledger "$WORKDIR/scratch.claims" \
+            --scratch-reserve-kib "$("$TOOLS/scratch_reserve.sh" --place-search "$WORKDIR/place-search.status" \
+              --compression "$WORKDIR/output")" \
+            --previous-catalog "$WORKDIR/prev-state/configurations.json" \
+            > "$WORKDIR/device-budgets.log" 2>&1 < /dev/null &
+          echo "$!" > "$WORKDIR/device-budgets.pid"
           # The inner script expands its own arguments ($0 is the status file).
           # shellcheck disable=SC2016
           setsid nohup bash -c '"$@"; echo $? > "$0"' "$WORKDIR/place-search.status" \
@@ -1304,6 +1332,9 @@ jobs:
           NEW_DATE: ${{ steps.setup.outputs.today }}
           RUNNER_TEMP: ${{ runner.temp }}
         run: |
+          if [ -s "$WORKDIR/budget.cpus" ] && ! [ -s "$WORKDIR/device-budgets.status" ]; then
+            taskset -pc "$(cat "$WORKDIR/budget.cpus")" $$ > /dev/null
+          fi
           S5="s5cmd --endpoint-url $S3_ENDPOINT --retry-count 5 --numworkers 32"
 
           echo "Disk at start of patch step:"
@@ -1333,10 +1364,11 @@ jobs:
             COMPRESS_RC=0
             nice -n 10 python3 "$GITHUB_WORKSPACE/geocoder/builder/tools/compress_index.py" "$WORKDIR/output" \
               --transport-bin "$GITHUB_WORKSPACE/geocoder/search/target/release/geocoder-transport" \
+              --late-budgets "$WORKDIR/device-budgets" \
               --late-search "$WORKDIR/place-search.status" --late-search-taken "$WORKDIR/place-search.taken" \
               --upload "s3://$S3_BUCKET/$S3_PREFIX/builds/$NEW_DATE" --upload-after "$WORKDIR/prefix.cleared" \
               --upload-cmd "s5cmd --endpoint-url $S3_ENDPOINT --retry-count 10 --numworkers 16 run" || COMPRESS_RC=$?
-            if [ "$COMPRESS_RC" = 0 ] || [ "$COMPRESS_RC" = 3 ]; then
+            if [ "$COMPRESS_RC" = 0 ] || [ "$COMPRESS_RC" = 3 ] || [ "$COMPRESS_RC" = 4 ]; then
               nice -n 10 "$GITHUB_WORKSPACE/geocoder/builder/tools/checksums.sh" zst "$WORKDIR/output" > "$WORKDIR/zst.sha256.part" \
                 && mv "$WORKDIR/zst.sha256.part" "$WORKDIR/zst.sha256"
             fi
@@ -1408,32 +1440,27 @@ jobs:
           VARIANTS=$(cd "$WORKDIR/output" && find . -name "*.bin" -exec dirname {} \; | sort -u | sed 's|^\./||')
 
           # Until its status is written the place search runs beside the patch
-          # jobs: its indexes, their scratch and (through the compressor) their
-          # .zst may still land on the volume, ~16 GB of writes on a planet
-          # night scratch included, and its builds hold a few GiB of memory
-          # (72 GiB of diff estimates then admit 66). The status is read before
-          # the files below are counted: one written during the count would
-          # leave files it missed.
-          SEARCH_RESERVE_KIB=0
+          # jobs, and its builds hold a few GiB of memory (72 GiB of diff
+          # estimates then admit 66).
           MEM_RESERVE_KIB=0
           if ! [ -s "$WORKDIR/place-search.status" ]; then
-            SEARCH_RESERVE_KIB=$((16 * 1024 * 1024))
             MEM_RESERVE_KIB=$((6 * 1024 * 1024))
           fi
-          # The compressor writes into the volume the diffs and verifies use
-          # for scratch: at most the bytes of the files it compresses (every
-          # .bin, the JSON files, the search indexes), none once it has
-          # ended (what it wrote has left the free space then). The patch jobs
-          # leave that much of the free space alone, with what the place search
-          # may still write.
-          RESERVE_KIB=0
-          if compressing; then
-            RESERVE_KIB=$(find "$WORKDIR/output" -type f \
-              \( -name '*.bin' -o -name strings_layout.json -o -name poi_meta.json -o -name water_meta.json \
-              -o -name attribution.json -o -name poi_attribution.json -o -path '*/search/*' \) \
-              ! -name '*.zst' -printf '%s\n' | awk '{s += $1} END {printf "%d", (s + 1023) / 1024}')
+          if [ -s "$WORKDIR/budget.cpus" ] && ! [ -s "$WORKDIR/device-budgets.status" ]; then
+            # Per device build (a quarter of the budget's CPUs, search_budgets.py
+            # DEVICE_JOB_DIVISOR), leave room for its private memory. Their
+            # scratch is in the ledger.
+            DEVICE_JOBS=$(( $(awk -F, '{print NF}' "$WORKDIR/budget.cpus") / 4 ))
+            [ "$DEVICE_JOBS" -ge 1 ] || DEVICE_JOBS=1
+            MEM_RESERVE_KIB=$((MEM_RESERVE_KIB + DEVICE_JOBS * 512 * 1024))
           fi
-          RESERVE_KIB=$((RESERVE_KIB + SEARCH_RESERVE_KIB))
+          # The compressor and the place search write into the volume the
+          # diffs and verifies use for scratch, the compressor none once it has
+          # ended (what it wrote has left the free space then). The patch jobs
+          # leave what they may still write alone (scratch_reserve.sh).
+          WRITERS=(--place-search "$WORKDIR/place-search.status")
+          if compressing; then WRITERS+=(--compression "$WORKDIR/output"); fi
+          RESERVE_KIB=$("$GITHUB_WORKSPACE/geocoder/builder/tools/scratch_reserve.sh" "${WRITERS[@]}")
 
           # Per variant: diff, apply to a scratch copy, verify the whole client
           # file set (JSON included, no extra files). Jobs are admitted by
@@ -1443,15 +1470,19 @@ jobs:
           # counts those as CRASH, so patches are dropped but data still uploads.
           GEOCODER_PATCH_SCRATCH_RESERVE_KIB="$RESERVE_KIB" \
           GEOCODER_PATCH_MEM_RESERVE_KIB="$MEM_RESERVE_KIB" \
+          GEOCODER_SCRATCH_LEDGER="$WORKDIR/scratch.claims" \
             "$GITHUB_WORKSPACE/geocoder/builder/tools/generate_patches.sh" \
             "$WORKDIR/old-output" "$WORKDIR/output" "$RESULTS_DIR" "$WORKDIR/diff-logs" \
             || echo "::error::generate_patches.sh exited $?"
           echo "Patch generation + verification completed in $(($(date +%s) - START))s"
           # Exit status 3: done, but a transport unit failed and its files
-          # went as .zst; the run fails at its end.
+          # went as .zst; 4: done, but the device search measurements failed
+          # and the catalog has no search budgets (Compress index files holds
+          # the build). The run fails at its end.
           COMPRESS_RC=0
           wait $COMPRESS_PID || COMPRESS_RC=$?
-          if [ "$COMPRESS_RC" = 0 ] || [ "$COMPRESS_RC" = 3 ]; then
+          if [ "$COMPRESS_RC" = 4 ]; then touch "$WORKDIR/device-budgets.failed"; fi
+          if [ "$COMPRESS_RC" = 0 ] || [ "$COMPRESS_RC" = 3 ] || [ "$COMPRESS_RC" = 4 ]; then
             touch "$WORKDIR/compress.done"
             echo "Compression finished $(($(date +%s) - START))s after patch generation started"
           else
@@ -1527,10 +1558,33 @@ jobs:
           NEW_DATE: ${{ steps.setup.outputs.today }}
           RUNNER_TEMP: ${{ runner.temp }}
         run: |
+          if [ -s "$WORKDIR/budget.cpus" ] && ! [ -s "$WORKDIR/device-budgets.status" ]; then
+            taskset -pc "$(cat "$WORKDIR/budget.cpus")" $$ > /dev/null
+          fi
           # Patch generation compresses alongside its diffs; a fresh build
           # (or a failed background run) compresses here, streaming the
           # upload the same way: on a fresh night from build-index's exit
           # too, beside the place search (this step follows it at once).
+          # Failed device search measurements (the compressor's status 4)
+          # leave a catalog with no search budgets: Finalize uploads the dated
+          # build whole, so tomorrow's patches start from it, but leaves
+          # latest.json, the cleanup keeps every build, and the run fails at
+          # its end (Fail run on device search measurement failure).
+          budget_failure() {
+            cat "$WORKDIR/device-budgets.log" 2>/dev/null || true
+            # A missing status can leave a whole session behind, including timeout's process group,
+            # and the scratch dir place_search_indexes.sh would have removed.
+            if ! [ -s "$WORKDIR/device-budgets.status" ] && [ -s "$WORKDIR/device-budgets.pid" ]; then
+              SESSION=$(cat "$WORKDIR/device-budgets.pid")
+              pkill -KILL -s "$SESSION" 2>/dev/null || true
+              WAIT_START=$(date +%s)
+              while ps -o stat= -s "$SESSION" | grep -q '^[^Z]' && [ $(( $(date +%s) - WAIT_START )) -lt 60 ]; do sleep 1; done
+              rm -rf "${TMPDIR:-/tmp}"/device-search-indexes-*
+            fi
+            echo "::error::Device search measurements failed; this build is uploaded without search budgets and latest.json keeps the build before it"
+            echo "DEVICE_BUDGET_FAILED=1" >> "$GITHUB_ENV"
+          }
+          if [ -f "$WORKDIR/device-budgets.failed" ]; then budget_failure; fi
           if [ -f "$WORKDIR/compress.done" ]; then
             echo "Compressed during patch generation"
           else
@@ -1569,6 +1623,7 @@ jobs:
             COMPRESS_RC=0
             nice -n 10 python3 "$GITHUB_WORKSPACE/geocoder/builder/tools/compress_index.py" "$WORKDIR/output" \
               --transport-bin "$GITHUB_WORKSPACE/geocoder/search/target/release/geocoder-transport" \
+              --late-budgets "$WORKDIR/device-budgets" \
               --late-search "$WORKDIR/place-search.status" --late-search-taken "$WORKDIR/place-search.taken" \
               --upload "s3://$S3_BUCKET/$S3_PREFIX/builds/$NEW_DATE" \
               --upload-cmd "s5cmd --endpoint-url $S3_ENDPOINT --retry-count 10 --numworkers 16 run" || COMPRESS_RC=$?
@@ -1576,6 +1631,8 @@ jobs:
             if [ "$COMPRESS_RC" = 3 ]; then
               echo "::error::A transport unit failed; its files were published as .zst"
               echo "TRANSPORT_UNIT_FAILED=1" >> "$GITHUB_ENV"
+            elif [ "$COMPRESS_RC" = 4 ]; then
+              budget_failure
             elif [ "$COMPRESS_RC" != 0 ]; then
               exit "$COMPRESS_RC"
             fi
@@ -1608,6 +1665,7 @@ jobs:
             echo "::error::The place search indexes failed (status $SEARCH_STATUS): no index of a failed one is published"
             echo "SEARCH_INDEX_FAILED=1" >> "$GITHUB_ENV"
           fi
+          rm -f "$WORKDIR/output"/*/tier-counts.tsv
           find "$WORKDIR/output" -name "*.bin" -delete
           # The place search index files, but for search_meta.json, which
           # stays beside its .zst like the other JSON files.
@@ -1859,13 +1917,14 @@ jobs:
 
           # ── Update latest.json ──
           # Skip latest.json update on patch verify failure, when the admin
-          # boundary gate holds the build (Check admin boundaries), or when a
+          # boundary gate holds the build (Check admin boundaries), when a
           # transport unit failed and its files went as .zst, which a client
           # that fetches those files only as the unit (the test portal)
-          # can't download — we still want the dated-build artifacts
-          # uploaded for local debugging, but consumers of latest.json
-          # shouldn't switch to a broken build.
-          if [ -z "${PATCH_VERIFY_FAILED:-}" ] && [ -z "${TRANSPORT_UNIT_FAILED:-}" ] && [ -z "${ADMIN_GATE_FAILED:-}" ]; then
+          # can't download, or when the device search measurements failed and
+          # the catalog has no search budgets — we still want the dated-build
+          # artifacts uploaded (tomorrow's patches start from them), but
+          # consumers of latest.json shouldn't switch to a broken build.
+          if [ -z "${PATCH_VERIFY_FAILED:-}" ] && [ -z "${TRANSPORT_UNIT_FAILED:-}" ] && [ -z "${ADMIN_GATE_FAILED:-}" ] && [ -z "${DEVICE_BUDGET_FAILED:-}" ]; then
             PREV_VAL="$( [ "$HAS_PREVIOUS" = "true" ] && echo "$OLD_DATE" || echo "null" )"
             BUILD_V=$(jq -r .build.version "$GITHUB_WORKSPACE/geocoder/builder/configurations.template.json")
             PATCH_V=$(jq -r .build.patch_version "$GITHUB_WORKSPACE/geocoder/builder/configurations.template.json")
@@ -1920,7 +1979,7 @@ jobs:
               '{build_version: $build_version, patch_version: $patch_version, latest: $latest, previous: (if $previous == "null" then null else $previous end), oldest_indexes: $oldest_indexes, oldest_patches: $oldest_patches, updated_at: $updated_at}' \
               | $S5 pipe "s3://$S3_BUCKET/$S3_PREFIX/builds/latest.json"
           else
-            echo "::warning::Skipping latest.json update — patch verify or a transport unit failed, or an admin boundary is lost (Check admin boundaries)"
+            echo "::warning::Skipping latest.json update — patch verify, a transport unit or the device search measurements failed, or an admin boundary is lost (Check admin boundaries)"
           fi
 
           echo "Upload complete."
@@ -2002,7 +2061,7 @@ jobs:
       #     check — refuses to delete anything if the new data didn't
       #     actually land)
       - name: Cleanup old Tigris builds
-        if: env.PATCH_VERIFY_FAILED != '1' && env.TRANSPORT_UNIT_FAILED != '1' && env.ADMIN_GATE_FAILED != '1'
+        if: env.PATCH_VERIFY_FAILED != '1' && env.TRANSPORT_UNIT_FAILED != '1' && env.ADMIN_GATE_FAILED != '1' && env.DEVICE_BUDGET_FAILED != '1'
         env:
           NEW_DATE: ${{ steps.setup.outputs.today }}
         run: |
@@ -2170,6 +2229,7 @@ jobs:
             ${{ runner.temp }}/tools.log
             ${{ runner.temp }}/search.log
             ${{ runner.temp }}/geocoder/place-search.log
+            ${{ runner.temp }}/geocoder/device-budgets.log
             ${{ runner.temp }}/geocoder/compress.log
           if-no-files-found: ignore
           retention-days: 7
@@ -2201,6 +2261,15 @@ jobs:
         run: |
           cat "$WORKDIR/admin-gate.log" 2> /dev/null || true
           echo "::error::A level 2-4 boundary of the last published build is lost, or the gate couldn't establish what to compare with — see Check admin boundaries; latest.json was not updated"
+          exit 1
+
+      # The device search measurements failed (Compress index files): the
+      # build is uploaded without search budgets, latest.json still names
+      # the build before it, and no build was pruned. A rerun may measure.
+      - name: Fail run on device search measurement failure
+        if: env.DEVICE_BUDGET_FAILED == '1'
+        run: |
+          echo "::error::Device search measurements failed — see device-budgets.log in Compress index files; latest.json was not updated"
           exit 1
 
       # A unit that failed its encode or verify was published as its files'

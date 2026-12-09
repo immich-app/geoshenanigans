@@ -56,6 +56,7 @@
 #include "side_blocks.h"
 #include "string_files.h"
 #include "test_framework.h"
+#include "tier_counts.h"
 #include "pool_strings.h"
 #include "tool_runs.h"
 #include "types.h"
@@ -1430,7 +1431,9 @@ TEST(a_bay_that_is_a_pier_is_a_pier_where_piers_ship_and_a_bay_where_only_bays_d
             {"major", wiki ? std::vector<int>{bay_kind} : std::vector<int>{}},
             {"notable", {wiki ? pier : bay_kind}},
             {"all", {pier}}};
+        const auto counts = gctest::tier_counts(out);
         for (const auto& [tier, categories] : want) {
+            CHECK_EQ(counts.at("poi_tier").at(tier), categories.size());
             const std::vector<PoiRecord> pois = poi_records_in(files, "planet/poi/" + tier);
             if (categories_of(pois) != categories) std::printf("    %s, wiki %d\n", tier.c_str(), int(wiki));
             CHECK(categories_of(pois) == categories);

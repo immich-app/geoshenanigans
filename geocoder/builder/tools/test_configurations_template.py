@@ -28,6 +28,31 @@ def load_template():
         return json.load(f)
 
 
+class UpdateEstimatesTest(unittest.TestCase):
+    def test_nightly_wall_times_in_seconds(self):
+        measured = {p["id"]: p["update_estimates"] for p in load_template()["presets"] if "update_estimates" in p}
+        self.assertEqual({key: (value["ssd_seconds"], value["hdd_seconds"]) for key, value in measured.items()}, {
+            "cities": ([15, 15], [29, 29]),
+            "standard": ([47, 47], [102, 102]),
+            "streets": ([115, 115], [235, 913]),
+            "addresses": ([606, 606], [1953, 8425]),
+            "max": ([657, 657], [1953, 8425]),
+        })
+
+
+class RecommendedMemoryTest(unittest.TestCase):
+    def test_free_memory_recommendations_in_bytes(self):
+        mib = 1024 ** 2
+        gib = 1024 ** 3
+        recommended = {p["id"]: p["recommended_memory_bytes"] for p in load_template()["presets"]
+                       if "recommended_memory_bytes" in p}
+        self.assertEqual(recommended, {
+            "standard": 512 * mib, "streets": 512 * mib, "addresses": 2 * gib, "max": 2 * gib,
+        })
+        for value in recommended.values():
+            self.assertIs(type(value), int)
+
+
 class NamesAxisTest(unittest.TestCase):
     def test_presets_choose_a_name_tier(self):
         cfg = load_template()

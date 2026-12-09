@@ -1721,7 +1721,19 @@ std::array<uint32_t, STR_TIER_COUNT + 1> write_admin_minimal_dir(const ParsedDat
 
 }  // namespace
 
-void write_admin_minimal(const ParsedData& data, const std::string& region_dir, const std::string& region_prev) {
+size_t count_poi_features(const ParsedData& data, const std::vector<uint32_t>& rows) {
+    std::vector<uint64_t> objects;
+    objects.reserve(rows.size());
+    for (const uint32_t row : rows) {
+        if (!data.poi_sidecar_blob.empty() && gc::id_alloc::is_tombstone(data.poi_sidecar_blob[row])) continue;
+        // All outer rings of a relation have the same object key. Node and way IDs keep their type.
+        objects.push_back(tag_bundles::key_of(data.poi_osm_ids.at(row)));
+    }
+    std::sort(objects.begin(), objects.end());
+    return std::unique(objects.begin(), objects.end()) - objects.begin();
+}
+
+size_t write_admin_minimal(const ParsedData& data, const std::string& region_dir, const std::string& region_prev) {
     require_arcs_in_step(data);
     const std::vector<uint32_t> kept = polygons_holding(data, ArcSet::Minimal);
 
@@ -1743,6 +1755,7 @@ void write_admin_minimal(const ParsedData& data, const std::string& region_dir, 
     gc::id_alloc::IdAllocator::write_sidecar(arc_sidecar_path(region_dir, ArcSet::Minimal),
                                              data.admin_arcs.set(ArcSet::Minimal).sidecar);
     write_arc_fallback_sidecar(arc_fallback_sidecar_path(region_dir, ArcSet::Minimal), data.admin_arcs.set(ArcSet::Minimal));
+    return count_poi_features(data, landmarks.rows);
 }
 
 void write_admin_tiers(const ParsedData& data, const std::string& region_dir) {

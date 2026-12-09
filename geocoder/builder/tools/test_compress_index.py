@@ -773,6 +773,58 @@ sut.compress = compress
         with open(os.path.join(self.tmp.name, "late-run.out")) as f:
             return status, cfg, f.read()
 
+    def test_waits_for_background_measurements_after_compressing_the_raw_files(self):
+        prefix = os.path.join(self.tmp.name, "device-budgets")
+        child = self.start_late_run("--late-budgets", prefix, "--late-search-timeout", "30")
+        deadline = time.monotonic() + 15
+        while not os.path.exists(self.path("planet/full/geo_cells.bin.zst")) and child.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(os.path.exists(self.path("planet/full/geo_cells.bin.zst")))
+        self.assertIsNone(child.poll())
+        with open(self.path("configurations.json")) as f:
+            self.assertNotIn("files", json.load(f))
+        write(prefix + ".json", b"{}")
+        write(prefix + ".status", b"0")
+        code, cfg, _ = self.late_run_result(child)
+        self.assertEqual(code, 0)
+        self.assertIn("files", cfg)
+
+    # The measurements run at idle priority, so they end late on a night whose compression and place search hold the
+    # CPUs long: the wait for them starts once those are done.
+    def test_the_wait_for_background_measurements_starts_once_the_rest_is_done(self):
+        search, prefix = (os.path.join(self.tmp.name, name) for name in ("place-search.status", "device-budgets"))
+        start = time.monotonic()
+        child = self.start_late_run("--late-budgets", prefix, "--late-search", search, "--late-search-timeout", "4")
+        time.sleep(max(0.0, start + 2.5 - time.monotonic()))
+        write(search, b"0")
+        time.sleep(max(0.0, start + 5.2 - time.monotonic()))
+        self.assertIsNone(child.poll())
+        write(prefix + ".json", b"{}")
+        write(prefix + ".status", b"0")
+        code, cfg, _ = self.late_run_result(child)
+        self.assertEqual(code, 0)
+        self.assertIn("planet/full/geo_cells.bin", cfg["files"])
+
+    # The nightly holds such a build but uploads it whole, tomorrow's patch base: its catalog is written, with no
+    # search budget the measurements did not give.
+    def test_missing_failed_or_unreadable_budget_results_write_the_catalog_without_budgets(self):
+        with open(self.path("configurations.json")) as f:
+            given = json.load(f)
+        given["search_budgets"] = {"planet/admin/simplified/major/all": {"search_bytes": 1, "search_scratch": 2}}
+        for status, data in ((None, None), ("124", b"{}"), ("1", None), ("0", b"{"), ("0", None)):
+            with self.subTest(status=status, data=data):
+                write(self.path("configurations.json"), json.dumps(given).encode())
+                prefix = os.path.join(self.tmp.name, "device-" + str(status) + str(len(data or b"")))
+                if status is not None:
+                    write(prefix + ".status", status.encode())
+                if data is not None:
+                    write(prefix + ".json", data)
+                child = self.start_late_run("--late-budgets", prefix, "--late-search-timeout", "0")
+                code, cfg, _ = self.late_run_result(child)
+                self.assertEqual(code, 4)
+                self.assertIn("planet/full/geo_cells.bin", cfg["files"])
+                self.assertNotIn("search_budgets", cfg)
+
     # The nightly starts compression when build-index exits, beside the place search: everything else is
     # compressed while it runs, its files once its status is written, and the tables and bytes are those of a
     # run that had them all from the start.
@@ -975,6 +1027,62 @@ class PublishedPresetsTest(OutputTest):
         return {"id": pid, "label": pid, "selections": {"region": "planet", "mode": "full", "quality": "exact",
                                                         "poi_tier": poi_tier, "water": "none", "names": "all"}}
 
+    def test_published_tier_counts_follow_the_aggregate_build(self):
+        cfg = load_template()
+        with open(self.path("configurations.json"), "w") as f:
+            json.dump(cfg, f)
+        counts = {"poi_tier": {"landmarks": 2, "major": 4, "notable": 8, "all": 12},
+                  "water": {"major": 1, "all": 7, "all-exact": 7}}
+        for region, divisor in [("planet", 1), ("europe", 2)]:
+            os.makedirs(self.path(region), exist_ok=True)
+            with open(self.path(f"{region}/tier-counts.tsv"), "w") as f:
+                for axis, tiers in counts.items():
+                    for tier, count in tiers.items():
+                        print(axis, tier, count // divisor, sep="\t", file=f)
+        published = self.run_main()
+        for axis, tiers in counts.items():
+            values = published["axes"][axis]["values"]
+            for tier, count in tiers.items():
+                self.assertEqual(values[tier]["count"], count)
+                self.assertEqual(values[tier]["count_by_region"], {"planet": count, "europe": count // 2})
+            self.assertEqual(values["none"]["count_by_region"], {"planet": 0, "europe": 0})
+        everything = published["axes"]["poi_tier"]["values"]["everything"]
+        self.assertEqual(everything["count"], 77_600_000)
+        self.assertEqual(everything["count_by_region"], {})
+        with open(self.path("planet/tier-counts.tsv"), "a") as f:
+            print("poi_tier", "everything", 19, sep="\t", file=f)
+        everything = self.run_main()["axes"]["poi_tier"]["values"]["everything"]
+        self.assertEqual(everything["count"], 19)
+        self.assertEqual(everything["count_by_region"], {"planet": 19})
+        with open(self.path("europe/tier-counts.tsv"), "a") as f:
+            print("water", "all", -1, sep="\t", file=f)
+        with self.assertRaises(ValueError):
+            self.run_main()
+
+    def test_an_unbuilt_host_tier_needs_an_integer_planet_estimate(self):
+        cfg = load_template()
+        cfg["axes"]["poi_tier"]["values"]["everything"]["count"] = "77.6M"
+        with open(self.path("planet/tier-counts.tsv"), "w") as f:
+            for axis, tiers in [("poi_tier", ["major", "notable", "all", "landmarks"]),
+                                ("water", ["major", "all", "all-exact"])]:
+                for tier in tiers:
+                    print(axis, tier, 0, sep="\t", file=f)
+        with self.assertRaisesRegex(ValueError, "everything"):
+            sut.add_tier_counts(cfg, self.out, "planet")
+
+    def test_invalid_preset_figures_stop_publication(self):
+        for field, value in [("update_estimates", {"ssd_seconds": [115], "hdd_seconds": [1, 2]}),
+                             ("update_estimates", {"ssd_seconds": [2, 1], "hdd_seconds": [1, 2]}),
+                             ("recommended_memory_bytes", -1)]:
+            with self.subTest(field=field, value=value):
+                preset = self.preset("streets", "major")
+                preset[field] = value
+                with open(self.path("configurations.json"), "w") as f:
+                    json.dump({"presets": [preset], "components": self.COMPONENTS,
+                               "transport": load_template()["transport"]}, f)
+                with self.assertRaisesRegex(ValueError, field):
+                    self.run_main()
+
     def test_a_preset_whose_files_the_build_did_not_write_is_not_published(self):
         with open(self.path("configurations.json"), "w") as f:
             json.dump({"version": 1, "transport": load_template()["transport"], "components": self.COMPONENTS,
@@ -1138,6 +1246,7 @@ class NightlyCompressTest(unittest.TestCase):
         for prefix, args in calls:
             self.assertIn('--late-search "$WORKDIR/place-search.status"', args)
             self.assertIn('--late-search-taken "$WORKDIR/place-search.taken"', args)
+            self.assertIn('--late-budgets "$WORKDIR/device-budgets"', args)
             self.assertEqual(prefix.split(), ["nice", "-n", "10"])
 
 

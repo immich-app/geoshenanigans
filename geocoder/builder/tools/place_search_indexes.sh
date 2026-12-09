@@ -20,6 +20,10 @@
 # that ended it, or 1 when place-search was not built or the scratch dir could
 # not be made. Options after <seconds> go to build_search_indexes.py (a host
 # build's --full).
+# --device-budgets <result.json> runs the device measurements under the same tool wait,
+# process-group timeout and scratch cleanup. Its input is read-only, including shipped cores.
+# A <seconds> of 0 sets no limit (timeout's own rule): the nightly's device measurements, whose
+# builds have deadlines of their own and whose session the compress step ends.
 set -uo pipefail
 
 out=$1
@@ -27,28 +31,38 @@ binary=$2
 build_status=$3
 limit=$4
 start=$(date +%s)
+shift 4
+script=build_search_indexes.py
+label="place search indexes"
+scratch_prefix=place-search-indexes
+if [ "${1:-}" = --device-budgets ]; then
+  script=search_budgets.py
+  label="device search measurements"
+  scratch_prefix=device-search-indexes
+  shift
+fi
 
 waited=0
 until [ -s "$build_status" ]; do
   if [ "$waited" -ge 1800 ]; then
-    echo "::error::place-search was not built within 30 minutes; no place search indexes"
+    echo "::error::place-search was not built within 30 minutes; no $label"
     exit 1
   fi
   sleep 1
   waited=$((waited + 1))
 done
 if [ "$(cat "$build_status")" != 0 ]; then
-  echo "::error::Building place-search failed; no place search indexes"
+  echo "::error::Building place-search failed; no $label"
   exit 1
 fi
 
-if ! scratch=$(mktemp -d "${TMPDIR:-/tmp}/place-search-indexes-XXXXXX"); then
-  echo "::error::No scratch dir for the place search indexes; none is built"
+if ! scratch=$(mktemp -d "${TMPDIR:-/tmp}/$scratch_prefix-XXXXXX"); then
+  echo "::error::No scratch dir for the $label; none is built"
   exit 1
 fi
 status=0
 # timeout leads a process group of its own: its pid.
-TMPDIR=$scratch timeout -k 60 "$limit" python3 "$(dirname "$0")/build_search_indexes.py" "$out" "$binary" "${@:5}" &
+TMPDIR=$scratch timeout -k 60 "$limit" python3 "$(dirname "$0")/$script" "$out" "$binary" "$@" &
 group=$!
 wait "$group" || status=$?
 kill -KILL -- "-$group" 2> /dev/null || true
@@ -59,11 +73,11 @@ done
 rm -rf "$scratch"
 if [ "$status" = 124 ] || [ "$status" = 137 ]; then
   status=124
-  rm -rf "$out"/*/search
-  echo "::error::The place search indexes took over ${limit}s and were stopped; none is published"
+  if [ "$script" = build_search_indexes.py ]; then rm -rf "$out"/*/search; fi
+  echo "::error::The $label took over ${limit}s and were stopped; none is published"
 elif [ "$status" -gt 128 ]; then
-  rm -rf "$out"/*/search
-  echo "::error::The place search indexes' build was ended by signal $((status - 128)); none is published"
+  if [ "$script" = build_search_indexes.py ]; then rm -rf "$out"/*/search; fi
+  echo "::error::The $label build was ended by signal $((status - 128)); none is published"
 fi
-echo "Place search indexes done in $(($(date +%s) - start))s (exit status $status)"
+echo "${label^} done in $(($(date +%s) - start))s (exit status $status)"
 exit "$status"
