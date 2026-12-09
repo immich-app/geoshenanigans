@@ -39,9 +39,9 @@ await handle.close();
 console.log(JSON.stringify(opened));
 """
 # Searches a preset of the manifest on stdin as Immich does, through the node binding at argv[-3]: resolves it for
-# Immich, assembles its files and shipped search index from the decoded day argv[-2] into argv[-1], opens place
-# search and runs each [query, options] of stdin. Prints the open, the engine and each query's first hit as
-# [name, country_code], or its error.
+# Immich, assembles its files and any search index the manifest ships for it from the decoded day argv[-2] into
+# argv[-1], opens place search and runs each [query, options] of stdin. Prints the open, the engine and each query's
+# first hit as [name, country_code], or its error.
 SEARCH_PRESET = """
 import { readFileSync } from 'node:fs';
 const [binding, raw, stage] = process.argv.slice(-3);
@@ -62,18 +62,21 @@ await handle.close();
 """
 # Bias towards Rome, New York, over Rome, Italy.
 ROME_NY = {"lat": 43.21, "lon": -75.46, "zoom": 10}
-# Immich passes language and location only to the v3 engine, the immich-profile core Maximum quality ships. The
-# other presets build the format 3 index on the device, which rejects every option. Per preset: how place search
-# opens, its engine, and each query's options with its first hit, or the error the options get.
+# Immich passes language and location only to the v3 engine: the immich-profile core Maximum quality ships, or
+# builds on the device when its pack is missing. The other presets ship no pack and build the format 3 index on the
+# device, which rejects every option. Per preset and its pack: how place search opens, its engine, and each query's
+# options with its first hit, or the error the options get.
+MAX_QUERIES = [
+    ("Tokyo", {"lang": "ja"}, [["東京都", "JP"]]),
+    ("Tokyo", {"lang": "de"}, [["Tokio", "JP"]]),
+    ("Tokyo", {"lang": "en"}, [["Tokyo", "JP"]]),
+    ("Rome", {"lang": "en", **ROME_NY}, [["Rome", "US"]]),
+    ("Rome", {"lang": "en"}, [["Rome", "IT"]]),
+]
 PRESET_SEARCHES = {
-    "max": ("current", "v3", [
-        ("Tokyo", {"lang": "ja"}, [["東京都", "JP"]]),
-        ("Tokyo", {"lang": "de"}, [["Tokio", "JP"]]),
-        ("Tokyo", {"lang": "en"}, [["Tokyo", "JP"]]),
-        ("Rome", {"lang": "en", **ROME_NY}, [["Rome", "US"]]),
-        ("Rome", {"lang": "en"}, [["Rome", "IT"]]),
-    ]),
-    **{name: ("built", "v2", [
+    ("max", "shipped"): ("current", "v3", MAX_QUERIES),
+    ("max", "missing"): ("built", "v3", MAX_QUERIES),
+    **{(name, "none"): ("built", "v2", [
         ("Tokyo", None, [["Tokyo", "JP"]]),
         ("Rome", None, [["Rome", "IT"]]),
         ("Rome", ROME_NY, "Option not supported: bias"),
@@ -92,6 +95,13 @@ def command(*args, stdin=None):
 
 def presets(manifest):
     return {preset["id"]: preset["selections"] for preset in manifest["presets"]}
+
+
+def without_search_pack(manifest, preset):
+    """The manifest of a nightly whose search build failed: it still advertises the preset's pack, without its
+    files, and its clients build theirs on the device."""
+    pack = manifest["search_index"]["dir"].format(**presets(manifest)[preset]) + "/"
+    return dict(manifest, files={rel: info for rel, info in manifest["files"].items() if not rel.startswith(pack)})
 
 
 class Fixture(unittest.TestCase):
@@ -240,11 +250,12 @@ class Fixture(unittest.TestCase):
         with TemporaryDirectory(dir=self.scratch) as work:
             raw = Path(work) / "raw"
             self.decode(root, raw, manifest)
-            for preset, (opened, engine, cases) in PRESET_SEARCHES.items():
-                with self.subTest(preset=preset):
-                    request = {"manifest": manifest, "preset": preset, "queries": [case[:2] for case in cases]}
+            for (preset, pack), (opened, engine, cases) in PRESET_SEARCHES.items():
+                with self.subTest(preset=preset, pack=pack):
+                    published = without_search_pack(manifest, preset) if pack == "missing" else manifest
+                    request = {"manifest": published, "preset": preset, "queries": [case[:2] for case in cases]}
                     found = json.loads(command("node", "--input-type=module", "-e", SEARCH_PRESET, "--",
-                                               os.environ["GEOCODER_NODE"], raw, Path(work) / preset,
+                                               os.environ["GEOCODER_NODE"], raw, Path(work) / f"{preset}-{pack}",
                                                stdin=json.dumps(request).encode()))
                     self.assertEqual((found["opened"], found["engine"]), (opened, engine))
                     for (query, options, hit), got in zip(cases, found["hits"], strict=True):

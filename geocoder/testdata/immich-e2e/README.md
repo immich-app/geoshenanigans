@@ -58,9 +58,12 @@ build. Only that engine takes Immich's language and location options.
 `Tokyo` gives **東京都** with `lang: 'ja'`, **Tokio** with `lang: 'de'`,
 and **Tokyo** with `lang: 'en'`.
 `Rome` gives Rome, Italy first, and Rome, New York first with the bias
-`lat: 43.21, lon: -75.46, zoom: 10`. Standard and Streets build the format 3
-index (`v2`) on the device, which finds Tokyo, Japan and Rome, Italy and
-rejects every option.
+`lat: 43.21, lon: -75.46, zoom: 10`. A nightly whose search build failed
+still advertises the pack, without its files: the binding then builds the
+same core on the device and opens it as `v3` with the same answers. The
+check takes that path by dropping the pack's files from the manifest.
+Standard and Streets build the format 3 index (`v2`) on the device, which
+finds Tokyo, Japan and Rome, Italy and rejects every option.
 
 ## Regenerate and publish
 
