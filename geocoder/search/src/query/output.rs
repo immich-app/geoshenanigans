@@ -233,8 +233,10 @@ fn localized_in<'a>(
         return fallback;
     }
     let default = default_language(country);
+    // Language tags are case-insensitive (BCP 47): Taiwan's zh-hant is a client's zh-Hant.
+    let is_default = |lang: &str| default.is_some_and(|d| d.eq_ignore_ascii_case(lang));
     let own = |lang: &str| {
-        tags.get(&format!("name:{lang}")).or_else(|| (default == Some(lang)).then(|| tags.get("name")).flatten())
+        tags.get(&format!("name:{lang}")).or_else(|| is_default(lang).then(|| tags.get("name")).flatten())
     };
     for lang in langs {
         if let Some(n) = first.pick(own(lang), tags.get(&format!("_place_name:{lang}"))) {

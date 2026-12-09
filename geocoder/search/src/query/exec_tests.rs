@@ -1291,6 +1291,29 @@ fn a_name_counts_as_the_name_in_its_countrys_language() {
 }
 
 #[test]
+fn a_name_counts_as_the_name_in_its_countrys_language_asked_in_any_case() {
+    // Taiwan's language is zh-hant as Nominatim writes it, and a client asks in OSM's zh-Hant:
+    // language tags are case-insensitive (BCP 47), so a place with no name:zh-Hant shows its name.
+    let tmp = TempDir::new("default-language-case");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    let tw = f.boundary("Taiwan", 2, [0., 0., 1., 1.]);
+    f.country(tw, *b"TW");
+    let city = f.boundary("臺北市", 8, [0.1, 0.1, 0.9, 0.9]);
+    f.area_tags(city, &[("name", "臺北市"), ("name:en", "Taipei")]);
+    let geo = f.load(&set);
+    let profile = Profile::Full;
+    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    let core = CoreIndex::open(&tmp.0).unwrap();
+    let engine = CoreSearch::new(&core, &geo, &set).unwrap();
+    for (langs, name) in [(&["zh-Hant", "zh", "en"][..], "臺北市"), (&["zh-hant", "en"], "臺北市"), (&["en"], "Taipei")] {
+        let langs = langs.iter().map(|l| l.to_string()).collect();
+        let req = SearchRequest { langs, ..SearchRequest::new("Taipei", profile) };
+        assert_eq!(engine.search(&req).unwrap().results[0].result.name, name, "{:?}", req.langs);
+    }
+}
+
+#[test]
 fn a_full_area_answer_shows_its_own_subdivision_code_after_its_own_key() {
     let tmp = TempDir::new("own-subdivision-code");
     let set = tmp.0.join("set");
