@@ -5,7 +5,7 @@
 //! it the way `place-search build` builds one.
 use crate::build::{build_all, held_subs, index_meta, BuildOpts};
 use crate::constants::{ADMIN_TAGS_FILE, PLACE_TAGS_FILE, POI_TAGS_FILE, PLACES_SUB_INDEXES};
-use crate::model::PLACE_FLAG_LABEL_OF;
+use crate::model::{Kind, PLACE_FLAG_LABEL_OF};
 use crate::profile::{Profile, SearchRequest};
 use crate::constants::TAG_TIERS;
 use crate::tags;
@@ -554,6 +554,58 @@ impl Geo {
         Index::load(dir.to_str().unwrap(), DEFAULT_STREET_CELL_LEVEL, DEFAULT_ADMIN_CELL_LEVEL, DEFAULT_SEARCH_DISTANCE)
             .unwrap()
     }
+}
+
+/// A result of a world of the admin fields' rule (query::admin_fields) and the fields it answers
+/// with: its name, its kind, its admin1name, its admin2name and its country.
+pub type FieldCase = (&'static str, Kind, &'static str, &'static str, &'static str);
+
+/// The results of `town_world` and their admin fields.
+pub const TOWN_CASES: [FieldCase; 8] = [
+    ("Coxilha Rica", Kind::Place, "Santa Catarina", "Lages", "Brazil"),
+    ("Queimados", Kind::Place, "Santa Catarina", "Alfredo Wagner", "Brazil"),
+    ("Alfredo Wagner", Kind::Area, "Santa Catarina", "", "Brazil"),
+    ("Rio Bonito", Kind::Place, "Santa Catarina", "Papanduva", "Brazil"),
+    ("Taquarucu", Kind::Place, "Santa Catarina", "Curitibanos", "Brazil"),
+    ("Guarda-Mor", Kind::Place, "Santa Catarina", "Ponte Alta", "Brazil"),
+    ("Tefe", Kind::Area, "Santa Catarina", "", "Brazil"),
+    ("Porto Velho", Kind::Place, "Santa Catarina", "", "Brazil"),
+];
+
+/// Santa Catarina, a state of Brazil, and the places of TOWN_CASES in it, whose admin2name is the
+/// county round them, else the town: a hamlet in a county round a municipality, a hamlet in a
+/// municipality and the municipality, hamlets in a city round a town, in a town round a village
+/// and in a village (place areas of one rank, of which the address shows one), a town in nothing
+/// coarser, and a town node in its own place area. Each result's point is on the grid of the
+/// boxes round it (GRID).
+pub fn town_world() -> Geo {
+    // PlaceNode types (PLACE_NODE_FIELDS) and place area types (place_type_to_field).
+    const TOWN_NODE: u8 = 1;
+    const HAMLET_NODE: u8 = 4;
+    const CITY_AREA: u8 = 1;
+    const TOWN_AREA: u8 = 2;
+    const VILLAGE_AREA: u8 = 3;
+    let mut f = Geo::default();
+    let brazil = f.boundary("Brazil", 2, [0., 0., 8., 8.]);
+    f.country(brazil, *b"BR");
+    f.boundary("Santa Catarina", 4, [0., 0., 8., 8.]);
+    f.boundary("Lages", 6, [0., 0., 1., 1.]);
+    f.boundary("Painel", 7, [0.25, 0.25, 0.75, 0.75]);
+    f.place("Coxilha Rica", HAMLET_NODE, 0.375, 0.375);
+    f.boundary("Alfredo Wagner", 7, [0., 2., 1., 3.]);
+    f.place("Queimados", HAMLET_NODE, 0.375, 2.375);
+    f.place_area("Papanduva", CITY_AREA, [2., 0., 3., 1.]);
+    f.place_area("Itaiopolis", TOWN_AREA, [2.25, 0.25, 2.75, 0.75]);
+    f.place("Rio Bonito", HAMLET_NODE, 2.375, 0.375);
+    f.place_area("Curitibanos", TOWN_AREA, [2., 2., 3., 3.]);
+    f.place_area("Frei Rogerio", VILLAGE_AREA, [2.25, 2.25, 2.75, 2.75]);
+    f.place("Taquarucu", HAMLET_NODE, 2.375, 2.375);
+    f.place_area("Ponte Alta", VILLAGE_AREA, [2., 4., 3., 5.]);
+    f.place("Guarda-Mor", HAMLET_NODE, 2.375, 4.375);
+    f.boundary("Tefe", 8, [4., 0., 5., 1.]);
+    f.place_area("Porto Velho", TOWN_AREA, [4., 2., 5., 3.]);
+    f.place("Porto Velho", TOWN_NODE, 4.375, 2.375);
+    f
 }
 
 /// The two files of `ways`, of street_ways.bin and street_nodes.bin or of interp_ways.bin and

@@ -3,6 +3,7 @@
 //! before same-named POIs) over the mapped index. Context is not stored: a candidate's country /
 //! state / county / city come from reverse geocoding its point with the geocoder itself, only for
 //! the candidates that need it.
+pub(crate) mod admin_fields;
 pub mod assign;
 pub mod exec;
 #[cfg(test)]

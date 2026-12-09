@@ -1,4 +1,5 @@
 //! Localized answers, result cuts and profile-specific presentation.
+use super::admin_fields::{AdminAt, Own};
 use crate::{
     constants::*,
     entities::boundary_kind_and_type,
@@ -19,7 +20,10 @@ pub struct ImmichPlace {
     pub name: String,
     pub latitude: f32,
     pub longitude: f32,
+    /// The state or province round the place (admin_fields).
     pub admin1name: String,
+    /// The county, state district or district round the place, else the municipality, city, town
+    /// or village round it (admin_fields).
     pub admin2name: String,
     pub country: String,
     pub country_code: String,
@@ -422,36 +426,16 @@ pub(super) fn describe<'a>(
             }
         }
     }
-    // The field of the first polygon at the point labelled one of `names` and ranked below
-    // `below` where given, from the address rows, else from every polygon at the point.
-    let field = |names: &[&str], below: Option<u8>| {
-        let takes = |polygon_rank: u8| below.is_none_or(|b| polygon_rank < b);
-        names
-            .iter()
-            .find_map(|l| {
-                admin.rows.iter().find(|row| row.label == Some(*l) && takes(row.rank)).map(|row| row.name.to_string()).or_else(|| {
-                    admin
-                        .ranked
-                        .iter()
-                        .find(|p| takes(p.rank_address) && polygon_field(p) == Some(*l))
-                        .map(|p| polygon_name(p).into_owned())
-                })
-            })
-            .unwrap_or_default()
-    };
-    // The polygons at an area's point of its own rank and finer are the area itself and units
-    // inside it, none it lies in: its admin fields take the coarser ones alone, as its Nominatim
-    // address does (below). A place node is no polygon of them, and a county of its own rank holds
-    // it. The country field names a country result's own country.
-    let admin_below = area.map(|_| rank);
+    let own = Own { rank, area: area.is_some() };
+    let fields = AdminAt { rows: &admin.rows, ranked: &admin.ranked, name: &polygon_name }.fields(own);
     let cc = r.country_code.and_then(|cc| String::from_utf8(cc.to_vec()).ok()).unwrap_or_default();
     let immich = ImmichPlace {
         name: r.name.to_string(),
         latitude: lat as f32,
         longitude: lon as f32,
-        admin1name: field(&["state", "province"], admin_below),
-        admin2name: field(&["county", "state_district", "district"], admin_below),
-        country: field(&["country"], None),
+        admin1name: fields.admin1name.into_owned(),
+        admin2name: fields.admin2name.into_owned(),
+        country: fields.country.into_owned(),
         country_code: String::from_utf8_lossy(&r.country_code.unwrap_or_default()).to_ascii_uppercase(),
         typ,
     };

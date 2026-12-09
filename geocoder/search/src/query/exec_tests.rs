@@ -632,6 +632,36 @@ fn an_area_leaves_its_own_rank_out_of_its_admin_fields_and_a_node_keeps_a_county
     assert_eq!(fields("Yiwu"), ("Sao Paulo".to_owned(), "Yiwu County".to_owned(), brazil));
 }
 
+/// Reverse geocoding's answer at Queimados of `town_world`: no county, and the municipality.
+const PINNED_REVERSE_AT_QUEIMADOS: &str = concat!(
+    r#"{"licence":"Data © OpenStreetMap contributors, ODbL 1.0. http://osm.org/copyright","#,
+    r#""display_name":"Queimados, Alfredo Wagner, Santa Catarina, Brazil","#,
+    r#""address":{"hamlet":"Queimados","municipality":"Alfredo Wagner","state":"Santa Catarina","country":"Brazil","country_code":"BR"}}"#
+);
+
+#[test]
+fn admin2name_is_the_town_round_a_result_in_no_county_and_never_the_result_itself() {
+    use crate::fixture::{town_world, TOWN_CASES};
+    let tmp = TempDir::new("town-fields");
+    let set = tmp.0.join("set");
+    let geo = town_world().load(&set);
+    let profile = Profile::Immich;
+    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    let core = CoreIndex::open(&tmp.0).unwrap();
+    let engine = CoreSearch::new(&core, &geo, &set).unwrap();
+    // The answer reverse geocoding gives at Queimados, which the place search fields leave as it is.
+    let reverse = serde_json::to_string(&geo.query(0.375, 2.375)).unwrap();
+
+    for (q, kind, admin1, admin2, country) in TOWN_CASES {
+        let found = engine.search(&SearchRequest { dedupe: false, ..SearchRequest::new(q, profile) }).unwrap();
+
+        let m = found.results.iter().find(|m| m.immich.name == q && m.kind == kind).unwrap_or_else(|| panic!("no {q}"));
+        let fields = (m.immich.admin1name.as_str(), m.immich.admin2name.as_str(), m.immich.country.as_str());
+        assert_eq!(fields, (admin1, admin2, country), "{q}");
+    }
+    assert_eq!(reverse, PINNED_REVERSE_AT_QUEIMADOS);
+}
+
 #[test]
 fn only_the_device_prefers_a_settlement_and_only_on_an_importance_tie() {
     use crate::model::Kind;
