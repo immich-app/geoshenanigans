@@ -7,18 +7,36 @@ use crate::index::{entities::EntityTable, terms::TermSource, Dictionary};
 pub(super) struct NameLookup {
     terms: Dictionary,
     entities: EntityTable,
-    /// Every part of each object search leaves parts of out, the kept part first, with its own
-    /// bounding box, by the part it keeps (Index::kept_part).
-    objects: HashMap<u32, Vec<(u32, Envelope)>>,
+    /// Each object search leaves parts of out, by the part it keeps (Index::kept_part).
+    objects: HashMap<u32, Object>,
+}
+/// An area's parts, the kept part first, each with its own bounding box, and the boxes of the
+/// pieces Nominatim's address areas hold it as (split_geometry): its parts where they fill enough
+/// of the box round them (SPLIT_PARTS_BOX_FACTOR), else that box. A large piece's quad split is
+/// left out, as for an area of one part.
+struct Object {
+    parts: Vec<(u32, Envelope)>,
+    pieces: Vec<Envelope>,
+}
+impl Object {
+    fn new(geo: &Index, parts: impl Iterator<Item = u32>) -> Option<Self> {
+        let parts: Vec<_> = parts.filter_map(|s| Some((s, bounds(geo, s)?))).collect();
+        let whole = parts
+            .iter()
+            .map(|&(_, b)| b.0)
+            .reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])?;
+        let area: f64 = parts.iter().filter_map(|&(s, _)| geo.admin_polygon(s)).map(|p| f64::from(p.area)).sum();
+        let [s, w, n, e] = whole;
+        let split = area * SPLIT_PARTS_BOX_FACTOR > (n - s) * (e - w);
+        let pieces = if split { parts.iter().map(|&(_, b)| b).collect() } else { vec![Envelope(whole)] };
+        Some(Self { parts, pieces })
+    }
 }
 impl NameLookup {
     pub fn open(dir: &Path, n: u32, geo: &Index) -> io::Result<Self> {
         let objects = super::super::sources::left_out_parts(geo)
             .into_iter()
-            .map(|(kept, parts)| {
-                let parts = std::iter::once(kept).chain(parts);
-                (kept, parts.filter_map(|s| Some((s, bounds(geo, s)?))).collect())
-            })
+            .filter_map(|(kept, parts)| Some((kept, Object::new(geo, std::iter::once(kept).chain(parts))?)))
             .collect();
         Ok(Self {
             terms: Dictionary::open(dir, n, crate::profile::Profile::Full)?,
@@ -27,13 +45,24 @@ impl NameLookup {
         })
     }
 
+    fn object(&self, c: &Candidate) -> Option<&Object> {
+        self.objects.get(&c.entity.record()).filter(|_| c.entity.kind() == K::Area)
+    }
+
     /// The parts of candidate `c` with their bounding boxes: a place node's box, or every part of an
-    /// area's object, which Nominatim matches an area by (search_name and location_area_large hold
+    /// area's object, which Nominatim measures an area by (search_name and location_area_large hold
     /// the whole geometry).
     fn parts<'c>(&'c self, c: &'c Candidate) -> impl Iterator<Item = (u32, Envelope)> + 'c {
-        let object = self.objects.get(&c.entity.record()).filter(|_| c.entity.kind() == K::Area);
+        let object = self.object(c);
         let own = object.is_none().then_some((c.entity.record(), c.footprint));
-        own.into_iter().chain(object.into_iter().flatten().copied())
+        own.into_iter().chain(object.into_iter().flat_map(|o| o.parts.iter().copied()))
+    }
+
+    /// The boxes of the pieces Nominatim's address areas hold candidate `c` as (Object).
+    fn pieces<'c>(&'c self, c: &'c Candidate) -> impl Iterator<Item = Envelope> + 'c {
+        let object = self.object(c);
+        let own = object.is_none().then_some(c.footprint);
+        own.into_iter().chain(object.into_iter().flat_map(|o| o.pieces.iter().copied()))
     }
 }
 struct Candidate {
@@ -121,11 +150,8 @@ impl<'a> AreaMatches<'a> {
             .get_or_insert_with(|| lookup.candidates(names, &found.keys))
             .iter()
             .filter(|c| c.country == cc && (lo..=hi).contains(&c.rank))
-            .filter_map(|c| {
-                let mut near = lookup.parts(c).filter(|&(_, b)| overlaps(envelope, b, extent)).peekable();
-                near.peek()?;
-                Some((c, near.any(|part| intersects(geo, c, part, envelope)), envelope.distance(c.centre)))
-            })
+            .filter(|c| lookup.pieces(c).any(|piece| overlaps(envelope, piece, extent)))
+            .map(|c| (c, lookup.parts(c).any(|part| intersects(geo, c, part, envelope)), envelope.distance(c.centre)))
             .min_by(|a, b| b.1.cmp(&a.1).then(a.2.total_cmp(&b.2)).then(a.0.entity.cmp(&b.0.entity)))
             .map(|(c, _, _)| c.entity)
     }

@@ -768,6 +768,9 @@ pub const ADDR_TAG_RANKS: &[(&str, &[&[u8; 2]], u8, u8)] = &[
     ("house", &[], 30, 25),
 ];
 pub const ADDR_TAG_RANK_BANDS: &[(u8, u8)] = &[(4, 4), (5, 9), (10, 12), (13, 16), (17, 21), (22, 24), (25, 25)];
+/// Nominatim's address areas hold a multipolygon as its parts where their area times this exceeds
+/// the area of the box round them, else whole (split_geometry).
+pub const SPLIT_PARTS_BOX_FACTOR: f64 = 10.;
 pub const NAME_COUNT_EVENT: u32 = u32::MAX;
 pub const ADDRESS_COUNT_EVENT: u32 = u32::MAX - 1;
 pub const PARTIAL_NUMBER_PENALTY: f64 = 0.6;

@@ -1605,27 +1605,25 @@ fn a_house_of_an_addr_place_in_a_left_out_part_is_filed_under_its_boundary_round
     assert_eq!((house.result.kind, house.full.display_name.as_str()), (ResultKind::House, "7, Weststadt, Germany"));
 }
 
-#[test]
-fn an_addr_city_near_a_left_out_part_takes_every_name_of_its_boundary() {
+/// The houses a full index finds for "Main Street 7, Bexley" and for "Main Street 7, Weston":
+/// Weston, which also goes by Bexley, keeps `kept` and the builder flags its part `part`; the house
+/// at `at`, on a street just south of it, gives addr:city Bexley.
+fn houses_of_a_bexley_address(name: &str, kept: [f32; 4], part: [f32; 4], (lat, lon): (f32, f32)) -> [usize; 2] {
     use crate::{
         profile::{MatchMode, Profile, SearchRequest},
         query::exec::CoreSearch,
         result::ResultKind,
     };
-    // Weston also goes by Bexley and keeps a part far off; the builder flags its island. A house on
-    // a street just off the island gives addr:city Bexley. Nominatim resolves an address tag
-    // against an area's whole geometry, every part of its object (location_area_large), so the
-    // house takes all of Weston's address words, and Weston finds it.
-    let tmp = TempDir::new("addr-city-near-a-left-out-part");
+    let tmp = TempDir::new(name);
     let mut f = Geo::default();
     let australia = f.boundary("Australia", 2, [0., 0., 1., 1.]);
     f.country(australia, *b"AU");
-    let weston = f.boundary("Weston", 8, [0., 0., 0.1, 0.1]);
+    let weston = f.boundary("Weston", 8, kept);
     f.area_tags(weston, &[("name", "Weston"), ("alt_name", "Bexley")]);
-    let island = f.boundary_part(weston, [0.6, 0.6, 0.7, 0.7]);
+    let island = f.boundary_part(weston, part);
     f.secondary_part(island, weston);
-    f.street("Main Street", &[(0.72, 0.71), (0.72, 0.73)]);
-    f.address("7", 0.7201, 0.72, Some("Main Street"), None);
+    f.street("Main Street", &[(lat - 0.0001, lon - 0.01), (lat - 0.0001, lon + 0.01)]);
+    f.address("7", lat, lon, Some("Main Street"), None);
     let full = filed_fixture(&tmp.0, f, &[&[("highway", "residential")]], &[&[("addr:city", "Bexley")]]);
     let set = tmp.0.join("data");
     let geo = query_server::Index::load(
@@ -1636,12 +1634,52 @@ fn an_addr_city_near_a_left_out_part_takes_every_name_of_its_boundary() {
     )
     .unwrap();
     let engine = CoreSearch::full(&full, &geo, &set).unwrap();
-    let houses = |q: &str| {
+    ["Main Street 7, Bexley", "Main Street 7, Weston"].map(|q| {
         let req = SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new(q, Profile::Full) };
         engine.search(&req).unwrap().results.iter().filter(|h| h.result.kind == ResultKind::House).count()
-    };
-    assert_eq!(houses("Main Street 7, Bexley"), 1);
-    assert_eq!(houses("Main Street 7, Weston"), 1);
+    })
+}
+
+#[test]
+fn an_addr_city_near_a_left_out_part_takes_every_name_of_its_boundary() {
+    // The house is just off Weston's island, far from the part it keeps. Nominatim resolves an
+    // address tag against an area's whole geometry, every part of its object (location_area_large),
+    // so the house takes all of Weston's address words, and Weston finds it.
+    let found = houses_of_a_bexley_address(
+        "addr-city-near-a-left-out-part",
+        [0., 0., 0.1, 0.1],
+        [0.6, 0.6, 0.7, 0.7],
+        (0.7201, 0.72),
+    );
+    assert_eq!(found, [1, 1]);
+}
+
+#[test]
+fn an_addr_city_between_the_parts_of_a_sparse_boundary_takes_every_name_of_it() {
+    // Weston's parts fill no more than a tenth of the box round them, which Nominatim keeps whole
+    // among its address areas (split_geometry), so a house in that box within the tag's extent of
+    // it, far from either part, still takes Weston's address words.
+    let found = houses_of_a_bexley_address(
+        "addr-city-between-sparse-parts",
+        [0., 0., 0.1, 0.1],
+        [0.6, 0.6, 0.7, 0.7],
+        (0.35, 0.35),
+    );
+    assert_eq!(found, [1, 1]);
+}
+
+#[test]
+fn an_addr_city_between_the_parts_of_a_dense_boundary_keeps_its_own_words() {
+    // Weston's parts fill more than a tenth of the box round them, which Nominatim splits into its
+    // parts (split_geometry): a house in that box, beyond the tag's extent of each part, misses
+    // Weston and keeps the tag's own words.
+    let found = houses_of_a_bexley_address(
+        "addr-city-between-dense-parts",
+        [0., 0., 0.5, 0.5],
+        [0.6, 0.6, 1., 1.],
+        (0.1, 0.85),
+    );
+    assert_eq!(found, [1, 0]);
 }
 
 #[test]
