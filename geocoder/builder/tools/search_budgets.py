@@ -71,6 +71,9 @@ POLL_SECONDS = 0.2
 CLOCK_TICKS = os.sysconf("SC_CLK_TCK")
 IDLE_PRIORITY = os.sched_param(0)
 LEDGER_HOLDER = "device"
+# The kernel's highest oom_score_adj (OOM_SCORE_ADJ_MAX, linux/oom.h): a process that has it is the first the kernel
+# ends when memory runs out. Any process may raise its own.
+OOM_SCORE_ADJ_MAX = 1000
 # Format 3 sizes its sort runs by the device's memory cap: a quarter of a cap of 64 MiB or less, down to
 # place-search's LEAN_MIN_RUN_BUDGET_MB (8 MiB) at 32 MiB. Smaller runs can cross the merge's fan-in and add a
 # merge pass while their inputs are still on disk. Its scratch is measured with no cap and at 32 MiB; a core
@@ -166,6 +169,15 @@ def idle():
     os.sched_setscheduler(0, os.SCHED_IDLE, IDLE_PRIORITY)
 
 
+def build_process():
+    """Readies a device build before it starts: idle priority, and the first process the kernel ends should memory
+    run out. A build whose memory runs away then fails as any other (a regional one keeps the projection), rather than
+    a patch job beside it, which would hold far more."""
+    idle()
+    with open("/proc/self/oom_score_adj", "w") as f:
+        f.write(str(OOM_SCORE_ADJ_MAX))
+
+
 def search_files(cfg, out, jobs):
     """The size and SHA-256 of every file a region's selection reads."""
     # Only immutable inputs enter the background read; shipped cores are still being written.
@@ -255,7 +267,7 @@ class Child:
             cmd = [binary, "measure-device", self.directory / "dataset", self.directory / "index"]
             if task.memory_cap is not None:
                 cmd += ["--memory-cap", str(task.memory_cap)]
-            self.proc = subprocess.Popen(cmd, stdout=self.stdout, stderr=self.stderr, preexec_fn=idle)
+            self.proc = subprocess.Popen(cmd, stdout=self.stdout, stderr=self.stderr, preexec_fn=build_process)
         except BaseException:
             self.close()
             raise

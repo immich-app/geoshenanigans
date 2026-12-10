@@ -759,7 +759,8 @@ them at once until compression has ended (the compressor writes
 builds, the longest first: a core takes about three times a format 3 build's
 CPU time per input byte. Each step that starts while it runs is pinned to the
 same CPUs. Its builds and the hashing of their inputs run at idle priority
-(`SCHED_IDLE`). With no more CPUs than its quota the job is never throttled,
+(`SCHED_IDLE`). Each build is the first process the kernel ends should memory
+run out (`oom_score_adj` 1000): a runaway build fails, not a patch job. With no more CPUs than its quota the job is never throttled,
 so the device builds take only the CPU time that compression, the place search
 and the patches leave, and add none of theirs to it. The process that schedules
 the builds keeps its priority: it takes the scratch ledger's lock (below),

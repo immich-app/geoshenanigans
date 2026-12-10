@@ -226,6 +226,7 @@ what=$(cat "$2/$name")
 echo "start $$ $name $(date +%s.%N) ${5:-none}" >> "$FAKE_LOG"
 echo "group $$ $(ps -o pgid= -p $$ | tr -d ' ')" >> "$FAKE_LOG"
 echo "policy $$ $(chrt -p $$ | head -1 | awk '{print $NF}')" >> "$FAKE_LOG"
+echo "oom $$ $(cat /proc/$$/oom_score_adj)" >> "$FAKE_LOG"
 case "$what" in
   stall*) exec sleep 60 ;;
   fail*) exit 1 ;;
@@ -356,6 +357,14 @@ class DeviceRunnerTest(unittest.TestCase):
             sut.measure_catalog(cfg, out, "planet", str(self.binary), 2)
         self.assertEqual([line[2] for line in self.lines("policy")], ["SCHED_IDLE"] * 4)
         self.assertEqual(os.sched_getscheduler(0), os.SCHED_OTHER)
+
+    # Should memory run out, a build whose memory ran away is the process the kernel ends, not a patch job beside it:
+    # the build then fails as any other (a regional one keeps the projection). Its scheduler stays as it was.
+    def test_a_build_is_the_first_process_the_kernel_ends_should_memory_run_out(self):
+        own = Path("/proc/self/oom_score_adj").read_text()
+        self.assertIsNone(self.publish(["ok1"], jobs=2))
+        self.assertEqual([line[2] for line in self.lines("oom")], [str(sut.OOM_SCORE_ADJ_MAX)] * 2)
+        self.assertEqual(Path("/proc/self/oom_score_adj").read_text(), own)
 
     # place_search_indexes.sh ends the measurements' process group once search_budgets.py ends, whatever ended it:
     # a build must be in it.
