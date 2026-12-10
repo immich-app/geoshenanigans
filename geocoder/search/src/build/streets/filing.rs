@@ -300,7 +300,8 @@ impl Roads {
             .filter_map(|&s| geo.admin_polygon(s).map(|a| (a.rank_address, s)))
             .filter(|(r, _)| (PARENT_AREA_MIN_RANK..=MAX_ADDRESS_RANK).contains(r))
             .max_by_key(|&(r, s)| (r, std::cmp::Reverse(s)))
-            .and_then(|(_, s)| E::new(K::Area, s))
+            // A part search leaves out is no entity: its object's kept part stands for it.
+            .and_then(|(_, s)| E::new(K::Area, geo.kept_part(s).unwrap_or(s)))
             .map(Parent::Place)
     }
 }

@@ -1530,6 +1530,44 @@ fn a_street_in_a_left_out_part_is_in_its_own_boundary_alone() {
 }
 
 #[test]
+fn a_house_of_an_addr_place_in_a_left_out_part_is_filed_under_its_boundary() {
+    use crate::{
+        profile::{MatchMode, Profile, SearchRequest},
+        query::exec::CoreSearch,
+        result::ResultKind,
+    };
+    // Weststadt keeps a part far off; the builder flags the part the house of addr:place Weststadt
+    // lies in, which no entity stands for. The house is filed under the boundary, its kept part,
+    // whose line follows the house number.
+    let tmp = TempDir::new("filed-in-a-left-out-part");
+    let mut f = Geo::default();
+    let de = f.boundary("Germany", 2, [0., 0., 1., 1.]);
+    f.country(de, *b"DE");
+    let weststadt = f.boundary("Weststadt", 10, [0., 0., 0.3, 0.3]);
+    f.area_rank(weststadt, 20);
+    let part = f.boundary_part(weststadt, [0.6, 0.6, 0.8, 0.8]);
+    f.secondary_part(part, weststadt);
+    f.address("7", 0.7, 0.7, None, None);
+    let full = filed_fixture(&tmp.0, f, &[], &[&[("addr:place", "Weststadt")]]);
+    let set = tmp.0.join("data");
+    let geo = query_server::Index::load(
+        set.to_str().unwrap(),
+        query_server::DEFAULT_STREET_CELL_LEVEL,
+        query_server::DEFAULT_ADMIN_CELL_LEVEL,
+        query_server::DEFAULT_SEARCH_DISTANCE,
+    )
+    .unwrap();
+    let engine = CoreSearch::full(&full, &geo, &set).unwrap();
+    let found = engine
+        .search(&SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new("Weststadt 7", Profile::Full) })
+        .unwrap();
+    let house = &found.results[0];
+    assert_eq!((house.result.kind, house.full.display_name.as_str()), (ResultKind::House, "7, Weststadt, Germany"));
+    let keys: Vec<_> = house.full.address.keys().collect();
+    assert_eq!(keys, ["house_number", "administrative", "country", "country_code"]);
+}
+
+#[test]
 fn a_house_shows_an_addr_place_that_names_no_place_it_was_filed_under() {
     use crate::{
         profile::{MatchMode, Profile, SearchRequest},
