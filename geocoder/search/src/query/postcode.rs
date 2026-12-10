@@ -251,12 +251,18 @@ mod tests {
         query::plan::Weighted,
     };
 
+    /// place_area's place type of a city.
+    const CITY_AREA: u8 = 1;
+    /// Nominatim's ranks of a village (address-levels.json).
+    const VILLAGE_SEARCH_RANK: u8 = 19;
+    const VILLAGE_ADDRESS_RANK: u8 = 16;
+
     #[test]
     fn code_geometry_restricts_only_frequent_readings_and_distance_uses_the_code_rank() {
         let tmp = TempDir::new("postcode-costs");
         let mut f = Geo::default();
         let area = f.boundary("12345", query_server::POSTCODE_AREA_LEVEL, [0., 0., 1., 1.]);
-        let locality = f.place_area("Village", 1, [0.2, 0.2, 0.8, 0.8]);
+        let locality = f.place_area("Village", CITY_AREA, [0.2, 0.2, 0.8, 0.8]);
         f.postcode_centroid("12345", *b"US", 0.5, 0.5);
         f.postcode_centroid("12346", *b"US", 0.9, 0.9);
         let geo = f.load(&tmp.0);
@@ -330,11 +336,11 @@ mod tests {
         // (get_nearest_postcode), and none where its parts hold two.
         let tmp = TempDir::new("postcode-object-parts");
         let mut f = Geo::default();
-        let one = f.place_area("One Village", 1, [0.2, 0.2, 0.4, 0.4]);
+        let one = f.place_area("One Village", CITY_AREA, [0.2, 0.2, 0.4, 0.4]);
         let part = f.boundary_part(one, [0.2, 0.6, 0.4, 0.8]);
         f.secondary_part(part, one);
         f.postcode_centroid("12345", *b"US", 0.3, 0.7);
-        let two = f.place_area("Two Village", 1, [0.6, 0.2, 0.8, 0.4]);
+        let two = f.place_area("Two Village", CITY_AREA, [0.6, 0.2, 0.8, 0.4]);
         let part = f.boundary_part(two, [0.6, 0.6, 0.8, 0.8]);
         f.secondary_part(part, two);
         f.postcode_centroid("12346", *b"US", 0.7, 0.3);
@@ -347,8 +353,8 @@ mod tests {
                 point,
                 bbox: Some(bbox),
                 category: Category { class: "place".into(), typ: "village".into() },
-                rank_search: 19,
-                rank_address: 19,
+                rank_search: VILLAGE_SEARCH_RANK,
+                rank_address: VILLAGE_ADDRESS_RANK,
                 name: code.to_owned().into(),
                 importance: 0.,
                 country_code: Some(*b"us"),
@@ -383,7 +389,7 @@ mod tests {
         // read, though none of them is in the island.
         let tmp = TempDir::new("postcode-across-the-antimeridian");
         let mut f = Geo::default();
-        let island = f.place_area("Atka", 1, [51.2, 179., 51.6, 179.8]);
+        let island = f.place_area("Atka", CITY_AREA, [51.2, 179., 51.6, 179.8]);
         let part = f.boundary_part(island, [51.2, -179.8, 51.6, -179.]);
         f.secondary_part(part, island);
         f.postcode_centroid("99547", *b"US", 51.4, 179.4);
@@ -395,8 +401,8 @@ mod tests {
             point,
             bbox: Some(bbox),
             category: Category { class: "place".into(), typ: "village".into() },
-            rank_search: 19,
-            rank_address: 19,
+            rank_search: VILLAGE_SEARCH_RANK,
+            rank_address: VILLAGE_ADDRESS_RANK,
             name: "99547".into(),
             importance: 0.,
             country_code: Some(*b"us"),
