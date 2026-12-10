@@ -18,6 +18,8 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <stdexcept>
+#include <string>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -110,6 +112,41 @@ inline size_t keep_one_part_of_each(std::vector<AdminPolygon>& polygons, const s
         if (!(first.flags & ADMIN_FLAG_SECONDARY_PART)) continue;
         first.flags &= static_cast<uint8_t>(~ADMIN_FLAG_SECONDARY_PART);
         kept++;
+    }
+    return kept;
+}
+
+// Each record's kept part (kAdminKeptPartsFile): of a record left_out(r)
+// says place search leaves out, the record of the one part of its object
+// (object(r), 0 for a record of none) kept; NO_DATA for every other. Refuses
+// an object whose parts left out have no kept part beside them, or more than
+// one, which a dir's flags never give: the flags keep one part of each object
+// and a dir holds every part of an object or none, but a continent's, which
+// keeps one of those it holds (keep_one_part_of_each).
+template <class Object, class LeftOut>
+std::vector<uint32_t> kept_parts(size_t n, Object object, LeftOut left_out) {
+    struct Part {
+        uint64_t object;
+        bool left_out;
+        uint32_t record;
+    };
+    std::vector<Part> parts;
+    for (uint32_t r = 0; r < n; r++)
+        if (const uint64_t o = object(r)) parts.push_back({o, static_cast<bool>(left_out(r)), r});
+    // Each object's kept parts first.
+    std::sort(parts.begin(), parts.end(), [](const Part& a, const Part& b) {
+        return std::tie(a.object, a.left_out, a.record) < std::tie(b.object, b.left_out, b.record);
+    });
+    std::vector<uint32_t> kept(n, NO_DATA);
+    for (size_t first = 0, last = 0; first < parts.size(); first = last) {
+        size_t left = first;
+        while (last < parts.size() && parts[last].object == parts[first].object) left += !parts[last++].left_out;
+        if (left == last) continue;
+        if (left - first != 1)
+            throw std::logic_error("object " + std::to_string(parts[first].object) + ": " +
+                                   std::to_string(left - first) + " parts kept beside " + std::to_string(last - left) +
+                                   " left out");
+        for (size_t i = left; i < last; i++) kept[parts[i].record] = parts[first].record;
     }
     return kept;
 }

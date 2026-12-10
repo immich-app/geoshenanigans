@@ -6,7 +6,9 @@
 // of one part carries none; of a multipolygon POI of two rings, the smaller
 // carries POI_FLAG_SECONDARY_RING in every tier's records and in Cities'
 // landmarks; and the server reads a flagged part's rank as it is, so a point
-// in any part is in the boundary.
+// in any part is in the boundary. Each dir names the kept part of every part
+// left out beside its records (kAdminKeptPartsFile), its own relation's, a
+// namesake's never.
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
@@ -21,6 +23,7 @@
 #include "pbf_fixture.h"
 #include "poi_files.h"
 #include "scratch_dir.h"
+#include "side_blocks.h"
 #include "test_framework.h"
 #include "types.h"
 
@@ -78,6 +81,22 @@ std::map<uint64_t, uint8_t> poi_flags_by_id(const std::string& dir, const std::s
     REQUIRE(flags.size() == alloc.slots().size());
     std::map<uint64_t, uint8_t> out;
     for (size_t s = 0; s < flags.size(); s++) out[alloc.slots()[s].stable_id] = flags[s];
+    return out;
+}
+
+// The kept part kAdminKeptPartsFile names for each slot of a dir that names one, both by the stable
+// id the sidecar of `slots_dir` (the dir's own where empty) gives the slot.
+std::map<uint64_t, uint64_t> kept_parts_by_id(const std::string& dir, const std::string& slots_dir) {
+    gc::id_alloc::IdAllocator alloc;
+    REQUIRE(alloc.load_previous((slots_dir.empty() ? dir : slots_dir) + "/admin_polygons.osm_ids"));
+    const std::vector<char> bytes = read_file(dir + "/" + kAdminKeptPartsFile);
+    std::vector<uint32_t> kept;
+    side_blocks::decode(kAdminKeptPartsFile, reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(),
+                        [&](const uint32_t* values, size_t count) { kept.insert(kept.end(), values, values + count); });
+    REQUIRE(kept.size() == alloc.slots().size());
+    std::map<uint64_t, uint64_t> out;
+    for (size_t s = 0; s < kept.size(); s++)
+        if (kept[s] != NO_DATA) out[alloc.slots()[s].stable_id] = alloc.slots().at(kept[s]).stable_id;
     return out;
 }
 
@@ -175,4 +194,48 @@ TEST(object_parts_a_point_in_every_part_of_a_boundary_is_in_it) {
     const std::vector<std::string> answers = answers_of(parts.f, "object-parts-answers", points);
     REQUIRE(answers.size() == points.size());
     for (const std::string& answer : answers) CHECK(names(answer, "state", "Tokyo"));
+}
+
+TEST(object_parts_each_part_left_out_names_its_own_relation_s_kept_part_in_every_dir) {
+    // Two counties named Weston, one name, country, level and rank, place search's key of a
+    // boundary: each of a large part and a small one, the first's small part beside the second's
+    // large one and far from its own. With Tokyo's two parts left out beside its label's.
+    Fixture f;
+    f.country(0, 0, 10, 10, "Testland", "US");
+    const int64_t label = f.node(5.5, 5.5, {{"name", "Tokyo"}, {"place", "state"}});
+    const int64_t tokyo = f.relation(Fixture::boundary_tags(4, "Tokyo"),
+                                     {f.square(1, 1, 3, 3), f.square(5, 5, 6.5, 6.5), f.square(8, 8, 8.5, 8.5)},
+                                     {{OsmType::Node, label, "label"}});
+    const int64_t first =
+        f.relation(Fixture::boundary_tags(6, "Weston"), {f.square(1, 6, 2.5, 7.5), f.square(7, 3.1, 7.4, 3.5)});
+    const int64_t second =
+        f.relation(Fixture::boundary_tags(6, "Weston"), {f.square(6.5, 2, 8, 3), f.square(3.5, 8, 3.8, 8.3)});
+    const ScratchDir root("object-parts-kept");
+    const std::string pbf = root.path() + "/fixture.osm.pbf", out = root.path() + "/out";
+    write_test_pbf(pbf, f.objects(), 1000);
+    REQUIRE(gctest::run({GEOCODER_BUILD_INDEX_BIN, out, pbf, "--multi-output", "--multi-quality"}, root.path() + "/build.log"));
+
+    const std::string exact = out + "/planet/quality/exact";
+    for (const auto& [dir, slots] : std::vector<std::pair<std::string, std::string>>{
+             {exact, ""}, {out + "/planet/quality/simplified", exact}, {out + "/planet/admin-minimal", ""}}) {
+        const std::map<uint64_t, AdminPart> parts = admin_parts_by_id(dir, slots);
+        // A relation's rings by area, smallest first.
+        const auto by_area = [&](int64_t relation) {
+            std::vector<std::pair<float, uint64_t>> rings;
+            for (const auto& [id, part] : parts) {
+                if (id >> 16 != static_cast<uint64_t>(relation)) continue;
+                float area;
+                std::memcpy(&area, part.row.data() + 8, 4);
+                rings.push_back({area, id});
+            }
+            std::sort(rings.begin(), rings.end());
+            return rings;
+        };
+        const auto t = by_area(tokyo), a = by_area(first), b = by_area(second);
+        REQUIRE(t.size() == 3u && a.size() == 2u && b.size() == 2u);
+        // Tokyo keeps its label's part, the middle one; each Weston keeps its large part.
+        const std::map<uint64_t, uint64_t> expected{{t[0].second, t[1].second}, {t[2].second, t[1].second},
+                                                    {a[0].second, a[1].second}, {b[0].second, b[1].second}};
+        CHECK((kept_parts_by_id(dir, slots) == expected));
+    }
 }

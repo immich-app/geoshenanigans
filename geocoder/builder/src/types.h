@@ -271,6 +271,14 @@ struct AdminOwnName {
 };
 static_assert(sizeof(AdminOwnName) == 8, "AdminOwnName must be 8 bytes");
 
+// The kept part of each part left out, a side file of admin_polygons.bin
+// (side_blocks.h): a polygon's value is the slot of the one part of its
+// object place search keeps where ADMIN_RANK_SECONDARY_PART flags the
+// polygon, NO_DATA for every other (object_parts.h kept_parts). Place search
+// answers for a part left out with that part alone: no field of the records
+// tells two namesake objects apart, and the Immich set ships no OSM ids.
+inline constexpr const char* kAdminKeptPartsFile = "admin_kept_parts.bin";
+
 inline AdminPolygonRecord admin_polygon_record(const AdminPolygon& p, uint32_t ring_offset) {
     if (p.admin_level > 15 || p.place_type_override > 15)
         throw std::logic_error("an admin level or place type past 4 bits");

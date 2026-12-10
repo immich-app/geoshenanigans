@@ -691,6 +691,11 @@ pub const ADMIN_CODES_MAX: usize = 65_535;
 /// a polygon, its own among its linked node's (results.py:606), and its search finds it by them.
 pub const ADMIN_OWN_NAMES_FILE: &str = "admin_own_names.bin";
 const ADMIN_OWN_NAME_BYTES: u64 = 8;
+/// The side file of admin_polygons.bin (side_blocks.rs) that gives a part place search leaves out
+/// (AdminPolygon::secondary_part) the slot of the one part of its object it keeps, NO_DATA every
+/// other polygon (builder types.h kAdminKeptPartsFile). No field of the records tells namesake
+/// objects apart; reverse geocoding reads every part alike and never this.
+pub const ADMIN_KEPT_PARTS_FILE: &str = "admin_kept_parts.bin";
 
 /// An admin polygon: its admin_polygons.bin record, with its ring block's length.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1710,6 +1715,9 @@ pub struct Index {
     pub admin_polygons: AdminRecords,
     /// admin_own_names.bin (ADMIN_OWN_NAMES_FILE); none in a dir without it.
     pub admin_own_names: Option<FileBytes>,
+    /// Per admin polygon: the kept part of a part place search leaves out (ADMIN_KEPT_PARTS_FILE,
+    /// Index::kept_part); none in a dir without it.
+    pub admin_kept_parts: Option<SideBlocks>,
     pub admin_geometry: AdminGeometry,
     pub poi_index: Option<CellPairs>,
     pub poi_records: Option<PoiRecords>,
@@ -2153,6 +2161,9 @@ impl Index {
         if let Some(bytes) = admin_own_names.as_ref().filter(|b| b.len() % ADMIN_OWN_NAME_BYTES != 0) {
             return Err(format!("{dir}/{ADMIN_OWN_NAMES_FILE}: {} bytes, not records of {ADMIN_OWN_NAME_BYTES}", bytes.len()));
         }
+        let admin_polygons = AdminRecords::open(mmap_file(&format!("{dir}/admin_polygons.bin"))?, mmap_file(&format!("{dir}/{ADMIN_RING_INDEX_FILE}"))?, dir)?;
+        let admin_kept_parts =
+            load_side(dir, ADMIN_KEPT_PARTS_FILE, "admin_polygons.bin", Some(u64::from(admin_polygons.len())))?;
 
         let mut index = Index {
             geo_index,
@@ -2161,8 +2172,9 @@ impl Index {
             interps,
             interp_postcodes,
             admin_index,
-            admin_polygons: AdminRecords::open(mmap_file(&format!("{dir}/admin_polygons.bin"))?, mmap_file(&format!("{dir}/{ADMIN_RING_INDEX_FILE}"))?, dir)?,
+            admin_polygons,
             admin_own_names,
+            admin_kept_parts,
             admin_geometry: AdminGeometry::load(dir)?,
             poi_index,
             poi_records,
@@ -2296,6 +2308,12 @@ impl Index {
 
     pub fn admin_polygon(&self, idx: u32) -> Option<AdminPolygon> {
         self.admin_polygon_record(idx).filter(|ap| ap.name_id != NO_DATA)
+    }
+
+    /// The part place search keeps of the object whose part polygon `idx` is, where search leaves
+    /// that part out (ADMIN_KEPT_PARTS_FILE); None for every other polygon.
+    pub fn kept_part(&self, idx: u32) -> Option<u32> {
+        self.admin_kept_parts.as_ref()?.get(idx).filter(|&slot| slot != NO_DATA)
     }
 
     /// The own name of polygon `idx` where it goes by the English name of the place node it links
@@ -6033,6 +6051,7 @@ mod query_tests {
             admin_index,
             admin_polygons: AdminRecords::open(FileBytes::Owned(polygons), FileBytes::Owned(ring_index), "fixture").unwrap(),
             admin_own_names: None,
+            admin_kept_parts: None,
             admin_geometry: AdminGeometry::new(FileBytes::Owned(rings), FileBytes::Owned(arc_index), FileBytes::Owned(arc_vertices)),
             poi_index: None,
             poi_records: None,
@@ -13904,6 +13923,7 @@ mod admin_scan_tests {
             admin_index: CellPairs::open(FileBytes::Owned(cells), FileBytes::Owned(entries), cell_pairs::ADMIN, DEFAULT_ADMIN_CELL_LEVEL).unwrap(),
             admin_polygons: AdminRecords::open(FileBytes::Owned(polygons), FileBytes::Owned(ring_index), "fixture").unwrap(),
             admin_own_names: None,
+            admin_kept_parts: None,
             admin_geometry: AdminGeometry::new(FileBytes::Owned(ring_blocks), FileBytes::Owned(arc_index), FileBytes::Owned(arc_vertices)),
             poi_index: None, poi_records: None, poi_vertices: None, poi_radius: None, poi_vertex_file: None,
             poi_meta: PoiMeta { categories: std::collections::HashMap::new() },

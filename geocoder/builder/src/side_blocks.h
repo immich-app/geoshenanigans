@@ -84,6 +84,7 @@ inline constexpr SideFile SIDE_FILES[] = {
     {"admin_chains", "admin_chains.bin"},
     {"poi_chains", "poi_chains.bin"},
     {"poi_radius", "poi_radius.bin"},
+    {"admin_kept_parts", "admin_kept_parts.bin"},
 };
 
 // Every refusal names the file it is of.

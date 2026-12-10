@@ -107,7 +107,9 @@ stored once; those two files are what the tiers differ in, and the boxes in
 tier stores them), so each tier's rings and ring index are its own.
 `admin_own_names.bin` beside them (and in the admin-minimal dir) holds the
 own name of each polygon that goes by the English name of the place node it
-links, which the addr:city crosscheck and place search read too.
+links, which the addr:city crosscheck and place search read too, and
+`admin_kept_parts.bin` the part place search keeps of each multi-part
+boundary, for each part it leaves out, which place search alone reads.
 
 ### POI directory (optional, pick one)
 

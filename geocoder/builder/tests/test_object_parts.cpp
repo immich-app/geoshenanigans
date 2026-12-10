@@ -134,3 +134,28 @@ TEST(object_parts_a_poi_keeps_its_largest_ring_whichever_ring_it_is) {
     const std::vector<double> areas{1.0, 5.0, 1.0};
     CHECK((secondary_poi_rings(records, ids, [&](uint32_t i) { return areas[i]; }) == std::vector<uint32_t>{0, 2}));
 }
+
+TEST(object_parts_each_part_left_out_names_its_own_object_s_kept_part) {
+    // Relations 100 and 300 share a name, level and rank (namesakes); their
+    // parts come interleaved. Relation 200 is whole, record 6 a tombstone of
+    // no object.
+    const std::vector<uint64_t> objects{100, 300, 100, 300, 100, 200, 0};
+    const std::vector<bool> left_out{true, false, false, true, true, false, false};
+    const std::vector<uint32_t> kept = kept_parts(
+        objects.size(), [&](uint32_t r) { return objects[r]; }, [&](uint32_t r) { return bool(left_out[r]); });
+    CHECK((kept == std::vector<uint32_t>{2, NO_DATA, NO_DATA, 1, 2, NO_DATA, NO_DATA}));
+}
+
+TEST(object_parts_an_object_left_out_without_one_kept_part_is_refused) {
+    // Every part of relation 100 left out, and relation 300 of two kept parts
+    // beside one left out: neither is what the flags write.
+    const auto refusal = [](std::vector<bool> left_out) {
+        const std::vector<uint64_t> objects{100, 100, 100};
+        const auto object = [&](uint32_t r) { return objects[r]; };
+        return gctest::refusal_of<std::logic_error>(
+            [&] { kept_parts(objects.size(), object, [&](uint32_t r) { return bool(left_out[r]); }); });
+    };
+    CHECK(refusal({true, true, true}) == "object 100: 0 parts kept beside 3 left out");
+    CHECK(refusal({false, false, true}) == "object 100: 2 parts kept beside 1 left out");
+    CHECK(refusal({false, false, false}).empty());
+}

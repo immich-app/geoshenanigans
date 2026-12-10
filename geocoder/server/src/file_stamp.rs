@@ -37,10 +37,12 @@ impl FileStamp {
 }
 
 /// The geocoder files an index is derived from: the records its postings point at, the string
-/// tiers of their names (the polygons' own names beside them among them) and the boundary
+/// tiers of their names (the polygons' own names beside them among them), the kept part of each
+/// part it leaves out and the boundary
 /// geometry its label points come from, the boundary tier's own arcs and rings among it (a
 /// tier's rings box its own arcs, so its ring offsets are its own too).
-pub const DATASET_FILES: [&str; 22] = [
+pub const DATASET_FILES: [&str; 23] = [
+    "admin_kept_parts.bin",
     "admin_own_names.bin",
     "admin_polygons.bin",
     "admin_ring_index.bin",
