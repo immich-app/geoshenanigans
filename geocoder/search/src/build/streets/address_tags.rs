@@ -7,27 +7,33 @@ use crate::index::{entities::EntityTable, terms::TermSource, Dictionary};
 pub(super) struct NameLookup {
     terms: Dictionary,
     entities: EntityTable,
-    /// The parts search leaves out of each object with their bounding boxes, by the part it keeps
-    /// (Index::kept_part).
-    left_out: HashMap<u32, Vec<(u32, Envelope)>>,
+    /// Every part of each object search leaves parts of out, the kept part first, with its own
+    /// bounding box, by the part it keeps (Index::kept_part).
+    objects: HashMap<u32, Vec<(u32, Envelope)>>,
 }
 impl NameLookup {
     pub fn open(dir: &Path, n: u32, geo: &Index) -> io::Result<Self> {
-        let left_out = super::super::sources::left_out_parts(geo)
+        let objects = super::super::sources::left_out_parts(geo)
             .into_iter()
-            .map(|(kept, parts)| (kept, parts.into_iter().filter_map(|s| Some((s, bounds(geo, s)?))).collect()))
+            .map(|(kept, parts)| {
+                let parts = std::iter::once(kept).chain(parts);
+                (kept, parts.filter_map(|s| Some((s, bounds(geo, s)?))).collect())
+            })
             .collect();
         Ok(Self {
             terms: Dictionary::open(dir, n, crate::profile::Profile::Full)?,
             entities: EntityTable::open(dir)?,
-            left_out,
+            objects,
         })
     }
 
-    /// Area polygon `slot` with its bounding box `bounds`, then the parts search leaves out of its
-    /// object with theirs.
-    fn object(&self, slot: u32, bounds: Envelope) -> impl Iterator<Item = (u32, Envelope)> + '_ {
-        std::iter::once((slot, bounds)).chain(self.left_out.get(&slot).into_iter().flatten().copied())
+    /// The parts of candidate `c` with their bounding boxes: a place node's box, or every part of an
+    /// area's object, which Nominatim matches an area by (search_name and location_area_large hold
+    /// the whole geometry).
+    fn parts<'c>(&'c self, c: &'c Candidate) -> impl Iterator<Item = (u32, Envelope)> + 'c {
+        let object = self.objects.get(&c.entity.record()).filter(|_| c.entity.kind() == K::Area);
+        let own = object.is_none().then_some((c.entity.record(), c.footprint));
+        own.into_iter().chain(object.into_iter().flatten().copied())
     }
 }
 struct Candidate {
@@ -80,10 +86,8 @@ impl<'a> AreaMatches<'a> {
                 let d = if c.entity.kind() == K::Place {
                     envelope.distance(c.centre)
                 } else {
-                    // Nominatim measures to an area's whole geometry, every part of its object
-                    // (search_name's geometry column).
                     lookup
-                        .object(c.entity.record(), c.footprint)
+                        .parts(c)
                         .filter(|&(_, b)| envelope.gap(b) <= STREET_LINK_REACH_DEG)
                         .map(|(slot, _)| polygon_distance(geo, slot, envelope, STREET_LINK_REACH_DEG))
                         .fold(f64::INFINITY, f64::min)
@@ -111,12 +115,17 @@ impl<'a> AreaMatches<'a> {
             ADDR_TAG_RANKS.iter().find(|(k, c, _, _)| *k == kind && (c.is_empty() || c.contains(&&cc)))?;
         let &(lo, hi) = ADDR_TAG_RANK_BANDS.iter().find(|&&(lo, hi)| (lo..=hi).contains(address))?;
         let extent = query_server::reverse_place_diameter(*search);
+        let geo = names.records.geo;
         found
             .candidates
             .get_or_insert_with(|| lookup.candidates(names, &found.keys))
             .iter()
-            .filter(|c| c.country == cc && (lo..=hi).contains(&c.rank) && overlaps(envelope, c.footprint, extent))
-            .map(|c| (c, intersects(names.records.geo, c, envelope), envelope.distance(c.centre)))
+            .filter(|c| c.country == cc && (lo..=hi).contains(&c.rank))
+            .filter_map(|c| {
+                let mut near = lookup.parts(c).filter(|&(_, b)| overlaps(envelope, b, extent)).peekable();
+                near.peek()?;
+                Some((c, near.any(|part| intersects(geo, c, part, envelope)), envelope.distance(c.centre)))
+            })
             .min_by(|a, b| b.1.cmp(&a.1).then(a.2.total_cmp(&b.2)).then(a.0.entity.cmp(&b.0.entity)))
             .map(|(c, _, _)| c.entity)
     }
@@ -179,14 +188,15 @@ fn overlaps(first: Envelope, second: Envelope, expand: f64) -> bool {
     let [a, b, c, d] = second.0;
     s <= c + expand && w <= d + expand && n >= a - expand && e >= b - expand
 }
-fn intersects(geo: &Index, candidate: &Candidate, feature: Envelope) -> bool {
-    if !overlaps(candidate.footprint, feature, 0.) {
+/// Whether `part` of `candidate`, a polygon slot with its bounding box, meets `feature`.
+fn intersects(geo: &Index, candidate: &Candidate, (slot, bounds): (u32, Envelope), feature: Envelope) -> bool {
+    if !overlaps(bounds, feature, 0.) {
         return false;
     }
     if candidate.entity.kind() == K::Place {
         return true;
     }
-    polygon_distance(geo, candidate.entity.record(), feature, 0.) == 0.
+    polygon_distance(geo, slot, feature, 0.) == 0.
 }
 
 /// The bounding box of polygon `slot`'s vertices; None for a polygon without rings.

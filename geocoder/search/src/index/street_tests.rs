@@ -1606,6 +1606,45 @@ fn a_house_of_an_addr_place_in_a_left_out_part_is_filed_under_its_boundary_round
 }
 
 #[test]
+fn an_addr_city_near_a_left_out_part_takes_every_name_of_its_boundary() {
+    use crate::{
+        profile::{MatchMode, Profile, SearchRequest},
+        query::exec::CoreSearch,
+        result::ResultKind,
+    };
+    // Weston also goes by Bexley and keeps a part far off; the builder flags its island. A house on
+    // a street just off the island gives addr:city Bexley. Nominatim resolves an address tag
+    // against an area's whole geometry, every part of its object (location_area_large), so the
+    // house takes all of Weston's address words, and Weston finds it.
+    let tmp = TempDir::new("addr-city-near-a-left-out-part");
+    let mut f = Geo::default();
+    let australia = f.boundary("Australia", 2, [0., 0., 1., 1.]);
+    f.country(australia, *b"AU");
+    let weston = f.boundary("Weston", 8, [0., 0., 0.1, 0.1]);
+    f.area_tags(weston, &[("name", "Weston"), ("alt_name", "Bexley")]);
+    let island = f.boundary_part(weston, [0.6, 0.6, 0.7, 0.7]);
+    f.secondary_part(island, weston);
+    f.street("Main Street", &[(0.72, 0.71), (0.72, 0.73)]);
+    f.address("7", 0.7201, 0.72, Some("Main Street"), None);
+    let full = filed_fixture(&tmp.0, f, &[&[("highway", "residential")]], &[&[("addr:city", "Bexley")]]);
+    let set = tmp.0.join("data");
+    let geo = query_server::Index::load(
+        set.to_str().unwrap(),
+        query_server::DEFAULT_STREET_CELL_LEVEL,
+        query_server::DEFAULT_ADMIN_CELL_LEVEL,
+        query_server::DEFAULT_SEARCH_DISTANCE,
+    )
+    .unwrap();
+    let engine = CoreSearch::full(&full, &geo, &set).unwrap();
+    let houses = |q: &str| {
+        let req = SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new(q, Profile::Full) };
+        engine.search(&req).unwrap().results.iter().filter(|h| h.result.kind == ResultKind::House).count()
+    };
+    assert_eq!(houses("Main Street 7, Bexley"), 1);
+    assert_eq!(houses("Main Street 7, Weston"), 1);
+}
+
+#[test]
 fn a_house_shows_an_addr_place_that_names_no_place_it_was_filed_under() {
     use crate::{
         profile::{MatchMode, Profile, SearchRequest},
