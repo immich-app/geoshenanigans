@@ -505,30 +505,6 @@ fn a_linked_settlement_displays_its_stored_label_on_the_device() {
     assert_eq!(answer.results[0].immich.name, "Lakeside");
 }
 
-#[test]
-fn a_boundary_displays_its_settlement_on_the_part_containing_its_label() {
-    let tmp = TempDir::new("multipart-city");
-    let set = tmp.0.join("set");
-    let mut f = Geo::default();
-    let island = f.boundary("Westport", 8, [10., 10., 12., 12.]);
-    let mainland = f.boundary_part(island, [0., 0., 1., 1.]);
-    let label = f.place("Westport City", 0, 0.25, 0.25);
-    f.claim(island, label);
-    let geo = f.load(&set);
-    let profile = Profile::Immich;
-    let opts = BuildOpts::new(tmp.0.join("runs"));
-    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &opts).unwrap();
-    let core = CoreIndex::open(&tmp.0).unwrap();
-    let engine = CoreSearch::new(&core, &geo, &set).unwrap();
-    let found = engine.search(&SearchRequest::new("Westport", profile)).unwrap();
-    let hit = |slot| found.results.iter().find(|m| m.result.target.entity().unwrap().record() == slot).unwrap();
-    assert_eq!(
-        (hit(mainland).kind, hit(mainland).immich.name.as_str(), hit(mainland).result.point),
-        (crate::model::Kind::Linked, "Westport City", (0.25, 0.25))
-    );
-    assert_eq!((hit(island).kind, hit(island).immich.name.as_str()), (crate::model::Kind::Area, "Westport"));
-}
-
 /// The area entities of the core index at `dir`, by polygon slot.
 fn area_slots(dir: &std::path::Path) -> Vec<u32> {
     let core = CoreIndex::open(dir).unwrap();
@@ -569,28 +545,42 @@ fn a_boundary_of_parts_answers_once_by_the_part_it_keeps_and_its_namesake_still_
 #[test]
 fn a_boundary_whose_label_lies_in_a_smaller_part_answers_once_there() {
     // The node claims the largest part, the island, but lies in the mainland, the part the builder
-    // keeps: the one answer is the settlement at its node.
-    let tmp = TempDir::new("one-row-label-part");
-    let set = tmp.0.join("set");
-    let mut f = Geo::default();
-    let island = f.boundary("Westport", 8, [10., 10., 12., 12.]);
-    let mainland = f.boundary_part(island, [0., 0., 1., 1.]);
-    f.secondary_part(island);
-    let label = f.place("Westport City", 0, 0.25, 0.25);
-    f.claim(island, label);
-    let geo = f.load(&set);
-    let profile = Profile::Immich;
-    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
-    assert_eq!(area_slots(&tmp.0), [mainland]);
-    let core = CoreIndex::open(&tmp.0).unwrap();
-    let engine = CoreSearch::new(&core, &geo, &set).unwrap();
-    let found = engine.search(&SearchRequest::new("Westport", profile)).unwrap();
-    let answers: Vec<_> = found
-        .results
-        .iter()
-        .map(|m| (m.result.target.entity().unwrap().record(), m.kind, m.immich.name.as_str(), m.result.point))
-        .collect();
-    assert_eq!(answers, [(mainland, crate::model::Kind::Linked, "Westport City", (0.25, 0.25))]);
+    // keeps: the one answer is the settlement at its node. Where this tier's rings, simplified,
+    // leave the node just outside the mainland, the mainland still answers as the settlement.
+    let (mut got, mut want) = (Vec::new(), Vec::new());
+    for (node, point) in [((0.25, 0.25), Some((0.25, 0.25))), ((0.25, 1.0001), None)] {
+        let tmp = TempDir::new("one-row-label-part");
+        let set = tmp.0.join("set");
+        let mut f = Geo::default();
+        let island = f.boundary("Westport", 8, [10., 10., 12., 12.]);
+        let mainland = f.boundary_part(island, [0., 0., 1., 1.]);
+        f.secondary_part(island);
+        let label = f.place("Westport City", 0, node.0, node.1);
+        f.claim(island, label);
+        let geo = f.load(&set);
+        for profile in [Profile::Immich, Profile::Full] {
+            let out = tmp.0.join(profile.as_str());
+            let opts = BuildOpts::new(out.join("runs"));
+            build_core(&geo, &core_stamps(&set).unwrap(), &set, &out, profile, &opts).unwrap();
+            assert_eq!(area_slots(&out), [mainland]);
+            let core = CoreIndex::open(&out).unwrap();
+            let engine = CoreSearch::new(&core, &geo, &set).unwrap();
+            let found = engine.search(&SearchRequest::new("Westport", profile)).unwrap();
+            let answers: Vec<_> = found
+                .results
+                .iter()
+                .map(|m| (m.result.target.entity().unwrap().record(), m.kind, m.result.name.to_string()))
+                .collect();
+            got.push((node, profile, answers));
+            // Only the Immich profile shows a linked boundary by its label node's stored name.
+            let name = if profile == Profile::Immich { "Westport City" } else { "Westport" };
+            want.push((node, profile, vec![(mainland, crate::model::Kind::Linked, name.to_string())]));
+            if let Some(point) = point {
+                assert_eq!(found.results[0].result.point, point, "{profile:?}");
+            }
+        }
+    }
+    assert_eq!(got, want);
 }
 
 #[test]

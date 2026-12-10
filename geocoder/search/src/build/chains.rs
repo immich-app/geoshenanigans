@@ -127,7 +127,8 @@ pub(super) fn build(
     profile: Profile,
 ) -> io::Result<(u32, counts::NamedRows)> {
     let mut points = PointChains::new(records.geo);
-    // An entity in a part left out of search is in its kept part too, the part the area's words name.
+    // An entity in a part left out of search is in its kept part too, the part the area's words
+    // name, which a label of the boundary names too.
     let kept = KeptParts::new(records.geo);
     let budget = opts.mem_mb << 20;
     let dict = set.join(CHAIN_DICTIONARY);
@@ -144,7 +145,7 @@ pub(super) fn build(
     let mut key = Vec::new();
     // Ring chunk boxes omit the southern edge. Keep the exact extrema from the vertex pass.
     let mut details = match profile {
-        Profile::Immich => counts::AreaDetails::Device(records.geo),
+        Profile::Immich => counts::AreaDetails::Device(records.geo, &kept),
         Profile::Full => {
             let file = std::fs::File::options().read(true).write(true).create_new(true).open(tmp.join("bounds"))?;
             file.set_len(u64::from(records.geo.admin_polygon_count()) * AREA_DETAIL_BYTES as u64)?;

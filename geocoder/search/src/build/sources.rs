@@ -250,42 +250,39 @@ impl KeptParts {
     pub(crate) fn with_kept(&self, slot: u32) -> impl Iterator<Item = u32> + '_ {
         std::iter::once(slot).chain(self.of(slot))
     }
+
+    /// The part whose search result a hidden label node is: the part of its boundary the builder
+    /// keeps. The node claims the largest part, which the builder keeps unless the node lies in
+    /// another part by the exact rings; it then keeps that part and flags the claimed one. A tier's
+    /// own rings, simplified or on a coarser grid, can leave the node outside the part kept, so
+    /// they only tell apart the kept parts of namesake boundaries of one key: the one the node
+    /// lies in, else the one with a vertex nearest it, else the first.
+    pub(crate) fn label_part(&self, geo: &Index, node: &query_server::PlaceNode) -> u32 {
+        let owner = node.parent_poly_id;
+        let kept: Vec<u32> = self.of(owner).collect();
+        if kept.len() <= 1 {
+            return kept.first().copied().unwrap_or(owner);
+        }
+        let point = query_server::AdminPoint::new(node.lat.into(), node.lng.into());
+        let (lat, lon) = point.degrees();
+        let distance = |slot: u32| {
+            let Some(part) = geo.admin_polygon(slot) else { return f64::INFINITY };
+            if geo.admin_geometry.contains_once(&part, point) {
+                return 0.0;
+            }
+            let mut nearest = f64::INFINITY;
+            geo.admin_geometry.for_each_vertex(&part, |v| {
+                let (vlat, vlon) = v.degrees();
+                nearest = nearest.min((vlat - lat).hypot(vlon - lon));
+            });
+            nearest
+        };
+        let nearest = kept.into_iter().map(|slot| (distance(slot), slot)).min_by(|a, b| a.0.total_cmp(&b.0));
+        nearest.map_or(owner, |(_, slot)| slot)
+    }
 }
 
-/// A hidden node claims the largest part of its boundary. Its search result belongs to
-/// the part at the node, which can be a different island of the same multipolygon.
-pub(crate) fn label_part(geo: &Index, node: &query_server::PlaceNode) -> u32 {
-    use query_server::{boundary_key, AdminPoint, ID_MASK, INTERIOR_FLAG};
-    let owner = node.parent_poly_id;
-    let point = AdminPoint::new(node.lat.into(), node.lng.into());
-    let (lat, lon) = point.degrees();
-    let cell = query_server::cell_id_at_level(lat, lon, geo.admin_cell_level);
-    geo.admin_index.with_ids(cell, |entries| {
-        if entries.contains(&(owner | INTERIOR_FLAG)) {
-            return owner;
-        }
-        let Some(poly) = geo.admin_polygon(owner) else { return owner };
-        // Match linked_centre's boundary key. Distinct namesake relations can share
-        // it, so the containing polygon decides in that case too.
-        let key = boundary_key(&poly);
-        for &entry in entries {
-            let slot = entry & ID_MASK;
-            if slot == owner {
-                continue;
-            }
-            let Some(part) = geo.admin_polygon(slot) else { continue };
-            if boundary_key(&part) == key
-                && (entry & INTERIOR_FLAG != 0 || geo.admin_geometry.contains_once(&part, point))
-                && !geo.admin_geometry.contains_once(&poly, point)
-            {
-                return slot;
-            }
-        }
-        owner
-    })
-}
-
-pub(super) fn device_labels(geo: &Index) -> Vec<(u32, u32)> {
+pub(super) fn device_labels(geo: &Index, kept: &KeptParts) -> Vec<(u32, u32)> {
     let mut labels = Vec::new();
     if let Some(places) = &geo.places {
         let first = places.visible();
@@ -293,7 +290,7 @@ pub(super) fn device_labels(geo: &Index) -> Vec<(u32, u32)> {
             if node._pad1 & query_server::PLACE_FLAG_LABEL_OF == 0 {
                 return;
             }
-            let slot = label_part(geo, &node);
+            let slot = kept.label_part(geo, &node);
             if let Some(poly) = geo.admin_polygon(slot) {
                 let (kind, typ) = crate::entities::boundary_kind_and_type(&poly, Some(&node));
                 let settlement = kind == crate::model::Kind::Linked && crate::model::is_populated_place_type(&typ);
@@ -364,9 +361,10 @@ impl<'a> CoreRecords<'a> {
         let labels = self.display_labels.get_or_init(|| {
             let mut labels = Vec::new();
             if let Some(places) = &self.geo.places {
+                let kept = KeptParts::new(self.geo);
                 places.for_nodes(places.visible(), places.count(), |id, node| {
                     if node._pad1 & query_server::PLACE_FLAG_LABEL_OF != 0 {
-                        labels.push((node.parent_poly_id, id));
+                        labels.push((kept.label_part(self.geo, &node), id));
                     }
                 });
             }
@@ -778,7 +776,7 @@ mod tests {
         let label = f.place("Westport", 0, 2., 2.);
         f.claim(owner, label);
         let geo = f.load(&tmp.0);
-        let slots: Vec<_> = device_labels(&geo).into_iter().map(|(slot, _)| slot).collect();
+        let slots: Vec<_> = device_labels(&geo, &KeptParts::new(&geo)).into_iter().map(|(slot, _)| slot).collect();
         assert_eq!(slots, [owner]);
     }
 
