@@ -330,7 +330,7 @@ pub struct CoreRecords<'a> {
     areas: Option<&'a crate::index::areas::AreaRanges>,
     members: Option<&'a (crate::index::BlobTable, SideBlocks)>,
     osm: [Option<OsmRows>; 3],
-    boundary_parts: std::sync::OnceLock<std::collections::HashMap<OsmRef, Box<[u32]>>>,
+    object_rows: [std::sync::OnceLock<std::collections::HashMap<u64, Box<[u32]>>>; 3],
     raster: [Option<SideBlocks>; 3],
     classes: Option<(SideBlocks, Box<[Box<str>]>)>,
     poi_addresses: Option<crate::tags::TagBlob>,
@@ -441,7 +441,7 @@ impl<'a> CoreRecords<'a> {
             areas,
             members: None,
             osm,
-            boundary_parts: Default::default(),
+            object_rows: Default::default(),
             raster,
             display_labels: Default::default(),
             classes,
@@ -449,20 +449,25 @@ impl<'a> CoreRecords<'a> {
         })
     }
 
-    pub(crate) fn boundary_parts(&self, osm: OsmRef) -> &[u32] {
-        let Some(rows) = &self.osm[EntityKind::Area as usize] else { return &[] };
-        self.boundary_parts
+    /// The records of `kind` that OSM object `osm` has where it has several: the builder writes
+    /// each outer ring of a relation as a record of its own. Empty for an object of one record.
+    pub(crate) fn object_rows(&self, kind: EntityKind, osm: OsmRef) -> &[u32] {
+        let Some(rows) = self.osm[kind as usize].as_ref().filter(|_| osm.kind == OsmKind::Relation) else {
+            return &[];
+        };
+        self.object_rows[kind as usize]
             .get_or_init(|| {
-                let mut ids: Vec<_> = (0..self.sizes[EntityKind::Area as usize])
-                    .filter_map(|slot| rows.get(slot).map(|osm| (osm, slot)))
+                // Only a relation has rings; the POI rows are mostly nodes, millions of them.
+                let mut ids: Vec<_> = (0..self.sizes[kind as usize])
+                    .filter_map(|slot| rows.get(slot).filter(|o| o.kind == OsmKind::Relation).map(|o| (o.id, slot)))
                     .collect();
-                ids.sort_unstable_by_key(|(osm, slot)| (osm.kind as u8, osm.id, *slot));
+                ids.sort_unstable();
                 ids.chunk_by(|a, b| a.0 == b.0)
                     .filter(|parts| parts.len() > 1)
                     .map(|parts| (parts[0].0, parts.iter().map(|&(_, slot)| slot).collect()))
                     .collect()
             })
-            .get(&osm)
+            .get(&osm.id)
             .map_or(&[], |slots| slots.as_ref())
     }
     pub(super) fn row(&self, e: EntityRef) -> Option<SourceRow> {

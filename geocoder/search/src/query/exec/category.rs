@@ -411,7 +411,7 @@ impl<'a> Vectors<'a, '_, '_> {
 
     fn complete_boundary(&self, anchor: &mut Anchor) {
         let Geometry::Area { osm: Some(osm), polygons } = &anchor.geometry else { return };
-        let parts = self.engine.records.boundary_parts(*osm);
+        let parts = self.engine.records.object_rows(EntityKind::Area, *osm);
         if parts.len() <= polygons.len() {
             return;
         }
