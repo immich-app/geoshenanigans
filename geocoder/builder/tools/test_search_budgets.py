@@ -70,7 +70,7 @@ class SearchBudgetsTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 sut.portable_bytes(directory, ["search_meta.json", "core.ent"], {"a": "123"})
 
-    def test_measures_each_aggregate_input_once_and_projects_each_available_selection(self):
+    def test_measures_each_distinct_input_once_and_every_regions_rows_come_from_measurements(self):
         from unittest import mock
         axes = {"mode": ["admin", "full"], "region": ["planet", "europe", "copy", "empty"], "quality": ["exact"],
                 "poi_tier": ["major"], "names": ["en", "all"]}
@@ -90,19 +90,42 @@ class SearchBudgetsTest(unittest.TestCase):
 
         def fake(out, binary, tasks, slots, ledger, widest=None):
             built.extend(tasks)
-            self.assertTrue(all(p.startswith("planet/") for t in tasks for p in t.paths))
-            return {t.key: {"search_bytes": 21 if "planet/en/place_tags.bin" in t.paths else 56, "search_scratch": 64}
+            return {t.key: {"search_bytes": (21 if any(p.endswith("/en/place_tags.bin") for p in t.paths) else 56)
+                            + (100 if t.paths[0].startswith("europe/") else 0), "search_scratch": 64}
                     for t in tasks}
         with mock.patch.object(sut, "measure_all", side_effect=fake):
             got = sut.publish(cfg, ".", "planet", "place-search", 1)
-        self.assertEqual(len({t.key[0] for t in built}), 2)
+        # The planet's two and Europe's two; the copy's inputs are the planet's.
+        self.assertEqual(len({t.key[0] for t in built}), 4)
         self.assertEqual(len(got), 12)
         self.assertEqual(got["copy/admin/exact/major/en"], got["planet/admin/exact/major/en"])
         for axis in ("admin", "full"):
             self.assertEqual(got[f"planet/{axis}/exact/major/all"]["search_bytes"], 56)
             self.assertEqual(got[f"planet/{axis}/exact/major/en"]["search_bytes"], 21)
-            self.assertEqual(got[f"europe/{axis}/exact/major/en"]["search_bytes"], sut.project(
-                21, {"place_nodes.bin": 100}, {"place_nodes.bin": 20}))
+            self.assertEqual(got[f"europe/{axis}/exact/major/all"], {"search_bytes": 156, "search_scratch": 64})
+            self.assertEqual(got[f"europe/{axis}/exact/major/en"], {"search_bytes": 121, "search_scratch": 64})
+
+    def test_regional_measurements_leave_the_planet_rows_as_they_were(self):
+        axes = {"mode": ["admin", "full"], "region": ["planet", "europe"], "quality": ["exact"], "poi_tier": ["major"],
+                "names": ["en"]}
+        cfg = {"axes": {a: {"values": dict.fromkeys(v, {})} for a, v in axes.items()},
+               "components": {f"mode.{m}": {"files": [f"{{region}}/{m}/place_nodes.bin"]} for m in axes["mode"]},
+               "constraints": [], "search_index": {"shipped": []},
+               "files": {f"{r}/{m}/place_nodes.bin": {"size_raw": 100 if r == "planet" else 30, "sha256": r + m}
+                         for r in axes["region"] for m in axes["mode"]}}
+
+        def sig(region, mode):
+            return sut.signature([f"{region}/{mode}/place_nodes.bin"], cfg["files"])
+        planet = {sig("planet", "admin"): {"search_bytes": 7 << 20, "search_scratch": 9 << 20},
+                  sig("planet", "full"): {"search_bytes": 11 << 20, "search_scratch": 13 << 20}}
+        europe = {sig("europe", m): {"search_bytes": 2, "search_scratch": 3} for m in axes["mode"]}
+        before = sut.publish(cfg, ".", "planet", None, 1, measured=planet)
+        after = sut.publish(cfg, ".", "planet", None, 1, measured={**planet, **europe})
+        rows = {f"planet/{m}/exact/major/en": planet[sig("planet", m)] for m in axes["mode"]}
+        self.assertEqual({k: v for k, v in before.items() if k.startswith("planet/")}, rows)
+        self.assertEqual({k: v for k, v in after.items() if k.startswith("planet/")}, rows)
+        self.assertEqual({k: v for k, v in after.items() if k.startswith("europe/")},
+                         {f"europe/{m}/exact/major/en": {"search_bytes": 2, "search_scratch": 3} for m in axes["mode"]})
 
     def test_format_3_scratch_covers_the_least_sort_budget_a_device_picks(self):
         from unittest import mock
@@ -132,26 +155,37 @@ class SearchBudgetsTest(unittest.TestCase):
         from unittest import mock
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
-            raw = out / "planet" / "place_nodes.bin"
-            raw.parent.mkdir()
-            raw.write_bytes(b"places")
-            axes = {"mode": ["admin"], "quality": ["exact"], "names": ["en"], "poi_tier": ["none"], "region": ["planet"]}
+            raw, regional = out / "planet" / "place_nodes.bin", out / "europe" / "place_nodes.bin"
+            for path, data in ((raw, b"places"), (regional, b"lieux")):
+                path.parent.mkdir()
+                path.write_bytes(data)
+            axes = {"mode": ["admin"], "quality": ["exact"], "names": ["en"], "poi_tier": ["none"],
+                    "region": ["planet", "europe"]}
             cfg = {"axes": {k: {"values": dict.fromkeys(v)} for k, v in axes.items()},
                    "components": {"mode.admin": {"files": ["{region}/place_nodes.bin"]}}, "search_index": {"shipped": []}}
-            files = sut.aggregate_files(cfg, out, "planet", 1)
+            files = sut.search_files(cfg, out, 1)
+            self.assertEqual(sorted(files), ["europe/place_nodes.bin", "planet/place_nodes.bin"])
             cfg["files"] = files
             budget = {"search_bytes": 200, "search_scratch": 400}
             with mock.patch.object(sut, "measure_all", side_effect=lambda o, b, tasks, *_: {
                     t.key: budget for t in tasks}) as build:
-                measured = sut.measure_aggregate(cfg, out, "planet", "binary", 1)
+                measured = sut.measure_catalog(cfg, out, "planet", "binary", 1)
                 table = sut.publish(cfg, out, "planet", None, 1, measured=measured)
                 self.assertEqual(build.call_count, 1)
-            self.assertEqual(list(table.values()), [budget])
-            for bad in ({}, {"obsolete": budget}, {k: {} for k in measured}):
+            self.assertEqual(table, {"planet/admin/exact/none/en": budget, "europe/admin/exact/none/en": budget})
+            for bad in ({}, {"obsolete": budget}, {k: {} for k in measured}, dict(measured, obsolete=budget)):
                 with self.subTest(bad=bad), self.assertRaises(ValueError):
                     sut.publish(cfg, out, "planet", None, 1, measured=bad)
+            # A regional input whose content changed since its measurement keeps the projection.
+            regional.write_bytes(b"orte")
+            cfg["files"] = sut.search_files(cfg, out, 1)
+            projected = sut.publish(cfg, out, "planet", None, 1, measured={
+                k: v for k, v in measured.items() if k in {sut.signature(["planet/place_nodes.bin"], cfg["files"])}})
+            self.assertEqual(projected["europe/admin/exact/none/en"], {
+                f: sut.project(budget[f], {"place_nodes.bin": len(b"places")}, {"place_nodes.bin": len(b"orte")})
+                for f in sut.FIELDS})
             raw.write_bytes(b"change")
-            cfg["files"] = sut.aggregate_files(cfg, out, "planet", 1)
+            cfg["files"] = sut.search_files(cfg, out, 1)
             with self.assertRaises(ValueError):
                 sut.publish(cfg, out, "planet", None, 1, measured=measured)
 
@@ -231,7 +265,7 @@ class DeviceRunnerTest(unittest.TestCase):
 
         def run():
             try:
-                sut.measure_aggregate(cfg, out, "planet", str(self.binary), jobs, **measure)
+                sut.measure_catalog(cfg, out, "planet", str(self.binary), jobs, **measure)
                 outcome.append(None)
             except Exception as error:
                 outcome.append(error)
@@ -280,13 +314,13 @@ class DeviceRunnerTest(unittest.TestCase):
             hashed.append(os.sched_getscheduler(0))
             return path.name
         with mock.patch.object(sut, "sha256", side_effect=sha256):
-            files = sut.aggregate_files(cfg, out, "planet", 2)
+            files = sut.search_files(cfg, out, 2)
         self.assertEqual(sorted(files), ["planet/ok1/ok1.bin", "planet/ok2/ok2.bin"])
         self.assertEqual(hashed, [os.SCHED_IDLE, os.SCHED_IDLE])
         self.assertEqual(os.sched_getscheduler(0), os.SCHED_OTHER)
 
         with mock.patch.dict(os.environ, FAKE_LOG=str(self.log)):
-            sut.measure_aggregate(cfg, out, "planet", str(self.binary), 2)
+            sut.measure_catalog(cfg, out, "planet", str(self.binary), 2)
         self.assertEqual([line[2] for line in self.lines("policy")], ["SCHED_IDLE"] * 4)
         self.assertEqual(os.sched_getscheduler(0), os.SCHED_OTHER)
 
@@ -354,7 +388,7 @@ class DeviceRunnerTest(unittest.TestCase):
         from unittest import mock
         cfg, out = self.catalog(["wide", "narrow"])
         with mock.patch.dict(os.environ, FAKE_LOG=str(self.log), FAKE_DELAY="0"):
-            got = sut.measure_aggregate(cfg, out, "planet", str(self.binary), 4)
+            got = sut.measure_catalog(cfg, out, "planet", str(self.binary), 4)
         caps = sorted((line[2], line[4]) for line in self.lines("start"))
         lean = str(sut.LEAN_DEVICE_CAP_BYTES)
         self.assertEqual([cap for name, cap in caps if name == "narrow.bin"], [lean, "none"])
@@ -374,6 +408,10 @@ class DeviceRunnerTest(unittest.TestCase):
         self.assertIs(ledger.claim(100), Admission.FITS)
 
 
+# What Europe's shipped core was built from: its current inputs.
+SHIPPED_DATASET = {"place_nodes.bin": "europeplace_nodes.bin", "search_chains.bin": "europesearch_chains.bin"}
+
+
 class RegionalEstimateTest(unittest.TestCase):
     def test_hidden_place_rows_count_toward_a_regions_share(self):
         files = {f"{r}/full/{n}": {"size_raw": size, "sha256": r + n}
@@ -384,35 +422,51 @@ class RegionalEstimateTest(unittest.TestCase):
         self.assertGreater(sut.project(1 << 30, planet, europe),
                            sut.project(1 << 30, {"place_nodes.bin": 100 << 20}, {"place_nodes.bin": 10 << 20}))
 
+    def shipped(self, out, dataset):
+        """Planet and Europe full/exact/all/all, each a core, and Europe's shipped core in `out` (8 payload bytes),
+        built from `dataset`: the catalog, and the planet's and Europe's inputs."""
+        axes = {"mode": ["full"], "quality": ["exact"], "poi_tier": ["all"], "names": ["all"],
+                "region": ["planet", "europe"]}
+        cfg = {"axes": {a: {"values": dict.fromkeys(v, {})} for a, v in axes.items()},
+               "components": {"mode.full": {"files": ["{region}/full/place_nodes.bin", "{region}/full/search_chains.bin"]}},
+               "constraints": [],
+               "search_index": {"dir": "{region}/search/{mode}", "files": ["core.ent", "search_meta.json"],
+                                "shipped": [{"mode": "full", "quality": "exact", "poi_tier": "all", "names": "all"}]},
+               "files": {}}
+        for region, size in (("planet", 1000), ("europe", 100)):
+            for name in ("place_nodes.bin", "search_chains.bin"):
+                cfg["files"][f"{region}/full/{name}"] = {"size_raw": size, "sha256": region + name}
+        core = out / "europe" / "search" / "full"
+        core.mkdir(parents=True, exist_ok=True)
+        (core / "core.ent").write_bytes(b"entities")
+        for path in ("europe/search/full/core.ent", "europe/search/full/search_meta.json"):
+            cfg["files"][path] = {"size_raw": 1, "sha256": path}
+        meta = {"core": {"entities": 1, "terms": 1, "postings": 1, "bytes": {"core.ent": 8}, "dataset": dataset},
+                "format": 14}
+        (core / "search_meta.json").write_text(json.dumps(meta))
+        return cfg, *([f"{region}/full/{name}" for name in ("place_nodes.bin", "search_chains.bin")]
+                      for region in ("planet", "europe"))
+
     def test_a_shipped_core_built_from_other_files_keeps_the_projection(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
-            axes = {"mode": ["full"], "quality": ["exact"], "poi_tier": ["all"], "names": ["all"],
-                    "region": ["planet", "europe"]}
-            cfg = {"axes": {a: {"values": dict.fromkeys(v, {})} for a, v in axes.items()},
-                   "components": {"mode.full": {"files": ["{region}/full/place_nodes.bin", "{region}/full/search_chains.bin"]}},
-                   "constraints": [],
-                   "search_index": {"dir": "{region}/search/{mode}", "files": ["core.ent", "search_meta.json"],
-                                    "shipped": [{"mode": "full", "quality": "exact", "poi_tier": "all", "names": "all"}]},
-                   "files": {}}
-            for region, size in (("planet", 1000), ("europe", 100)):
-                for name in ("place_nodes.bin", "search_chains.bin"):
-                    cfg["files"][f"{region}/full/{name}"] = {"size_raw": size, "sha256": region + name}
-            core = out / "europe" / "search" / "full"
-            core.mkdir(parents=True)
-            (core / "core.ent").write_bytes(b"entities")
-            for path in ("europe/search/full/core.ent", "europe/search/full/search_meta.json"):
-                cfg["files"][path] = {"size_raw": 1, "sha256": path}
-            planet = ["planet/full/place_nodes.bin", "planet/full/search_chains.bin"]
-            measured = {sut.signature(planet, cfg["files"]): {"search_bytes": 1 << 20, "search_scratch": 1 << 21}}
 
             def published(dataset):
-                meta = {"core": {"entities": 1, "terms": 1, "postings": 1, "bytes": {"core.ent": 8}, "dataset": dataset},
-                        "format": 14}
-                (core / "search_meta.json").write_text(json.dumps(meta))
-                table = sut.publish(cfg, out, "planet", None, 1, measured=measured)
-                return table["europe/full/exact/all/all"]["search_bytes"]
-            current = {"place_nodes.bin": "europeplace_nodes.bin", "search_chains.bin": "europesearch_chains.bin"}
-            self.assertLess(published(current), 1 << 10)
+                cfg, planet, _ = self.shipped(out, dataset)
+                measured = {sut.signature(planet, cfg["files"]): {"search_bytes": 1 << 20, "search_scratch": 1 << 21}}
+                return sut.publish(cfg, out, "planet", None, 1, measured=measured)["europe/full/exact/all/all"]["search_bytes"]
+            self.assertLess(published(SHIPPED_DATASET), 1 << 10)
             projected = sut.project(1 << 20, {"place_nodes.bin": 1000}, {"place_nodes.bin": 100})
-            self.assertEqual(published(dict(current, **{"place_nodes.bin": "yesterday"})), projected)
+            self.assertEqual(published(dict(SHIPPED_DATASET, **{"place_nodes.bin": "yesterday"})), projected)
+
+    # Its installed bytes stay exact, whatever the device build of its inputs gave; its scratch is the build's.
+    def test_a_shipped_regional_core_keeps_its_exact_bytes_and_takes_the_measured_scratch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            cfg, planet, europe = self.shipped(out, SHIPPED_DATASET)
+            measured = {sut.signature(planet, cfg["files"]): {"search_bytes": 1 << 20, "search_scratch": 1 << 21}}
+            alone = sut.publish(cfg, out, "planet", None, 1, measured=measured)["europe/full/exact/all/all"]
+            measured[sut.signature(europe, cfg["files"])] = {"search_bytes": 3 << 20, "search_scratch": 5 << 20}
+            got = sut.publish(cfg, out, "planet", None, 1, measured=measured)["europe/full/exact/all/all"]
+            self.assertLess(alone["search_bytes"], 1 << 10)
+            self.assertEqual(got, {"search_bytes": alone["search_bytes"], "search_scratch": 5 << 20})

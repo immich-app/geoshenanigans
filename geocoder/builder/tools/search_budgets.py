@@ -1,9 +1,10 @@
 """Device search footprints in logical bytes, keyed by region/mode/quality/poi_tier/names.
 
-Only the aggregate extract gets extra index builds. Water lives outside either search engine's
-inputs. Format 3 writes places and POI outputs separately, but holds both sets of sort runs during
-the places merge. A core shares its entity, dictionary, postings and membership tables. Therefore
-measure the combination for Custom as well. Identical effective search files share one measurement.
+Every region's selections are built as on a device, the aggregate extract's with the rest. Water lives
+outside either search engine's inputs. Format 3 writes places and POI outputs separately, but holds
+both sets of sort runs during the places merge. A core shares its entity, dictionary, postings and
+membership tables. Therefore measure the combination for Custom as well. Identical effective search
+files share one measurement.
 """
 import argparse
 import hashlib
@@ -154,10 +155,12 @@ def idle():
     os.sched_setscheduler(0, os.SCHED_IDLE, IDLE_PRIORITY)
 
 
-def aggregate_files(cfg, out, aggregate, jobs):
-    # Only immutable aggregate inputs enter the background read; shipped cores are still being written.
-    paths = {str(Path(p).relative_to(out)) for p in index_files(Path(out) / aggregate, search=False)}
-    needed = sorted({p for _, selected in selections(cfg, aggregate, paths) for p in selected})
+def search_files(cfg, out, jobs):
+    """The size and SHA-256 of every file a region's selection reads."""
+    # Only immutable inputs enter the background read; shipped cores are still being written.
+    paths = {str(Path(p).relative_to(out)) for p in index_files(Path(out), search=False)}
+    needed = sorted({p for region in cfg["axes"]["region"]["values"]
+                     for _, selected in selections(cfg, region, paths) for p in selected})
 
     def describe(path):
         src = Path(out) / path
@@ -334,11 +337,16 @@ def previous_budgets(path):
         return {}
 
 
-def measure_aggregate(cfg, out, aggregate, binary, jobs, ledger=None, previous=None):
+def measure_catalog(cfg, out, aggregate, binary, jobs, ledger=None, previous=None):
+    """The measurement of each distinct selection of every region, keyed by its signature."""
     files = cfg["files"]
     previous = previous or {}
     ledger = ledger or Ledger(None, LEDGER_HOLDER, tempfile.gettempdir())
-    unique = {signature(paths, files): (sel, paths) for sel, paths in selections(cfg, aggregate, files)}
+    regions = [aggregate] + [r for r in cfg["axes"]["region"]["values"] if r != aggregate]
+    unique = {}
+    for region in regions:
+        for sel, paths in selections(cfg, region, files):
+            unique.setdefault(signature(paths, files), (sel, paths))
 
     def uses_core(key):
         return any(os.path.basename(p) == CORE_CHAINS for p in unique[key][1])
@@ -356,7 +364,8 @@ def measure_aggregate(cfg, out, aggregate, binary, jobs, ledger=None, previous=N
 
     order = sorted(unique, key=build_cost, reverse=True)
     queue = [t for key in order for t in tasks(key)]
-    print(f"Measuring {len(unique)} device search indexes for {aggregate} in {len(queue)} builds", flush=True)
+    print(f"Measuring {len(unique)} device search indexes for {len({sel['region'] for sel, _ in unique.values()})} "
+          f"regions in {len(queue)} builds", flush=True)
     widest = {}
     measured = measure_all(out, binary, queue, jobs, ledger, widest)
     wide = [t for t in queue if t.memory_cap == LEAN_DEVICE_CAP_BYTES and widest.get(t.key, 0) > WIDE_MERGE_RATIO]
@@ -372,37 +381,42 @@ def measure_aggregate(cfg, out, aggregate, binary, jobs, ledger=None, previous=N
 
 
 def publish(cfg, out, aggregate, binary, jobs, *, measured=None):
+    """Every region's search_budgets rows from `measured` (measure_catalog's), measured here when None. A regional
+    row without a measurement is projected from the aggregate's figure, and logged. A shipped regional core gives
+    its exact installed bytes."""
     start = time.monotonic()
     files = cfg["files"]
-    aggregate_rows = list(selections(cfg, aggregate, files))
+    rows = {region: list(selections(cfg, region, files)) for region in cfg["axes"]["region"]["values"]}
     if measured is None:
-        measured = measure_aggregate(cfg, out, aggregate, binary, jobs)
-    expected = {signature(paths, files) for _, paths in aggregate_rows}
-    if not isinstance(measured, dict) or measured.keys() != expected:
-        raise ValueError("Device measurements do not match the complete aggregate input")
+        measured = measure_catalog(cfg, out, aggregate, binary, jobs)
+    required = {signature(paths, files) for _, paths in rows[aggregate]}
+    known = {signature(paths, files) for region_rows in rows.values() for _, paths in region_rows}
+    if not isinstance(measured, dict) or not required <= measured.keys() <= known:
+        raise ValueError("Device measurements do not match the complete aggregate input and this build's regions")
     for budget in measured.values():
         checked(budget)
     sources = {}
     table = {}
-    for sel, paths in aggregate_rows:
+    for sel, paths in rows[aggregate]:
         key = "/".join(sel[a] for a in indexes.AXES)
         budget = measured[signature(paths, files)]
         sources[key] = (budget, weights(paths, files))
         table[f"{aggregate}/{key}"] = budget
 
     search = cfg["search_index"]
-    for region in cfg["axes"]["region"]["values"]:
+    projected = []
+    for region, region_rows in rows.items():
         if region == aggregate:
             continue
-        for sel, paths in selections(cfg, region, files):
+        for sel, paths in region_rows:
             key = "/".join(sel[a] for a in indexes.AXES)
-            exact = measured.get(signature(paths, files))
-            if exact is not None:
-                table[f"{region}/{key}"] = exact
-                continue
-            base, inputs = sources[key]
-            regional = weights(paths, files)
-            budget = {field: project(base[field], inputs, regional) for field in FIELDS}
+            budget = measured.get(signature(paths, files))
+            if budget is None:
+                base, inputs = sources[key]
+                budget = {field: project(base[field], inputs, weights(paths, files)) for field in FIELDS}
+                projected.append(f"{region}/{key}")
+            else:
+                budget = dict(budget)
             if any(all(sel[k] == v for k, v in spec.items()) for spec in search["shipped"]):
                 directory = indexes.substitute(search["dir"], sel)
                 if all(f"{directory}/{name}" in files for name in search["files"]):
@@ -412,7 +426,10 @@ def publish(cfg, out, aggregate, binary, jobs, *, measured=None):
                     if shipped is not None:
                         budget["search_bytes"] = shipped
             table[f"{region}/{key}"] = checked(budget)
-    print(f"Published {len(table)} device search budgets in {time.monotonic() - start:.1f}s", flush=True)
+    for row in projected:
+        print(f"{row}: no device measurement; its figures are a projection from {aggregate}'s", flush=True)
+    print(f"Published {len(table)} device search budgets, {len(projected)} of them projected, in "
+          f"{time.monotonic() - start:.1f}s", flush=True)
     return dict(sorted(table.items()))
 
 
@@ -428,11 +445,11 @@ if __name__ == "__main__":
     args = parser.parse_args()
     cfg = json.loads((args.out / "configurations.json").read_bytes())
     cpus = indexes.cpu_budget()
-    cfg["files"] = aggregate_files(cfg, args.out, args.aggregate_region, cpus)
+    cfg["files"] = search_files(cfg, args.out, cpus)
     ledger = Ledger(args.scratch_ledger, LEDGER_HOLDER, tempfile.gettempdir(), args.scratch_reserve_kib)
     try:
-        result = measure_aggregate(cfg, args.out, args.aggregate_region, args.binary,
-                                   max(1, cpus // DEVICE_JOB_DIVISOR), ledger, previous_budgets(args.previous_catalog))
+        result = measure_catalog(cfg, args.out, args.aggregate_region, args.binary, max(1, cpus // DEVICE_JOB_DIVISOR),
+                                 ledger, previous_budgets(args.previous_catalog))
     finally:
         ledger.close()
     partial = Path(str(args.result) + ".part")
