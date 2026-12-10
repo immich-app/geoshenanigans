@@ -501,6 +501,43 @@ fn coordinates_in_a_part_its_area_leaves_out_resolve_to_that_area() {
 }
 
 #[test]
+fn coordinates_on_a_left_out_ring_of_a_landmark_answer_that_ring_in_its_country() {
+    // The sanctuary has two rings: the builder keeps the larger, at sea outside every country, and
+    // flags the one round the island, which is no entity. Reverse geocoding names the sanctuary
+    // the landmark on the island by that ring's record, so the coordinates answer that ring, in
+    // its country, as Nominatim answers the object round the point.
+    const PROTECTED_AREA: u8 = 131;
+    const IMPORTANCE: u8 = 50;
+    let tmp = TempDir::new("coordinate-left-out-ring");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    let fr = f.boundary("Testland", 2, [0., 0., 1., 1.]);
+    f.country(fr, *b"FR");
+    let kept = f.poi("Agoa Sanctuary", 2.5, 2.5, IMPORTANCE);
+    f.poi_polygon(kept, &[(2., 2.), (3., 2.), (3., 3.), (2., 3.), (2., 2.)]);
+    f.classify_poi(kept, PROTECTED_AREA, 1, 0);
+    let ring = f.poi("Agoa Sanctuary", 0.5, 0.5, IMPORTANCE);
+    f.poi_polygon(ring, &[(0.4, 0.4), (0.6, 0.4), (0.6, 0.6), (0.4, 0.6), (0.4, 0.4)]);
+    f.classify_poi(ring, PROTECTED_AREA, 1, query_server::POI_FLAG_SECONDARY_RING);
+    let geo = f.load(&set);
+    let (mut got, mut want) = (Vec::new(), Vec::new());
+    for profile in [Profile::Immich, Profile::Full] {
+        let out = tmp.0.join(profile.as_str());
+        build_core(&geo, &core_stamps(&set).unwrap(), &set, &out, profile, &BuildOpts::new(out.join("runs"))).unwrap();
+        let core = CoreIndex::open(&out).unwrap();
+        let engine = CoreSearch::new(&core, &geo, &set).unwrap();
+        let req = SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new("0.501, 0.501", profile) };
+        let answer = engine.search(&req).unwrap();
+        let top = answer.results.first().map(|m| {
+            (m.result.target.entity().unwrap().record(), m.result.name.to_string(), m.result.country_code)
+        });
+        got.push((profile, top));
+        want.push((profile, Some((ring, "Agoa Sanctuary".to_owned(), Some(*b"fr")))));
+    }
+    assert_eq!(got, want);
+}
+
+#[test]
 fn coordinates_in_a_left_out_part_answer_its_own_boundary_not_a_nearer_namesake() {
     // Two relations named Milan, of one country, level and rank, which place search's key of a
     // boundary does not tell apart. The first keeps a part far off, and the builder flags its part

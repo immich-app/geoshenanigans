@@ -629,7 +629,17 @@ impl<'a> CoreRecords<'a> {
     }
 
     pub(crate) fn candidate(&self, e: EntityRef, outer: Option<u32>) -> Option<Candidate> {
-        let row = self.row(e)?;
+        self.candidate_of(e, self.row(e)?, outer)
+    }
+
+    /// POI record `poi` as reverse geocoding names it the landmark round a point, beside the
+    /// entities SourceRow::read gives: a ring search leaves out of its object too, which is no
+    /// entity of its own but is the outline the point lies in.
+    pub(crate) fn landmark_candidate(&self, poi: u32) -> Option<Candidate> {
+        self.candidate_of(EntityRef::new(EntityKind::Poi, poi)?, SourceRow::Poi(self.geo.poi_record(poi)?), None)
+    }
+
+    fn candidate_of(&self, e: EntityRef, row: SourceRow, outer: Option<u32>) -> Option<Candidate> {
         if row.name_id() == NO_DATA
             && !(row.is_unnamed_poi() && self.areas.is_some_and(|a| a.profile == crate::profile::Profile::Full))
         {
