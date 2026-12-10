@@ -306,41 +306,49 @@ pub(super) fn build(
                 let outline = poly.rank_address == 0 && max_rank > OUTLINE_ADDRESS_MIN_RANK;
                 let mut bbox = [i32::MAX, i32::MAX, i32::MIN, i32::MIN];
                 let mut last = Vec::new();
-                let mut added = Ok(());
-                let read = records.geo.admin_geometry.for_each_vertex(&poly, |v| {
-                    if added.is_err() {
-                        return;
-                    }
-                    bbox[0] = bbox[0].min(v.lat as i32);
-                    bbox[1] = bbox[1].min(v.lng as i32);
-                    bbox[2] = bbox[2].max(v.lat as i32);
-                    bbox[3] = bbox[3].max(v.lng as i32);
-                    if !outline {
-                        return;
-                    }
-                    let (lat, lon) = v.degrees();
-                    let parents = points.get(lat, lon);
-                    if parents != last {
-                        let crossed =
-                            parents.iter().filter_map(|v| v.checked_sub(1)).flat_map(|s| with_kept(records.geo, s));
-                        for s in crossed.filter(|s| !slots.contains(s)) {
-                            if !records
-                                .geo
-                                .admin_polygon(s)
-                                .is_some_and(|p| p.rank_address != 0 && p.rank_address < max_rank)
-                            {
-                                continue;
-                            }
-                            if let Err(e) = ranges.push(&[], [s, n, end]) {
-                                added = Err(e);
-                                break;
-                            }
+                // Nominatim bounds an area by its whole geometry, every part of its object, and
+                // addresses an unranked one by it too (placex_triggers.sql).
+                for part in records.object_parts(e.record()) {
+                    let part =
+                        records.geo.admin_polygon(part).ok_or_else(|| invalid("missing polygon of shipped chain"))?;
+                    let mut added = Ok(());
+                    let read = records.geo.admin_geometry.for_each_vertex(&part, |v| {
+                        if added.is_err() {
+                            return;
                         }
-                        last = parents;
-                    }
-                });
-                added?;
-                read.ok_or_else(|| invalid("unreadable area outline"))?;
+                        bbox[0] = bbox[0].min(v.lat as i32);
+                        bbox[1] = bbox[1].min(v.lng as i32);
+                        bbox[2] = bbox[2].max(v.lat as i32);
+                        bbox[3] = bbox[3].max(v.lng as i32);
+                        if !outline {
+                            return;
+                        }
+                        let (lat, lon) = v.degrees();
+                        let parents = points.get(lat, lon);
+                        if parents != last {
+                            let crossed = parents
+                                .iter()
+                                .filter_map(|v| v.checked_sub(1))
+                                .flat_map(|s| with_kept(records.geo, s));
+                            for s in crossed.filter(|s| !slots.contains(s)) {
+                                if !records
+                                    .geo
+                                    .admin_polygon(s)
+                                    .is_some_and(|p| p.rank_address != 0 && p.rank_address < max_rank)
+                                {
+                                    continue;
+                                }
+                                if let Err(e) = ranges.push(&[], [s, n, end]) {
+                                    added = Err(e);
+                                    break;
+                                }
+                            }
+                            last = parents;
+                        }
+                    });
+                    added?;
+                    read.ok_or_else(|| invalid("unreadable area outline"))?;
+                }
                 file.seek(SeekFrom::Start(u64::from(e.record()) * AREA_DETAIL_BYTES as u64))?;
                 let mut row = [0; BBOX_BYTES];
                 for (dst, coord) in row.chunks_exact_mut(size_of::<i32>()).zip(bbox) {

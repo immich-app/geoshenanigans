@@ -294,6 +294,7 @@ pub struct CoreRecords<'a> {
     members: Option<&'a (crate::index::BlobTable, SideBlocks)>,
     osm: [Option<OsmRows>; 3],
     object_rows: [std::sync::OnceLock<std::collections::HashMap<u64, Box<[u32]>>>; 3],
+    left_out: std::sync::OnceLock<std::collections::HashMap<u32, Vec<u32>>>,
     raster: [Option<SideBlocks>; 3],
     classes: Option<(SideBlocks, Box<[Box<str>]>)>,
     poi_addresses: Option<crate::tags::TagBlob>,
@@ -404,6 +405,7 @@ impl<'a> CoreRecords<'a> {
             members: None,
             osm,
             object_rows: Default::default(),
+            left_out: Default::default(),
             raster,
             display_labels: Default::default(),
             classes,
@@ -431,6 +433,12 @@ impl<'a> CoreRecords<'a> {
             })
             .get(&osm.id)
             .map_or(&[], |slots| slots.as_ref())
+    }
+    /// Polygon `slot`, then, where it is the part search keeps of its object, the parts search leaves
+    /// out of that object (left_out_parts).
+    pub(crate) fn object_parts(&self, slot: u32) -> impl Iterator<Item = u32> + '_ {
+        let left_out = self.left_out.get_or_init(|| left_out_parts(self.geo));
+        std::iter::once(slot).chain(left_out.get(&slot).into_iter().flatten().copied())
     }
     pub(super) fn row(&self, e: EntityRef) -> Option<SourceRow> {
         #[cfg(test)]
