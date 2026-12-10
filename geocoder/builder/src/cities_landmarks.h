@@ -1,6 +1,7 @@
 // Cities' landmarks (admin-minimal/poi/): the planet's major-tier landmark
-// POIs with the most Wikidata sitelinks, which the planet picks once and
-// every continent keeps the rows of that it holds.
+// POIs with the most Wikidata sitelinks, each whole (every outer ring of a
+// relation), which the planet picks once and every continent keeps the rows
+// of that it holds.
 #pragma once
 
 #include <cstddef>
@@ -19,30 +20,36 @@
 // Not poi_rows.osm_ids, a host file the nightly leaves out.
 inline constexpr char kCitiesLandmarksSidecar[] = "cities_landmarks.osm_ids";
 
-// What one pick found, for its log line and the tests.
+// What one pick found, for its log line and the tests: landmarks (OSM
+// objects) but `records`.
 struct CitiesLandmarksPick {
     size_t candidates = 0;
     size_t selected = 0;
+    size_t records = 0;  // the rows of the landmarks picked, a ring of a relation each
     // The sitelink count of the candidate at rank `limit` (the last one a
     // newcomer can enter at), 0 with fewer candidates.
     uint32_t sitelinks_at_cut = 0;
-    size_t yesterday = 0;  // rows of yesterday's sidecar
+    size_t yesterday = 0;  // landmarks of yesterday's sidecar
     size_t kept = 0;       // of them picked again
     size_t entered = 0;    // picked, not yesterday's
     size_t left = 0;       // yesterday's, not picked (gone from the data too)
 };
 
 // Every live, named record whose lowest tier is the major one and whose
-// category names a landmark (names_a_landmark, as the major tier writes it),
-// ranked by its sitelinks (data.poi_sitelinks) descending, then yesterday's
-// rows (`previous`, packed osm ids, sorted or not) first, then the major
-// tier's importance descending, then packed osm id ascending, then slot
-// ascending. A candidate is picked at a rank below `limit`, and one of
-// yesterday's also below `stay`: the cut floats between the two, so that a
-// row near it neither leaves nor comes back every day. Sets data.poi_cities
-// (1 for a picked row, parallel to the records) and frees data.poi_sitelinks.
-// Without sitelinks every count is 0 and importance ranks. The same result
-// at every thread count.
+// category names a landmark (names_a_landmark, as the major tier writes it)
+// is a candidate row; the landmark it is part of, its OSM object, is a
+// candidate landmark, which every outer ring of a relation, a row each,
+// shares. A row ranks by its sitelinks (data.poi_sitelinks) descending, then
+// yesterday's landmarks (`previous`, packed osm ids, sorted or not, a ring
+// standing for its relation) first, then the major tier's importance
+// descending, then packed osm id ascending, then slot ascending; a landmark
+// ranks as its best row. A landmark is picked at a rank below `limit`, and
+// one of yesterday's also below `stay`: the cut floats between the two, so
+// that a landmark near it neither leaves nor comes back every day. A
+// landmark picked brings every row it has, so that none is ever split. Sets
+// data.poi_cities (1 for a picked row, parallel to the records) and frees
+// data.poi_sitelinks. Without sitelinks every count is 0 and importance
+// ranks. The same result at every thread count.
 CitiesLandmarksPick pick_cities_landmarks(ParsedData& data, std::vector<uint64_t> previous, size_t limit,
                                           size_t stay, unsigned threads = 0);
 

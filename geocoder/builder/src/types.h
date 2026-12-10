@@ -837,7 +837,8 @@ enum class PoiCategory : uint8_t {
 constexpr uint8_t POI_MAX_SHIPPED_TIER = 3;
 // Cities' landmarks (cities_landmarks.h): a landmark enters at a sitelink
 // rank below kCitiesLandmarks and, once in, stays while below
-// kCitiesLandmarksStay, so that the rows near the cut don't churn day to day.
+// kCitiesLandmarksStay, so that the landmarks near the cut don't churn day to
+// day. Both count landmarks, not rows: a relation's outer rings take one rank.
 inline constexpr size_t kCitiesLandmarks = 250'000;
 inline constexpr size_t kCitiesLandmarksStay = 275'000;
 constexpr uint8_t POI_EVERYTHING_TIER = 4;

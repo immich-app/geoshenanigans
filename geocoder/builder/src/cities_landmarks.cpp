@@ -52,11 +52,19 @@ CitiesLandmarksPick pick_cities_landmarks(ParsedData& data, std::vector<uint64_t
                                   data.poi_water_importance.empty() ? 0 : data.poi_water_importance[i]);
     };
 
+    // The landmark a row is part of: its OSM object, which every outer ring
+    // of a relation shares (tag_bundles::key_of, as the tier counts count
+    // landmarks); a row without an osm id is one of its own, its slot below
+    // every packed id's type byte.
+    auto landmark_of = [&](size_t i) -> uint64_t {
+        const uint64_t id = osm_id(i);
+        return id != 0 ? tag_bundles::key_of(id) : i;
+    };
+    for (uint64_t& id : previous) id = tag_bundles::key_of(id);
     std::sort(previous.begin(), previous.end());
     previous.erase(std::unique(previous.begin(), previous.end()), previous.end());
     auto incumbent = [&](size_t i) {
-        const uint64_t id = osm_id(i);
-        return id != 0 && std::binary_search(previous.begin(), previous.end(), id);
+        return osm_id(i) != 0 && std::binary_search(previous.begin(), previous.end(), landmark_of(i));
     };
 
     std::vector<uint32_t> candidates = parallel_filter(n, [&](size_t i) {
@@ -73,31 +81,54 @@ CitiesLandmarksPick pick_cities_landmarks(ParsedData& data, std::vector<uint64_t
         uint64_t osm_id;
         uint32_t slot;
     };
-    std::vector<Key> keys(candidates.size());
-    parallel_for(candidates.size(), [&](size_t b, size_t e, unsigned) {
-        for (size_t k = b; k < e; k++) {
-            const uint32_t i = candidates[k];
-            keys[k] = Key{sitelinks(i), incumbent(i), as_major(i).importance, osm_id(i), i};
-        }
-    }, threads);
-    parallel_sort(keys.begin(), keys.end(), [](const Key& a, const Key& b) {
+    auto ranks_before = [](const Key& a, const Key& b) {
         if (a.sitelinks != b.sitelinks) return a.sitelinks > b.sitelinks;
         if (a.incumbent != b.incumbent) return a.incumbent;
         if (a.importance != b.importance) return a.importance > b.importance;
         if (a.osm_id != b.osm_id) return a.osm_id < b.osm_id;
         return a.slot < b.slot;
+    };
+    struct Row {
+        uint64_t landmark;
+        Key key;
+    };
+    std::vector<Row> rows(candidates.size());
+    parallel_for(candidates.size(), [&](size_t b, size_t e, unsigned) {
+        for (size_t k = b; k < e; k++) {
+            const uint32_t i = candidates[k];
+            rows[k] = Row{landmark_of(i), Key{sitelinks(i), incumbent(i), as_major(i).importance, osm_id(i), i}};
+        }
     }, threads);
+    // Each landmark's rows side by side, its best first, whose key is the
+    // landmark's: one rank a landmark, however many rings it has.
+    parallel_sort(rows.begin(), rows.end(), [&](const Row& a, const Row& b) {
+        return a.landmark != b.landmark ? a.landmark < b.landmark : ranks_before(a.key, b.key);
+    }, threads);
+    struct Landmark {
+        Key key;
+        uint32_t first, last;  // its rows, rows[first, last)
+    };
+    std::vector<Landmark> landmarks;
+    for (uint32_t k = 0; k < rows.size(); k++) {
+        if (k == 0 || rows[k].landmark != rows[k - 1].landmark) landmarks.push_back({rows[k].key, k, k});
+        landmarks.back().last = k + 1;
+    }
+    parallel_sort(landmarks.begin(), landmarks.end(),
+                  [&](const Landmark& a, const Landmark& b) { return ranks_before(a.key, b.key); }, threads);
 
     CitiesLandmarksPick pick;
-    pick.candidates = keys.size();
+    pick.candidates = landmarks.size();
     pick.yesterday = previous.size();
-    if (keys.size() >= limit && limit > 0) pick.sitelinks_at_cut = keys[limit - 1].sitelinks;
+    if (landmarks.size() >= limit && limit > 0) pick.sitelinks_at_cut = landmarks[limit - 1].key.sitelinks;
     data.poi_cities.assign(n, 0);
-    for (size_t r = 0; r < keys.size(); r++) {
-        if (!(r < limit || (keys[r].incumbent && r < stay))) continue;
-        data.poi_cities[keys[r].slot] = 1;
+    for (size_t r = 0; r < landmarks.size(); r++) {
+        const Landmark& landmark = landmarks[r];
+        if (!(r < limit || (landmark.key.incumbent && r < stay))) continue;
+        // Whole: a landmark in Cities answers on every ring it has.
+        for (uint32_t k = landmark.first; k < landmark.last; k++) data.poi_cities[rows[k].key.slot] = 1;
+        pick.records += landmark.last - landmark.first;
         pick.selected++;
-        if (keys[r].incumbent) pick.kept++;
+        if (landmark.key.incumbent) pick.kept++;
         else pick.entered++;
     }
     pick.left = pick.yesterday - pick.kept;
@@ -108,10 +139,10 @@ CitiesLandmarksPick pick_cities_landmarks(ParsedData& data, std::vector<uint64_t
 void select_cities_landmarks(ParsedData& data, const std::string& planet_prev, unsigned threads) {
     const CitiesLandmarksPick pick =
         pick_cities_landmarks(data, previous_rows(planet_prev), kCitiesLandmarks, kCitiesLandmarksStay, threads);
-    std::cerr << "  Cities landmarks: " << pick.selected << " of " << pick.candidates << " candidates, "
-              << pick.sitelinks_at_cut << " sitelinks at rank " << kCitiesLandmarks << "; yesterday's "
-              << pick.yesterday << ", kept " << pick.kept << ", entered " << pick.entered << ", left " << pick.left
-              << std::endl;
+    std::cerr << "  Cities landmarks: " << pick.selected << " of " << pick.candidates << " candidates ("
+              << pick.records << " records), " << pick.sitelinks_at_cut << " sitelinks at rank " << kCitiesLandmarks
+              << "; yesterday's " << pick.yesterday << ", kept " << pick.kept << ", entered " << pick.entered
+              << ", left " << pick.left << std::endl;
 }
 
 namespace {
