@@ -88,7 +88,7 @@ class SearchBudgetsTest(unittest.TestCase):
                                                           "sha256": ("planet" if region == "copy" else region) + digest}
         built = []
 
-        def fake(out, binary, tasks, slots, ledger, widest=None):
+        def fake(out, binary, tasks, slots, ledger, widest=None, **_):
             built.extend(tasks)
             return {t.key: {"search_bytes": (21 if any(p.endswith("/en/place_tags.bin") for p in t.paths) else 56)
                             + (100 if t.paths[0].startswith("europe/") else 0), "search_scratch": 64}
@@ -121,7 +121,7 @@ class SearchBudgetsTest(unittest.TestCase):
             cfg["files"][f"{region}/plain/place_nodes.bin"] = {"size_raw": plain, "sha256": region + "plain"}
         queued = []
 
-        def fake(out, binary, tasks, slots, ledger, widest=None):
+        def fake(out, binary, tasks, slots, ledger, widest=None, **_):
             queued.extend(t.label.split(" ")[0] for t in tasks)
             return {t.key: {"search_bytes": 1, "search_scratch": 1} for t in tasks}
         with mock.patch.object(sut, "measure_all", side_effect=fake):
@@ -168,7 +168,7 @@ class SearchBudgetsTest(unittest.TestCase):
                                       ("plain", "place_nodes.bin")]}}
         caps = {}
 
-        def fake(out, binary, tasks, slots, ledger, widest=None):
+        def fake(out, binary, tasks, slots, ledger, widest=None, **_):
             for t in tasks:
                 caps.setdefault(t.label.split(" ")[0], []).append(t.memory_cap)
             return {t.key: {"search_bytes": 10, "search_scratch": 150 if t.memory_cap else 100} for t in tasks}
@@ -195,7 +195,7 @@ class SearchBudgetsTest(unittest.TestCase):
             self.assertEqual(sorted(files), ["europe/place_nodes.bin", "planet/place_nodes.bin"])
             cfg["files"] = files
             budget = {"search_bytes": 200, "search_scratch": 400}
-            with mock.patch.object(sut, "measure_all", side_effect=lambda o, b, tasks, *_: {
+            with mock.patch.object(sut, "measure_all", side_effect=lambda o, b, tasks, *_, **__: {
                     t.key: budget for t in tasks}) as build:
                 measured = sut.measure_catalog(cfg, out, "planet", "binary", 1)
                 table = sut.publish(cfg, out, "planet", None, 1, measured=measured)
@@ -460,6 +460,57 @@ class DeviceRunnerTest(unittest.TestCase):
         self.assertIsInstance(error, ValueError)
         self.assertIn("planet/ok2/exact/none/en", str(error))
         self.assertEqual(len(self.lines("start")), 2)
+
+    # Compression waits a fixed time for the measurements once it has ended, then writes the catalog without any:
+    # however many regional builds hang, they stop a while after it ended, running or queued, and keep the projection.
+    # The planet's builds run on past that.
+    def test_regional_builds_out_of_time_after_compression_keep_the_projection(self):
+        import contextlib
+        import io
+        import re
+        import threading
+        from unittest import mock
+        marker = self.root / "device-budgets.waiting"
+        out_of_time = sut.regional_deadline(str(marker), 1.0)
+        self.assertFalse(out_of_time())
+        marker.touch()
+        self.assertFalse(out_of_time())
+        long_ago = time.time() - 2
+        os.utime(marker, (long_ago, long_ago))
+        self.assertTrue(out_of_time())
+
+        cfg, out = self.catalog(["ok1", "ok2"], regions=("planet", "europe"),
+                                contents={("europe", "ok1"): "stall", ("europe", "ok2"): "stall"})
+        marker.touch()
+        printed = io.StringIO()
+        outcome = []
+
+        def run():
+            # The planet's four builds and Europe's first two start at once; the two left wait in the queue.
+            outcome.append(sut.measure_catalog(cfg, out, "planet", str(self.binary), 6, out_of_time=out_of_time))
+        start = time.monotonic()
+        with mock.patch.dict(os.environ, FAKE_LOG=str(self.log), FAKE_DELAY="2"), contextlib.redirect_stdout(printed):
+            thread = threading.Thread(target=run, daemon=True)
+            thread.start()
+            thread.join(30)
+        self.assertEqual(len(outcome), 1, "still running")
+        self.assertLess(time.monotonic() - start, 15)
+        measured, = outcome
+        self.assertEqual(set(measured), {sut.signature([f"planet/{n}/{n}.bin"], cfg["files"]) for n in ("ok1", "ok2")})
+        started = self.lines("start")
+        self.assertEqual(sorted(line[2] for line in started), ["ok1.bin"] * 4 + ["ok2.bin"] * 2)
+        for _, pid, *_ in started:
+            self.assertFalse(os.path.exists(f"/proc/{pid}"))
+        log = printed.getvalue()
+        self.assertEqual(len(re.findall(r"(?m)^Could not measure device search for europe/ok1/exact/none/en.*: out of "
+                                        r"time, killed; its rows keep the projection$", log)), 2, log)
+        self.assertEqual(len(re.findall(r"(?m)^Could not measure device search for europe/ok2/exact/none/en.*: out of "
+                                        r"time, not started; its rows keep the projection$", log)), 2, log)
+        table = sut.publish(cfg, out, "planet", None, 1, measured=measured)
+        built = {"search_bytes": 1, "search_scratch": 2}
+        projected = {f: sut.project(built[f], {}, {}) for f in sut.FIELDS}
+        self.assertEqual(table, {"planet/ok1/exact/none/en": built, "planet/ok2/exact/none/en": built,
+                                 "europe/ok1/exact/none/en": projected, "europe/ok2/exact/none/en": projected})
 
     # A regional build that cannot start (no room for its links on a full volume, no process under a pids limit)
     # keeps the projection and releases its claim; a planet build that cannot start still fails the run.

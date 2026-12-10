@@ -769,13 +769,17 @@ lock while the CPUs serve everything else first.
 Each build has a deadline: the compressor's child deadline for the bytes the
 search reads, counted in the time the build ran or was blocked, never the time
 it waited for a CPU (sampled from `/proc` as it runs). A build past it is
-killed and reaped. A regional build that fails, or cannot get its scratch, is
-logged and its selection keeps the projection; the others run on. The first
-failure of an aggregate build kills and reaps the running builds and leaves
-the queued ones unstarted, so the job's status comes at once. The job itself
-has no time limit: the compressor waits for it at most
-`--late-search-timeout` seconds once everything else is compressed, and the
-compress step then ends its session. A build is admitted by its
+killed and reaped. A regional build that fails, cannot start or cannot get its
+scratch is logged and its selection keeps the projection; the others run on.
+The first failure of an aggregate build kills and reaps the running builds and
+leaves the queued ones unstarted, so the job's status comes at once. The job
+itself has no time limit: the compressor waits for it at most
+`--late-search-timeout` seconds (an hour) once everything else is compressed,
+and the compress step then ends its session. So that hung regional builds,
+however many, never use up that wait, the regional builds stop half an hour
+after compression has ended (the mtime of `device-budgets.waiting`): those
+still running are killed and reaped, those queued never start, and each is
+logged and keeps the projection. The aggregate's builds run on. A build is admitted by its
 installed index plus peak scratch: the previous night's published figure for
 its selection with a quarter added, or 6 GiB without one (planet Max measured
 5.28 GB). The device builds share the scratch volume with the patch jobs

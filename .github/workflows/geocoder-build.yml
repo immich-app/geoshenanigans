@@ -1309,9 +1309,10 @@ jobs:
           taskset -pc "$CPUS" $$ > /dev/null
           # Each job has its own session, timeout, scratch and exit status. The
           # measurements have no time limit of their own: each build's deadline
-          # leaves out its waits for a CPU, and compression stops waiting for
-          # the job (Compress index files then ends it) a while after the rest
-          # of its work is done.
+          # leaves out its waits for a CPU, the regional builds stop half an
+          # hour after compression has ended (their rows keep the projection),
+          # and compression stops waiting for the job (Compress index files
+          # then ends it) an hour after the rest of its work is done.
           # shellcheck disable=SC2016
           setsid nohup bash -c '"$@"; echo $? > "$0"' "$WORKDIR/device-budgets.status" \
             "$TOOLS/place_search_indexes.sh" "$WORKDIR/output" \

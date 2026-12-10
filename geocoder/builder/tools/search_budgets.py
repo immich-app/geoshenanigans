@@ -4,8 +4,9 @@ Every region's selections are built as on a device, the aggregate extract's with
 outside either search engine's inputs. Format 3 writes places and POI outputs separately, but holds
 both sets of sort runs during the places merge. A core shares its entity, dictionary, postings and
 membership tables. Therefore measure the combination for Custom as well. Identical effective search
-files share one measurement. A regional selection whose build fails keeps a projection from the
-aggregate's figure; the aggregate's own have none, so their failure fails the publication.
+files share one measurement. A regional selection whose build fails, or has not ended a while after
+compression (REGIONAL_SECONDS_AFTER_COMPRESSION), keeps a projection from the aggregate's figure; the
+aggregate's own have none, so their failure fails the publication.
 """
 import argparse
 import hashlib
@@ -52,6 +53,10 @@ PORTABLE_CORE_FIELDS = ("entities", "terms", "postings", "bytes", "dataset")
 # compression runs, then one per CPU. Fewer at once while the night's foreground holds the CPUs keeps the long
 # cores ahead of the many short builds that would otherwise share the CPU time it leaves.
 DEVICE_JOB_DIVISOR = 4
+# Once compression has ended it waits for the measurements up to its --late-search-timeout (3600 s in the nightly),
+# then writes the catalog without any. The regional builds stop half that after it ended, their rows keeping the
+# projection, so that however many of them hang, the aggregate's builds and the publication end inside the wait.
+REGIONAL_SECONDS_AFTER_COMPRESSION = 1800
 # Per byte of REGIONAL_INPUTS a core takes about three times a format 3 build's CPU time: a median 319 against
 # 111 s/GB over every regional build of 2026-10-20.
 CORE_COST_FACTOR = 3
@@ -208,6 +213,18 @@ def device_slots(cpus, wide_after):
     return Slots(max(1, cpus // DEVICE_JOB_DIVISOR), cpus, wide_after)
 
 
+def regional_deadline(marker, seconds=None):
+    """Whether the builds that are not required are out of time: `seconds` (REGIONAL_SECONDS_AFTER_COMPRESSION) have
+    passed since compression wrote the file `marker` as it ended (compress_index.py --late-budgets)."""
+    def passed():
+        try:
+            written = os.stat(marker).st_mtime
+        except OSError:
+            return False
+        return time.time() - written >= (REGIONAL_SECONDS_AFTER_COMPRESSION if seconds is None else seconds)
+    return passed
+
+
 def usage(pid):
     """Process `pid`'s CPU seconds, its ended threads' included, and whether a thread of it is runnable: running or
     waiting for a CPU."""
@@ -301,18 +318,30 @@ def fall_back(task, error):
     print(f"{error}; its rows keep the projection", flush=True)
 
 
-def measure_all(out, binary, tasks, slots, ledger, widest=None, poll=POLL_SECONDS):
+def measure_all(out, binary, tasks, slots, ledger, widest=None, poll=POLL_SECONDS, out_of_time=None):
     """Each task's measurement, keyed by task.key, and in `widest` the most runs a sort of it spilled as a multiple of
     its fan-in. Up to `slots` builds run at once (a number, or a callable asked each time a build could start), each
     only while the ledger admits its scratch. A build that is not required and fails, cannot start or can never have
-    its scratch is logged and left out. The first failure of a required one kills and reaps the running builds and
-    leaves the queued ones unstarted."""
+    its scratch is logged and left out, as is every one still running or queued once `out_of_time` (a callable) says
+    so: those running are killed and reaped. The first failure of a required one kills and reaps the running builds
+    and leaves the queued ones unstarted."""
     widest = {} if widest is None else widest
     queued = list(tasks)
     running = []
     results = {}
     try:
         while queued or running:
+            if out_of_time is not None and out_of_time():
+                for task in [t for t in queued if not t.required]:
+                    queued.remove(task)
+                    fall_back(task, ValueError(f"Could not measure device search for {task.label}: out of time, "
+                                               "not started"))
+                for child in [c for c in running if not c.task.required]:
+                    running.remove(child)
+                    child.kill()
+                    child.close()
+                    ledger.release(child.task.need_kib)
+                    fall_back(child.task, child.fail("out of time, killed"))
             while queued and len(running) < (slots() if callable(slots) else slots):
                 task = queued[0]
                 verdict = ledger.claim(task.need_kib)
@@ -384,9 +413,10 @@ def previous_budgets(path):
         return {}
 
 
-def measure_catalog(cfg, out, aggregate, binary, slots, ledger=None, previous=None):
+def measure_catalog(cfg, out, aggregate, binary, slots, ledger=None, previous=None, out_of_time=None):
     """The measurement of each distinct selection of every region, keyed by its signature. A regional selection a
-    build of failed is left out; a failed build of the aggregate's raises ValueError."""
+    build of failed, or had not ended once `out_of_time` (regional_deadline's) said so, is left out; a failed build of
+    the aggregate's raises ValueError."""
     files = cfg["files"]
     previous = previous or {}
     ledger = ledger or Ledger(None, LEDGER_HOLDER, tempfile.gettempdir())
@@ -417,14 +447,14 @@ def measure_catalog(cfg, out, aggregate, binary, slots, ledger=None, previous=No
     print(f"Measuring {len(unique)} device search indexes for {len({sel['region'] for sel, _ in unique.values()})} "
           f"regions in {len(queue)} builds", flush=True)
     widest = {}
-    measured = measure_all(out, binary, queue, slots, ledger, widest)
+    measured = measure_all(out, binary, queue, slots, ledger, widest, out_of_time=out_of_time)
     wide = [t for t in queue if t.memory_cap == LEAN_DEVICE_CAP_BYTES and widest.get(t.key, 0) > WIDE_MERGE_RATIO]
     if wide:
         print(f"Measuring every budget of {len(wide)} selections whose runs exceed {WIDE_MERGE_RATIO}x the fan-in",
               flush=True)
         wide = [Task((t.key[0], cap), t.label.split(" ")[0], t.paths, t.need_kib, t.limit, cap, t.required)
                 for t in wide for cap in INTERMEDIATE_DEVICE_CAPS]
-        measured.update(measure_all(out, binary, wide, slots, ledger))
+        measured.update(measure_all(out, binary, wide, slots, ledger, out_of_time=out_of_time))
     # The figures cover every device: the largest of each field over the caps a selection was built under. A
     # selection with a build missing has none.
     builds = {}
@@ -496,7 +526,8 @@ if __name__ == "__main__":
     parser.add_argument("--scratch-ledger", default="", help="claims shared with the patch scheduler")
     parser.add_argument("--scratch-reserve-kib", type=int, default=0, help="room other writers may still take")
     parser.add_argument("--previous-catalog", default="", help="the previous night's configurations.json")
-    parser.add_argument("--wide-after", default="", help="a build per CPU at once from when this file exists")
+    parser.add_argument("--wide-after", default="", help="a build per CPU at once from when this file exists, and "
+                        f"no regional build {REGIONAL_SECONDS_AFTER_COMPRESSION}s after it was written")
     args = parser.parse_args()
     cfg = json.loads((args.out / "configurations.json").read_bytes())
     cpus = indexes.cpu_budget()
@@ -504,7 +535,7 @@ if __name__ == "__main__":
     ledger = Ledger(args.scratch_ledger, LEDGER_HOLDER, tempfile.gettempdir(), args.scratch_reserve_kib)
     try:
         result = measure_catalog(cfg, args.out, args.aggregate_region, args.binary, device_slots(cpus, args.wide_after),
-                                 ledger, previous_budgets(args.previous_catalog))
+                                 ledger, previous_budgets(args.previous_catalog), regional_deadline(args.wide_after))
     finally:
         ledger.close()
     partial = Path(str(args.result) + ".part")
