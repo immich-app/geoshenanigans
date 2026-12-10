@@ -57,7 +57,7 @@ impl NamedRows {
 }
 
 pub(super) enum AreaDetails<'a> {
-    Device(&'a query_server::Index, &'a super::sources::KeptParts),
+    Device(&'a query_server::Index),
     Bounds(File),
     None,
 }
@@ -81,10 +81,10 @@ pub(super) fn write(
         Ok(u32::from_le_bytes(id))
     };
     let mut device = match details {
-        AreaDetails::Device(geo, kept) => {
+        AreaDetails::Device(geo) => {
             let mut centres = BufReader::new(File::open(tmp.join("area-centres"))?);
             let first = read_slot(&mut centres)?;
-            Some((super::sources::device_labels(geo, kept).into_iter().peekable(), centres, first))
+            Some((super::sources::device_labels(geo).into_iter().peekable(), centres, first))
         }
         _ => None,
     };

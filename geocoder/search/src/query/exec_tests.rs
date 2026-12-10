@@ -481,7 +481,7 @@ fn coordinates_in_a_part_its_area_leaves_out_resolve_to_that_area() {
     f.country(us, *b"US");
     let maui = f.boundary("Maui County", 6, [0.1, 0.1, 1., 1.]);
     let molokai = f.boundary_part(maui, [2., 2., 2.5, 2.5]);
-    f.secondary_part(molokai);
+    f.secondary_part(molokai, maui);
     let geo = f.load(&set);
     let (mut got, mut want) = (Vec::new(), Vec::new());
     for profile in [Profile::Immich, Profile::Full] {
@@ -496,6 +496,46 @@ fn coordinates_in_a_part_its_area_leaves_out_resolve_to_that_area() {
             got.push((q, profile, top.map(|(slot, name)| (slot, name.to_owned()))));
             want.push((q, profile, Some((maui, "Maui County".into()))));
         }
+    }
+    assert_eq!(got, want);
+}
+
+#[test]
+fn coordinates_in_a_left_out_part_answer_its_own_boundary_not_a_nearer_namesake() {
+    // Two relations named Milan, of one country, level and rank, which place search's key of a
+    // boundary does not tell apart. The first keeps a part far off, and the builder flags its part
+    // beside the second's kept part: each left-out part answers for its own relation alone. Both
+    // relations still answer by name, which Nominatim's dedupe would otherwise take as one label.
+    let tmp = TempDir::new("coordinate-namesake-part");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    let us = f.boundary("Testland", 2, [0., 0., 10., 10.]);
+    f.country(us, *b"US");
+    let first = f.boundary("Milan", 8, [1., 1., 2., 2.]);
+    let first_part = f.boundary_part(first, [6., 6., 6.5, 6.5]);
+    f.secondary_part(first_part, first);
+    let second = f.namesake(first, [6.6, 6.6, 7.6, 7.6]);
+    let second_part = f.boundary_part(second, [1., 8., 1.2, 8.2]);
+    f.secondary_part(second_part, second);
+    let geo = f.load(&set);
+    let (mut got, mut want) = (Vec::new(), Vec::new());
+    for profile in [Profile::Immich, Profile::Full] {
+        let out = tmp.0.join(profile.as_str());
+        build_core(&geo, &core_stamps(&set).unwrap(), &set, &out, profile, &BuildOpts::new(out.join("runs"))).unwrap();
+        let core = CoreIndex::open(&out).unwrap();
+        let engine = CoreSearch::new(&core, &geo, &set).unwrap();
+        for (q, owner) in [("6.25, 6.25", first), ("1.1, 8.1", second)] {
+            let req = SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new(q, profile) };
+            let answer = engine.search(&req).unwrap();
+            got.push((q, profile, answer.results.first().map(|m| m.result.target.entity().unwrap().record())));
+            want.push((q, profile, Some(owner)));
+        }
+        let found = engine.search(&SearchRequest { dedupe: false, ..SearchRequest::new("Milan", profile) }).unwrap();
+        let mut slots: Vec<u32> = found.results.iter().map(|m| m.result.target.entity().unwrap().record()).collect();
+        slots.sort_unstable();
+        got.push(("Milan", profile, slots.first().copied()));
+        got.push(("Milan", profile, slots.get(1).copied()));
+        want.extend([("Milan", profile, Some(first)), ("Milan", profile, Some(second))]);
     }
     assert_eq!(got, want);
 }
@@ -557,8 +597,8 @@ fn a_boundary_of_parts_answers_once_by_the_part_it_keeps_and_its_namesake_still_
     let mainland = f.boundary("Tokyo", 4, [0., 0., 1., 1.]);
     let island = f.boundary_part(mainland, [10., 10., 10.5, 10.5]);
     let sliver = f.boundary_part(mainland, [1.2, 1.2, 1.21, 1.21]);
-    f.secondary_part(island);
-    f.secondary_part(sliver);
+    f.secondary_part(island, mainland);
+    f.secondary_part(sliver, mainland);
     let namesake = f.boundary("Tokyo", 4, [20., 20., 21., 21.]);
     let geo = f.load(&set);
     let profile = Profile::Immich;
@@ -584,7 +624,7 @@ fn a_boundary_whose_label_lies_in_a_smaller_part_answers_once_there() {
         let mut f = Geo::default();
         let island = f.boundary("Westport", 8, [10., 10., 12., 12.]);
         let mainland = f.boundary_part(island, [0., 0., 1., 1.]);
-        f.secondary_part(island);
+        f.secondary_part(island, mainland);
         let label = f.place("Westport City", 0, node.0, node.1);
         f.claim(island, label);
         let geo = f.load(&set);
@@ -627,7 +667,7 @@ fn a_place_in_a_part_its_area_leaves_out_answers_in_that_area() {
     f.country(australia, *b"AU");
     let tasmania = f.boundary("Tasmania", 4, [0., 0., 1., 1.]);
     let king_island = f.boundary_part(tasmania, [4., 4., 4.5, 4.5]);
-    f.secondary_part(king_island);
+    f.secondary_part(king_island, tasmania);
     f.boundary("Victoria", 4, [6., 6., 7., 7.]);
     f.place("Currie", TOWN_NODE, 4.25, 4.25);
     f.place("Currie", TOWN_NODE, 6.5, 6.5);

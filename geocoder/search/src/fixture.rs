@@ -85,6 +85,7 @@ enum Side {
     AdminTags,
     PoiTags,
     PoiRadius,
+    AdminKeptParts,
 }
 
 impl Side {
@@ -99,6 +100,7 @@ impl Side {
             Side::AdminTags => ADMIN_TAGS_FILE,
             Side::PoiTags => POI_TAGS_FILE,
             Side::PoiRadius => "poi_radius.bin",
+            Side::AdminKeptParts => query_server::ADMIN_KEPT_PARTS_FILE,
         }
     }
 }
@@ -171,10 +173,19 @@ impl Geo {
         part
     }
 
+    /// Another boundary of `boundary`'s name, country, level, type and rank, as every US "Milan"
+    /// township is: two relations the builder writes alike, which place search's key of a boundary
+    /// (query_server::boundary_key) does not tell apart.
+    pub fn namesake(&mut self, boundary: u32, rect: [f32; 4]) -> u32 {
+        self.boundary_part(boundary, rect)
+    }
+
     /// Polygon `poly` as a part of its boundary that place search leaves out, as the builder flags
-    /// every part of a multi-part boundary but the one it keeps.
-    pub fn secondary_part(&mut self, poly: u32) {
+    /// every part of a multi-part boundary but the one it keeps, `kept`, which the builder writes
+    /// beside it.
+    pub fn secondary_part(&mut self, poly: u32, kept: u32) {
         self.polygons[poly as usize].0.secondary_part = true;
+        self.side(Side::AdminKeptParts, poly, kept);
     }
 
     /// A place node of PlaceNode type `place_type` (0 city .. 6 quarter); returns its index.
@@ -504,7 +515,7 @@ impl Geo {
             Side::AddrPostcodes | Side::AddrCities => self.addrs.len(),
             Side::InterpPostcodes => self.interps.len(),
             Side::PlaceTags => self.nodes.len(),
-            Side::AdminTags => self.polygons.len(),
+            Side::AdminTags | Side::AdminKeptParts => self.polygons.len(),
             Side::PoiTags | Side::PoiRadius => self.pois.len(),
         }
     }

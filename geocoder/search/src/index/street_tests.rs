@@ -1102,7 +1102,7 @@ fn an_address_in_a_part_its_area_leaves_out_is_covered_by_the_area() {
     let mut f = Geo::default();
     let parish = f.boundary("West Parish", 8, [0.5, 0.5, 0.7, 0.7]);
     let part = f.boundary_part(parish, [-0.1, -0.1, 0.1, 0.1]);
-    f.secondary_part(part);
+    f.secondary_part(part, parish);
     f.street("West Street", &[(0., -0.04), (0., -0.01)]);
     f.address("31", 0., -0.02, Some("West Street"), None);
     let full = filed_fixture(&tmp.0, f, &[&[("highway", "residential")]], &[&[("addr:city", "West Parish")]]);
@@ -1456,7 +1456,7 @@ fn a_street_in_a_part_its_area_leaves_out_answers_in_that_area() {
     f.country(australia, *b"AU");
     let tasmania = f.boundary("Tasmania", 4, [0., 0., 0.1, 0.1]);
     let king_island = f.boundary_part(tasmania, [0.4, 0.4, 0.5, 0.5]);
-    f.secondary_part(king_island);
+    f.secondary_part(king_island, tasmania);
     f.boundary("Victoria", 4, [0.7, 0.7, 0.8, 0.8]);
     f.street("Main Street", &[(0.45, 0.42), (0.45, 0.44)]);
     f.street("Main Street", &[(0.75, 0.72), (0.75, 0.74)]);
@@ -1476,6 +1476,56 @@ fn a_street_in_a_part_its_area_leaves_out_answers_in_that_area() {
             let top = hits.first().map(|h| (h.result.kind, (h.result.point.0 * 100.).round() / 100.));
             assert_eq!(top, Some((ResultKind::Street, lat)), "{q} {mode:?}");
         }
+    }
+}
+
+#[test]
+fn a_street_in_a_left_out_part_is_in_its_own_boundary_alone() {
+    use crate::{
+        profile::{MatchMode, Profile, SearchRequest},
+        query::exec::CoreSearch,
+        result::ResultKind,
+    };
+    // Two relations named Weston share place search's key of a boundary; the second also goes by
+    // Bexley, which the first doesn't. The builder flags the first's island, where one Main Street
+    // runs; the other runs in the second. The island's streets are in the first relation alone.
+    // Both streets read alike, which Nominatim's dedupe would take as one.
+    let tmp = TempDir::new("street-in-a-namesake-part");
+    let mut f = Geo::default();
+    let australia = f.boundary("Australia", 2, [0., 0., 1., 1.]);
+    f.country(australia, *b"AU");
+    let first = f.boundary("Weston", 8, [0., 0., 0.1, 0.1]);
+    let island = f.boundary_part(first, [0.4, 0.4, 0.5, 0.5]);
+    f.secondary_part(island, first);
+    let second = f.namesake(first, [0.7, 0.7, 0.8, 0.8]);
+    f.area_tags(second, &[("name", "Weston"), ("alt_name", "Bexley")]);
+    f.street("Main Street", &[(0.45, 0.42), (0.45, 0.44)]);
+    f.street("Main Street", &[(0.75, 0.72), (0.75, 0.74)]);
+    let full = filed_fixture(&tmp.0, f, &[&[("highway", "residential")][..]; 2], &[]);
+    let set = tmp.0.join("data");
+    let geo = query_server::Index::load(
+        set.to_str().unwrap(),
+        query_server::DEFAULT_STREET_CELL_LEVEL,
+        query_server::DEFAULT_ADMIN_CELL_LEVEL,
+        query_server::DEFAULT_SEARCH_DISTANCE,
+    )
+    .unwrap();
+    let engine = CoreSearch::full(&full, &geo, &set).unwrap();
+    for mode in [MatchMode::Nominatim, MatchMode::Photon] {
+        let streets = |q: &str| {
+            let req = SearchRequest { mode, dedupe: false, ..SearchRequest::new(q, Profile::Full) };
+            let hits = engine.search(&req).unwrap().results;
+            let mut lats: Vec<_> = hits
+                .iter()
+                .filter(|h| h.result.kind == ResultKind::Street)
+                .map(|h| ((h.result.point.0 * 100.).round() / 100.).to_string())
+                .collect();
+            lats.sort_unstable();
+            lats.dedup();
+            lats
+        };
+        assert_eq!(streets("Main Street, Bexley"), ["0.75"], "{mode:?}");
+        assert_eq!(streets("Main Street, Weston"), ["0.45", "0.75"], "{mode:?}");
     }
 }
 

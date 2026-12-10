@@ -16,7 +16,7 @@ mod numbers;
 mod objects;
 use super::{
     chains::PointChains,
-    sources::{CoreRecords, KeptParts, OsmRows, SourceRow},
+    sources::{with_kept, CoreRecords, OsmRows, SourceRow},
     terms::{self, Occurrence},
     write::{EntityWriter, TableWriter},
     BuildOpts,
@@ -548,8 +548,7 @@ pub(super) fn build(
     let mut ents = EntityWriter::for_sub(out, tmp, "addr.ent", K::Street)?;
     let mut chains = TableWriter::new(out, "addr.chn", tmp)?;
     let mut ranges = ExternalSort::fixed(budget, tmp, "address-ranges".into())?;
-    // An address in a part left out of search is in its kept part too, the part the area's words name.
-    let kept = KeptParts::new(geo);
+    // An address in a part left out of search is in its kept part too (with_kept).
     let mut ids = HashMap::new();
     let mut last = None;
     let mut parents = Vec::new();
@@ -569,7 +568,7 @@ pub(super) fn build(
             let mut blob = Vec::new();
             for s in slots {
                 let rank = geo.admin_polygon(s).ok_or_else(|| invalid("missing chain polygon"))?.rank_address;
-                parents.extend(kept.with_kept(s).map(|slot| super::chains::Parent { slot, rank, start: None }));
+                parents.extend(with_kept(geo, s).map(|slot| super::chains::Parent { slot, rank, start: None }));
                 varint::put(&mut blob, s.into());
             }
             chains.begin(&[n])?;
@@ -621,7 +620,7 @@ pub(super) fn build(
         let mut bytes = Vec::new();
         varint::put(&mut bytes, ex.len() as u64);
         for &s in ex {
-            for slot in kept.with_kept(s) {
+            for slot in with_kept(geo, s) {
                 ranges.push(&[], [slot, id, id + 1])?;
             }
             varint::put(&mut bytes, s.into());

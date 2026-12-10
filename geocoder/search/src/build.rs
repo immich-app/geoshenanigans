@@ -175,9 +175,9 @@ impl<'a> PlacesSource<'a> {
         let link = link_buf.as_mut_slice();
         // One result per OSM object: the builder keeps one part of a multi-part boundary and flags
         // the others (secondary_part), which no slot holds. A label node names its boundary's
-        // largest part, and where that part is flagged the node lies in the part kept, which the
-        // label's slot then stands for.
-        let kept = sources::KeptParts::new(geo);
+        // largest part, and where that part is flagged the node lies in the part kept
+        // (Index::kept_part), which the label's slot then stands for.
+        sources::require_kept_parts(geo)?;
         let mut labelled_elsewhere = Vec::new();
         geo.for_each_place_node(0, n_place_nodes, |i, pn| {
             if !pn.is_visible() && pn._pad1 & PLACE_FLAG_LABEL_OF != 0 && pn.parent_poly_id < n_poly {
@@ -185,9 +185,7 @@ impl<'a> PlacesSource<'a> {
                 if *l == NO_DATA {
                     *l = i;
                 }
-                if polygon_raw(geo, pn.parent_poly_id).is_some_and(|ap| ap.secondary_part) {
-                    labelled_elsewhere.push(kept.label_part(geo, &pn));
-                }
+                labelled_elsewhere.extend(geo.kept_part(pn.parent_poly_id));
             }
         });
         labelled_elsewhere.sort_unstable();
@@ -2267,12 +2265,12 @@ mod tests {
         let tokyo = g.boundary("Tokyo", 4, [0.0, 0.0, 1.0, 1.0]);
         let island = g.boundary_part(tokyo, [10.0, 10.0, 10.5, 10.5]);
         let sliver = g.boundary_part(tokyo, [1.2, 1.2, 1.21, 1.21]);
-        g.secondary_part(island);
-        g.secondary_part(sliver);
+        g.secondary_part(island, tokyo);
+        g.secondary_part(sliver, tokyo);
         let namesake = g.boundary("Tokyo", 4, [20.0, 20.0, 21.0, 21.0]);
         let weston = g.boundary("Weston", 8, [30.0, 30.0, 32.0, 32.0]);
-        g.boundary_part(weston, [40.0, 40.0, 40.5, 40.5]);
-        g.secondary_part(weston);
+        let mainland = g.boundary_part(weston, [40.0, 40.0, 40.5, 40.5]);
+        g.secondary_part(weston, mainland);
         let node = g.place("Weston", 0, 40.25, 40.25);
         g.claim(weston, node);
         let dir = TempDir::new("one-entity-per-boundary");
@@ -2301,8 +2299,8 @@ mod tests {
         // leave the node just outside the mainland. A namesake of the same key lies farther off.
         let mut g = Geo::default();
         let island = g.boundary("Weston", 8, [30.0, 30.0, 32.0, 32.0]);
-        g.boundary_part(island, [40.0, 40.0, 40.5, 40.5]);
-        g.secondary_part(island);
+        let mainland = g.boundary_part(island, [40.0, 40.0, 40.5, 40.5]);
+        g.secondary_part(island, mainland);
         let namesake = g.boundary("Weston", 8, [44.0, 44.0, 45.0, 45.0]);
         let node = g.place("Weston", 0, 40.25, 40.5001);
         g.claim(island, node);

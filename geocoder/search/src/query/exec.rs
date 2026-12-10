@@ -1225,7 +1225,6 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
 
     fn reverse(&self, req: &SearchRequest) -> Option<SearchResult<'a>> {
         use crate::{
-            build::sources::KeptParts,
             index::terms::{TermKind, TermSource},
             text::normalize::{name_normalized, transliterated},
         };
@@ -1263,15 +1262,13 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
                                     query_server::place_node_covering(&pn, PlaceFeature::Point(near.lat, near.lon))
                                         .is_some()
                                 }) => {}
-                        // No entity stands for a part search leaves out: its boundary's kept part,
+                        // No entity stands for a part search leaves out: its object's kept part,
                         // which may lie elsewhere, answers for it.
                         EntityKind::Area
                             if rank.is_some()
-                                && geo.admin_polygon(e.record()).is_some_and(|area| {
-                                    polygons
-                                        .iter()
-                                        .any(|p| p.slot == e.record() || KeptParts::answers_for(&area, &p.poly))
-                                }) => {}
+                                && polygons
+                                    .iter()
+                                    .any(|p| p.slot == e.record() || geo.kept_part(p.slot) == Some(e.record())) => {}
                         _ => continue,
                     }
                     let Some(row) = self.engine.core.candidate(id, &self.engine.records) else { continue };

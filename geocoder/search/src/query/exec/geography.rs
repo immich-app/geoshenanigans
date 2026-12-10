@@ -1,7 +1,7 @@
 //! Geographic members of address words. A core posting list's members are read once and
 //! shared by every reading, entity space and spelling union that includes the list.
 use super::*;
-use crate::{build::sources::KeptParts, index::entities::EntityRef};
+use crate::index::entities::EntityRef;
 use std::sync::{Arc, OnceLock};
 
 /// The geographic entities of core posting lists.
@@ -128,17 +128,9 @@ impl Geography {
     }
 
     /// Whether polygon `slot` is one of the areas, or a part of one that the builder leaves out of
-    /// search: no entity stands for that part, so the word holds its kept part, an unflagged
-    /// polygon of its boundary key (build::sources::KeptParts).
+    /// search: no entity stands for that part, so the word holds its kept part (Index::kept_part).
     pub(super) fn holds_part(&self, geo: &Index, slot: u32) -> bool {
-        if self.holds_area(slot) {
-            return true;
-        }
-        let Some(part) = geo.admin_polygon(slot).filter(|p| p.secondary_part) else { return false };
-        self.parts
-            .iter()
-            .flat_map(|p| &p.areas)
-            .any(|&area| geo.admin_polygon(area).is_some_and(|a| KeptParts::answers_for(&a, &part)))
+        self.holds_area(slot) || geo.kept_part(slot).is_some_and(|kept| self.holds_area(kept))
     }
 
     pub(super) fn holds_parent(&self, e: EntityRef) -> bool {

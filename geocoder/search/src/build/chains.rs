@@ -5,7 +5,7 @@
 //! levels first. Sorting records by id makes this table a single forward read.
 use super::{
     counts,
-    sources::{side, CoreRecords, KeptParts, SourceRow},
+    sources::{require_kept_parts, side, with_kept, CoreRecords, SourceRow},
     write::{writer, EntityWriter, TableWriter},
     BuildOpts,
 };
@@ -127,9 +127,8 @@ pub(super) fn build(
     profile: Profile,
 ) -> io::Result<(u32, counts::NamedRows)> {
     let mut points = PointChains::new(records.geo);
-    // An entity in a part left out of search is in its kept part too, the part the area's words
-    // name, which a label of the boundary names too.
-    let kept = KeptParts::new(records.geo);
+    // An entity in a part left out of search is in its kept part too (with_kept).
+    require_kept_parts(records.geo)?;
     let budget = opts.mem_mb << 20;
     let dict = set.join(CHAIN_DICTIONARY);
     let mut shipped = if dict.try_exists()? {
@@ -145,7 +144,7 @@ pub(super) fn build(
     let mut key = Vec::new();
     // Ring chunk boxes omit the southern edge. Keep the exact extrema from the vertex pass.
     let mut details = match profile {
-        Profile::Immich => counts::AreaDetails::Device(records.geo, &kept),
+        Profile::Immich => counts::AreaDetails::Device(records.geo),
         Profile::Full => {
             let file = std::fs::File::options().read(true).write(true).create_new(true).open(tmp.join("bounds"))?;
             file.set_len(u64::from(records.geo.admin_polygon_count()) * AREA_DETAIL_BYTES as u64)?;
@@ -267,7 +266,8 @@ pub(super) fn build(
             blob.clear();
             for &s in &slots {
                 let poly = records.geo.admin_polygon(s).ok_or_else(|| invalid("chain contains an unknown polygon"))?;
-                parents.extend(kept.with_kept(s).map(|slot| Parent { slot, rank: poly.rank_address, start: None }));
+                let rank = poly.rank_address;
+                parents.extend(with_kept(records.geo, s).map(|slot| Parent { slot, rank, start: None }));
                 varint::put(&mut blob, s.into());
             }
             chains.begin(&[n])?;
@@ -321,7 +321,8 @@ pub(super) fn build(
                     let (lat, lon) = v.degrees();
                     let parents = points.get(lat, lon);
                     if parents != last {
-                        let crossed = parents.iter().filter_map(|v| v.checked_sub(1)).flat_map(|s| kept.with_kept(s));
+                        let crossed =
+                            parents.iter().filter_map(|v| v.checked_sub(1)).flat_map(|s| with_kept(records.geo, s));
                         for s in crossed.filter(|s| !slots.contains(s)) {
                             if !records
                                 .geo
