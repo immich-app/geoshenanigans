@@ -42,9 +42,13 @@ fn street_map(path: &Path, n: u64) {
 pub(crate) mod category_tests {
     use super::*;
     use crate::{
+        constants::OSM_RELATION_RING_BITS,
         index::entities::BBox,
         profile::{Layer, MatchMode, Profile, SearchRequest, Viewbox},
     };
+
+    /// The OSM relation of the park of two rings among the additional bases.
+    const TWIN_PARK: u64 = 7;
 
     pub(crate) fn check_dataset(
         everything: bool,
@@ -119,12 +123,25 @@ pub(crate) mod category_tests {
             let (lat, lon) = if i % 2 == 0 { (0.34, 0.34) } else { (0.4, 2.) };
             poi("Distant Roast", lat, lon, 0);
         }
+        let mut relation_rows = Vec::new();
         if additional_bases {
             poi("National Coffee", 2.01, 2.02, 0);
             poi("Triangle Lot", 3.31, 3.31, 1);
             poi("Outside Triangle", 3.6, 3.55, 1);
             let base = poi("Campus Polygon", 3.39, 3.39, 2);
+            // A park of two rings: the builder keeps the larger and flags the other, which is no
+            // entity of its own. Shore Coffee lies between the two.
+            let park = poi("Twin Park", 2.6, 0.3, 3);
+            let island = poi("Twin Park", 3.05, 0.25, 3);
+            poi("Park Coffee", 2.65, 0.35, 0);
+            poi("Island Coffee", 3.08, 0.22, 0);
+            poi("Shore Coffee", 2.9, 0.25, 0);
             f.poi_polygon(base, &[(3.3, 3.3), (3.7, 3.3), (3.3, 3.7), (3.3, 3.3)]);
+            f.poi_polygon(park, &[(2.5, 0.2), (2.7, 0.2), (2.7, 0.4), (2.5, 0.4), (2.5, 0.2)]);
+            f.poi_polygon(island, &[(3., 0.2), (3.1, 0.2), (3.1, 0.3), (3., 0.3), (3., 0.2)]);
+            f.classify_poi(island, 0, 1, query_server::POI_FLAG_SECONDARY_RING);
+            let rings = TWIN_PARK << OSM_RELATION_RING_BITS;
+            relation_rows = vec![(park, rings), (island, rings | 1)];
         }
         if everything {
             classes.push(1);
@@ -135,8 +152,15 @@ pub(crate) mod category_tests {
         let mut areas = vec![(3, 1 << 16), (3, 2 << 16), (3, 3 << 16)];
         areas.extend(annexes.iter().enumerate().map(|(i, _)| (3, (3 << 16) + i as u64 + 1)));
         osm(&set.join("admin_polygons.osm_ids"), &areas);
-        osm(&set.join("poi_rows.osm_ids"), &(1..=classes.len() as u64).map(|i| (1, i)).collect::<Vec<_>>());
-        string_blob(&set.join("poi_class_names.host"), &["amenity=cafe", "amenity=parking", "shop=coffee\x1famenity=bar\x1eshop=coffee"]);
+        let mut poi_rows: Vec<_> = (1..=classes.len() as u64).map(|i| (1, i)).collect();
+        for (row, stable_id) in relation_rows {
+            poi_rows[row as usize] = (3, stable_id);
+        }
+        osm(&set.join("poi_rows.osm_ids"), &poi_rows);
+        string_blob(
+            &set.join("poi_class_names.host"),
+            &["amenity=cafe", "amenity=parking", "shop=coffee\x1famenity=bar\x1eshop=coffee", "leisure=park"],
+        );
         fs::write(set.join("poi_classes.host"), query_server::side_blocks::encode(&classes)).unwrap();
         string_blob(&set.join("poi_addr.host"), &vec![""; classes.len()]);
         let tags: Vec<_> =
@@ -257,6 +281,17 @@ pub(crate) mod category_tests {
                 let result = search.search(&req(q)).unwrap();
                 let found: Vec<_> = result.results.iter().map(|r| r.result.name.as_ref()).collect();
                 assert_eq!(found, expected, "{q}\n{:#?}", result.plan.searches);
+            }
+        });
+    }
+
+    #[test]
+    fn a_category_in_a_poi_of_several_rings_covers_every_ring() {
+        check_dataset_with_bases(false, 0, true, &[], |_, _, search| {
+            for q in ["cafes in Twin Park", "[amenity=cafe] Twin Park"] {
+                let result = search.search(&req(q)).unwrap();
+                let found: Vec<_> = result.results.iter().map(|r| r.result.name.as_ref()).collect();
+                assert_eq!(found, ["Park Coffee", "Island Coffee"], "{q}\n{:#?}", result.plan.searches);
             }
         });
     }
