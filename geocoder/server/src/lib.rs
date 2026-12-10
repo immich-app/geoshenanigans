@@ -3846,7 +3846,7 @@ impl Index {
                             && POINT_LANDMARK_TIERS.contains(&poi.tier) && poi_category_to_osm_class(poi.category).is_some() {
                             let name = self.get_string(poi.name_id);
                             if !name.is_empty() {
-                                let candidate = PointLandmark { name: name.clone(), category: poi.category, dist_m };
+                                let candidate = PointLandmark { name: name.clone(), category: poi.category, dist_m, record: poi_id };
                                 if point.as_ref().is_none_or(|best| candidate.precedes(best)) {
                                     point = Some(candidate);
                                 }
@@ -3896,6 +3896,7 @@ impl Index {
                         is_point: !poi.is_polygon() && !circle,
                         score,
                         area: area_sq_deg,
+                        record: poi_id,
                     },
                     below_rank_thirty: poi.tier == POI_EVERYTHING_TIER && poi.flags & POI_FLAG_BELOW_RANK30 != 0,
                 });
@@ -4471,8 +4472,8 @@ impl Index {
         // from it (WaterDetail::takes_landmark), nor does an island (finish_land).
         let landmark = pois.iter().map(|p| &p.hit)
             .find(|p| p.contained && poi_category_to_osm_class(p.category_id).is_some())
-            .map(|p| (p.name.clone(), LandmarkPoi { category: p.category_id, area: p.area }))
-            .or_else(|| point.map(|p| (p.name, LandmarkPoi { category: p.category, area: 0.0 })));
+            .map(|p| (p.name.clone(), LandmarkPoi { category: p.category_id, area: p.area, record: p.record }))
+            .or_else(|| point.map(|p| (p.name, LandmarkPoi { category: p.category, area: 0.0, record: p.record })));
         let places = distinct_pois(pois.iter().filter(|p| !p.below_rank_thirty).map(|p| &p.hit))
             .map(|p| PoiDetail {
                 name: p.name.to_string(),
@@ -6368,7 +6369,7 @@ mod query_tests {
     // them without a country; and the landmark with its POI.
     #[test]
     fn the_location_line_is_immichs_city_state_and_country_and_the_landmark() {
-        let poi = LandmarkPoi { category: 66, area: 2.0e-6 };
+        let poi = LandmarkPoi { category: 66, area: 2.0e-6, record: NO_DATA };
         let answer = |address: AddressDetails<'static>| {
             let display_name = format_address(&address);
             Address { address, display_name, landmark_poi: Some(poi), ..Address::default() }
@@ -7391,6 +7392,8 @@ pub struct PoiMatch<'a> {
     // in square degrees at the query's latitude. 0.0 for point POIs
     // or uncontained.
     pub area: f64,
+    /// The POI's record in poi_records.bin.
+    pub record: u32,
 }
 
 struct RankedPoi<'a> {
@@ -7412,6 +7415,8 @@ struct PointLandmark<'a> {
     name: Cow<'a, str>,
     category: u8,
     dist_m: f64,
+    /// The point's record in poi_records.bin.
+    record: u32,
 }
 
 impl PointLandmark<'_> {
@@ -8648,7 +8653,7 @@ mod pure_helper_tests {
     // -- POI ordering ---------------------------------------------------------
 
     fn poi<'a>(name: &'a str, category_id: u8, contained: bool, score: f64, area: f64) -> PoiMatch<'a> {
-        PoiMatch { name: Cow::Borrowed(name), category: "", category_id, distance_m: 0.0, contained, is_point: !contained, score, area }
+        PoiMatch { name: Cow::Borrowed(name), category: "", category_id, distance_m: 0.0, contained, is_point: !contained, score, area, record: NO_DATA }
     }
 
     fn sorted_names(mut pois: Vec<PoiMatch<'_>>) -> Vec<String> {
