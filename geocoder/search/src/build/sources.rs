@@ -748,7 +748,8 @@ mod tests {
     #[test]
     fn a_set_whose_kept_parts_are_not_the_builder_s_is_refused() {
         // Of Weston's three parts, the island names the sliver its kept part, which the builder
-        // leaves out too; then the set without the kept parts, which names none for the island.
+        // leaves out too; then the set without the kept parts, which names none for the island;
+        // then Easton, which search keeps, naming Weston's kept part, as if it were left out.
         let tmp = TempDir::new("kept-parts-refused");
         let mut f = Geo::default();
         let mainland = f.boundary("Weston", 8, [0., 0., 1., 1.]);
@@ -773,6 +774,17 @@ mod tests {
         .unwrap();
         let without = format!("admin polygon {island}: a part search leaves out without its kept part");
         assert_eq!(refusal(&geo), Err(without));
+
+        let tmp = TempDir::new("kept-part-of-a-kept-polygon");
+        let mut f = Geo::default();
+        let mainland = f.boundary("Weston", 8, [0., 0., 1., 1.]);
+        let island = f.boundary_part(mainland, [3., 3., 4., 4.]);
+        f.secondary_part(island, mainland);
+        let easton = f.boundary("Easton", 8, [5., 5., 6., 6.]);
+        f.kept_part(easton, mainland);
+        let geo = f.load(&tmp.0);
+        let kept = format!("admin polygon {easton}: a part search keeps that names a kept part");
+        assert_eq!(refusal(&geo), Err(kept));
     }
 
     #[test]

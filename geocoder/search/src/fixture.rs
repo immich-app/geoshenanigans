@@ -185,6 +185,11 @@ impl Geo {
     /// beside it.
     pub fn secondary_part(&mut self, poly: u32, kept: u32) {
         self.polygons[poly as usize].0.secondary_part = true;
+        self.kept_part(poly, kept);
+    }
+
+    /// Polygon `poly` names `kept` as its object's kept part beside the records, flagged or not.
+    pub fn kept_part(&mut self, poly: u32, kept: u32) {
         self.side(Side::AdminKeptParts, poly, kept);
     }
 
