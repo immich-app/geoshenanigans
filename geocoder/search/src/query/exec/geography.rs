@@ -1,7 +1,7 @@
 //! Geographic members of address words. A core posting list's members are read once and
 //! shared by every reading, entity space and spelling union that includes the list.
 use super::*;
-use crate::index::entities::EntityRef;
+use crate::{build::sources::KeptParts, index::entities::EntityRef};
 use std::sync::{Arc, OnceLock};
 
 /// The geographic entities of core posting lists.
@@ -135,11 +135,10 @@ impl Geography {
             return true;
         }
         let Some(part) = geo.admin_polygon(slot).filter(|p| p.secondary_part) else { return false };
-        let key = query_server::boundary_key(&part);
         self.parts
             .iter()
             .flat_map(|p| &p.areas)
-            .any(|&area| geo.admin_polygon(area).is_some_and(|a| query_server::boundary_key(&a) == key))
+            .any(|&area| geo.admin_polygon(area).is_some_and(|a| KeptParts::answers_for(&a, &part)))
     }
 
     pub(super) fn holds_parent(&self, e: EntityRef) -> bool {

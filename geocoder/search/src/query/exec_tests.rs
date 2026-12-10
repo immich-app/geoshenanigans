@@ -471,6 +471,36 @@ fn coordinates_alone_resolve_the_reverse_address_on_the_core() {
 }
 
 #[test]
+fn coordinates_in_a_part_its_area_leaves_out_resolve_to_that_area() {
+    // Maui County keeps Maui; the builder flags Molokai, which no entity stands for. Reverse
+    // geocoding names the county on either island, so the coordinates answer with its kept part.
+    let tmp = TempDir::new("coordinate-left-out-part");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    let us = f.boundary("Testland", 2, [0., 0., 3., 3.]);
+    f.country(us, *b"US");
+    let maui = f.boundary("Maui County", 6, [0.1, 0.1, 1., 1.]);
+    let molokai = f.boundary_part(maui, [2., 2., 2.5, 2.5]);
+    f.secondary_part(molokai);
+    let geo = f.load(&set);
+    let (mut got, mut want) = (Vec::new(), Vec::new());
+    for profile in [Profile::Immich, Profile::Full] {
+        let out = tmp.0.join(profile.as_str());
+        build_core(&geo, &core_stamps(&set).unwrap(), &set, &out, profile, &BuildOpts::new(out.join("runs"))).unwrap();
+        let core = CoreIndex::open(&out).unwrap();
+        let engine = CoreSearch::new(&core, &geo, &set).unwrap();
+        for q in ["0.5, 0.5", "2.25, 2.25"] {
+            let req = SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new(q, profile) };
+            let answer = engine.search(&req).unwrap();
+            let top = answer.results.first().map(|m| (m.result.target.entity().unwrap().record(), &*m.result.name));
+            got.push((q, profile, top.map(|(slot, name)| (slot, name.to_owned()))));
+            want.push((q, profile, Some((maui, "Maui County".into()))));
+        }
+    }
+    assert_eq!(got, want);
+}
+
+#[test]
 fn shipped_area_geometry_breaks_an_equal_ranking_by_outline_size() {
     let tmp = TempDir::new("shipped-outline");
     let set = tmp.0.join("set");

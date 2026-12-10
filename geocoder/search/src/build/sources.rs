@@ -251,6 +251,15 @@ impl KeptParts {
         std::iter::once(slot).chain(self.of(slot))
     }
 
+    /// Whether `kept`, a polygon search keeps, answers for `part`, a polygon it leaves out: the
+    /// pairing of `new` for two polygons at hand, where a query holds no table of every polygon.
+    pub(crate) fn answers_for(kept: &AdminPolygon, part: &AdminPolygon) -> bool {
+        part.secondary_part
+            && !kept.secondary_part
+            && kept.name_id != NO_DATA
+            && query_server::boundary_key(kept) == query_server::boundary_key(part)
+    }
+
     /// The part whose search result a hidden label node is: the part of its boundary the builder
     /// keeps. The node claims the largest part, which the builder keeps unless the node lies in
     /// another part by the exact rings; it then keeps that part and flags the claimed one. A tier's
