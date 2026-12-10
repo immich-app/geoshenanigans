@@ -8,7 +8,7 @@
 // landmarks; and the server reads a flagged part's rank as it is, so a point
 // in any part is in the boundary. Each dir names the kept part of every part
 // left out beside its records (kAdminKeptPartsFile), its own relation's, a
-// namesake's never.
+// namesake's never, and a continent the part it keeps there.
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
@@ -237,5 +237,48 @@ TEST(object_parts_each_part_left_out_names_its_own_relation_s_kept_part_in_every
         const std::map<uint64_t, uint64_t> expected{{t[0].second, t[1].second}, {t[2].second, t[1].second},
                                                     {a[0].second, a[1].second}, {b[0].second, b[1].second}};
         CHECK((kept_parts_by_id(dir, slots) == expected));
+    }
+}
+
+TEST(object_parts_a_continent_names_the_part_it_keeps_of_an_object_whose_kept_part_lies_elsewhere) {
+    // Westmark keeps its label's part, in Europe, and leaves out its two parts in South America on
+    // the planet. South America holds those two alone and keeps the larger (keep_one_part_of_each):
+    // each of its dirs names that one the kept part of the smaller, and Europe's name none.
+    Fixture f;
+    f.country(40, -5, 50, 10, "Testland", "FR");
+    f.country(-15, -65, 8, -50, "Southland", "BR");
+    const int64_t label = f.node(45, 1, {{"name", "Westmark"}, {"place", "state"}});
+    const int64_t westmark = f.relation(
+        Fixture::boundary_tags(4, "Westmark"),
+        {f.square(44, 0, 47, 3), f.square(2, -54, 4, -52), f.square(-10, -60, -9.5, -59.5)},
+        {{OsmType::Node, label, "label"}});
+    f.node(3, -53, {{"name", "Kourou"}, {"place", "town"}});
+    const ScratchDir root("object-parts-continent");
+    const std::string pbf = root.path() + "/fixture.osm.pbf", out = root.path() + "/out";
+    write_test_pbf(pbf, f.objects(), 1000);
+    REQUIRE(gctest::run({GEOCODER_BUILD_INDEX_BIN, out, pbf, "--continents", "--multi-output", "--multi-quality"},
+                        root.path() + "/build.log"));
+
+    // Westmark's parts by area, smallest first: the small one, the large one, the label's.
+    std::vector<std::pair<float, uint64_t>> parts;
+    for (const auto& [id, row] : admin_rows_by_id(out + "/planet/quality/exact")) {
+        if (id >> 16 != static_cast<uint64_t>(westmark)) continue;
+        float area;
+        std::memcpy(&area, row.data() + 8, 4);
+        parts.push_back({area, id});
+    }
+    std::sort(parts.begin(), parts.end());
+    REQUIRE(parts.size() == 3u);
+    const uint64_t small = parts[0].second, large = parts[1].second, mainland = parts[2].second;
+    const std::map<std::string, std::map<uint64_t, uint64_t>> expected{
+        {"planet", {{small, mainland}, {large, mainland}}}, {"south-america", {{small, large}}}, {"europe", {}}};
+    for (const auto& [region, kept] : expected) {
+        const std::string exact = out + "/" + region + "/quality/exact";
+        for (const auto& [dir, slots] : std::vector<std::pair<std::string, std::string>>{
+                 {exact, ""}, {out + "/" + region + "/quality/simplified", exact}, {out + "/" + region + "/admin-minimal", ""}}) {
+            const int failed = gctest::failures();
+            CHECK((kept_parts_by_id(dir, slots) == kept));
+            if (gctest::failures() != failed) std::printf("    in %s\n", dir.c_str());
+        }
     }
 }
