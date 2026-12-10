@@ -693,6 +693,38 @@ fn a_place_in_a_part_its_area_leaves_out_answers_in_that_area() {
     }
 }
 
+#[test]
+fn a_place_in_a_left_out_part_is_in_its_own_boundary_alone() {
+    // Two counties named Weston share place search's key of a boundary; the second also goes by
+    // Bexley, which the first doesn't. The builder flags the first's island, where Currie lies:
+    // Currie is in the first Weston alone, so Bexley holds no Currie.
+    const TOWN_NODE: u8 = 1;
+    let tmp = TempDir::new("context-in-a-namesake-part");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    let australia = f.boundary("Australia", 2, [0., 0., 8., 8.]);
+    f.country(australia, *b"AU");
+    let first = f.boundary("Weston", 6, [0., 0., 1., 1.]);
+    let island = f.boundary_part(first, [4., 4., 4.5, 4.5]);
+    f.secondary_part(island, first);
+    let second = f.namesake(first, [6., 6., 7., 7.]);
+    f.area_tags(second, &[("name", "Weston"), ("alt_name", "Bexley")]);
+    f.place("Currie", TOWN_NODE, 4.25, 4.25);
+    let geo = f.load(&set);
+    for profile in [Profile::Immich, Profile::Full] {
+        let out = tmp.0.join(profile.as_str());
+        build_core(&geo, &core_stamps(&set).unwrap(), &set, &out, profile, &BuildOpts::new(out.join("runs"))).unwrap();
+        let core = CoreIndex::open(&out).unwrap();
+        let engine = CoreSearch::new(&core, &geo, &set).unwrap();
+        for (q, island_currie) in [("Currie, Weston", true), ("Currie, Bexley", false)] {
+            let found = engine.search(&SearchRequest::new(q, profile)).unwrap();
+            let places: Vec<_> =
+                found.results.iter().filter(|m| m.kind == crate::model::Kind::Place).map(|m| m.result.point).collect();
+            assert_eq!(places.contains(&(4.25, 4.25)), island_currie, "{q} {profile:?}: {places:?}");
+        }
+    }
+}
+
 /// The admin fields each result of `cases` answers with from the core index of `world`, as
 /// (admin1name, admin2name, country) beside the case's; reverse geocoding's answer at `reverse`.
 fn core_fields(world: Geo, cases: &[FieldCase], reverse: (f64, f64)) -> (Vec<[String; 3]>, Vec<[String; 3]>, String) {
