@@ -368,7 +368,10 @@ enum class PatchFileId : uint32_t {
     POI_CHAINS = 53,
     // A Cities landmark's radius byte, along poi_records (v33).
     POI_RADIUS = 54,
-    COUNT = 55
+    // Beside admin_polygons.bin: the kept part of each part place search
+    // leaves out, an admin slot (v35).
+    ADMIN_KEPT_PARTS = 55,
+    COUNT = 56
 };
 
 static const char* patch_file_names[] = {
@@ -393,7 +396,7 @@ static const char* patch_file_names[] = {
     "admin_own_names.bin", "strings_tags_core.bin", "strings_tags_poi.bin", "strings_poi_everything.bin",
     "place_tags.bin", "admin_tags.bin", "poi_tags.bin", "place_imp.bin", "admin_imp.bin", "poi_imp.bin",
     "search_chains.bin", "place_chains.bin", "admin_chains.bin", "poi_chains.bin",
-    "poi_radius.bin"
+    "poi_radius.bin", "admin_kept_parts.bin"
 };
 
 // The string id fields of a record file the patch merges, as byte
@@ -418,9 +421,9 @@ inline std::vector<size_t> string_field_offsets(PatchFileId fid) {
 // the value each position holds:
 //   remap_kind 0 = raw, 2 = string id.
 // Admin parents are admin slots, which polygons keep, so they go raw, as do
-// a water dir's cut arcs, whose words follow the arc slots; kind 1 (an admin
-// id the patch remapped) and kind 3 (a 16-byte postcode centroid, to v18)
-// name no file.
+// the kept parts beside the admin polygons and a water dir's cut arcs, whose
+// words follow the arc slots; kind 1 (an admin id the patch remapped) and
+// kind 3 (a 16-byte postcode centroid, to v18) name no file.
 struct SparseDeltaFile { PatchFileId fid; uint32_t value_stride, remap_kind; };
 static constexpr SparseDeltaFile SPARSE_DELTA_FILES[] = {
     {PatchFileId::ADDR_POSTCODES, 4, 2},
@@ -437,6 +440,7 @@ static constexpr SparseDeltaFile SPARSE_DELTA_FILES[] = {
     {PatchFileId::ADMIN_IMP, 4, 0},
     {PatchFileId::POI_IMP, 4, 0},
     {PatchFileId::POI_RADIUS, 4, 0},
+    {PatchFileId::ADMIN_KEPT_PARTS, 4, 0},
 };
 
 inline const SparseDeltaFile* sparse_delta_file(PatchFileId fid) {

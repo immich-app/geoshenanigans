@@ -1631,6 +1631,7 @@ own names beside the admin polygons.
 | 50 | `search_chains.bin` | tuple source runs, inserted tuples and polygon slot edits |
 | 51–53 | `place_chains.bin`, `admin_chains.bin`, `poi_chains.bin` | SDB1 chain ids, remapped row merges |
 | 54 | `poi_radius.bin` | a Cities landmark's radius byte (`admin-minimal/poi/`): SDB1, parallel delta along poi_records, carrying its merge runs inline, remap kind 0 (v33) |
+| 55 | `admin_kept_parts.bin` | beside the admin polygons: SDB1 admin slots, the kept part of each part place search leaves out, sparse delta by polygon slot, remap kind 0 (v35) |
 
 Only the immich-profile core's device build reads chains, so only the
 selections that build that core take them: a mode dir beside every POI. The

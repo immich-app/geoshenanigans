@@ -5,7 +5,7 @@
 //! it the way `place-search build` builds one.
 use crate::build::{build_all, held_subs, index_meta, BuildOpts};
 use crate::constants::{ADMIN_TAGS_FILE, PLACE_TAGS_FILE, POI_TAGS_FILE, PLACES_SUB_INDEXES};
-use crate::model::PLACE_FLAG_LABEL_OF;
+use crate::model::{Kind, PLACE_FLAG_LABEL_OF};
 use crate::profile::{Profile, SearchRequest};
 use crate::constants::TAG_TIERS;
 use crate::tags;
@@ -85,6 +85,7 @@ enum Side {
     AdminTags,
     PoiTags,
     PoiRadius,
+    AdminKeptParts,
 }
 
 impl Side {
@@ -99,6 +100,7 @@ impl Side {
             Side::AdminTags => ADMIN_TAGS_FILE,
             Side::PoiTags => POI_TAGS_FILE,
             Side::PoiRadius => "poi_radius.bin",
+            Side::AdminKeptParts => query_server::ADMIN_KEPT_PARTS_FILE,
         }
     }
 }
@@ -171,12 +173,38 @@ impl Geo {
         part
     }
 
+    /// Another boundary of `boundary`'s name, country, level, type and rank, as every US "Milan"
+    /// township is: two relations the builder writes alike, which place search's key of a boundary
+    /// (query_server::boundary_key) does not tell apart.
+    pub fn namesake(&mut self, boundary: u32, rect: [f32; 4]) -> u32 {
+        self.boundary_part(boundary, rect)
+    }
+
+    /// Polygon `poly` as a part of its boundary that place search leaves out, as the builder flags
+    /// every part of a multi-part boundary but the one it keeps, `kept`, which the builder writes
+    /// beside it.
+    pub fn secondary_part(&mut self, poly: u32, kept: u32) {
+        self.polygons[poly as usize].0.secondary_part = true;
+        self.kept_part(poly, kept);
+    }
+
+    /// Polygon `poly` names `kept` as its object's kept part beside the records, flagged or not.
+    pub fn kept_part(&mut self, poly: u32, kept: u32) {
+        self.side(Side::AdminKeptParts, poly, kept);
+    }
+
     /// A place node of PlaceNode type `place_type` (0 city .. 6 quarter); returns its index.
     pub fn place(&mut self, name: &str, place_type: u8, lat: f32, lng: f32) -> u32 {
         let name_id = self.string(name);
         let rank_address = query_server::PLACE_NODE_RANK[place_type as usize];
         self.nodes.push(PlaceNode { lat, lng, name_id, place_type, _pad1: 0, rank_address, parent_poly_id: NO_DATA });
         self.nodes.len() as u32 - 1
+    }
+
+    /// Place node `node` at rank `rank`, as the builder ranks a node two above its type's inside
+    /// a relation of that rank.
+    pub fn place_rank(&mut self, node: u32, rank: u8) {
+        self.nodes[node as usize].rank_address = rank;
     }
 
     /// Boundary `poly`'s own name, where it goes by the English name of the place node it links.
@@ -253,6 +281,12 @@ impl Geo {
     /// Boundary `poly` as the country `code` (ISO 3166-1 alpha-2, either case).
     pub fn country(&mut self, poly: u32, code: [u8; 2]) {
         self.polygons[poly as usize].0.country_code = packed_country(code);
+    }
+
+    /// Boundary `poly` of place type `place_type` (query_server::place_type_to_field's), as the
+    /// builder types a boundary by the place node it links.
+    pub fn place_type(&mut self, poly: u32, place_type: u8) {
+        self.polygons[poly as usize].0.place_type_override = place_type;
     }
 
     pub fn area_rank(&mut self, poly: u32, rank: u8) {
@@ -486,7 +520,7 @@ impl Geo {
             Side::AddrPostcodes | Side::AddrCities => self.addrs.len(),
             Side::InterpPostcodes => self.interps.len(),
             Side::PlaceTags => self.nodes.len(),
-            Side::AdminTags => self.polygons.len(),
+            Side::AdminTags | Side::AdminKeptParts => self.polygons.len(),
             Side::PoiTags | Side::PoiRadius => self.pois.len(),
         }
     }
@@ -542,6 +576,116 @@ impl Geo {
         Index::load(dir.to_str().unwrap(), DEFAULT_STREET_CELL_LEVEL, DEFAULT_ADMIN_CELL_LEVEL, DEFAULT_SEARCH_DISTANCE)
             .unwrap()
     }
+}
+
+/// A result of a world of the admin fields' rule (query::admin_fields) and the fields it answers
+/// with: its name, its kind, its admin1name, its admin2name and its country.
+pub type FieldCase = (&'static str, Kind, &'static str, &'static str, &'static str);
+
+/// The results of `own_rank_world` and their admin fields.
+pub const OWN_RANK_CASES: [FieldCase; 5] = [
+    ("Brazil", Kind::Area, "", "", "Brazil"),
+    ("Sao Paulo", Kind::Area, "", "", "Brazil"),
+    ("Campinas", Kind::Area, "Sao Paulo", "", "Brazil"),
+    ("Yiwu County", Kind::Area, "Sao Paulo", "", "Brazil"),
+    ("Yiwu", Kind::Place, "Sao Paulo", "Yiwu County", "Brazil"),
+];
+
+/// São Paulo, a state of Brazil (rank 8), and in it Campinas, a county of rank 12, and Yiwu County,
+/// a county the builder ranks 18 (as it ranks Yiwu and Pingshan), round the city node Yiwu,
+/// promoted to 18. An area's admin fields name what holds it, though the polygons at its point
+/// (the fallback where no address row fills a field) hold it too; a node is no polygon of the
+/// address, and the county of its rank holds it; a country keeps its own country field. Each
+/// result's point is on the grid of the boxes round it (GRID).
+pub fn own_rank_world() -> Geo {
+    const CITY_NODE: u8 = 0;
+    const COUNTY_TYPE: u8 = 10;
+    const PROMOTED_RANK: u8 = 18;
+    let mut f = Geo::default();
+    let brazil = f.boundary("Brazil", 2, [0., 0., 4., 4.]);
+    f.country(brazil, *b"BR");
+    f.boundary("Sao Paulo", 4, [0., 0., 2., 2.]);
+    f.boundary("Campinas", 6, [0.5, 0.5, 0.75, 0.75]);
+    let county = f.boundary("Yiwu County", 6, [1.25, 1.25, 1.5, 1.5]);
+    f.place_type(county, COUNTY_TYPE);
+    f.area_rank(county, PROMOTED_RANK);
+    let city = f.place("Yiwu", CITY_NODE, 1.375, 1.375);
+    f.place_rank(city, PROMOTED_RANK);
+    f
+}
+
+/// The results of `town_world` and their admin fields.
+pub const TOWN_CASES: [FieldCase; 12] = [
+    ("Coxilha Rica", Kind::Place, "Santa Catarina", "Lages", "Brazil"),
+    ("Queimados", Kind::Place, "Santa Catarina", "Alfredo Wagner", "Brazil"),
+    ("Alfredo Wagner", Kind::Area, "Santa Catarina", "", "Brazil"),
+    ("Rio Bonito", Kind::Place, "Santa Catarina", "Papanduva", "Brazil"),
+    ("Taquarucu", Kind::Place, "Santa Catarina", "Curitibanos", "Brazil"),
+    ("Guarda-Mor", Kind::Place, "Santa Catarina", "Ponte Alta", "Brazil"),
+    ("Tefe", Kind::Area, "Santa Catarina", "", "Brazil"),
+    ("Porto Velho", Kind::Place, "Santa Catarina", "", "Brazil"),
+    ("Namdrik", Kind::Place, "Santa Catarina", "", "Brazil"),
+    ("Marakei", Kind::Place, "Santa Catarina", "Rawannawi", "Brazil"),
+    ("Bom Retiro", Kind::Area, "Santa Catarina", "", "Brazil"),
+    ("Sao Bento", Kind::Place, "Santa Catarina", "", "Brazil"),
+];
+
+/// Santa Catarina, a state of Brazil, and the places of TOWN_CASES in it, whose admin2name is the
+/// county round them, else the town: a hamlet in a county round a municipality, a hamlet in a
+/// municipality and the municipality, hamlets in a city round a town, in a town round a village
+/// and in a village (place areas of one rank, of which the address shows one), a town in nothing
+/// coarser, a town node in its own place area, a village node the builder promotes to 18 in a
+/// same-named relation of 16 it does not link, and a hamlet in a same-named municipality round a
+/// city: the town never repeats the result's name. Nor is it a town-level area of another name
+/// finer than the result or of its rank: a municipality round a village and a town node in a town
+/// area, each of another name. Each result's point is on the grid of the boxes
+/// round it (GRID), and a node 25 km and more from a same-named area's point, which would hide it
+/// (SameName).
+pub fn town_world() -> Geo {
+    // PlaceNode types (PLACE_NODE_FIELDS) and place area types (place_type_to_field).
+    const TOWN_NODE: u8 = 1;
+    const VILLAGE_NODE: u8 = 2;
+    const HAMLET_NODE: u8 = 4;
+    const CITY_AREA: u8 = 1;
+    const TOWN_AREA: u8 = 2;
+    const VILLAGE_AREA: u8 = 3;
+    let mut f = Geo::default();
+    let brazil = f.boundary("Brazil", 2, [0., 0., 8., 8.]);
+    f.country(brazil, *b"BR");
+    f.boundary("Santa Catarina", 4, [0., 0., 8., 8.]);
+    f.boundary("Lages", 6, [0., 0., 1., 1.]);
+    f.boundary("Painel", 7, [0.25, 0.25, 0.75, 0.75]);
+    f.place("Coxilha Rica", HAMLET_NODE, 0.375, 0.375);
+    f.boundary("Alfredo Wagner", 7, [0., 2., 1., 3.]);
+    f.place("Queimados", HAMLET_NODE, 0.375, 2.375);
+    f.place_area("Papanduva", CITY_AREA, [2., 0., 3., 1.]);
+    f.place_area("Itaiopolis", TOWN_AREA, [2.25, 0.25, 2.75, 0.75]);
+    f.place("Rio Bonito", HAMLET_NODE, 2.375, 0.375);
+    f.place_area("Curitibanos", TOWN_AREA, [2., 2., 3., 3.]);
+    f.place_area("Frei Rogerio", VILLAGE_AREA, [2.25, 2.25, 2.75, 2.75]);
+    f.place("Taquarucu", HAMLET_NODE, 2.375, 2.375);
+    f.place_area("Ponte Alta", VILLAGE_AREA, [2., 4., 3., 5.]);
+    f.place("Guarda-Mor", HAMLET_NODE, 2.375, 4.375);
+    f.boundary("Tefe", 8, [4., 0., 5., 1.]);
+    f.place_area("Porto Velho", TOWN_AREA, [4., 2., 5., 3.]);
+    f.place("Porto Velho", TOWN_NODE, 4.375, 2.375);
+    const CITY_RANK: u8 = 16;
+    const PROMOTED_RANK: u8 = 18;
+    let namdrik = f.boundary("Namdrik", 8, [6., 0., 7., 1.]);
+    f.area_rank(namdrik, CITY_RANK);
+    let village = f.place("Namdrik", VILLAGE_NODE, 6.875, 0.875);
+    f.place_rank(village, PROMOTED_RANK);
+    f.boundary("Marakei", 7, [6., 2., 7., 3.]);
+    f.place_area("Rawannawi", CITY_AREA, [6.5, 2.5, 7., 3.]);
+    f.place("Marakei", HAMLET_NODE, 6.875, 2.875);
+    f.boundary("Bom Retiro", 7, [4., 4., 5., 5.]);
+    f.place_area("Barra Clara", VILLAGE_AREA, [4.25, 4.25, 4.75, 4.75]);
+    const TOWN_RANK: u8 = 18;
+    let town = f.place_area("Rio Negrinho", TOWN_AREA, [6., 4., 7., 5.]);
+    f.area_rank(town, TOWN_RANK);
+    let node = f.place("Sao Bento", TOWN_NODE, 6.375, 4.375);
+    f.place_rank(node, TOWN_RANK);
+    f
 }
 
 /// The two files of `ways`, of street_ways.bin and street_nodes.bin or of interp_ways.bin and

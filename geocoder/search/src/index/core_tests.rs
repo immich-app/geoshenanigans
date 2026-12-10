@@ -634,6 +634,85 @@ fn an_empty_core_opens_and_searches() {
 }
 
 #[test]
+fn an_area_s_bounds_and_outline_span_every_part_of_its_object_in_the_full_profile() {
+    use crate::index::entities::{BBox, EntityRef};
+    // The unranked town keeps its part in West County; the builder flags its part in East County.
+    // Nominatim's boundingbox is the whole geometry's, and it addresses an unranked area by the
+    // whole geometry too (placex_triggers.sql), every part of its object.
+    let tmp = TempDir::new("object-outline");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    let west = f.boundary("West County", 6, [0., 0., 1., 0.5]);
+    let east = f.boundary("East County", 6, [0., 0.5, 1., 1.]);
+    let town = f.boundary("Unranked town", 8, [0.2, 0.1, 0.4, 0.3]);
+    f.area_rank(town, 0);
+    let part = f.boundary_part(town, [0.6, 0.7, 0.7, 0.8]);
+    f.secondary_part(part, town);
+    // The fixture lists each polygon in the cells of its records, as the builder does for vertices.
+    for (lat, lon) in [(0.2, 0.1), (0.4, 0.3), (0.6, 0.7), (0.6, 0.8), (0.7, 0.7), (0.7, 0.8)] {
+        f.poi("Corner", lat, lon, 0);
+    }
+    let geo = f.load(&set);
+    let stamp = crate::dataset::core_stamps(&set).unwrap();
+    let out = tmp.0.join("full");
+    build_core(&geo, &stamp, &set, &out, Profile::Full, &BuildOpts::new(tmp.0.join("sort"))).unwrap();
+    let core = CoreIndex::open(&out).unwrap();
+    let e = EntityRef::new(EntityKind::Area, town).unwrap();
+    let id = (0..core.entities.len()).find(|&id| core.entities.get(id) == Some(e)).unwrap();
+    let member = |s| core.areas.ranges(s).any(|r| r.contains(&id));
+    assert_eq!((member(west), member(east)), (true, true));
+    let mut expected =
+        BBox { min_lat: f64::INFINITY, min_lon: f64::INFINITY, max_lat: f64::NEG_INFINITY, max_lon: f64::NEG_INFINITY };
+    for slot in [town, part] {
+        geo.admin_geometry
+            .for_each_vertex(&geo.admin_polygon(slot).unwrap(), |v| {
+                let (lat, lon) = v.degrees();
+                expected.min_lat = expected.min_lat.min(lat);
+                expected.max_lat = expected.max_lat.max(lat);
+                expected.min_lon = expected.min_lon.min(lon);
+                expected.max_lon = expected.max_lon.max(lon);
+            })
+            .unwrap();
+    }
+    assert_eq!(core.areas.bbox(town), Some(expected));
+}
+
+#[test]
+fn an_unranked_area_s_outline_joins_no_area_of_another_country_in_the_full_profile() {
+    use crate::index::entities::EntityRef;
+    // The unranked shire keeps its part in Queensland; the builder flags its island, which lies in
+    // Papua New Guinea's Western province. Nominatim addresses an unranked area by its geometry
+    // among its own country's address areas (getNearFeatures reads the partition of its country
+    // code), which hold no country (insertLocationAreaLarge keeps those apart).
+    let tmp = TempDir::new("outline-country");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    let australia = f.boundary("Australia", 2, [0., 0., 1., 0.5]);
+    f.country(australia, *b"AU");
+    let png = f.boundary("Papua New Guinea", 2, [0., 0.5, 1., 1.]);
+    f.country(png, *b"PG");
+    let queensland = f.boundary("Queensland", 4, [0., 0., 1., 0.5]);
+    let western = f.boundary("Western", 4, [0., 0.5, 1., 1.]);
+    let shire = f.boundary("Torres Shire", 8, [0.2, 0.1, 0.4, 0.3]);
+    f.area_rank(shire, 0);
+    let island = f.boundary_part(shire, [0.6, 0.7, 0.7, 0.8]);
+    f.secondary_part(island, shire);
+    // The fixture lists each polygon in the cells of its records, as the builder does for vertices.
+    for (lat, lon) in [(0.2, 0.1), (0.4, 0.3), (0.6, 0.7), (0.6, 0.8), (0.7, 0.7), (0.7, 0.8)] {
+        f.poi("Corner", lat, lon, 0);
+    }
+    let geo = f.load(&set);
+    let stamp = crate::dataset::core_stamps(&set).unwrap();
+    let out = tmp.0.join("full");
+    build_core(&geo, &stamp, &set, &out, Profile::Full, &BuildOpts::new(tmp.0.join("sort"))).unwrap();
+    let core = CoreIndex::open(&out).unwrap();
+    let e = EntityRef::new(EntityKind::Area, shire).unwrap();
+    let id = (0..core.entities.len()).find(|&id| core.entities.get(id) == Some(e)).unwrap();
+    let member = |s| core.areas.ranges(s).any(|r| r.contains(&id));
+    assert_eq!((member(queensland), member(western), member(png)), (true, false, false));
+}
+
+#[test]
 fn full_records_read_outline_bounds_and_optional_host_object_ids() {
     use crate::index::entities::{BBox, EntityRef, OsmKind, OsmRef};
     let tmp = TempDir::new("core-record-geometry");

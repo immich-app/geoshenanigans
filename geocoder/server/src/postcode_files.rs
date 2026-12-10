@@ -24,7 +24,7 @@ const FLAG_MIXED: u32 = 1;
 const FLAG_KIND1: u32 = 2;
 const FLAG_ONE_COUNTRY: u32 = 4;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "fixtures"))]
 thread_local! {
     /// The blocks `rows_of` has decoded on this thread, for tests that count a lookup's reads.
     pub static BLOCK_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -253,7 +253,7 @@ impl PostcodeFiles {
         if rows == 0 || e.offset > self.table_at {
             return;
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "fixtures"))]
         BLOCK_READS.with(|n| n.set(n.get() + 1));
         // The block's bytes, and its bits from the block's first byte: a bit offset in the file
         // would pass a 32-bit usize past 512 MiB. The bytes after the block (the next blocks, then

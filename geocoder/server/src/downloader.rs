@@ -1405,8 +1405,8 @@ mod tests {
     #[test]
     fn template_admin_minimal_takes_its_own_dir_and_its_landmarks() {
         let (v, c) = template();
-        let files = ["admin_cells.bin", "admin_entries.bin", "admin_own_names.bin", "admin_polygons.bin",
-                     "admin_ring_index.bin", "admin_rings.bin", "admin_tags.bin", "arc_index.bin", "arc_vertices.bin", "attribution.json",
+        let files = ["admin_cells.bin", "admin_entries.bin", "admin_kept_parts.bin", "admin_own_names.bin",
+                     "admin_polygons.bin", "admin_ring_index.bin", "admin_rings.bin", "admin_tags.bin", "arc_index.bin", "arc_vertices.bin", "attribution.json",
                      "place_cells.bin", "place_hidden.bin", "place_nodes.bin", "place_tags.bin",
                      "strings_core.bin", "strings_layout.json", "strings_tags_core.bin"];
         let minimal: Vec<RegionSelection> = template_selections(&v).into_iter()

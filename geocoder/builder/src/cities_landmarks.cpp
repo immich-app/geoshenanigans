@@ -4,6 +4,7 @@
 #include <s2/s2latlng.h>
 
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -13,6 +14,7 @@
 #include "cell_index.h"
 #include "id_allocator.h"
 #include "landmark_circles.h"
+#include "object_parts.h"
 #include "parallel.h"
 #include "poi_files.h"
 #include "poi_outlines.h"
@@ -177,8 +179,21 @@ std::string write_cities_landmarks_dir(const ParsedData& data, const std::string
     const uint32_t core = data.strings_tier_bases[STR_TIER_CORE + 1];
     const uint32_t poi_base = data.strings_tier_bases[STR_TIER_POI];
 
+    std::vector<uint64_t> ids(n);
+    for (size_t k = 0; k < n; k++) ids[k] = search_files::object(data.poi_osm_ids, rows[k]);
+    // A landmark of several rings, each a row of its own, answers place
+    // search once, at its largest ring here, as in the POI tiers.
+    std::vector<PoiRecord> rings(n);
+    for (size_t k = 0; k < n; k++) rings[k] = data.poi_records[rows[k]];
+    const std::vector<uint32_t> secondary = secondary_poi_rings(rings, ids, [&](uint32_t k) {
+        const auto [at, count] = data.poi_outline(rows[k], true);
+        return std::abs(poi_outlines::signed_area2(data.poi_vertices.data() + at, count));
+    });
+
     // Each row as the major tier writes it, at its point: the pole of its
-    // outline as poi/major stores it, a line's or a point's own.
+    // outline as poi/major stores it, a line's or a point's own; the flag of
+    // a ring place search leaves out, which the file's flags hold free of
+    // the water bits.
     std::vector<PoiRecord> records(n);
     std::vector<uint32_t> radius(n);
     std::vector<std::vector<uint64_t>> cells(n);
@@ -202,6 +217,8 @@ std::string write_cities_landmarks_dir(const ParsedData& data, const std::string
                     byte = circle.byte;
                 }
             }
+            if (std::binary_search(secondary.begin(), secondary.end(), static_cast<uint32_t>(k)))
+                pr.flags |= POI_FLAG_SECONDARY_RING;
             pr.vertex_offset = NO_DATA;
             pr.vertex_count = 0;
             pr.parent_street_id = NO_DATA;
@@ -248,8 +265,6 @@ std::string write_cities_landmarks_dir(const ParsedData& data, const std::string
     }) > 0;
     if (sitelinked) write_attribution(dir, ATTRIBUTION_WIKIDATA, POI_ATTRIBUTION_FILE);
     write_strings_layout(dir, bases);
-    std::vector<uint64_t> ids(n);
-    for (size_t k = 0; k < n; k++) ids[k] = search_files::object(data.poi_osm_ids, rows[k]);
     std::filesystem::remove(dir + "/" + kCitiesLandmarksSidecar, ignored);
     emit_strategy2_sidecar(dir + "/" + kCitiesLandmarksSidecar, {}, ids);
 

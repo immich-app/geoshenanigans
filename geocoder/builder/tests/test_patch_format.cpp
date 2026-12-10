@@ -494,7 +494,7 @@ TEST(chain_edits_refuse_runs_outside_the_declared_inputs) {
 
 TEST(patch_format_fileid_count_and_names_aligned) {
     // The names table must have exactly COUNT entries (one per PatchFileId).
-    CHECK_EQ(static_cast<uint32_t>(PatchFileId::COUNT), uint32_t(55));
+    CHECK_EQ(static_cast<uint32_t>(PatchFileId::COUNT), uint32_t(56));
     const size_t n_names = sizeof(patch_file_names) / sizeof(patch_file_names[0]);
     CHECK_EQ(n_names, static_cast<size_t>(PatchFileId::COUNT));
     CHECK(std::string(patch_file_names[50]) == "search_chains.bin");
@@ -504,6 +504,9 @@ TEST(patch_format_fileid_count_and_names_aligned) {
     // v33: Cities' landmarks' radius bytes.
     CHECK(std::string(patch_file_names[54]) == "poi_radius.bin");
     CHECK_EQ(static_cast<uint32_t>(PatchFileId::POI_RADIUS), uint32_t(54));
+    // The kept part of each part place search leaves out, beside the admin polygons.
+    CHECK(std::string(patch_file_names[55]) == "admin_kept_parts.bin");
+    CHECK_EQ(static_cast<uint32_t>(PatchFileId::ADMIN_KEPT_PARTS), uint32_t(55));
     // Spot-check that index lines up with the enum value.
     CHECK(std::string(patch_file_names[static_cast<uint32_t>(PatchFileId::STRINGS)]) == "strings.bin");
     CHECK(std::string(patch_file_names[static_cast<uint32_t>(PatchFileId::POI_RECORDS)]) == "poi_records.bin");
@@ -917,7 +920,8 @@ TEST(patch_format_string_fields_match_the_record_layouts) {
     CHECK(strings == std::vector<std::string>({"addr_postcodes.bin", "way_postcodes.bin", "interp_postcodes.bin",
                                                "addr_cities.bin", "place_tags.bin", "admin_tags.bin", "poi_tags.bin"}));
     CHECK(raw == std::vector<std::string>({"admin_parents.bin", "way_parents.bin", "water_cut_arcs.bin",
-                                           "place_imp.bin", "admin_imp.bin", "poi_imp.bin", "poi_radius.bin"}));
+                                           "place_imp.bin", "admin_imp.bin", "poi_imp.bin", "poi_radius.bin",
+                                           "admin_kept_parts.bin"}));
     // A landmark's radius byte follows its record's merge, raw (v33).
     const ParallelDeltaFile* radius = parallel_delta_file(PatchFileId::POI_RADIUS);
     REQUIRE(radius != nullptr);

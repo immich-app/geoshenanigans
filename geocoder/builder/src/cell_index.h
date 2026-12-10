@@ -141,8 +141,9 @@ std::string admin_sidecar_path(const std::string& region_dir);
 
 // Writes a region's boundary tiers (kArcTiers of the full set) under
 // region_dir: quality/simplified/ and quality/exact/ each hold
-// admin_polygons.bin, the same bytes in both (every polygon at its own slot,
-// a tombstone at a strategy-2 one), and the tier's admin_rings.bin (each
+// admin_polygons.bin and the kept parts beside it (kAdminKeptPartsFile), the
+// same bytes in both (every polygon at its own slot, a tombstone at a
+// strategy-2 one), and the tier's admin_rings.bin (each
 // polygon's ring block in the full set, boxed by the tier's arcs),
 // admin_ring_index.bin, arc_index.bin and arc_vertices.bin.
 // quality/exact/ holds the full set's sidecars too: admin_polygons.osm_ids
@@ -151,7 +152,7 @@ std::string admin_sidecar_path(const std::string& region_dir);
 void write_admin_tiers(const ParsedData& data, const std::string& region_dir);
 
 // Writes the full set's admin geometry at the exact tier into dir: the bytes
-// of quality/exact/'s admin_polygons.bin, admin_ring_index.bin,
+// of quality/exact/'s admin_polygons.bin, its kept parts, admin_ring_index.bin,
 // admin_rings.bin, arc_index.bin and arc_vertices.bin (write_admin_tiers), no
 // sidecar. A region's dir of a
 // single-output build holds them beside its mode's files, which makes it a
@@ -191,7 +192,8 @@ uint32_t shared_record_name(const ParsedData& data, uint32_t id);
 //     answers here as a place, since nothing here stands for it (a boundary
 //     of level 9 to 12 finer than rank 16 that links a town node).
 // so it needs no boundary tier. Its polygons are in its own stable slots
-// (region_prev's admin-minimal sidecar), and its core is its own, only the
+// (region_prev's admin-minimal sidecar), the kept parts beside them in those
+// slots, and its core is its own, only the
 // strings its records and its landmarks name, in the shared core's order.
 // No shared POI tier, whose parent_poly_ids and names point into the shared
 // slots and strings, is read beside it: its own, Cities' landmarks

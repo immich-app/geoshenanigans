@@ -23,7 +23,7 @@ use place_search::build::{build_all, held_subs, BuildOpts};
 use place_search::constants::PLACES_SUB_INDEXES;
 use place_search::profile::Profile;
 use place_search::reader::SearchIndex;
-use place_search::query::Searcher;
+use place_search::query::{admin_fields::Own, Searcher};
 use query_server::{Index, DEFAULT_ADMIN_CELL_LEVEL, DEFAULT_SEARCH_DISTANCE, DEFAULT_STREET_CELL_LEVEL};
 use serde_json::json;
 use std::io::{BufRead, Write};
@@ -318,7 +318,7 @@ fn cmd_ctxbench(args: &[String]) {
     let mut lat = Vec::with_capacity(pts.len());
     for &(a, b) in &pts {
         let t = Instant::now();
-        std::hint::black_box(s.context_at(a, b));
+        std::hint::black_box(s.context_at(a, b, Own::POI, ""));
         lat.push(t.elapsed().as_secs_f64() * 1e6);
     }
     let Some(mut summary) = latency_summary(&mut lat) else {

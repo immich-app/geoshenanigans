@@ -65,7 +65,9 @@ CitiesLandmarks cities_landmarks(const ParsedData& data);
 
 // Writes the Cities landmarks dir `dir` (admin-minimal/poi/): every row as a
 // point, the pole of its outline (landmark_circles) or its own point, with
-// its radius byte (poi_radius.bin) and the cells its circle holds; named
+// its radius byte (poi_radius.bin) and the cells its circle holds, a ring of
+// a multipolygon but its largest here flagged POI_FLAG_SECONDARY_RING
+// (object_parts.h secondary_poi_rings); named
 // through `core_name` (a shared core id to admin-minimal's) or at
 // bases[STR_TIER_POI] on in strings_poi.bin; its parent the first polygon up
 // its chain admin-minimal keeps, in admin-minimal's slots (`admin_slot_of`

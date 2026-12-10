@@ -16,7 +16,7 @@ mod numbers;
 mod objects;
 use super::{
     chains::PointChains,
-    sources::{CoreRecords, OsmRows},
+    sources::{with_kept, CoreRecords, OsmRows, SourceRow},
     terms::{self, Occurrence},
     write::{EntityWriter, TableWriter},
     BuildOpts,
@@ -176,7 +176,11 @@ impl CoreNames<'_> {
             self.keys.clear();
         }
         self.keys.entry(e).or_insert_with(|| {
-            let Some(row) = self.records.row(e) else { return Vec::new() };
+            // A part the builder leaves out of search is no entity, but its names cover what lies in
+            // it as its kept part's do.
+            let row =
+                if e.kind() == K::Area { SourceRow::area(self.records.geo, e.record()) } else { self.records.row(e) };
+            let Some(row) = row else { return Vec::new() };
             let geo = self.records.geo;
             let cc = (e.kind() == K::Area)
                 .then(|| self.labels.label(e.record()))
@@ -269,7 +273,7 @@ pub(super) fn build(
             keys: HashMap::new(),
         })
     };
-    let lookup = address_tags::NameLookup::open(out, core_n)?;
+    let lookup = address_tags::NameLookup::open(out, core_n, geo)?;
     let links = interp::build(geo, set, out, tmp, opts, &roads, || {
         Ok((open_names()?, address_tags::AreaMatches::new(&lookup)))
     })?;
@@ -466,6 +470,9 @@ pub(super) fn build(
         let parent = areas
             .iter()
             .filter_map(|&slot| {
+                // A part search leaves out is no entity: Nominatim's parent is the whole object, which
+                // the part search keeps stands for.
+                let slot = geo.kept_part(slot).unwrap_or(slot);
                 let id = core_ids[K::Area as usize][slot as usize];
                 let poly = geo.admin_polygon(slot)?;
                 let centre = names.labels.label(slot)?;
@@ -544,6 +551,7 @@ pub(super) fn build(
     let mut ents = EntityWriter::for_sub(out, tmp, "addr.ent", K::Street)?;
     let mut chains = TableWriter::new(out, "addr.chn", tmp)?;
     let mut ranges = ExternalSort::fixed(budget, tmp, "address-ranges".into())?;
+    // An address in a part left out of search is in its kept part too (with_kept).
     let mut ids = HashMap::new();
     let mut last = None;
     let mut parents = Vec::new();
@@ -563,7 +571,7 @@ pub(super) fn build(
             let mut blob = Vec::new();
             for s in slots {
                 let rank = geo.admin_polygon(s).ok_or_else(|| invalid("missing chain polygon"))?.rank_address;
-                parents.push(super::chains::Parent { slot: s, rank, start: None });
+                parents.extend(with_kept(geo, s).map(|slot| super::chains::Parent { slot, rank, start: None }));
                 varint::put(&mut blob, s.into());
             }
             chains.begin(&[n])?;
@@ -615,7 +623,9 @@ pub(super) fn build(
         let mut bytes = Vec::new();
         varint::put(&mut bytes, ex.len() as u64);
         for &s in ex {
-            ranges.push(&[], [s, id, id + 1])?;
+            for slot in with_kept(geo, s) {
+                ranges.push(&[], [slot, id, id + 1])?;
+            }
             varint::put(&mut bytes, s.into());
         }
         ex_count += ex.len() as u64;

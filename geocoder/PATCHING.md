@@ -63,7 +63,7 @@ A complete geocoder index for a given region and configuration takes the followi
 | `full/` | 24 files (+6 optional) | Streets + addresses + interpolation + admin + postcodes |
 | `no-addresses/` | 17 files (+4 optional) | Streets + admin + postcodes (no address points) |
 | `admin/` | 9 files (+4 optional) | Admin cell indexes + place nodes + postcodes |
-| `admin-minimal/` | 14 files | The admin polygons of an answer's country, state, county and city, none below a city (countries, levels 3-8 and the settlements of levels 9-12 that answer as cities) + place nodes, with its own polygons over the minimal arc set, simplified to within 37.5 m on an 11 m grid (a ring that grid would collapse keeps the 1.1 m one; takes the place of the quality dir, so pick simplified), and only the core strings its records and its landmarks name. With POI tier `landmarks` alone |
+| `admin-minimal/` | 15 files | The admin polygons of an answer's country, state, county and city, none below a city (countries, levels 3-8 and the settlements of levels 9-12 that answer as cities) + place nodes, with its own polygons over the minimal arc set, simplified to within 37.5 m on an 11 m grid (a ring that grid would collapse keeps the 1.1 m one; takes the place of the quality dir, so pick simplified), and only the core strings its records and its landmarks name. With POI tier `landmarks` alone |
 
 Optional files are written only when the data has them; see `optional_files`
 under configurations.json below. `admin-minimal/`'s strings and polygon ids
@@ -94,8 +94,8 @@ the tier's `poi_attribution.json` beside it where the build has one.
 
 | Quality | Files | Description |
 |---------|-------|-------------|
-| `quality/simplified/` | 6 files | Admin boundaries simplified to within 37.5 m (less for small areas), on a 1.1 m grid |
-| `quality/exact/` | 6 files | Every OSM point of every admin boundary, with nothing simplified, snapped or capped |
+| `quality/simplified/` | 7 files | Admin boundaries simplified to within 37.5 m (less for small areas), on a 1.1 m grid |
+| `quality/exact/` | 7 files | Every OSM point of every admin boundary, with nothing simplified, snapped or capped |
 
 Both hold the admin polygons (postcode areas among them, at level 13) as
 `admin_polygons.bin`, the same bytes in both, and their rings as
@@ -107,7 +107,9 @@ stored once; those two files are what the tiers differ in, and the boxes in
 tier stores them), so each tier's rings and ring index are its own.
 `admin_own_names.bin` beside them (and in the admin-minimal dir) holds the
 own name of each polygon that goes by the English name of the place node it
-links, which the addr:city crosscheck and place search read too.
+links, which the addr:city crosscheck and place search read too, and
+`admin_kept_parts.bin` the part place search keeps of each multi-part
+boundary, for each part it leaves out, which place search alone reads.
 
 ### POI directory (optional, pick one)
 
@@ -536,7 +538,7 @@ also carries Nominatim's `licence` string (README.md).
    - builds/{date}/europe/full/…                (24 files + 3 optional:
      addr_cities.bin and the postcode centroids; the TIGER, grid and postal
      city files are only in a region holding the United States)
-   - builds/{date}/europe/quality/simplified/…  (5 files)
+   - builds/{date}/europe/quality/simplified/…  (7 files)
    - builds/{date}/europe/poi/notable/…         (7 files + 1 optional, with a POI tier;
      poi/notable/exact/… in its place with exact boundaries)
    - builds/{date}/europe/full/names-en/…       (core names and their row columns)

@@ -39,16 +39,23 @@ impl SourceRow {
                 .place_node_record(i)
                 .filter(|p| p.is_visible() && p.name_id != NO_DATA && (p.place_type as usize) < PLACE_NODE_TYPES.len())
                 .map(SourceRow::Place),
-            EntityKind::Area => geo
-                .admin_polygon(i)
-                .filter(|p| {
-                    ((COUNTRY_LEVEL..=ADMIN_LEVEL_MAX).contains(&p.admin_level) || p.admin_level == PLACE_AREA_LEVEL)
-                        && geo.admin_geometry.has_rings(p)
-                })
-                .map(SourceRow::Area),
+            // One result per OSM object: the parts of a multi-part boundary but the one the builder
+            // keeps, like a multipolygon POI's rings but one, are no entities of their own.
+            EntityKind::Area => Self::area(geo, i).filter(|row| !matches!(row, Self::Area(a) if a.secondary_part)),
             EntityKind::Poi => geo.poi_record(i).filter(|p| p.flags & POI_FLAG_SECONDARY_RING == 0).map(SourceRow::Poi),
             _ => None,
         }
+    }
+
+    /// Polygon `slot` as an area, an entity or a part the builder leaves out of search, which is
+    /// no entity but is named all the same.
+    pub(super) fn area(geo: &Index, slot: u32) -> Option<Self> {
+        geo.admin_polygon(slot)
+            .filter(|p| {
+                ((COUNTRY_LEVEL..=ADMIN_LEVEL_MAX).contains(&p.admin_level) || p.admin_level == PLACE_AREA_LEVEL)
+                    && geo.admin_geometry.has_rings(p)
+            })
+            .map(SourceRow::Area)
     }
 
     pub(super) fn point(self, geo: &Index) -> Option<(f64, f64)> {
@@ -203,37 +210,48 @@ impl Candidate {
     }
 }
 
-/// A hidden node claims the largest part of its boundary. Its search result belongs to
-/// the part at the node, which can be a different island of the same multipolygon.
-fn label_part(geo: &Index, node: &query_server::PlaceNode) -> u32 {
-    use query_server::{boundary_key, AdminPoint, ID_MASK, INTERIOR_FLAG};
-    let owner = node.parent_poly_id;
-    let point = AdminPoint::new(node.lat.into(), node.lng.into());
-    let (lat, lon) = point.degrees();
-    let cell = query_server::cell_id_at_level(lat, lon, geo.admin_cell_level);
-    geo.admin_index.with_ids(cell, |entries| {
-        if entries.contains(&(owner | INTERIOR_FLAG)) {
-            return owner;
+/// Polygon `slot`, then the part the builder keeps of its object where search leaves `slot` out
+/// (Index::kept_part): that part is no entity, so no address word names it, and its places are in
+/// its kept part, which the object's words name.
+pub(crate) fn with_kept(geo: &Index, slot: u32) -> impl Iterator<Item = u32> {
+    std::iter::once(slot).chain(geo.kept_part(slot))
+}
+
+/// The parts search leaves out of each object, ascending, by the part it keeps (Index::kept_part).
+pub(crate) fn left_out_parts(geo: &Index) -> std::collections::HashMap<u32, Vec<u32>> {
+    let mut parts: std::collections::HashMap<u32, Vec<u32>> = std::collections::HashMap::new();
+    for slot in 0..geo.admin_polygon_count() {
+        if let Some(kept) = geo.kept_part(slot) {
+            parts.entry(kept).or_default().push(slot);
         }
-        let Some(poly) = geo.admin_polygon(owner) else { return owner };
-        // Match linked_centre's boundary key. Distinct namesake relations can share
-        // it, so the containing polygon decides in that case too.
-        let key = boundary_key(&poly);
-        for &entry in entries {
-            let slot = entry & ID_MASK;
-            if slot == owner {
-                continue;
+    }
+    parts
+}
+
+/// The part whose search result a hidden label node is: the part of its boundary the builder
+/// keeps. The node claims the largest part, which the builder keeps unless the node lies in
+/// another part by the exact rings; it then keeps that part and flags the claimed one.
+pub(crate) fn label_part(geo: &Index, node: &query_server::PlaceNode) -> u32 {
+    geo.kept_part(node.parent_poly_id).unwrap_or(node.parent_poly_id)
+}
+
+/// Refuses a set whose kept parts are not those the builder writes: a part search leaves out
+/// answers through its kept part alone (Index::kept_part), which must be a part search keeps, and
+/// no other polygon names one.
+pub(crate) fn require_kept_parts(geo: &Index) -> io::Result<()> {
+    for slot in 0..geo.admin_polygon_count() {
+        let Some(polygon) = geo.admin_polygon_record(slot) else { continue };
+        let refused = match geo.kept_part(slot) {
+            None if polygon.secondary_part => "a part search leaves out without its kept part",
+            Some(_) if !polygon.secondary_part => "a part search keeps that names a kept part",
+            Some(kept) if geo.admin_polygon_record(kept).is_none_or(|k| k.secondary_part) => {
+                "a part search leaves out whose kept part search leaves out too"
             }
-            let Some(part) = geo.admin_polygon(slot) else { continue };
-            if boundary_key(&part) == key
-                && (entry & INTERIOR_FLAG != 0 || geo.admin_geometry.contains_once(&part, point))
-                && !geo.admin_geometry.contains_once(&poly, point)
-            {
-                return slot;
-            }
-        }
-        owner
-    })
+            _ => continue,
+        };
+        return Err(invalid(format!("admin polygon {slot}: {refused}")));
+    }
+    Ok(())
 }
 
 pub(super) fn device_labels(geo: &Index) -> Vec<(u32, u32)> {
@@ -275,7 +293,8 @@ pub struct CoreRecords<'a> {
     areas: Option<&'a crate::index::areas::AreaRanges>,
     members: Option<&'a (crate::index::BlobTable, SideBlocks)>,
     osm: [Option<OsmRows>; 3],
-    boundary_parts: std::sync::OnceLock<std::collections::HashMap<OsmRef, Box<[u32]>>>,
+    object_rows: [std::sync::OnceLock<std::collections::HashMap<u64, Box<[u32]>>>; 3],
+    left_out: std::sync::OnceLock<std::collections::HashMap<u32, Vec<u32>>>,
     raster: [Option<SideBlocks>; 3],
     classes: Option<(SideBlocks, Box<[Box<str>]>)>,
     poi_addresses: Option<crate::tags::TagBlob>,
@@ -317,7 +336,7 @@ impl<'a> CoreRecords<'a> {
             if let Some(places) = &self.geo.places {
                 places.for_nodes(places.visible(), places.count(), |id, node| {
                     if node._pad1 & query_server::PLACE_FLAG_LABEL_OF != 0 {
-                        labels.push((node.parent_poly_id, id));
+                        labels.push((label_part(self.geo, &node), id));
                     }
                 });
             }
@@ -385,7 +404,8 @@ impl<'a> CoreRecords<'a> {
             areas,
             members: None,
             osm,
-            boundary_parts: Default::default(),
+            object_rows: Default::default(),
+            left_out: Default::default(),
             raster,
             display_labels: Default::default(),
             classes,
@@ -393,21 +413,32 @@ impl<'a> CoreRecords<'a> {
         })
     }
 
-    pub(crate) fn boundary_parts(&self, osm: OsmRef) -> &[u32] {
-        let Some(rows) = &self.osm[EntityKind::Area as usize] else { return &[] };
-        self.boundary_parts
+    /// The records of `kind` that OSM object `osm` has where it has several: the builder writes
+    /// each outer ring of a relation as a record of its own. Empty for an object of one record.
+    pub(crate) fn object_rows(&self, kind: EntityKind, osm: OsmRef) -> &[u32] {
+        let Some(rows) = self.osm[kind as usize].as_ref().filter(|_| osm.kind == OsmKind::Relation) else {
+            return &[];
+        };
+        self.object_rows[kind as usize]
             .get_or_init(|| {
-                let mut ids: Vec<_> = (0..self.sizes[EntityKind::Area as usize])
-                    .filter_map(|slot| rows.get(slot).map(|osm| (osm, slot)))
+                // Only a relation has rings; the POI rows are mostly nodes, millions of them.
+                let mut ids: Vec<_> = (0..self.sizes[kind as usize])
+                    .filter_map(|slot| rows.get(slot).filter(|o| o.kind == OsmKind::Relation).map(|o| (o.id, slot)))
                     .collect();
-                ids.sort_unstable_by_key(|(osm, slot)| (osm.kind as u8, osm.id, *slot));
+                ids.sort_unstable();
                 ids.chunk_by(|a, b| a.0 == b.0)
                     .filter(|parts| parts.len() > 1)
                     .map(|parts| (parts[0].0, parts.iter().map(|&(_, slot)| slot).collect()))
                     .collect()
             })
-            .get(&osm)
+            .get(&osm.id)
             .map_or(&[], |slots| slots.as_ref())
+    }
+    /// Polygon `slot`, then, where it is the part search keeps of its object, the parts search leaves
+    /// out of that object (left_out_parts).
+    pub(crate) fn object_parts(&self, slot: u32) -> impl Iterator<Item = u32> + '_ {
+        let left_out = self.left_out.get_or_init(|| left_out_parts(self.geo));
+        std::iter::once(slot).chain(left_out.get(&slot).into_iter().flatten().copied())
     }
     pub(super) fn row(&self, e: EntityRef) -> Option<SourceRow> {
         #[cfg(test)]
@@ -731,6 +762,48 @@ mod tests {
         let geo = f.load(&tmp.0);
         let slots: Vec<_> = device_labels(&geo).into_iter().map(|(slot, _)| slot).collect();
         assert_eq!(slots, [owner]);
+    }
+
+    #[test]
+    fn a_set_whose_kept_parts_are_not_the_builder_s_is_refused() {
+        // Of Weston's three parts, the island names the sliver its kept part, which the builder
+        // leaves out too; then the set without the kept parts, which names none for the island;
+        // then Easton, which search keeps, naming Weston's kept part, as if it were left out.
+        let tmp = TempDir::new("kept-parts-refused");
+        let mut f = Geo::default();
+        let mainland = f.boundary("Weston", 8, [0., 0., 1., 1.]);
+        let island = f.boundary_part(mainland, [3., 3., 4., 4.]);
+        let sliver = f.boundary_part(mainland, [1.2, 1.2, 1.21, 1.21]);
+        f.secondary_part(island, sliver);
+        f.secondary_part(sliver, mainland);
+        let geo = f.load(&tmp.0);
+        let refusal = |geo: &Index| require_kept_parts(geo).map_err(|e| e.to_string());
+        assert_eq!(
+            refusal(&geo),
+            Err(format!("admin polygon {island}: a part search leaves out whose kept part search leaves out too"))
+        );
+        std::fs::remove_file(tmp.0.join(query_server::ADMIN_KEPT_PARTS_FILE)).unwrap();
+        let dir = tmp.0.to_str().unwrap();
+        let geo = Index::load(
+            dir,
+            query_server::DEFAULT_STREET_CELL_LEVEL,
+            query_server::DEFAULT_ADMIN_CELL_LEVEL,
+            query_server::DEFAULT_SEARCH_DISTANCE,
+        )
+        .unwrap();
+        let without = format!("admin polygon {island}: a part search leaves out without its kept part");
+        assert_eq!(refusal(&geo), Err(without));
+
+        let tmp = TempDir::new("kept-part-of-a-kept-polygon");
+        let mut f = Geo::default();
+        let mainland = f.boundary("Weston", 8, [0., 0., 1., 1.]);
+        let island = f.boundary_part(mainland, [3., 3., 4., 4.]);
+        f.secondary_part(island, mainland);
+        let easton = f.boundary("Easton", 8, [5., 5., 6., 6.]);
+        f.kept_part(easton, mainland);
+        let geo = f.load(&tmp.0);
+        let kept = format!("admin polygon {easton}: a part search keeps that names a kept part");
+        assert_eq!(refusal(&geo), Err(kept));
     }
 
     #[test]

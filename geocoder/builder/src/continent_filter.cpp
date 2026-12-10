@@ -1,6 +1,7 @@
 #include "continent_filter.h"
 #include "admin_cover.h"
 #include "continent_boundaries.h"
+#include "object_parts.h"
 #include "parsed_data.h"
 #include "parallel.h"
 #include "ranked_bits.h"
@@ -277,6 +278,7 @@ ParsedData filter_by_bbox_masked(ParsedData& full, const ContinentBBox& bbox,
             [](uint32_t) { return CoordRun{0, 0}; }, [](AdminPolygon&, uint32_t, uint32_t) {}, out.admin_polygons,
             unused);
         out.admin_osm_ids = subset_osm_ids(used_admin_ids, admin_remap, out.admin_polygons.size(), full.admin_osm_ids);
+        keep_one_part_of_each(out.admin_polygons, out.admin_osm_ids);
         out.admin_planet_ids = used_admin_ids;  // every one is kept
         if (!full.admin_arcs.polygons.empty()) out.admin_arcs = subset_admin_arcs(full.admin_arcs, used_admin_ids, 0);
         if (consume) full.admin_arcs = {};

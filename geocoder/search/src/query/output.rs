@@ -1,4 +1,5 @@
 //! Localized answers, result cuts and profile-specific presentation.
+use super::admin_fields::{AdminAt, Own};
 use crate::{
     constants::*,
     entities::boundary_kind_and_type,
@@ -19,7 +20,10 @@ pub struct ImmichPlace {
     pub name: String,
     pub latitude: f32,
     pub longitude: f32,
+    /// The state or province round the place (admin_fields).
     pub admin1name: String,
+    /// The county, state district or district round the place, else the municipality, city, town
+    /// or village round it not of its name (admin_fields).
     pub admin2name: String,
     pub country: String,
     pub country_code: String,
@@ -422,24 +426,16 @@ pub(super) fn describe<'a>(
             }
         }
     }
-    let field = |names: &[&str]| {
-        names
-            .iter()
-            .find_map(|l| {
-                admin.name(l).map(str::to_owned).or_else(|| {
-                    admin.ranked.iter().find(|p| polygon_field(p) == Some(*l)).map(|p| polygon_name(p).into_owned())
-                })
-            })
-            .unwrap_or_default()
-    };
+    let own = Own { rank, area: area.is_some() };
+    let fields = AdminAt { rows: &admin.rows, ranked: &admin.ranked, name: &polygon_name }.fields(own, &r.name);
     let cc = r.country_code.and_then(|cc| String::from_utf8(cc.to_vec()).ok()).unwrap_or_default();
     let immich = ImmichPlace {
         name: r.name.to_string(),
         latitude: lat as f32,
         longitude: lon as f32,
-        admin1name: field(&["state", "province"]),
-        admin2name: field(&["county", "state_district", "district"]),
-        country: field(&["country"]),
+        admin1name: fields.admin1name.into_owned(),
+        admin2name: fields.admin2name.into_owned(),
+        country: fields.country.into_owned(),
         country_code: String::from_utf8_lossy(&r.country_code.unwrap_or_default()).to_ascii_uppercase(),
         typ,
     };

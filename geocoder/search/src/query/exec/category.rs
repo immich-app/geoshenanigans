@@ -11,7 +11,7 @@ use crate::{
     query::plan::{Search, Weighted},
     result::{SearchResult, Target},
 };
-use query_server::{AdminPoint, AdminPolygon, NodeCoord};
+use query_server::{AdminPoint, AdminPolygon, NodeCoord, POI_FLAG_LINE};
 use std::{
     collections::{BTreeSet, BinaryHeap, HashMap},
     ops::Range,
@@ -33,10 +33,23 @@ struct AreaPart {
     bounds: BBox,
 }
 
+struct PoiRing {
+    slot: u32,
+    vertices: Vec<NodeCoord>,
+    bounds: BBox,
+}
+
 enum Geometry {
     Box,
     Area { osm: Option<OsmRef>, polygons: Vec<AreaPart> },
-    Poi(Vec<NodeCoord>),
+    Poi { osm: Option<OsmRef>, rings: Vec<PoiRing> },
+}
+
+fn widen(bounds: &mut BBox, other: BBox) {
+    bounds.min_lat = bounds.min_lat.min(other.min_lat);
+    bounds.min_lon = bounds.min_lon.min(other.min_lon);
+    bounds.max_lat = bounds.max_lat.max(other.max_lat);
+    bounds.max_lon = bounds.max_lon.max(other.max_lon);
 }
 
 impl Anchor {
@@ -58,7 +71,9 @@ impl Anchor {
                         && geo.admin_geometry.contains_once(&part.polygon, AdminPoint::new(lat, lon))
                 })
             }
-            Geometry::Poi(vertices) => query_server::point_in_polygon(lat as f32, lon as f32, vertices),
+            Geometry::Poi { rings, .. } => rings.iter().any(|ring| {
+                inside(ring.bounds, point, 0.) && query_server::point_in_polygon(lat as f32, lon as f32, &ring.vertices)
+            }),
         };
         covered.then(|| (lat - self.point.0).hypot(lon - self.point.1))
     }
@@ -78,11 +93,7 @@ impl Anchor {
             polygons.extend(incoming);
         }
         self.accuracy = self.accuracy.min(part.accuracy);
-        let bounds = &mut self.bounds;
-        bounds.min_lat = bounds.min_lat.min(part.bounds.min_lat);
-        bounds.min_lon = bounds.min_lon.min(part.bounds.min_lon);
-        bounds.max_lat = bounds.max_lat.max(part.bounds.max_lat);
-        bounds.max_lon = bounds.max_lon.max(part.bounds.max_lon);
+        widen(&mut self.bounds, part.bounds);
     }
 
     fn prepare(&mut self, areas: &AreaRanges) {
@@ -104,12 +115,12 @@ impl Anchor {
         }
     }
 
-    fn boxes(&self) -> impl Iterator<Item = BBox> + '_ {
-        let parts = match &self.geometry {
-            Geometry::Area { polygons, .. } => polygons.as_slice(),
-            _ => &[],
-        };
-        parts.iter().map(|part| part.bounds).chain(parts.is_empty().then_some(self.bounds))
+    fn boxes(&self) -> Vec<BBox> {
+        match &self.geometry {
+            Geometry::Area { polygons, .. } => polygons.iter().map(|part| part.bounds).collect(),
+            Geometry::Poi { rings, .. } => rings.iter().map(|ring| ring.bounds).collect(),
+            Geometry::Box => vec![self.bounds],
+        }
     }
 }
 
@@ -260,6 +271,7 @@ impl<'a> Vectors<'a, '_, '_> {
         let mut anchors = join_area_parts(anchors);
         for anchor in &mut anchors {
             self.complete_boundary(anchor);
+            self.complete_poi(anchor);
         }
         select_anchors(&mut anchors);
         if anchors.is_empty() {
@@ -365,6 +377,8 @@ impl<'a> Vectors<'a, '_, '_> {
     fn anchor(&self, result: SearchResult<'a>) -> Option<Anchor> {
         let geo = self.engine.records.geo;
         let mut bounds = result.bbox;
+        let (lat, lon) = result.point;
+        let point = BBox { min_lat: lat, min_lon: lon, max_lat: lat, max_lon: lon };
         let geometry = match result.target {
             Target::Way { .. } => Geometry::Box,
             Target::Entity(entity) => match entity.kind() {
@@ -384,8 +398,10 @@ impl<'a> Vectors<'a, '_, '_> {
                     let poi = geo.poi_record(entity.record())?;
                     if let Some(vertices) = geo.poi_verts(&poi) {
                         bounds = output::outline(&vertices);
-                        if poi.flags & query_server::POI_FLAG_LINE == 0 {
-                            Geometry::Poi(vertices.into_owned())
+                        if poi.flags & POI_FLAG_LINE == 0 {
+                            let (slot, vertices) = (entity.record(), vertices.into_owned());
+                            let rings = vec![PoiRing { slot, vertices, bounds: bounds.unwrap_or(point) }];
+                            Geometry::Poi { osm: result.osm, rings }
                         } else {
                             Geometry::Box
                         }
@@ -397,10 +413,9 @@ impl<'a> Vectors<'a, '_, '_> {
             },
             _ => return None,
         };
-        let (lat, lon) = result.point;
         Some(Anchor {
             point: result.point,
-            bounds: bounds.unwrap_or(BBox { min_lat: lat, min_lon: lon, max_lat: lat, max_lon: lon }),
+            bounds: bounds.unwrap_or(point),
             geometry,
             accuracy: result.accuracy,
             search_rank: result.rank_search,
@@ -411,7 +426,7 @@ impl<'a> Vectors<'a, '_, '_> {
 
     fn complete_boundary(&self, anchor: &mut Anchor) {
         let Geometry::Area { osm: Some(osm), polygons } = &anchor.geometry else { return };
-        let parts = self.engine.records.boundary_parts(*osm);
+        let parts = self.engine.records.object_rows(EntityKind::Area, *osm);
         if parts.len() <= polygons.len() {
             return;
         }
@@ -440,6 +455,25 @@ impl<'a> Vectors<'a, '_, '_> {
                 address_rank: anchor.address_rank,
                 members: Vec::new(),
             });
+        }
+    }
+
+    /// Adds the other rings of a POI's relation to its anchor: search keeps one ring of a
+    /// multipolygon, the largest, and leaves the others out, where Nominatim's base is the
+    /// object's whole geometry (NearSearch.lookup_category: ST_CoveredBy the base's geometry).
+    fn complete_poi(&self, anchor: &mut Anchor) {
+        let Geometry::Poi { osm: Some(osm), rings } = &mut anchor.geometry else { return };
+        let geo = self.engine.records.geo;
+        let present: BTreeSet<_> = rings.iter().map(|ring| ring.slot).collect();
+        for &slot in self.engine.records.object_rows(EntityKind::Poi, *osm) {
+            if present.contains(&slot) {
+                continue;
+            }
+            let Some(poi) = geo.poi_record(slot).filter(|p| p.flags & POI_FLAG_LINE == 0) else { continue };
+            let Some(vertices) = geo.poi_verts(&poi) else { continue };
+            let Some(bounds) = output::outline(&vertices) else { continue };
+            widen(&mut anchor.bounds, bounds);
+            rings.push(PoiRing { slot, vertices: vertices.into_owned(), bounds });
         }
     }
 }

@@ -5,7 +5,7 @@
 //! levels first. Sorting records by id makes this table a single forward read.
 use super::{
     counts,
-    sources::{side, CoreRecords, SourceRow},
+    sources::{require_kept_parts, side, with_kept, CoreRecords, SourceRow},
     write::{writer, EntityWriter, TableWriter},
     BuildOpts,
 };
@@ -127,6 +127,8 @@ pub(super) fn build(
     profile: Profile,
 ) -> io::Result<(u32, counts::NamedRows)> {
     let mut points = PointChains::new(records.geo);
+    // An entity in a part left out of search is in its kept part too (with_kept).
+    require_kept_parts(records.geo)?;
     let budget = opts.mem_mb << 20;
     let dict = set.join(CHAIN_DICTIONARY);
     let mut shipped = if dict.try_exists()? {
@@ -150,6 +152,10 @@ pub(super) fn build(
         }
     };
     let mut centres = (profile == Profile::Immich).then(|| writer(&tmp.join("area-centres"))).transpose()?;
+    // Each area's country at its centre by polygon slot, which Nominatim partitions an area's
+    // address areas by (full profile; 0 where it has none).
+    let slots_with_country = if profile == Profile::Full { records.geo.admin_polygon_count() as usize } else { 0 };
+    let mut countries = vec![0u16; slots_with_country];
     for kind in CORE_KINDS {
         let n = records.sizes[kind as usize];
         let ids = side(&set.join(CORE_CHAIN_FILES[kind as usize]), n)?;
@@ -186,7 +192,8 @@ pub(super) fn build(
             }
             if let (SourceRow::Area(_), counts::AreaDetails::Bounds(file)) = (row, &mut details) {
                 let cc = row.country().or_else(|| records.geo.find_admin(lat, lon).country_code);
-                let country = u32::from(cc.map_or(0, u16::from_be_bytes));
+                countries[i as usize] = cc.map_or(0, u16::from_be_bytes);
+                let country = u32::from(countries[i as usize]);
                 file.seek(SeekFrom::Start(u64::from(i) * AREA_DETAIL_BYTES as u64 + BBOX_BYTES as u64))?;
                 file.write_all(&lat.to_le_bytes())?;
                 file.write_all(&lon.to_le_bytes())?;
@@ -264,7 +271,8 @@ pub(super) fn build(
             blob.clear();
             for &s in &slots {
                 let poly = records.geo.admin_polygon(s).ok_or_else(|| invalid("chain contains an unknown polygon"))?;
-                parents.push(Parent { slot: s, rank: poly.rank_address, start: None });
+                let rank = poly.rank_address;
+                parents.extend(with_kept(records.geo, s).map(|slot| Parent { slot, rank, start: None }));
                 varint::put(&mut blob, s.into());
             }
             chains.begin(&[n])?;
@@ -303,39 +311,53 @@ pub(super) fn build(
                 let outline = poly.rank_address == 0 && max_rank > OUTLINE_ADDRESS_MIN_RANK;
                 let mut bbox = [i32::MAX, i32::MAX, i32::MIN, i32::MIN];
                 let mut last = Vec::new();
-                let mut added = Ok(());
-                let read = records.geo.admin_geometry.for_each_vertex(&poly, |v| {
-                    if added.is_err() {
-                        return;
-                    }
-                    bbox[0] = bbox[0].min(v.lat as i32);
-                    bbox[1] = bbox[1].min(v.lng as i32);
-                    bbox[2] = bbox[2].max(v.lat as i32);
-                    bbox[3] = bbox[3].max(v.lng as i32);
-                    if !outline {
-                        return;
-                    }
-                    let (lat, lon) = v.degrees();
-                    let parents = points.get(lat, lon);
-                    if parents != last {
-                        for s in parents.iter().filter_map(|v| v.checked_sub(1)).filter(|s| !slots.contains(s)) {
-                            if !records
-                                .geo
-                                .admin_polygon(s)
-                                .is_some_and(|p| p.rank_address != 0 && p.rank_address < max_rank)
-                            {
-                                continue;
-                            }
-                            if let Err(e) = ranges.push(&[], [s, n, end]) {
-                                added = Err(e);
-                                break;
-                            }
+                let country = |s: u32| countries[records.geo.kept_part(s).unwrap_or(s) as usize];
+                let own = country(e.record());
+                // Nominatim bounds an area by its whole geometry, every part of its object, and
+                // addresses an unranked one by it too (placex_triggers.sql), among its own country's
+                // address areas (getNearFeatures reads the partition of its country code), which
+                // hold no country (insertLocationAreaLarge).
+                for part in records.object_parts(e.record()) {
+                    let part =
+                        records.geo.admin_polygon(part).ok_or_else(|| invalid("missing polygon of shipped chain"))?;
+                    let mut added = Ok(());
+                    let read = records.geo.admin_geometry.for_each_vertex(&part, |v| {
+                        if added.is_err() {
+                            return;
                         }
-                        last = parents;
-                    }
-                });
-                added?;
-                read.ok_or_else(|| invalid("unreadable area outline"))?;
+                        bbox[0] = bbox[0].min(v.lat as i32);
+                        bbox[1] = bbox[1].min(v.lng as i32);
+                        bbox[2] = bbox[2].max(v.lat as i32);
+                        bbox[3] = bbox[3].max(v.lng as i32);
+                        if !outline {
+                            return;
+                        }
+                        let (lat, lon) = v.degrees();
+                        let parents = points.get(lat, lon);
+                        if parents != last {
+                            let crossed = parents
+                                .iter()
+                                .filter_map(|v| v.checked_sub(1))
+                                .flat_map(|s| with_kept(records.geo, s));
+                            for s in crossed.filter(|s| !slots.contains(s)) {
+                                if country(s) != own
+                                    || !records.geo.admin_polygon(s).is_some_and(|p| {
+                                        p.rank_address > COUNTRY_ADDRESS_RANK && p.rank_address < max_rank
+                                    })
+                                {
+                                    continue;
+                                }
+                                if let Err(e) = ranges.push(&[], [s, n, end]) {
+                                    added = Err(e);
+                                    break;
+                                }
+                            }
+                            last = parents;
+                        }
+                    });
+                    added?;
+                    read.ok_or_else(|| invalid("unreadable area outline"))?;
+                }
                 file.seek(SeekFrom::Start(u64::from(e.record()) * AREA_DETAIL_BYTES as u64))?;
                 let mut row = [0; BBOX_BYTES];
                 for (dst, coord) in row.chunks_exact_mut(size_of::<i32>()).zip(bbox) {

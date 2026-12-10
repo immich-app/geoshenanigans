@@ -502,3 +502,20 @@ fn a_linked_boundary_s_centre_is_the_place_node_it_links() {
     assert_eq!(display, "Donegall Square North, County Borough of Belfast, County Antrim, Northern Ireland, United Kingdom");
     assert_eq!(address["city"], "County Borough of Belfast");
 }
+
+#[test]
+fn a_point_in_a_part_that_place_search_leaves_out_is_in_the_part_s_boundary() {
+    // Tokyo is a relation of 19 parts: place search keeps the mainland's and leaves out the
+    // islands', which reverse geocoding reads as the mainland: a point on Hachijo-jima is in Tokyo.
+    let mut index = country("Japan", b"JP");
+    index
+        .boundary("Tokyo", 4, 0, (-10_000.0, -10_000.0, 10_000.0, 10_000.0))
+        .boundary_ring((20_000.0, 20_000.0, 30_000.0, 30_000.0))
+        .secondary_part();
+    let index = index.load();
+    for (north_m, east_m) in [(0.0, 0.0), (25_000.0, 25_000.0)] {
+        let (display, address) = answer_at(&index, north_m, east_m);
+        assert_eq!(display, "Tokyo, Japan", "{north_m}");
+        assert_eq!(address["state"], "Tokyo", "{north_m}");
+    }
+}

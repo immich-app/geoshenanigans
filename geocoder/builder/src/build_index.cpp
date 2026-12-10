@@ -70,6 +70,7 @@
 #include "admin_arcs.h"
 #include "admin_cover.h"
 #include "admin_links.h"
+#include "object_parts.h"
 #include "cell_walk.h"
 #include "parallel.h"
 #include "place_links.h"
@@ -923,14 +924,25 @@ static void hide_linked_place_nodes(ParsedData& data, const AdminRings& countrie
     std::cerr << "Hidden place nodes: " << hidden << " linked (" << claims << " claims)" << std::endl;
 }
 
+// Flags the parts of the multi-part boundaries that place search leaves out
+// (object_parts.h), each label node tested at its e7 point against the exact
+// `rings`, as the rank pass tests it.
+static void flag_secondary_parts(ParsedData& data, const AdminRings& rings) {
+    const std::vector<PackedLocation>& points = data.place_points;
+    if (points.size() != data.place_nodes.size()) throw std::logic_error("the part flags need every place node's e7 point");
+    const size_t flagged = flag_secondary_admin_parts(data.admin_polygons, data.admin_osm_ids, data.place_nodes,
+                                                      [&](uint32_t polygon, size_t node) { return rings.covers(polygon, points[node]); });
+    std::cerr << "Search parts: " << flagged << " parts of multi-part boundaries left out of place search" << std::endl;
+}
+
 // Nominatim's rank_address of every admin polygon and place node
-// (rank_address.h), on the exact rings, the points looked up in the admin cell
-// index and the countries in `countries`; with `dump`, how each came to it,
-// there.
-static void rank_admin_polygons(ParsedData& data, const AdminRings& countries, unsigned threads, const std::string& dump,
-                                int dump_fd, std::chrono::steady_clock::time_point& _pt, CpuTicks& _cpu) {
+// (rank_address.h), on the exact `rings`, the points looked up in the admin
+// cell index and the countries in `countries`; with `dump`, how each came to
+// it, there.
+static void rank_admin_polygons(ParsedData& data, const AdminRings& rings, const AdminRings& countries, unsigned threads,
+                                const std::string& dump, int dump_fd, std::chrono::steady_clock::time_point& _pt,
+                                CpuTicks& _cpu) {
     const auto started = std::chrono::steady_clock::now();
-    const AdminRings rings(data.admin_exact_rings, threads);
     RankLookups lookups;
     lookups.polygons_near = [&](PackedLocation p, const std::function<void(uint32_t)>& visit) {
         const auto [first, last] = admin_cell_entries(data.admin_index_cells, admin_link_cell(p).id());
@@ -1403,6 +1415,16 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
                 ensure_dir(base_dir + "/poi/all");
                 emit_strategy2_sidecar(base_dir + "/poi/all/poi_records.osm_ids",
                                         d.poi_sidecar_blob, d.poi_osm_ids);
+                // The rings of the multipolygons place search leaves out, of
+                // this dir's records, which may hold a ring and not the
+                // largest of its multipolygon (a continent's).
+                const std::vector<uint32_t> secondary_rings =
+                    secondary_poi_rings(d.poi_records, d.poi_osm_ids, [&](uint32_t i) {
+                        const auto [at, count] = d.poi_outline(i, true);
+                        return std::abs(poi_outlines::signed_area2(d.poi_vertices.data() + at, count));
+                    });
+                std::cerr << "  POI search rings: " << secondary_rings.size()
+                          << " rings of multipolygons left out of place search" << std::endl;
 
                 for (const auto& tier_var : poi_tiers) {
                     auto _pt = std::chrono::steady_clock::now();
@@ -1457,6 +1479,8 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
                             [&](size_t k, size_t offset) -> size_t {
                                 auto pr = poi_record_in_tier(d.poi_records[selected[k]], tier_var.max_tier,
                                                              d.poi_water_importance.empty() ? 0 : d.poi_water_importance[selected[k]]);
+                                if (std::binary_search(secondary_rings.begin(), secondary_rings.end(), selected[k]))
+                                    pr.flags |= POI_FLAG_SECONDARY_RING;
                                 size_t bytes = 0;
                                 if (is_polygon(pr)) {
                                     const auto [at, count] = d.poi_outline(selected[k], exact);
@@ -5421,7 +5445,11 @@ static int run(int argc, char* argv[]) {
         if (!data.admin_polygons.empty()) {
             const AdminRings countries = border_country_rings(data, num_threads);
             hide_linked_place_nodes(data, countries, num_threads);
-            rank_admin_polygons(data, countries, num_threads, cfg.rank_dump, cfg.rank_dump_fd, _pt, _cpu);
+            {
+                const AdminRings rings(data.admin_exact_rings, num_threads);
+                flag_secondary_parts(data, rings);
+                rank_admin_polygons(data, rings, countries, num_threads, cfg.rank_dump, cfg.rank_dump_fd, _pt, _cpu);
+            }
 
             // Admin-minimal's set, picked by the field each polygon fills
             // now that they are linked and ranked, its arcs, both sets'

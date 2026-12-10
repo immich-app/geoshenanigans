@@ -677,6 +677,10 @@ pub const ADMIN_POLYGON_ROW_BYTES: u64 = 16;
 /// admin_rings.bin, as a fixed index (fixed_index.rs, ring_codec).
 pub const ADMIN_POLYGON_RECORD_BYTES: u64 = 10;
 pub const ADMIN_CODE_BYTES: u64 = 4;
+/// The bit of a logical row's rank byte that marks a part of a multi-part boundary other than the
+/// one place search keeps (builder types.h ADMIN_RANK_SECONDARY_PART): AdminPolygon::from_parts
+/// takes it off rank_address into secondary_part, so that no reader of the rank sees it.
+pub const ADMIN_RANK_SECONDARY_PART: u8 = 0x80;
 pub const ADMIN_RING_INDEX_FILE: &str = "admin_ring_index.bin";
 /// The most codes admin_polygons.bin holds: its count is a u16.
 pub const ADMIN_CODES_MAX: usize = 65_535;
@@ -687,6 +691,11 @@ pub const ADMIN_CODES_MAX: usize = 65_535;
 /// a polygon, its own among its linked node's (results.py:606), and its search finds it by them.
 pub const ADMIN_OWN_NAMES_FILE: &str = "admin_own_names.bin";
 const ADMIN_OWN_NAME_BYTES: u64 = 8;
+/// The side file of admin_polygons.bin (side_blocks.rs) that gives a part place search leaves out
+/// (AdminPolygon::secondary_part) the slot of the one part of its object it keeps, NO_DATA every
+/// other polygon (builder types.h kAdminKeptPartsFile). No field of the records tells namesake
+/// objects apart; reverse geocoding reads every part alike and never this.
+pub const ADMIN_KEPT_PARTS_FILE: &str = "admin_kept_parts.bin";
 
 /// An admin polygon: its admin_polygons.bin record, with its ring block's length.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -707,6 +716,9 @@ pub struct AdminPolygon {
     /// every tier.
     pub area: f32,
     pub country_code: u16,
+    /// A part of a multi-part boundary other than the one place search keeps, which it leaves out
+    /// (builder object_parts.h); reverse geocoding reads it as any other.
+    pub secondary_part: bool,
 }
 
 impl AdminPolygon {
@@ -729,9 +741,10 @@ impl AdminPolygon {
             name_id: u32::from_le_bytes([record[0], record[1], record[2], record[3]]),
             admin_level: triple[2] >> 4,
             place_type_override: triple[2] & 15,
-            rank_address: triple[3],
+            rank_address: triple[3] & !ADMIN_RANK_SECONDARY_PART,
             area: f32::from_le_bytes([record[4], record[5], record[6], record[7]]),
             country_code: u16::from_le_bytes([triple[0], triple[1]]),
+            secondary_part: triple[3] & ADMIN_RANK_SECONDARY_PART != 0,
         }
     }
 
@@ -743,7 +756,7 @@ impl AdminPolygon {
         b[8..12].copy_from_slice(&self.area.to_le_bytes());
         b[12..14].copy_from_slice(&self.country_code.to_le_bytes());
         b[14] = self.admin_level << 4 | self.place_type_override;
-        b[15] = self.rank_address;
+        b[15] = self.rank_address | if self.secondary_part { ADMIN_RANK_SECONDARY_PART } else { 0 };
         b
     }
 }
@@ -863,7 +876,7 @@ mod admin_records_tests {
     use super::*;
 
     fn row(name_id: u32, cc: u16, admin_level: u8, rank: u8, ring_offset: u32) -> AdminPolygon {
-        AdminPolygon { ring_offset, ring_bytes: 0, name_id, admin_level, place_type_override: 1, rank_address: rank, area: name_id as f32 * 0.5, country_code: cc }
+        AdminPolygon { ring_offset, ring_bytes: 0, name_id, admin_level, place_type_override: 1, rank_address: rank, area: name_id as f32 * 0.5, country_code: cc, secondary_part: false }
     }
 
     // The files hold each row as it was, its ring block running to the next one's offset, the
@@ -889,6 +902,21 @@ mod admin_records_tests {
         let (none, end) = admin_polygon_files(&[], 0);
         assert!(none.is_empty());
         assert!(AdminRecords::open(FileBytes::Owned(none), FileBytes::Owned(end), "t").unwrap().is_empty());
+    }
+
+    // A part place search leaves out carries the mark in its rank byte, and reads back with its
+    // rank as it is: a triple of its own, the rank of the part it shares a relation with.
+    #[test]
+    fn a_secondary_part_reads_back_with_the_rank_of_its_boundary() {
+        let rows = [row(7, 528, 4, 8, 0), AdminPolygon { secondary_part: true, ..row(7, 528, 4, 8, 10) }];
+        let (polygons, ring_index) = admin_polygon_files(&rows, 20);
+        let table = &polygons[polygons.len() - 2 - 2 * ADMIN_CODE_BYTES as usize..polygons.len() - 2];
+        assert_eq!((table[3], table[7]), (8, 8 | ADMIN_RANK_SECONDARY_PART));
+        let records = AdminRecords::open(FileBytes::Owned(polygons), FileBytes::Owned(ring_index), "t").unwrap();
+        let (kept, part) = (records.record(0).unwrap(), records.record(1).unwrap());
+        assert_eq!((kept.rank_address, kept.secondary_part), (8, false));
+        assert_eq!((part.rank_address, part.secondary_part), (8, true));
+        assert_eq!(part.record_bytes()[15], 8 | ADMIN_RANK_SECONDARY_PART);
     }
 
     // A table its file can't hold, records it doesn't end on, records without codes, a ring index
@@ -1687,6 +1715,9 @@ pub struct Index {
     pub admin_polygons: AdminRecords,
     /// admin_own_names.bin (ADMIN_OWN_NAMES_FILE); none in a dir without it.
     pub admin_own_names: Option<FileBytes>,
+    /// Per admin polygon: the kept part of a part place search leaves out (ADMIN_KEPT_PARTS_FILE,
+    /// Index::kept_part); none in a dir without it.
+    pub admin_kept_parts: Option<SideBlocks>,
     pub admin_geometry: AdminGeometry,
     pub poi_index: Option<CellPairs>,
     pub poi_records: Option<PoiRecords>,
@@ -2130,6 +2161,9 @@ impl Index {
         if let Some(bytes) = admin_own_names.as_ref().filter(|b| b.len() % ADMIN_OWN_NAME_BYTES != 0) {
             return Err(format!("{dir}/{ADMIN_OWN_NAMES_FILE}: {} bytes, not records of {ADMIN_OWN_NAME_BYTES}", bytes.len()));
         }
+        let admin_polygons = AdminRecords::open(mmap_file(&format!("{dir}/admin_polygons.bin"))?, mmap_file(&format!("{dir}/{ADMIN_RING_INDEX_FILE}"))?, dir)?;
+        let admin_kept_parts =
+            load_side(dir, ADMIN_KEPT_PARTS_FILE, "admin_polygons.bin", Some(u64::from(admin_polygons.len())))?;
 
         let mut index = Index {
             geo_index,
@@ -2138,8 +2172,9 @@ impl Index {
             interps,
             interp_postcodes,
             admin_index,
-            admin_polygons: AdminRecords::open(mmap_file(&format!("{dir}/admin_polygons.bin"))?, mmap_file(&format!("{dir}/{ADMIN_RING_INDEX_FILE}"))?, dir)?,
+            admin_polygons,
             admin_own_names,
+            admin_kept_parts,
             admin_geometry: AdminGeometry::load(dir)?,
             poi_index,
             poi_records,
@@ -2273,6 +2308,12 @@ impl Index {
 
     pub fn admin_polygon(&self, idx: u32) -> Option<AdminPolygon> {
         self.admin_polygon_record(idx).filter(|ap| ap.name_id != NO_DATA)
+    }
+
+    /// The part place search keeps of the object whose part polygon `idx` is, where search leaves
+    /// that part out (ADMIN_KEPT_PARTS_FILE); None for every other polygon.
+    pub fn kept_part(&self, idx: u32) -> Option<u32> {
+        self.admin_kept_parts.as_ref()?.get(idx).filter(|&slot| slot != NO_DATA)
     }
 
     /// The own name of polygon `idx` where it goes by the English name of the place node it links
@@ -4057,24 +4098,27 @@ impl Index {
         (areas, scan.pip.point.degrees(), country.map(|(_, code)| code.to_be_bytes()))
     }
 
-    /// A polygon inherits a computed postcode only when it contains one
-    /// postcode centroid in its own country (get_nearest_postcode).
-    pub fn sole_area_postcode(&self, poly: &AdminPolygon, bounds: [f64; 4], country: [u8; 2]) -> Option<Cow<'_, str>> {
+    /// An area inherits a computed postcode only when its polygons contain one
+    /// postcode centroid in its own country (get_nearest_postcode). Each
+    /// polygon is read in its own box: the box round an object's parts on both
+    /// sides of the antimeridian spans every longitude of their band.
+    pub fn sole_area_postcode(&self, polys: &[AdminPolygon], country: [u8; 2]) -> Option<Cow<'_, str>> {
         let pc = self.postcode_centroids.as_ref()?;
-        let [south, west, north, east] = bounds;
-        let rect = s2::rect::Rect::from_degrees(south, west, north, east);
+        let parts: Vec<_> = polys.iter().filter_map(|poly| Some((poly, self.admin_geometry.bounds(poly)?))).collect();
+        let rects = parts.iter().map(|&(_, [s, w, n, e])| s2::rect::Rect::from_degrees(s, w, n, e)).collect();
         let mut found = None;
         let cc = u16::from_be_bytes(country.map(|b| b.to_ascii_uppercase()));
-        for cell in cells_under_rects(vec![rect], self.admin_cell_level) {
+        for cell in cells_under_rects(rects, self.admin_cell_level) {
             let (start, end) = pc.cell_rows(cell);
             let mut multiple = false;
             pc.for_rows(start, end, |_, c| {
                 let (lat, lon) = (f64::from(c.lat), f64::from(c.lng));
-                if c.country_code == cc
-                    && (south..=north).contains(&lat)
-                    && (west..=east).contains(&lon)
-                    && self.admin_geometry.contains_once(poly, AdminPoint::new(lat, lon))
-                {
+                let holds = |&(poly, [s, w, n, e]): &(&AdminPolygon, [f64; 4])| {
+                    (s..=n).contains(&lat)
+                        && (w..=e).contains(&lon)
+                        && self.admin_geometry.contains_once(poly, AdminPoint::new(lat, lon))
+                };
+                if c.country_code == cc && parts.iter().any(holds) {
                     multiple |= found.replace(c.postcode_id).is_some_and(|prev| prev != c.postcode_id);
                 }
             });
@@ -6010,6 +6054,7 @@ mod query_tests {
             admin_index,
             admin_polygons: AdminRecords::open(FileBytes::Owned(polygons), FileBytes::Owned(ring_index), "fixture").unwrap(),
             admin_own_names: None,
+            admin_kept_parts: None,
             admin_geometry: AdminGeometry::new(FileBytes::Owned(rings), FileBytes::Owned(arc_index), FileBytes::Owned(arc_vertices)),
             poi_index: None,
             poi_records: None,
@@ -9019,7 +9064,7 @@ mod pure_helper_tests {
     fn boundary(name_id: u32, admin_level: u8) -> AdminPolygon {
         AdminPolygon {
             ring_offset: 0, ring_bytes: 0, name_id, admin_level, place_type_override: 0, rank_address: 0, area: 1.0,
-            country_code: 0,
+            country_code: 0, secondary_part: false,
         }
     }
 
@@ -10000,6 +10045,12 @@ mod query_path_tests {
         /// The rank_address of the last polygon, as the builder gives it (rank_address.h).
         fn rank(&mut self, rank_address: u8) -> &mut Self {
             self.polygons.last_mut().unwrap().0.rank_address = rank_address;
+            self
+        }
+
+        /// The polygon added last as a part of its boundary that place search leaves out.
+        fn secondary_part(&mut self) -> &mut Self {
+            self.polygons.last_mut().unwrap().0.secondary_part = true;
             self
         }
 
@@ -13875,6 +13926,7 @@ mod admin_scan_tests {
             admin_index: CellPairs::open(FileBytes::Owned(cells), FileBytes::Owned(entries), cell_pairs::ADMIN, DEFAULT_ADMIN_CELL_LEVEL).unwrap(),
             admin_polygons: AdminRecords::open(FileBytes::Owned(polygons), FileBytes::Owned(ring_index), "fixture").unwrap(),
             admin_own_names: None,
+            admin_kept_parts: None,
             admin_geometry: AdminGeometry::new(FileBytes::Owned(ring_blocks), FileBytes::Owned(arc_index), FileBytes::Owned(arc_vertices)),
             poi_index: None, poi_records: None, poi_vertices: None, poi_radius: None, poi_vertex_file: None,
             poi_meta: PoiMeta { categories: std::collections::HashMap::new() },

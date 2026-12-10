@@ -2,7 +2,7 @@ use super::{exec::CoreSearch, output::debug_line};
 use crate::{
     build::{build_core, BuildOpts},
     dataset::core_stamps,
-    fixture::{Geo, TempDir},
+    fixture::{FieldCase, Geo, TempDir},
     index::entities::BBox,
     index::CoreIndex,
     profile::{Bias, Layer, MatchMode, Profile, SearchRequest, Viewbox},
@@ -471,6 +471,76 @@ fn coordinates_alone_resolve_the_reverse_address_on_the_core() {
 }
 
 #[test]
+fn coordinates_in_a_part_its_area_leaves_out_resolve_to_that_area() {
+    // Maui County keeps Maui; the builder flags Molokai, which no entity stands for. Reverse
+    // geocoding names the county on either island, so the coordinates answer with its kept part.
+    let tmp = TempDir::new("coordinate-left-out-part");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    let us = f.boundary("Testland", 2, [0., 0., 3., 3.]);
+    f.country(us, *b"US");
+    let maui = f.boundary("Maui County", 6, [0.1, 0.1, 1., 1.]);
+    let molokai = f.boundary_part(maui, [2., 2., 2.5, 2.5]);
+    f.secondary_part(molokai, maui);
+    let geo = f.load(&set);
+    let (mut got, mut want) = (Vec::new(), Vec::new());
+    for profile in [Profile::Immich, Profile::Full] {
+        let out = tmp.0.join(profile.as_str());
+        build_core(&geo, &core_stamps(&set).unwrap(), &set, &out, profile, &BuildOpts::new(out.join("runs"))).unwrap();
+        let core = CoreIndex::open(&out).unwrap();
+        let engine = CoreSearch::new(&core, &geo, &set).unwrap();
+        for q in ["0.5, 0.5", "2.25, 2.25"] {
+            let req = SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new(q, profile) };
+            let answer = engine.search(&req).unwrap();
+            let top = answer.results.first().map(|m| (m.result.target.entity().unwrap().record(), &*m.result.name));
+            got.push((q, profile, top.map(|(slot, name)| (slot, name.to_owned()))));
+            want.push((q, profile, Some((maui, "Maui County".into()))));
+        }
+    }
+    assert_eq!(got, want);
+}
+
+#[test]
+fn coordinates_in_a_left_out_part_answer_its_own_boundary_not_a_nearer_namesake() {
+    // Two relations named Milan, of one country, level and rank, which place search's key of a
+    // boundary does not tell apart. The first keeps a part far off, and the builder flags its part
+    // beside the second's kept part: each left-out part answers for its own relation alone. Both
+    // relations still answer by name, which Nominatim's dedupe would otherwise take as one label.
+    let tmp = TempDir::new("coordinate-namesake-part");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    let us = f.boundary("Testland", 2, [0., 0., 10., 10.]);
+    f.country(us, *b"US");
+    let first = f.boundary("Milan", 8, [1., 1., 2., 2.]);
+    let first_part = f.boundary_part(first, [6., 6., 6.5, 6.5]);
+    f.secondary_part(first_part, first);
+    let second = f.namesake(first, [6.6, 6.6, 7.6, 7.6]);
+    let second_part = f.boundary_part(second, [1., 8., 1.2, 8.2]);
+    f.secondary_part(second_part, second);
+    let geo = f.load(&set);
+    let (mut got, mut want) = (Vec::new(), Vec::new());
+    for profile in [Profile::Immich, Profile::Full] {
+        let out = tmp.0.join(profile.as_str());
+        build_core(&geo, &core_stamps(&set).unwrap(), &set, &out, profile, &BuildOpts::new(out.join("runs"))).unwrap();
+        let core = CoreIndex::open(&out).unwrap();
+        let engine = CoreSearch::new(&core, &geo, &set).unwrap();
+        for (q, owner) in [("6.25, 6.25", first), ("1.1, 8.1", second)] {
+            let req = SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new(q, profile) };
+            let answer = engine.search(&req).unwrap();
+            got.push((q, profile, answer.results.first().map(|m| m.result.target.entity().unwrap().record())));
+            want.push((q, profile, Some(owner)));
+        }
+        let found = engine.search(&SearchRequest { dedupe: false, ..SearchRequest::new("Milan", profile) }).unwrap();
+        let mut slots: Vec<u32> = found.results.iter().map(|m| m.result.target.entity().unwrap().record()).collect();
+        slots.sort_unstable();
+        got.push(("Milan", profile, slots.first().copied()));
+        got.push(("Milan", profile, slots.get(1).copied()));
+        want.extend([("Milan", profile, Some(first)), ("Milan", profile, Some(second))]);
+    }
+    assert_eq!(got, want);
+}
+
+#[test]
 fn shipped_area_geometry_breaks_an_equal_ranking_by_outline_size() {
     let tmp = TempDir::new("shipped-outline");
     let set = tmp.0.join("set");
@@ -505,28 +575,206 @@ fn a_linked_settlement_displays_its_stored_label_on_the_device() {
     assert_eq!(answer.results[0].immich.name, "Lakeside");
 }
 
+/// The area entities of the core index at `dir`, by polygon slot.
+fn area_slots(dir: &std::path::Path) -> Vec<u32> {
+    let core = CoreIndex::open(dir).unwrap();
+    let mut slots: Vec<u32> = (0..core.entities.len())
+        .filter_map(|id| core.entities.get(id))
+        .filter(|e| e.kind() == crate::index::entities::EntityKind::Area)
+        .map(|e| e.record())
+        .collect();
+    slots.sort_unstable();
+    slots
+}
+
 #[test]
-fn a_boundary_displays_its_settlement_on_the_part_containing_its_label() {
-    let tmp = TempDir::new("multipart-city");
+fn a_boundary_of_parts_answers_once_by_the_part_it_keeps_and_its_namesake_still_answers() {
+    // Tokyo keeps its mainland; the builder flags its island and a sliver. Another relation of
+    // the same name, level and rank (every US "Milan" township shares them) is a place of its own.
+    let tmp = TempDir::new("one-row-per-area");
     let set = tmp.0.join("set");
     let mut f = Geo::default();
-    let island = f.boundary("Westport", 8, [10., 10., 12., 12.]);
-    let mainland = f.boundary_part(island, [0., 0., 1., 1.]);
-    let label = f.place("Westport City", 0, 0.25, 0.25);
-    f.claim(island, label);
+    let mainland = f.boundary("Tokyo", 4, [0., 0., 1., 1.]);
+    let island = f.boundary_part(mainland, [10., 10., 10.5, 10.5]);
+    let sliver = f.boundary_part(mainland, [1.2, 1.2, 1.21, 1.21]);
+    f.secondary_part(island, mainland);
+    f.secondary_part(sliver, mainland);
+    let namesake = f.boundary("Tokyo", 4, [20., 20., 21., 21.]);
     let geo = f.load(&set);
     let profile = Profile::Immich;
-    let opts = BuildOpts::new(tmp.0.join("runs"));
-    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &opts).unwrap();
+    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    assert_eq!(area_slots(&tmp.0), [mainland, namesake]);
     let core = CoreIndex::open(&tmp.0).unwrap();
     let engine = CoreSearch::new(&core, &geo, &set).unwrap();
-    let found = engine.search(&SearchRequest::new("Westport", profile)).unwrap();
-    let hit = |slot| found.results.iter().find(|m| m.result.target.entity().unwrap().record() == slot).unwrap();
-    assert_eq!(
-        (hit(mainland).kind, hit(mainland).immich.name.as_str(), hit(mainland).result.point),
-        (crate::model::Kind::Linked, "Westport City", (0.25, 0.25))
-    );
-    assert_eq!((hit(island).kind, hit(island).immich.name.as_str()), (crate::model::Kind::Area, "Westport"));
+    let found = engine.search(&SearchRequest::new("Tokyo", profile)).unwrap();
+    let mut slots: Vec<u32> = found.results.iter().map(|m| m.result.target.entity().unwrap().record()).collect();
+    slots.sort_unstable();
+    assert_eq!(slots, [mainland, namesake]);
+}
+
+#[test]
+fn a_boundary_whose_label_lies_in_a_smaller_part_answers_once_there() {
+    // The node claims the largest part, the island, but lies in the mainland, the part the builder
+    // keeps: the one answer is the settlement at its node. Where this tier's rings, simplified,
+    // leave the node just outside the mainland, the mainland still answers as the settlement.
+    let (mut got, mut want) = (Vec::new(), Vec::new());
+    for (node, point) in [((0.25, 0.25), Some((0.25, 0.25))), ((0.25, 1.0001), None)] {
+        let tmp = TempDir::new("one-row-label-part");
+        let set = tmp.0.join("set");
+        let mut f = Geo::default();
+        let island = f.boundary("Westport", 8, [10., 10., 12., 12.]);
+        let mainland = f.boundary_part(island, [0., 0., 1., 1.]);
+        f.secondary_part(island, mainland);
+        let label = f.place("Westport City", 0, node.0, node.1);
+        f.claim(island, label);
+        let geo = f.load(&set);
+        for profile in [Profile::Immich, Profile::Full] {
+            let out = tmp.0.join(profile.as_str());
+            let opts = BuildOpts::new(out.join("runs"));
+            build_core(&geo, &core_stamps(&set).unwrap(), &set, &out, profile, &opts).unwrap();
+            assert_eq!(area_slots(&out), [mainland]);
+            let core = CoreIndex::open(&out).unwrap();
+            let engine = CoreSearch::new(&core, &geo, &set).unwrap();
+            let found = engine.search(&SearchRequest::new("Westport", profile)).unwrap();
+            let answers: Vec<_> = found
+                .results
+                .iter()
+                .map(|m| (m.result.target.entity().unwrap().record(), m.kind, m.result.name.to_string()))
+                .collect();
+            got.push((node, profile, answers));
+            // Only the Immich profile shows a linked boundary by its label node's stored name.
+            let name = if profile == Profile::Immich { "Westport City" } else { "Westport" };
+            want.push((node, profile, vec![(mainland, crate::model::Kind::Linked, name.to_string())]));
+            if let Some(point) = point {
+                assert_eq!(found.results[0].result.point, point, "{profile:?}");
+            }
+        }
+    }
+    assert_eq!(got, want);
+}
+
+#[test]
+fn a_place_in_a_part_its_area_leaves_out_answers_in_that_area() {
+    // Tasmania keeps its mainland; the builder flags King Island, where one Currie lies. An address
+    // word names the kept part alone, as no other part is an entity: the places in every part are
+    // in it. The other Currie lies in Victoria. Lavinia, an area of no address rank, reaches into
+    // King Island by its outline, which the Full profile counts too.
+    const TOWN_NODE: u8 = 1;
+    let tmp = TempDir::new("context-in-a-left-out-part");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    let australia = f.boundary("Australia", 2, [0., 0., 8., 8.]);
+    f.country(australia, *b"AU");
+    let tasmania = f.boundary("Tasmania", 4, [0., 0., 1., 1.]);
+    let king_island = f.boundary_part(tasmania, [4., 4., 4.5, 4.5]);
+    f.secondary_part(king_island, tasmania);
+    f.boundary("Victoria", 4, [6., 6., 7., 7.]);
+    f.place("Currie", TOWN_NODE, 4.25, 4.25);
+    f.place("Currie", TOWN_NODE, 6.5, 6.5);
+    let lavinia = f.boundary("Lavinia", 10, [4.4, 4.4, 4.8, 4.8]);
+    f.area_rank(lavinia, 0);
+    // The fixture lists each polygon in the cells of its records: one at Lavinia's centre puts it in
+    // Australia, whose areas alone its outline joins.
+    f.poi("Corner", 4.6, 4.6, 0);
+    let geo = f.load(&set);
+    for profile in [Profile::Immich, Profile::Full] {
+        let out = tmp.0.join(profile.as_str());
+        build_core(&geo, &core_stamps(&set).unwrap(), &set, &out, profile, &BuildOpts::new(out.join("runs"))).unwrap();
+        let core = CoreIndex::open(&out).unwrap();
+        let engine = CoreSearch::new(&core, &geo, &set).unwrap();
+        for q in ["Currie, Tasmania", "Currie Tasmania", "Currie, Victoria"] {
+            let found = engine.search(&SearchRequest::new(q, profile)).unwrap();
+            let top = found.results.first().map(|m| (m.kind, m.result.point));
+            let want = if q.ends_with("Victoria") { (6.5, 6.5) } else { (4.25, 4.25) };
+            assert_eq!(top, Some((crate::model::Kind::Place, want)), "{q} {profile:?}");
+        }
+        if profile == Profile::Full {
+            let found = engine.search(&SearchRequest::new("Lavinia, Tasmania", profile)).unwrap();
+            let top = found.results.first().map(|m| (m.kind, m.result.name.as_ref()));
+            assert_eq!(top, Some((crate::model::Kind::Area, "Lavinia")));
+        }
+    }
+}
+
+#[test]
+fn a_place_in_a_left_out_part_is_in_its_own_boundary_alone() {
+    // Two counties named Weston share place search's key of a boundary; the second also goes by
+    // Bexley, which the first doesn't. The builder flags the first's island, where Currie lies:
+    // Currie is in the first Weston alone, so Bexley holds no Currie.
+    const TOWN_NODE: u8 = 1;
+    let tmp = TempDir::new("context-in-a-namesake-part");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    let australia = f.boundary("Australia", 2, [0., 0., 8., 8.]);
+    f.country(australia, *b"AU");
+    let first = f.boundary("Weston", 6, [0., 0., 1., 1.]);
+    let island = f.boundary_part(first, [4., 4., 4.5, 4.5]);
+    f.secondary_part(island, first);
+    let second = f.namesake(first, [6., 6., 7., 7.]);
+    f.area_tags(second, &[("name", "Weston"), ("alt_name", "Bexley")]);
+    f.place("Currie", TOWN_NODE, 4.25, 4.25);
+    let geo = f.load(&set);
+    for profile in [Profile::Immich, Profile::Full] {
+        let out = tmp.0.join(profile.as_str());
+        build_core(&geo, &core_stamps(&set).unwrap(), &set, &out, profile, &BuildOpts::new(out.join("runs"))).unwrap();
+        let core = CoreIndex::open(&out).unwrap();
+        let engine = CoreSearch::new(&core, &geo, &set).unwrap();
+        for (q, island_currie) in [("Currie, Weston", true), ("Currie, Bexley", false)] {
+            let found = engine.search(&SearchRequest::new(q, profile)).unwrap();
+            let places: Vec<_> =
+                found.results.iter().filter(|m| m.kind == crate::model::Kind::Place).map(|m| m.result.point).collect();
+            assert_eq!(places.contains(&(4.25, 4.25)), island_currie, "{q} {profile:?}: {places:?}");
+        }
+    }
+}
+
+/// The admin fields each result of `cases` answers with from the core index of `world`, as
+/// (admin1name, admin2name, country) beside the case's; reverse geocoding's answer at `reverse`.
+fn core_fields(world: Geo, cases: &[FieldCase], reverse: (f64, f64)) -> (Vec<[String; 3]>, Vec<[String; 3]>, String) {
+    let tmp = TempDir::new("core-fields");
+    let set = tmp.0.join("set");
+    let geo = world.load(&set);
+    let profile = Profile::Immich;
+    build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    let core = CoreIndex::open(&tmp.0).unwrap();
+    let engine = CoreSearch::new(&core, &geo, &set).unwrap();
+    let answered = serde_json::to_string(&geo.query(reverse.0, reverse.1)).unwrap();
+    let (mut got, mut want) = (Vec::new(), Vec::new());
+    for &(q, kind, admin1, admin2, country) in cases {
+        let found = engine.search(&SearchRequest { dedupe: false, ..SearchRequest::new(q, profile) }).unwrap();
+        let m = found.results.iter().find(|m| m.immich.name == q && m.kind == kind).unwrap_or_else(|| panic!("no {q}"));
+        got.push([q, &m.immich.admin1name, &m.immich.admin2name].map(str::to_owned));
+        want.push([q, admin1, admin2].map(str::to_owned));
+        assert_eq!(m.immich.country, country, "{q}");
+    }
+    (got, want, answered)
+}
+
+#[test]
+fn an_area_leaves_its_own_rank_out_of_its_admin_fields_and_a_node_keeps_a_county_of_its_rank() {
+    use crate::fixture::{own_rank_world, OWN_RANK_CASES};
+
+    let (got, want, _) = core_fields(own_rank_world(), &OWN_RANK_CASES, (1.375, 1.375));
+
+    assert_eq!(got, want);
+}
+
+/// Reverse geocoding's answer at Queimados of `town_world`: no county, and the municipality.
+const PINNED_REVERSE_AT_QUEIMADOS: &str = concat!(
+    r#"{"licence":"Data © OpenStreetMap contributors, ODbL 1.0. http://osm.org/copyright","#,
+    r#""display_name":"Queimados, Alfredo Wagner, Santa Catarina, Brazil","#,
+    r#""address":{"hamlet":"Queimados","municipality":"Alfredo Wagner","state":"Santa Catarina","country":"Brazil","country_code":"BR"}}"#
+);
+
+#[test]
+fn admin2name_is_the_town_round_a_result_in_no_county_and_never_the_result_itself() {
+    use crate::fixture::{town_world, TOWN_CASES};
+
+    let (got, want, reverse) = core_fields(town_world(), &TOWN_CASES, (0.375, 2.375));
+
+    // Reverse geocoding answers the point as it did: the town is a field of search results alone.
+    assert_eq!(reverse, PINNED_REVERSE_AT_QUEIMADOS);
+    assert_eq!(got, want);
 }
 
 #[test]

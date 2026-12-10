@@ -42,9 +42,13 @@ fn street_map(path: &Path, n: u64) {
 pub(crate) mod category_tests {
     use super::*;
     use crate::{
+        constants::OSM_RELATION_RING_BITS,
         index::entities::BBox,
         profile::{Layer, MatchMode, Profile, SearchRequest, Viewbox},
     };
+
+    /// The OSM relation of the park of two rings among the additional bases.
+    const TWIN_PARK: u64 = 7;
 
     pub(crate) fn check_dataset(
         everything: bool,
@@ -119,12 +123,25 @@ pub(crate) mod category_tests {
             let (lat, lon) = if i % 2 == 0 { (0.34, 0.34) } else { (0.4, 2.) };
             poi("Distant Roast", lat, lon, 0);
         }
+        let mut relation_rows = Vec::new();
         if additional_bases {
             poi("National Coffee", 2.01, 2.02, 0);
             poi("Triangle Lot", 3.31, 3.31, 1);
             poi("Outside Triangle", 3.6, 3.55, 1);
             let base = poi("Campus Polygon", 3.39, 3.39, 2);
+            // A park of two rings: the builder keeps the larger and flags the other, which is no
+            // entity of its own. Shore Coffee lies between the two.
+            let park = poi("Twin Park", 2.6, 0.3, 3);
+            let island = poi("Twin Park", 3.05, 0.25, 3);
+            poi("Park Coffee", 2.65, 0.35, 0);
+            poi("Island Coffee", 3.08, 0.22, 0);
+            poi("Shore Coffee", 2.9, 0.25, 0);
             f.poi_polygon(base, &[(3.3, 3.3), (3.7, 3.3), (3.3, 3.7), (3.3, 3.3)]);
+            f.poi_polygon(park, &[(2.5, 0.2), (2.7, 0.2), (2.7, 0.4), (2.5, 0.4), (2.5, 0.2)]);
+            f.poi_polygon(island, &[(3., 0.2), (3.1, 0.2), (3.1, 0.3), (3., 0.3), (3., 0.2)]);
+            f.classify_poi(island, 0, 1, query_server::POI_FLAG_SECONDARY_RING);
+            let rings = TWIN_PARK << OSM_RELATION_RING_BITS;
+            relation_rows = vec![(park, rings), (island, rings | 1)];
         }
         if everything {
             classes.push(1);
@@ -135,8 +152,15 @@ pub(crate) mod category_tests {
         let mut areas = vec![(3, 1 << 16), (3, 2 << 16), (3, 3 << 16)];
         areas.extend(annexes.iter().enumerate().map(|(i, _)| (3, (3 << 16) + i as u64 + 1)));
         osm(&set.join("admin_polygons.osm_ids"), &areas);
-        osm(&set.join("poi_rows.osm_ids"), &(1..=classes.len() as u64).map(|i| (1, i)).collect::<Vec<_>>());
-        string_blob(&set.join("poi_class_names.host"), &["amenity=cafe", "amenity=parking", "shop=coffee\x1famenity=bar\x1eshop=coffee"]);
+        let mut poi_rows: Vec<_> = (1..=classes.len() as u64).map(|i| (1, i)).collect();
+        for (row, stable_id) in relation_rows {
+            poi_rows[row as usize] = (3, stable_id);
+        }
+        osm(&set.join("poi_rows.osm_ids"), &poi_rows);
+        string_blob(
+            &set.join("poi_class_names.host"),
+            &["amenity=cafe", "amenity=parking", "shop=coffee\x1famenity=bar\x1eshop=coffee", "leisure=park"],
+        );
         fs::write(set.join("poi_classes.host"), query_server::side_blocks::encode(&classes)).unwrap();
         string_blob(&set.join("poi_addr.host"), &vec![""; classes.len()]);
         let tags: Vec<_> =
@@ -257,6 +281,17 @@ pub(crate) mod category_tests {
                 let result = search.search(&req(q)).unwrap();
                 let found: Vec<_> = result.results.iter().map(|r| r.result.name.as_ref()).collect();
                 assert_eq!(found, expected, "{q}\n{:#?}", result.plan.searches);
+            }
+        });
+    }
+
+    #[test]
+    fn a_category_in_a_poi_of_several_rings_covers_every_ring() {
+        check_dataset_with_bases(false, 0, true, &[], |_, _, search| {
+            for q in ["cafes in Twin Park", "[amenity=cafe] Twin Park"] {
+                let result = search.search(&req(q)).unwrap();
+                let found: Vec<_> = result.results.iter().map(|r| r.result.name.as_ref()).collect();
+                assert_eq!(found, ["Park Coffee", "Island Coffee"], "{q}\n{:#?}", result.plan.searches);
             }
         });
     }
@@ -1060,6 +1095,23 @@ fn address_coverage_uses_the_filed_roads_areas() {
 }
 
 #[test]
+fn an_address_in_a_part_its_area_leaves_out_is_covered_by_the_area() {
+    // West Parish keeps a part far off; the builder flags the part the street and the house lie in.
+    // The part is no entity, but its name still covers the house's addr:city.
+    let tmp = TempDir::new("left-out-part-coverage");
+    let mut f = Geo::default();
+    let parish = f.boundary("West Parish", 8, [0.5, 0.5, 0.7, 0.7]);
+    let part = f.boundary_part(parish, [-0.1, -0.1, 0.1, 0.1]);
+    f.secondary_part(part, parish);
+    f.street("West Street", &[(0., -0.04), (0., -0.01)]);
+    f.address("31", 0., -0.02, Some("West Street"), None);
+    let full = filed_fixture(&tmp.0, f, &[&[("highway", "residential")]], &[&[("addr:city", "West Parish")]]);
+    let rows = full.addr.numbers(EntityRef::new(EntityKind::Street, 0).unwrap(), "31");
+    let targets: Vec<_> = rows.iter().map(|r| r.target).collect();
+    assert!(targets.contains(&NumberTarget::Address(0)), "{targets:?}");
+}
+
+#[test]
 fn ways_share_name_analysis_across_highways_and_members_but_keep_aliases() {
     let tmp = TempDir::new("street-name-analysis");
     let mut f = Geo::default();
@@ -1386,6 +1438,322 @@ fn full_search_returns_numbered_objects_and_sibling_ranges_before_streets() {
             assert_eq!(ask(q)[0].result.kind, ResultKind::Postcode, "{q}");
         }
     }
+}
+
+#[test]
+fn a_street_in_a_part_its_area_leaves_out_answers_in_that_area() {
+    use crate::{
+        profile::{MatchMode, Profile, SearchRequest},
+        query::exec::CoreSearch,
+        result::ResultKind,
+    };
+    // Tasmania keeps its mainland; the builder flags King Island, where one Main Street runs. An
+    // address word names the kept part alone: the streets in every part are in it. The other Main
+    // Street runs in Victoria.
+    let tmp = TempDir::new("street-in-a-left-out-part");
+    let mut f = Geo::default();
+    let australia = f.boundary("Australia", 2, [0., 0., 1., 1.]);
+    f.country(australia, *b"AU");
+    let tasmania = f.boundary("Tasmania", 4, [0., 0., 0.1, 0.1]);
+    let king_island = f.boundary_part(tasmania, [0.4, 0.4, 0.5, 0.5]);
+    f.secondary_part(king_island, tasmania);
+    f.boundary("Victoria", 4, [0.7, 0.7, 0.8, 0.8]);
+    f.street("Main Street", &[(0.45, 0.42), (0.45, 0.44)]);
+    f.street("Main Street", &[(0.75, 0.72), (0.75, 0.74)]);
+    let full = filed_fixture(&tmp.0, f, &[&[("highway", "residential")][..]; 2], &[]);
+    let set = tmp.0.join("data");
+    let geo = query_server::Index::load(
+        set.to_str().unwrap(),
+        query_server::DEFAULT_STREET_CELL_LEVEL,
+        query_server::DEFAULT_ADMIN_CELL_LEVEL,
+        query_server::DEFAULT_SEARCH_DISTANCE,
+    )
+    .unwrap();
+    let engine = CoreSearch::full(&full, &geo, &set).unwrap();
+    for mode in [MatchMode::Nominatim, MatchMode::Photon] {
+        for (q, lat) in [("Main Street, Tasmania", 0.45), ("Main Street, Victoria", 0.75)] {
+            let hits = engine.search(&SearchRequest { mode, ..SearchRequest::new(q, Profile::Full) }).unwrap().results;
+            let top = hits.first().map(|h| (h.result.kind, (h.result.point.0 * 100.).round() / 100.));
+            assert_eq!(top, Some((ResultKind::Street, lat)), "{q} {mode:?}");
+        }
+    }
+}
+
+#[test]
+fn a_street_in_a_left_out_part_is_in_its_own_boundary_alone() {
+    use crate::{
+        profile::{MatchMode, Profile, SearchRequest},
+        query::exec::CoreSearch,
+        result::ResultKind,
+    };
+    // Two relations named Weston share place search's key of a boundary; the second also goes by
+    // Bexley, which the first doesn't. The builder flags the first's island, where one Main Street
+    // runs; the other runs in the second. The island's streets are in the first relation alone.
+    // Both streets read alike, which Nominatim's dedupe would take as one.
+    let tmp = TempDir::new("street-in-a-namesake-part");
+    let mut f = Geo::default();
+    let australia = f.boundary("Australia", 2, [0., 0., 1., 1.]);
+    f.country(australia, *b"AU");
+    let first = f.boundary("Weston", 8, [0., 0., 0.1, 0.1]);
+    let island = f.boundary_part(first, [0.4, 0.4, 0.5, 0.5]);
+    f.secondary_part(island, first);
+    let second = f.namesake(first, [0.7, 0.7, 0.8, 0.8]);
+    f.area_tags(second, &[("name", "Weston"), ("alt_name", "Bexley")]);
+    f.street("Main Street", &[(0.45, 0.42), (0.45, 0.44)]);
+    f.street("Main Street", &[(0.75, 0.72), (0.75, 0.74)]);
+    let full = filed_fixture(&tmp.0, f, &[&[("highway", "residential")][..]; 2], &[]);
+    let set = tmp.0.join("data");
+    let geo = query_server::Index::load(
+        set.to_str().unwrap(),
+        query_server::DEFAULT_STREET_CELL_LEVEL,
+        query_server::DEFAULT_ADMIN_CELL_LEVEL,
+        query_server::DEFAULT_SEARCH_DISTANCE,
+    )
+    .unwrap();
+    let engine = CoreSearch::full(&full, &geo, &set).unwrap();
+    for mode in [MatchMode::Nominatim, MatchMode::Photon] {
+        let streets = |q: &str| {
+            let req = SearchRequest { mode, dedupe: false, ..SearchRequest::new(q, Profile::Full) };
+            let hits = engine.search(&req).unwrap().results;
+            let mut lats: Vec<_> = hits
+                .iter()
+                .filter(|h| h.result.kind == ResultKind::Street)
+                .map(|h| ((h.result.point.0 * 100.).round() / 100.).to_string())
+                .collect();
+            lats.sort_unstable();
+            lats.dedup();
+            lats
+        };
+        assert_eq!(streets("Main Street, Bexley"), ["0.75"], "{mode:?}");
+        assert_eq!(streets("Main Street, Weston"), ["0.45", "0.75"], "{mode:?}");
+    }
+}
+
+#[test]
+fn a_house_of_an_addr_place_in_a_left_out_part_is_filed_under_its_boundary() {
+    use crate::{
+        profile::{MatchMode, Profile, SearchRequest},
+        query::exec::CoreSearch,
+        result::ResultKind,
+    };
+    // Weststadt keeps a part far off; the builder flags the part the house of addr:place Weststadt
+    // lies in, which no entity stands for. The house is filed under the boundary, its kept part,
+    // whose line follows the house number.
+    let tmp = TempDir::new("filed-in-a-left-out-part");
+    let mut f = Geo::default();
+    let de = f.boundary("Germany", 2, [0., 0., 1., 1.]);
+    f.country(de, *b"DE");
+    let weststadt = f.boundary("Weststadt", 10, [0., 0., 0.3, 0.3]);
+    f.area_rank(weststadt, 20);
+    let part = f.boundary_part(weststadt, [0.6, 0.6, 0.8, 0.8]);
+    f.secondary_part(part, weststadt);
+    f.address("7", 0.7, 0.7, None, None);
+    let full = filed_fixture(&tmp.0, f, &[], &[&[("addr:place", "Weststadt")]]);
+    let set = tmp.0.join("data");
+    let geo = query_server::Index::load(
+        set.to_str().unwrap(),
+        query_server::DEFAULT_STREET_CELL_LEVEL,
+        query_server::DEFAULT_ADMIN_CELL_LEVEL,
+        query_server::DEFAULT_SEARCH_DISTANCE,
+    )
+    .unwrap();
+    let engine = CoreSearch::full(&full, &geo, &set).unwrap();
+    let found = engine
+        .search(&SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new("Weststadt 7", Profile::Full) })
+        .unwrap();
+    let house = &found.results[0];
+    assert_eq!((house.result.kind, house.full.display_name.as_str()), (ResultKind::House, "7, Weststadt, Germany"));
+    let keys: Vec<_> = house.full.address.keys().collect();
+    assert_eq!(keys, ["house_number", "administrative", "country", "country_code"]);
+}
+
+#[test]
+fn a_house_of_an_addr_place_in_a_left_out_part_is_filed_under_its_boundary_round_a_finer_area() {
+    use crate::{
+        profile::{MatchMode, Profile, SearchRequest},
+        query::exec::CoreSearch,
+        result::ResultKind,
+    };
+    // Weststadt keeps a part far off; the builder flags the part the house of addr:place Weststadt
+    // lies in, inside the hamlet area Hof there. Nominatim measures an addr:place to the named
+    // place's whole geometry, every part of it (search_name's geometry column), so the house is
+    // filed under Weststadt, not under the finest area round it.
+    const HAMLET: u8 = 13;
+    let tmp = TempDir::new("filed-in-a-left-out-part-round-an-area");
+    let mut f = Geo::default();
+    let de = f.boundary("Germany", 2, [0., 0., 1., 1.]);
+    f.country(de, *b"DE");
+    let weststadt = f.boundary("Weststadt", 8, [0., 0., 0.3, 0.3]);
+    let part = f.boundary_part(weststadt, [0.6, 0.6, 0.8, 0.8]);
+    f.secondary_part(part, weststadt);
+    f.place_area("Hof", HAMLET, [0.65, 0.65, 0.75, 0.75]);
+    f.address("7", 0.7, 0.7, None, None);
+    let full = filed_fixture(&tmp.0, f, &[], &[&[("addr:place", "Weststadt")]]);
+    let set = tmp.0.join("data");
+    let geo = query_server::Index::load(
+        set.to_str().unwrap(),
+        query_server::DEFAULT_STREET_CELL_LEVEL,
+        query_server::DEFAULT_ADMIN_CELL_LEVEL,
+        query_server::DEFAULT_SEARCH_DISTANCE,
+    )
+    .unwrap();
+    let engine = CoreSearch::full(&full, &geo, &set).unwrap();
+    let found = engine
+        .search(&SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new("Weststadt 7", Profile::Full) })
+        .unwrap();
+    let house = &found.results[0];
+    assert_eq!((house.result.kind, house.full.display_name.as_str()), (ResultKind::House, "7, Weststadt, Germany"));
+}
+
+/// The houses a full index finds for "Main Street 7, Bexley" and for "Main Street 7, Weston":
+/// Weston, which also goes by Bexley, keeps `kept` and the builder flags its part `part`; the house
+/// at `at`, on a street just south of it, gives addr:city Bexley. Australia spans 4 degrees each
+/// way from (0, 0), room for parts of a quarter square degree a box ten times their area apart.
+fn houses_of_a_bexley_address(name: &str, kept: [f32; 4], part: [f32; 4], (lat, lon): (f32, f32)) -> [usize; 2] {
+    use crate::{
+        profile::{MatchMode, Profile, SearchRequest},
+        query::exec::CoreSearch,
+        result::ResultKind,
+    };
+    let tmp = TempDir::new(name);
+    let mut f = Geo::default();
+    let australia = f.boundary("Australia", 2, [0., 0., 4., 4.]);
+    f.country(australia, *b"AU");
+    let weston = f.boundary("Weston", 8, kept);
+    f.area_tags(weston, &[("name", "Weston"), ("alt_name", "Bexley")]);
+    // The fixture lists each polygon in the cells of its records: one at the centre of the part
+    // Weston keeps, its label, puts Weston in Australia.
+    const ISOLATED_DWELLING_NODE: u8 = 8;
+    f.place("Corner", ISOLATED_DWELLING_NODE, (kept[0] + kept[2]) / 2., (kept[1] + kept[3]) / 2.);
+    let island = f.boundary_part(weston, part);
+    f.secondary_part(island, weston);
+    f.street("Main Street", &[(lat - 0.0001, lon - 0.01), (lat - 0.0001, lon + 0.01)]);
+    f.address("7", lat, lon, Some("Main Street"), None);
+    let full = filed_fixture(&tmp.0, f, &[&[("highway", "residential")]], &[&[("addr:city", "Bexley")]]);
+    let set = tmp.0.join("data");
+    let geo = query_server::Index::load(
+        set.to_str().unwrap(),
+        query_server::DEFAULT_STREET_CELL_LEVEL,
+        query_server::DEFAULT_ADMIN_CELL_LEVEL,
+        query_server::DEFAULT_SEARCH_DISTANCE,
+    )
+    .unwrap();
+    let engine = CoreSearch::full(&full, &geo, &set).unwrap();
+    ["Main Street 7, Bexley", "Main Street 7, Weston"].map(|q| {
+        let req = SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new(q, Profile::Full) };
+        engine.search(&req).unwrap().results.iter().filter(|h| h.result.kind == ResultKind::House).count()
+    })
+}
+
+#[test]
+fn an_addr_city_near_a_left_out_part_takes_every_name_of_its_boundary() {
+    // The house is just off Weston's island, far from the part it keeps. Nominatim resolves an
+    // address tag against an area's whole geometry, every part of its object (location_area_large),
+    // so the house takes all of Weston's address words, and Weston finds it.
+    let found = houses_of_a_bexley_address(
+        "addr-city-near-a-left-out-part",
+        [0., 0., 0.1, 0.1],
+        [0.6, 0.6, 0.7, 0.7],
+        (0.7201, 0.72),
+    );
+    assert_eq!(found, [1, 1]);
+}
+
+#[test]
+fn an_addr_city_between_the_parts_of_a_sparse_boundary_takes_every_name_of_it() {
+    // Weston's parts fill no more than a tenth of the box round them and cover less than a quarter
+    // square degree, so Nominatim keeps it whole among its address areas (split_geometry): a house
+    // in that box within the tag's extent of it, far from either part, still takes its words.
+    let found = houses_of_a_bexley_address(
+        "addr-city-between-sparse-parts",
+        [0., 0., 0.1, 0.1],
+        [0.6, 0.6, 0.7, 0.7],
+        (0.35, 0.35),
+    );
+    assert_eq!(found, [1, 1]);
+}
+
+#[test]
+fn an_addr_city_between_the_parts_of_a_large_sparse_boundary_keeps_its_own_words() {
+    // Weston's parts fill no more than a tenth of the box round them but cover a quarter square
+    // degree or more, so Nominatim's address areas hold it as the pieces it is cut into quarter by
+    // quarter of that box (quad_split_geometry), each round the parts in its quarter: a house
+    // between the parts, beyond the tag's extent of each, misses Weston and keeps the tag's words.
+    let found = houses_of_a_bexley_address(
+        "addr-city-between-large-sparse-parts",
+        [0., 0., 0.6, 0.6],
+        [2.9, 2.9, 3., 3.],
+        (1.5, 1.5),
+    );
+    assert_eq!(found, [1, 0]);
+}
+
+#[test]
+fn an_addr_city_between_the_parts_of_a_dense_boundary_keeps_its_own_words() {
+    // Weston's parts fill more than a tenth of the box round them, which Nominatim splits into its
+    // parts (split_geometry): a house in that box, beyond the tag's extent of each part, misses
+    // Weston and keeps the tag's own words.
+    let found = houses_of_a_bexley_address(
+        "addr-city-between-dense-parts",
+        [0., 0., 0.5, 0.5],
+        [0.6, 0.6, 1., 1.],
+        (0.1, 0.85),
+    );
+    assert_eq!(found, [1, 0]);
+}
+
+#[test]
+fn an_addr_city_near_a_left_out_part_of_a_dense_boundary_takes_every_name_of_it() {
+    // Weston's parts fill more than a tenth of the box round them, so Nominatim's address areas
+    // hold each part as its own piece (split_geometry): a house within the tag's extent of the
+    // part the builder flags, far from the part it keeps, finds Weston by that part's piece.
+    let found = houses_of_a_bexley_address(
+        "addr-city-near-a-dense-left-out-part",
+        [0., 0., 0.5, 0.5],
+        [0.6, 0.6, 1., 1.],
+        (1.05, 1.05),
+    );
+    assert_eq!(found, [1, 1]);
+}
+
+#[test]
+fn a_postcode_in_a_left_out_part_is_under_its_boundary() {
+    use crate::{
+        profile::{MatchMode, Profile, SearchRequest},
+        query::exec::CoreSearch,
+        result::ResultKind,
+    };
+    // Weston keeps a part far off; the builder flags the part postcode 2611 lies in. Nominatim's
+    // parent of a postcode is the finest area round it, every part of an area's object counting
+    // (getNearFeatures on location_area_large), so "2611 Weston" finds the code.
+    let tmp = TempDir::new("postcode-in-a-left-out-part");
+    let mut f = Geo::default();
+    let australia = f.boundary("Australia", 2, [0., 0., 1., 1.]);
+    f.country(australia, *b"AU");
+    let weston = f.boundary("Weston", 8, [0., 0., 0.1, 0.1]);
+    let island = f.boundary_part(weston, [0.6, 0.6, 0.7, 0.7]);
+    f.secondary_part(island, weston);
+    f.postcode_centroid("2611", *b"AU", 0.65, 0.65);
+    let full = filed_fixture(&tmp.0, f, &[], &[]);
+    let set = tmp.0.join("data");
+    let geo = query_server::Index::load(
+        set.to_str().unwrap(),
+        query_server::DEFAULT_STREET_CELL_LEVEL,
+        query_server::DEFAULT_ADMIN_CELL_LEVEL,
+        query_server::DEFAULT_SEARCH_DISTANCE,
+    )
+    .unwrap();
+    let engine = CoreSearch::full(&full, &geo, &set).unwrap();
+    let req = SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new("2611 Weston", Profile::Full) };
+    let codes: Vec<_> = engine
+        .search(&req)
+        .unwrap()
+        .results
+        .iter()
+        .filter(|h| h.result.kind == ResultKind::Postcode)
+        .map(|h| h.result.name.to_string())
+        .collect();
+    assert_eq!(codes, ["2611"]);
 }
 
 #[test]

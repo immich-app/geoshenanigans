@@ -29,6 +29,7 @@
 #include "attribution.h"
 #include "geometry.h"
 #include "id_allocator.h"
+#include "object_parts.h"
 #include "parallel.h"
 #include "place_claims.h"
 #include "place_files.h"
@@ -1615,6 +1616,20 @@ SlotRecords records_at(const ParsedData& data, const AdminMinimalSlots& slots, N
 
 uint32_t shared_name(uint32_t name) { return name; }
 
+// Writes the kept part of each part left out beside a dir's records (kAdminKeptPartsFile), in its
+// slots: the parts of a boundary share its admin_boundary_id, 0 for a polygon of no stable id.
+void write_kept_parts(const std::string& dir, const ParsedData& data, const SlotRecords& records) {
+    const bool ids = data.admin_osm_ids.size() == data.admin_polygons.size();
+    const std::vector<uint32_t> kept = kept_parts(
+        records.at_slot.size(),
+        [&](uint32_t slot) {
+            const uint32_t p = records.polygon_of[slot];
+            return ids && p != NO_DATA ? admin_boundary_id(data.admin_osm_ids[p]) : uint64_t(0);
+        },
+        [&](uint32_t slot) { return (records.at_slot[slot].flags & ADMIN_FLAG_SECONDARY_PART) != 0; });
+    write_side_file(dir, kAdminKeptPartsFile, kept, "admin_polygons.bin", kept.size());
+}
+
 // The minimal set's tier, which admin-minimal holds.
 size_t minimal_tier() {
     for (size_t t = 0; t < kArcTierCount; t++)
@@ -1634,6 +1649,7 @@ std::array<uint32_t, STR_TIER_COUNT + 1> write_admin_minimal_dir(const ParsedDat
     const size_t t = minimal_tier();
     const SlotRecords records = records_at(data, slots, [&](uint32_t name) { return strings.name(name); });
     const size_t ring_bytes = write_ring_files(dir, arcs, t, records.at_slot, records.polygon_of);
+    write_kept_parts(dir, data, records);
     write_arc_files(dir, arcs.set(ArcSet::Minimal), arcs.tiers[t]);
 
     // Parents in this dir's slots (NO_DATA when the parent polygon isn't
@@ -1774,6 +1790,7 @@ void write_admin_tiers(const ParsedData& data, const std::string& region_dir) {
             const std::string dir = region_dir + "/" + kArcTiers[t].dir;
             ensure_dir(dir);
             const size_t ring_bytes = write_ring_files(dir, arcs, t, shared.at_slot, shared.polygon_of);
+            write_kept_parts(dir, data, shared);
             write_arc_files(dir, arcs.set(ArcSet::Full), arcs.tiers[t]);
             summary << " " << kArcTiers[t].dir << " " << ring_bytes << " ring bytes, " << arcs.tiers[t].bytes.size()
                     << " arc bytes;";
@@ -1810,6 +1827,7 @@ void write_exact_admin_geometry(const ParsedData& data, const std::string& dir) 
     const SlotRecords shared =
         records_at(data, shared_admin_minimal_slots(data, polygons_holding(data, ArcSet::Full)), shared_name);
     const size_t ring_bytes = write_ring_files(dir, arcs, t, shared.at_slot, shared.polygon_of);
+    write_kept_parts(dir, data, shared);
     write_arc_files(dir, arcs.set(ArcSet::Full), arcs.tiers[t]);
     std::cerr << "  Exact admin geometry in " << dir << ": " << shared.at_slot.size() << " slots, " << ring_bytes
               << " ring bytes, " << arcs.tiers[t].bytes.size() << " arc bytes" << std::endl;

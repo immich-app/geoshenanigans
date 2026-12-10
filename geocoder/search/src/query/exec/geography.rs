@@ -127,6 +127,12 @@ impl Geography {
         self.parts.iter().any(|p| p.areas.binary_search(&slot).is_ok())
     }
 
+    /// Whether polygon `slot` is one of the areas, or a part of one that the builder leaves out of
+    /// search: no entity stands for that part, so the word holds its kept part (Index::kept_part).
+    pub(super) fn holds_part(&self, geo: &Index, slot: u32) -> bool {
+        self.holds_area(slot) || geo.kept_part(slot).is_some_and(|kept| self.holds_area(kept))
+    }
+
     pub(super) fn holds_parent(&self, e: EntityRef) -> bool {
         self.parts.iter().any(|p| p.parents.binary_search(&e.packed()).is_ok())
     }

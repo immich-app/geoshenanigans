@@ -2103,6 +2103,21 @@ const char* const SIDE_FILES[] = {"way_parents.bin", "way_postcodes.bin", "inter
 // day lacks comes whole, a full replacement of its values (4 bytes each),
 // which the patcher writes as the builder does; the other files follow their
 // records as on any day.
+// The kept parts beside the admin polygons are admin slots, which polygons
+// keep: the patch sends the slots whose value changed, raw. A part names
+// another kept part where its object keeps another, and a slot gains or loses
+// one with its flag.
+TEST(patch_round_trip_sends_the_kept_parts_of_the_slots_whose_kept_part_changed) {
+    BuildDir old_d = with_pool(OLD_POOL), new_d = with_pool(NEW_POOL);
+    old_d[kAdminKeptPartsFile] = bytes_of(std::vector<uint32_t>{NO_DATA, 0, 0, NO_DATA, 7, NO_DATA, NO_DATA, 4});
+    new_d[kAdminKeptPartsFile] = bytes_of(std::vector<uint32_t>{NO_DATA, 2, NO_DATA, NO_DATA, 7, NO_DATA, 4, NO_DATA});
+
+    const RoundTrip r = round_trip(old_d, new_d);
+
+    CHECK(r.mismatches.empty());
+    CHECK(logged(r, std::string(kAdminKeptPartsFile) + ": sparse delta 4/8 "));
+}
+
 TEST(patch_round_trip_adds_a_side_file_the_old_day_lacks) {
     for (const char* added : SIDE_FILES) {
         BuildDir old_d = with_pool(OLD_POOL), new_d = with_pool(NEW_POOL);

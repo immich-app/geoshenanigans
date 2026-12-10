@@ -360,6 +360,17 @@ impl AdminGeometry {
         walk_rings(self.ring_block(poly)?, &mut Vertices { arcs: self.arcs(), visit })
     }
 
+    /// The box round `poly`'s vertices, [south, west, north, east] degrees; none without rings or
+    /// with a malformed ring block.
+    pub fn bounds(&self, poly: &AdminPolygon) -> Option<[f64; 4]> {
+        let mut b = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+        self.for_each_vertex(poly, |v| {
+            let (lat, lng) = v.degrees();
+            b = [b[0].min(lat), b[1].min(lng), b[2].max(lat), b[3].max(lng)];
+        })?;
+        (b[0] <= b[2]).then_some(b)
+    }
+
     /// `poly`'s centroid as (lat, lng) degrees: ST_Centroid of its rings on lon/lat, the outer
     /// ring's centre weighted by its area less its holes'. None without rings, with a malformed
     /// ring block or of no area.

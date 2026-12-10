@@ -121,16 +121,16 @@ impl<'a> Codes<'a> {
             .or_else(|| {
                 let country = row.country_code?.map(|b| b.to_ascii_uppercase());
                 if let Some(e) = entity.filter(|e| e.kind() == EntityKind::Area) {
-                    let p = geo.admin_polygon(e.record())?;
+                    // Nominatim reads an area's whole geometry, every part of its object.
+                    let parts: Vec<_> = records.object_parts(e.record()).filter_map(|s| geo.admin_polygon(s)).collect();
                     if !codes().any(|(_, _, pc, _)| {
+                        let at = query_server::AdminPoint::new(pc.point.0, pc.point.1);
                         pc.country_code == row.country_code
-                            && geo
-                                .admin_geometry
-                                .contains_once(&p, query_server::AdminPoint::new(pc.point.0, pc.point.1))
+                            && parts.iter().any(|p| geo.admin_geometry.contains_once(p, at))
                     }) {
                         return None;
                     }
-                    return Some(geo.sole_area_postcode(&p, bounds(row.bbox?, 0.).0, country)?.into_owned());
+                    return Some(geo.sole_area_postcode(&parts, country)?.into_owned());
                 }
                 let way = target.way().and_then(|i| Some((i as usize, geo.streets.as_ref()?.row(i)?)));
                 let addr = entity
@@ -251,12 +251,18 @@ mod tests {
         query::plan::Weighted,
     };
 
+    /// place_area's place type of a city.
+    const CITY_AREA: u8 = 1;
+    /// Nominatim's ranks of a village (address-levels.json).
+    const VILLAGE_SEARCH_RANK: u8 = 19;
+    const VILLAGE_ADDRESS_RANK: u8 = 16;
+
     #[test]
     fn code_geometry_restricts_only_frequent_readings_and_distance_uses_the_code_rank() {
         let tmp = TempDir::new("postcode-costs");
         let mut f = Geo::default();
         let area = f.boundary("12345", query_server::POSTCODE_AREA_LEVEL, [0., 0., 1., 1.]);
-        let locality = f.place_area("Village", 1, [0.2, 0.2, 0.8, 0.8]);
+        let locality = f.place_area("Village", CITY_AREA, [0.2, 0.2, 0.8, 0.8]);
         f.postcode_centroid("12345", *b"US", 0.5, 0.5);
         f.postcode_centroid("12346", *b"US", 0.9, 0.9);
         let geo = f.load(&tmp.0);
@@ -321,5 +327,99 @@ mod tests {
         assert_eq!(cost(&row, 0, false, false), None);
         row.rank_address = 10;
         assert_eq!(cost(&row, 0, false, false), Some(0.));
+    }
+
+    #[test]
+    fn an_area_takes_the_one_code_of_its_whole_object() {
+        // Each village keeps its western part; the builder flags its eastern one. Nominatim gives
+        // an area the one postcode inside its whole geometry, every part of its object
+        // (get_nearest_postcode), and none where its parts hold two.
+        let tmp = TempDir::new("postcode-object-parts");
+        let mut f = Geo::default();
+        let one = f.place_area("One Village", CITY_AREA, [0.2, 0.2, 0.4, 0.4]);
+        let part = f.boundary_part(one, [0.2, 0.6, 0.4, 0.8]);
+        f.secondary_part(part, one);
+        f.postcode_centroid("12345", *b"US", 0.3, 0.7);
+        let two = f.place_area("Two Village", CITY_AREA, [0.6, 0.2, 0.8, 0.4]);
+        let part = f.boundary_part(two, [0.6, 0.6, 0.8, 0.8]);
+        f.secondary_part(part, two);
+        f.postcode_centroid("12346", *b"US", 0.7, 0.3);
+        f.postcode_centroid("12347", *b"US", 0.7, 0.7);
+        let geo = f.load(&tmp.0);
+        let records = CoreRecords::open(&geo, &tmp.0).unwrap();
+        let req = SearchRequest::new("", Profile::Full);
+        let price = |village: u32, code: &str, at: (f64, f64)| {
+            let record = |point: (f64, f64), bbox| EntityRecord {
+                point,
+                bbox: Some(bbox),
+                category: Category { class: "place".into(), typ: "village".into() },
+                rank_search: VILLAGE_SEARCH_RANK,
+                rank_address: VILLAGE_ADDRESS_RANK,
+                name: code.to_owned().into(),
+                importance: 0.,
+                country_code: Some(*b"us"),
+                tags: None,
+                osm: None,
+            };
+            let centre = BBox { min_lat: at.0, min_lon: at.1, max_lat: at.0, max_lon: at.1 };
+            let codes = Codes(vec![(0, EntityRef::new(EntityKind::Postcode, 0).unwrap(), record(at, centre), 0.)]);
+            let (south, north) = if village == one { (0.2, 0.4) } else { (0.6, 0.8) };
+            let whole = BBox { min_lat: south, min_lon: 0.2, max_lat: north, max_lon: 0.8 };
+            let data = SearchData { postcodes: Weighted(vec![(code.to_owned(), 0.)]), ..Default::default() };
+            let reading = address::Reading {
+                req: &req,
+                data: &data,
+                penalty: 0.,
+                expected: 0,
+                context: false,
+                country_found: false,
+            };
+            let target = Target::Entity(EntityRef::new(EntityKind::Area, village).unwrap());
+            codes.cost(&records, &record((south + 0.1, 0.3), whole), target, reading)
+        };
+        assert_eq!(price(one, "12345", (0.3, 0.7)), Some(0.));
+        assert_eq!(price(two, "12346", (0.7, 0.3)), Some(MISMATCH_POSTCODE_PENALTY));
+    }
+
+    #[test]
+    fn an_area_across_the_antimeridian_reads_the_postcodes_of_its_parts_alone() {
+        // The island keeps its part west of the antimeridian; the builder flags the one east of
+        // it, so the box round its whole object spans every longitude of its band. Its postcode is
+        // read where its parts lie: the centroids of its country elsewhere in the band are not
+        // read, though none of them is in the island.
+        let tmp = TempDir::new("postcode-across-the-antimeridian");
+        let mut f = Geo::default();
+        let island = f.place_area("Atka", CITY_AREA, [51.2, 179., 51.6, 179.8]);
+        let part = f.boundary_part(island, [51.2, -179.8, 51.6, -179.]);
+        f.secondary_part(part, island);
+        f.postcode_centroid("99547", *b"US", 51.4, 179.4);
+        f.postcode_centroid("99548", *b"US", 51.4, 0.);
+        let geo = f.load(&tmp.0);
+        let records = CoreRecords::open(&geo, &tmp.0).unwrap();
+        let req = SearchRequest::new("", Profile::Full);
+        let record = |point: (f64, f64), bbox| EntityRecord {
+            point,
+            bbox: Some(bbox),
+            category: Category { class: "place".into(), typ: "village".into() },
+            rank_search: VILLAGE_SEARCH_RANK,
+            rank_address: VILLAGE_ADDRESS_RANK,
+            name: "99547".into(),
+            importance: 0.,
+            country_code: Some(*b"us"),
+            tags: None,
+            osm: None,
+        };
+        let code = (51.4, 179.4);
+        let centre = BBox { min_lat: code.0, min_lon: code.1, max_lat: code.0, max_lon: code.1 };
+        let codes = Codes(vec![(0, EntityRef::new(EntityKind::Postcode, 0).unwrap(), record(code, centre), 0.)]);
+        let whole = BBox { min_lat: 51.2, min_lon: -179.8, max_lat: 51.6, max_lon: 179.8 };
+        let data = SearchData { postcodes: Weighted(vec![("99547".into(), 0.)]), ..Default::default() };
+        let reading =
+            address::Reading { req: &req, data: &data, penalty: 0., expected: 0, context: false, country_found: false };
+        let target = Target::Entity(EntityRef::new(EntityKind::Area, island).unwrap());
+        let reads = || query_server::postcode_files::BLOCK_READS.with(std::cell::Cell::get);
+        let before = reads();
+        assert_eq!(codes.cost(&records, &record((51.4, 179.2), whole), target, reading), Some(0.));
+        assert_eq!(reads() - before, 1, "centroid blocks decoded");
     }
 }
