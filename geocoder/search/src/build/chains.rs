@@ -152,6 +152,10 @@ pub(super) fn build(
         }
     };
     let mut centres = (profile == Profile::Immich).then(|| writer(&tmp.join("area-centres"))).transpose()?;
+    // Each area's country at its centre by polygon slot, which Nominatim partitions an area's
+    // address areas by (full profile; 0 where it has none).
+    let slots_with_country = if profile == Profile::Full { records.geo.admin_polygon_count() as usize } else { 0 };
+    let mut countries = vec![0u16; slots_with_country];
     for kind in CORE_KINDS {
         let n = records.sizes[kind as usize];
         let ids = side(&set.join(CORE_CHAIN_FILES[kind as usize]), n)?;
@@ -188,7 +192,8 @@ pub(super) fn build(
             }
             if let (SourceRow::Area(_), counts::AreaDetails::Bounds(file)) = (row, &mut details) {
                 let cc = row.country().or_else(|| records.geo.find_admin(lat, lon).country_code);
-                let country = u32::from(cc.map_or(0, u16::from_be_bytes));
+                countries[i as usize] = cc.map_or(0, u16::from_be_bytes);
+                let country = u32::from(countries[i as usize]);
                 file.seek(SeekFrom::Start(u64::from(i) * AREA_DETAIL_BYTES as u64 + BBOX_BYTES as u64))?;
                 file.write_all(&lat.to_le_bytes())?;
                 file.write_all(&lon.to_le_bytes())?;
@@ -306,8 +311,12 @@ pub(super) fn build(
                 let outline = poly.rank_address == 0 && max_rank > OUTLINE_ADDRESS_MIN_RANK;
                 let mut bbox = [i32::MAX, i32::MAX, i32::MIN, i32::MIN];
                 let mut last = Vec::new();
+                let country = |s: u32| countries[records.geo.kept_part(s).unwrap_or(s) as usize];
+                let own = country(e.record());
                 // Nominatim bounds an area by its whole geometry, every part of its object, and
-                // addresses an unranked one by it too (placex_triggers.sql).
+                // addresses an unranked one by it too (placex_triggers.sql), among its own country's
+                // address areas (getNearFeatures reads the partition of its country code), which
+                // hold no country (insertLocationAreaLarge).
                 for part in records.object_parts(e.record()) {
                     let part =
                         records.geo.admin_polygon(part).ok_or_else(|| invalid("missing polygon of shipped chain"))?;
@@ -331,10 +340,10 @@ pub(super) fn build(
                                 .filter_map(|v| v.checked_sub(1))
                                 .flat_map(|s| with_kept(records.geo, s));
                             for s in crossed.filter(|s| !slots.contains(s)) {
-                                if !records
-                                    .geo
-                                    .admin_polygon(s)
-                                    .is_some_and(|p| p.rank_address != 0 && p.rank_address < max_rank)
+                                if country(s) != own
+                                    || !records.geo.admin_polygon(s).is_some_and(|p| {
+                                        p.rank_address > COUNTRY_ADDRESS_RANK && p.rank_address < max_rank
+                                    })
                                 {
                                     continue;
                                 }

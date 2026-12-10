@@ -673,6 +673,9 @@ fn a_place_in_a_part_its_area_leaves_out_answers_in_that_area() {
     f.place("Currie", TOWN_NODE, 6.5, 6.5);
     let lavinia = f.boundary("Lavinia", 10, [4.4, 4.4, 4.8, 4.8]);
     f.area_rank(lavinia, 0);
+    // The fixture lists each polygon in the cells of its records: one at Lavinia's centre puts it in
+    // Australia, whose areas alone its outline joins.
+    f.poi("Corner", 4.6, 4.6, 0);
     let geo = f.load(&set);
     for profile in [Profile::Immich, Profile::Full] {
         let out = tmp.0.join(profile.as_str());
