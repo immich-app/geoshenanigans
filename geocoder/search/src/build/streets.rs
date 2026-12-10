@@ -16,7 +16,7 @@ mod numbers;
 mod objects;
 use super::{
     chains::PointChains,
-    sources::{CoreRecords, OsmRows},
+    sources::{CoreRecords, KeptParts, OsmRows, SourceRow},
     terms::{self, Occurrence},
     write::{EntityWriter, TableWriter},
     BuildOpts,
@@ -176,7 +176,11 @@ impl CoreNames<'_> {
             self.keys.clear();
         }
         self.keys.entry(e).or_insert_with(|| {
-            let Some(row) = self.records.row(e) else { return Vec::new() };
+            // A part the builder leaves out of search is no entity, but its names cover what lies in
+            // it as its kept part's do.
+            let row =
+                if e.kind() == K::Area { SourceRow::area(self.records.geo, e.record()) } else { self.records.row(e) };
+            let Some(row) = row else { return Vec::new() };
             let geo = self.records.geo;
             let cc = (e.kind() == K::Area)
                 .then(|| self.labels.label(e.record()))
@@ -544,6 +548,8 @@ pub(super) fn build(
     let mut ents = EntityWriter::for_sub(out, tmp, "addr.ent", K::Street)?;
     let mut chains = TableWriter::new(out, "addr.chn", tmp)?;
     let mut ranges = ExternalSort::fixed(budget, tmp, "address-ranges".into())?;
+    // An address in a part left out of search is in its kept part too, the part the area's words name.
+    let kept = KeptParts::new(geo);
     let mut ids = HashMap::new();
     let mut last = None;
     let mut parents = Vec::new();
@@ -563,7 +569,7 @@ pub(super) fn build(
             let mut blob = Vec::new();
             for s in slots {
                 let rank = geo.admin_polygon(s).ok_or_else(|| invalid("missing chain polygon"))?.rank_address;
-                parents.push(super::chains::Parent { slot: s, rank, start: None });
+                parents.extend(kept.with_kept(s).map(|slot| super::chains::Parent { slot, rank, start: None }));
                 varint::put(&mut blob, s.into());
             }
             chains.begin(&[n])?;
@@ -615,7 +621,9 @@ pub(super) fn build(
         let mut bytes = Vec::new();
         varint::put(&mut bytes, ex.len() as u64);
         for &s in ex {
-            ranges.push(&[], [s, id, id + 1])?;
+            for slot in kept.with_kept(s) {
+                ranges.push(&[], [slot, id, id + 1])?;
+            }
             varint::put(&mut bytes, s.into());
         }
         ex_count += ex.len() as u64;

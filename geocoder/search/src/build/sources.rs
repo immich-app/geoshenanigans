@@ -41,17 +41,21 @@ impl SourceRow {
                 .map(SourceRow::Place),
             // One result per OSM object: the parts of a multi-part boundary but the one the builder
             // keeps, like a multipolygon POI's rings but one, are no entities of their own.
-            EntityKind::Area => geo
-                .admin_polygon(i)
-                .filter(|p| {
-                    ((COUNTRY_LEVEL..=ADMIN_LEVEL_MAX).contains(&p.admin_level) || p.admin_level == PLACE_AREA_LEVEL)
-                        && !p.secondary_part
-                        && geo.admin_geometry.has_rings(p)
-                })
-                .map(SourceRow::Area),
+            EntityKind::Area => Self::area(geo, i).filter(|row| !matches!(row, Self::Area(a) if a.secondary_part)),
             EntityKind::Poi => geo.poi_record(i).filter(|p| p.flags & POI_FLAG_SECONDARY_RING == 0).map(SourceRow::Poi),
             _ => None,
         }
+    }
+
+    /// Polygon `slot` as an area, an entity or a part the builder leaves out of search, which is
+    /// no entity but is named all the same.
+    pub(super) fn area(geo: &Index, slot: u32) -> Option<Self> {
+        geo.admin_polygon(slot)
+            .filter(|p| {
+                ((COUNTRY_LEVEL..=ADMIN_LEVEL_MAX).contains(&p.admin_level) || p.admin_level == PLACE_AREA_LEVEL)
+                    && geo.admin_geometry.has_rings(p)
+            })
+            .map(SourceRow::Area)
     }
 
     pub(super) fn point(self, geo: &Index) -> Option<(f64, f64)> {
@@ -203,6 +207,48 @@ impl Candidate {
 
     pub(crate) fn category<'a>(&self, records: &'a CoreRecords<'_>) -> Category<'a> {
         records.category(self.entity, self.row)
+    }
+}
+
+/// The parts that answer for each part the builder leaves out of search. The builder keeps one
+/// part of a multi-part boundary and flags the others (secondary_part), which are no entities, so
+/// no address word names them: the kept part answers for the object. The search build has no OSM
+/// ids (the Immich set ships none), so a flagged part's kept part is an unflagged polygon of its
+/// boundary key, and a flagged part of one of namesake relations sharing a key has each one's.
+pub(crate) struct KeptParts(Vec<(u32, u32)>);
+
+impl KeptParts {
+    pub(crate) fn new(geo: &Index) -> Self {
+        let n = geo.admin_polygon_count();
+        // An unnamed polygon is no entity, and every one of a country, level and rank shares a key.
+        let named = |s| geo.admin_polygon(s).filter(|p| p.name_id != NO_DATA);
+        let mut flagged: Vec<(u64, u32)> = (0..n)
+            .filter_map(|s| named(s).filter(|p| p.secondary_part).map(|p| (query_server::boundary_key(&p), s)))
+            .collect();
+        if flagged.is_empty() {
+            return Self(Vec::new());
+        }
+        flagged.sort_unstable();
+        let mut pairs = Vec::new();
+        for s in 0..n {
+            let Some(p) = named(s).filter(|p| !p.secondary_part) else { continue };
+            let key = query_server::boundary_key(&p);
+            let first = flagged.partition_point(|&(k, _)| k < key);
+            pairs.extend(flagged[first..].iter().take_while(|&&(k, _)| k == key).map(|&(_, f)| (f, s)));
+        }
+        pairs.sort_unstable();
+        Self(pairs)
+    }
+
+    /// The kept parts answering for polygon `slot`, ascending; none for a polygon not flagged.
+    pub(crate) fn of(&self, slot: u32) -> impl Iterator<Item = u32> + '_ {
+        let first = self.0.partition_point(|&(f, _)| f < slot);
+        self.0[first..].iter().take_while(move |&&(f, _)| f == slot).map(|&(_, k)| k)
+    }
+
+    /// Polygon `slot`, then the kept parts answering for it.
+    pub(crate) fn with_kept(&self, slot: u32) -> impl Iterator<Item = u32> + '_ {
+        std::iter::once(slot).chain(self.of(slot))
     }
 }
 

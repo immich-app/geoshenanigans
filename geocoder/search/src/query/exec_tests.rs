@@ -593,6 +593,46 @@ fn a_boundary_whose_label_lies_in_a_smaller_part_answers_once_there() {
     assert_eq!(answers, [(mainland, crate::model::Kind::Linked, "Westport City", (0.25, 0.25))]);
 }
 
+#[test]
+fn a_place_in_a_part_its_area_leaves_out_answers_in_that_area() {
+    // Tasmania keeps its mainland; the builder flags King Island, where one Currie lies. An address
+    // word names the kept part alone, as no other part is an entity: the places in every part are
+    // in it. The other Currie lies in Victoria. Lavinia, an area of no address rank, reaches into
+    // King Island by its outline, which the Full profile counts too.
+    const TOWN_NODE: u8 = 1;
+    let tmp = TempDir::new("context-in-a-left-out-part");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    let australia = f.boundary("Australia", 2, [0., 0., 8., 8.]);
+    f.country(australia, *b"AU");
+    let tasmania = f.boundary("Tasmania", 4, [0., 0., 1., 1.]);
+    let king_island = f.boundary_part(tasmania, [4., 4., 4.5, 4.5]);
+    f.secondary_part(king_island);
+    f.boundary("Victoria", 4, [6., 6., 7., 7.]);
+    f.place("Currie", TOWN_NODE, 4.25, 4.25);
+    f.place("Currie", TOWN_NODE, 6.5, 6.5);
+    let lavinia = f.boundary("Lavinia", 10, [4.4, 4.4, 4.8, 4.8]);
+    f.area_rank(lavinia, 0);
+    let geo = f.load(&set);
+    for profile in [Profile::Immich, Profile::Full] {
+        let out = tmp.0.join(profile.as_str());
+        build_core(&geo, &core_stamps(&set).unwrap(), &set, &out, profile, &BuildOpts::new(out.join("runs"))).unwrap();
+        let core = CoreIndex::open(&out).unwrap();
+        let engine = CoreSearch::new(&core, &geo, &set).unwrap();
+        for q in ["Currie, Tasmania", "Currie Tasmania", "Currie, Victoria"] {
+            let found = engine.search(&SearchRequest::new(q, profile)).unwrap();
+            let top = found.results.first().map(|m| (m.kind, m.result.point));
+            let want = if q.ends_with("Victoria") { (6.5, 6.5) } else { (4.25, 4.25) };
+            assert_eq!(top, Some((crate::model::Kind::Place, want)), "{q} {profile:?}");
+        }
+        if profile == Profile::Full {
+            let found = engine.search(&SearchRequest::new("Lavinia, Tasmania", profile)).unwrap();
+            let top = found.results.first().map(|m| (m.kind, m.result.name.as_ref()));
+            assert_eq!(top, Some((crate::model::Kind::Area, "Lavinia")));
+        }
+    }
+}
+
 /// The admin fields each result of `cases` answers with from the core index of `world`, as
 /// (admin1name, admin2name, country) beside the case's; reverse geocoding's answer at `reverse`.
 fn core_fields(world: Geo, cases: &[FieldCase], reverse: (f64, f64)) -> (Vec<[String; 3]>, Vec<[String; 3]>, String) {

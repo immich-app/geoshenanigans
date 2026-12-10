@@ -5,7 +5,7 @@
 //! levels first. Sorting records by id makes this table a single forward read.
 use super::{
     counts,
-    sources::{side, CoreRecords, SourceRow},
+    sources::{side, CoreRecords, KeptParts, SourceRow},
     write::{writer, EntityWriter, TableWriter},
     BuildOpts,
 };
@@ -127,6 +127,8 @@ pub(super) fn build(
     profile: Profile,
 ) -> io::Result<(u32, counts::NamedRows)> {
     let mut points = PointChains::new(records.geo);
+    // An entity in a part left out of search is in its kept part too, the part the area's words name.
+    let kept = KeptParts::new(records.geo);
     let budget = opts.mem_mb << 20;
     let dict = set.join(CHAIN_DICTIONARY);
     let mut shipped = if dict.try_exists()? {
@@ -264,7 +266,7 @@ pub(super) fn build(
             blob.clear();
             for &s in &slots {
                 let poly = records.geo.admin_polygon(s).ok_or_else(|| invalid("chain contains an unknown polygon"))?;
-                parents.push(Parent { slot: s, rank: poly.rank_address, start: None });
+                parents.extend(kept.with_kept(s).map(|slot| Parent { slot, rank: poly.rank_address, start: None }));
                 varint::put(&mut blob, s.into());
             }
             chains.begin(&[n])?;
@@ -318,7 +320,8 @@ pub(super) fn build(
                     let (lat, lon) = v.degrees();
                     let parents = points.get(lat, lon);
                     if parents != last {
-                        for s in parents.iter().filter_map(|v| v.checked_sub(1)).filter(|s| !slots.contains(s)) {
+                        let crossed = parents.iter().filter_map(|v| v.checked_sub(1)).flat_map(|s| kept.with_kept(s));
+                        for s in crossed.filter(|s| !slots.contains(s)) {
                             if !records
                                 .geo
                                 .admin_polygon(s)

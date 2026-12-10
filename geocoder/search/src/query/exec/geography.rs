@@ -127,6 +127,21 @@ impl Geography {
         self.parts.iter().any(|p| p.areas.binary_search(&slot).is_ok())
     }
 
+    /// Whether polygon `slot` is one of the areas, or a part of one that the builder leaves out of
+    /// search: no entity stands for that part, so the word holds its kept part, an unflagged
+    /// polygon of its boundary key (build::sources::KeptParts).
+    pub(super) fn holds_part(&self, geo: &Index, slot: u32) -> bool {
+        if self.holds_area(slot) {
+            return true;
+        }
+        let Some(part) = geo.admin_polygon(slot).filter(|p| p.secondary_part) else { return false };
+        let key = query_server::boundary_key(&part);
+        self.parts
+            .iter()
+            .flat_map(|p| &p.areas)
+            .any(|&area| geo.admin_polygon(area).is_some_and(|a| query_server::boundary_key(&a) == key))
+    }
+
     pub(super) fn holds_parent(&self, e: EntityRef) -> bool {
         self.parts.iter().any(|p| p.parents.binary_search(&e.packed()).is_ok())
     }

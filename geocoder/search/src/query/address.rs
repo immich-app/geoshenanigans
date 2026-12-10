@@ -243,7 +243,8 @@ impl<'a> Vectors<'a, '_, '_> {
         }
         if m.within_area(id) {
             if let Some((way, chain)) = way {
-                if chain.iter().chain(&way.exceptions).any(|&s| m.geography.holds_area(s)) {
+                let geo = self.engine.records.geo;
+                if chain.iter().chain(&way.exceptions).any(|&s| m.geography.holds_part(geo, s)) {
                     return true;
                 }
             } else {

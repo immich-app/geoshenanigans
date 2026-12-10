@@ -1060,6 +1060,23 @@ fn address_coverage_uses_the_filed_roads_areas() {
 }
 
 #[test]
+fn an_address_in_a_part_its_area_leaves_out_is_covered_by_the_area() {
+    // West Parish keeps a part far off; the builder flags the part the street and the house lie in.
+    // The part is no entity, but its name still covers the house's addr:city.
+    let tmp = TempDir::new("left-out-part-coverage");
+    let mut f = Geo::default();
+    let parish = f.boundary("West Parish", 8, [0.5, 0.5, 0.7, 0.7]);
+    let part = f.boundary_part(parish, [-0.1, -0.1, 0.1, 0.1]);
+    f.secondary_part(part);
+    f.street("West Street", &[(0., -0.04), (0., -0.01)]);
+    f.address("31", 0., -0.02, Some("West Street"), None);
+    let full = filed_fixture(&tmp.0, f, &[&[("highway", "residential")]], &[&[("addr:city", "West Parish")]]);
+    let rows = full.addr.numbers(EntityRef::new(EntityKind::Street, 0).unwrap(), "31");
+    let targets: Vec<_> = rows.iter().map(|r| r.target).collect();
+    assert!(targets.contains(&NumberTarget::Address(0)), "{targets:?}");
+}
+
+#[test]
 fn ways_share_name_analysis_across_highways_and_members_but_keep_aliases() {
     let tmp = TempDir::new("street-name-analysis");
     let mut f = Geo::default();
@@ -1384,6 +1401,45 @@ fn full_search_returns_numbered_objects_and_sibling_ranges_before_streets() {
         assert!(ask("78746 Birchtown").iter().all(|hit| hit.result.kind != ResultKind::Postcode));
         for q in ["78746", "78746 Austin"] {
             assert_eq!(ask(q)[0].result.kind, ResultKind::Postcode, "{q}");
+        }
+    }
+}
+
+#[test]
+fn a_street_in_a_part_its_area_leaves_out_answers_in_that_area() {
+    use crate::{
+        profile::{MatchMode, Profile, SearchRequest},
+        query::exec::CoreSearch,
+        result::ResultKind,
+    };
+    // Tasmania keeps its mainland; the builder flags King Island, where one Main Street runs. An
+    // address word names the kept part alone: the streets in every part are in it. The other Main
+    // Street runs in Victoria.
+    let tmp = TempDir::new("street-in-a-left-out-part");
+    let mut f = Geo::default();
+    let australia = f.boundary("Australia", 2, [0., 0., 1., 1.]);
+    f.country(australia, *b"AU");
+    let tasmania = f.boundary("Tasmania", 4, [0., 0., 0.1, 0.1]);
+    let king_island = f.boundary_part(tasmania, [0.4, 0.4, 0.5, 0.5]);
+    f.secondary_part(king_island);
+    f.boundary("Victoria", 4, [0.7, 0.7, 0.8, 0.8]);
+    f.street("Main Street", &[(0.45, 0.42), (0.45, 0.44)]);
+    f.street("Main Street", &[(0.75, 0.72), (0.75, 0.74)]);
+    let full = filed_fixture(&tmp.0, f, &[&[("highway", "residential")][..]; 2], &[]);
+    let set = tmp.0.join("data");
+    let geo = query_server::Index::load(
+        set.to_str().unwrap(),
+        query_server::DEFAULT_STREET_CELL_LEVEL,
+        query_server::DEFAULT_ADMIN_CELL_LEVEL,
+        query_server::DEFAULT_SEARCH_DISTANCE,
+    )
+    .unwrap();
+    let engine = CoreSearch::full(&full, &geo, &set).unwrap();
+    for mode in [MatchMode::Nominatim, MatchMode::Photon] {
+        for (q, lat) in [("Main Street, Tasmania", 0.45), ("Main Street, Victoria", 0.75)] {
+            let hits = engine.search(&SearchRequest { mode, ..SearchRequest::new(q, Profile::Full) }).unwrap().results;
+            let top = hits.first().map(|h| (h.result.kind, (h.result.point.0 * 100.).round() / 100.));
+            assert_eq!(top, Some((ResultKind::Street, lat)), "{q} {mode:?}");
         }
     }
 }
