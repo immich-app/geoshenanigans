@@ -9,7 +9,7 @@ yq = "4.54.3"
 kustomize = "5.8.3"
 kubeconform = "0.8.0"
 # github backend: the aqua backend fails to verify cosign v3's sigstore bundles.
-"github:sigstore/cosign" = "v3.1.4"
+"github:sigstore/cosign" = "v3.1.6"
 
 # aqua's flux2 recipe names no SLSA signer (and checks checksums.txt with the
 # .sig/.pem that flux 2.10 replaced with a sigstore bundle), so mise needs the
