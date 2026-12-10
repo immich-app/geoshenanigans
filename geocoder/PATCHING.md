@@ -72,7 +72,8 @@ admin-minimal mode takes no shared POI tier, whose parent polygons and names
 point into the shared ones, but its own, `landmarks` (`admin-minimal/poi/`,
 which no other mode takes): the 250,000 landmarks of the major tier with the
 most Wikidata sitelinks (a continent's, those of the planet's in it; one in
-yesterday's set stays while it ranks within 275,000), each a point with a
+yesterday's set stays while it ranks within 275,000), each whole, as points
+(a multipolygon one for each of its outer rings), each point with a
 radius byte in `poi_radius.bin` (0 a point, 1 no circle, 2-255 a circle of
 0.5 m × 2^((byte − 2)/12)), its parent in admin-minimal's slots and its name
 in admin-minimal's core or in the dir's own `strings_poi.bin`, the POI tier

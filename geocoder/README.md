@@ -581,7 +581,9 @@ on a 22 m grid (2 × 10⁻⁴ degrees). Rings that would collapse keep the 1.1 m
 Cities holds landmarks of its own, its POI tier `landmarks`
 in `admin-minimal/poi/`: the planet's 250,000 major-tier POIs of a landmark
 category with the most Wikidata sitelinks (then the most important), each
-continent's Cities those of them inside it. The cut floats: a landmark enters
+continent's Cities those of them inside it. A landmark is an OSM object: a
+multipolygon ranks once, by its best outer ring, and comes with every outer
+ring it has in the major tier, so none is split. The cut floats: a landmark enters
 within the first 250,000 and stays while it is within the first 275,000,
 yesterday's from the previous build's `cities_landmarks.osm_ids`
 (`--prev-output`), so one near the cut doesn't come and go every day. They
