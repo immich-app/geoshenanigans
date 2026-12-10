@@ -191,19 +191,20 @@ class SearchBudgetsTest(unittest.TestCase):
 
 
 FAKE_PLACE_SEARCH = """#!/bin/sh
-# measure-device DATASET INDEX [--memory-cap BYTES]: the dataset's one file names the behaviour. A "wide" one
-# spills 200 runs of a 64 fan-in at a 32 MiB cap and peaks at a 48 MiB one.
+# measure-device DATASET INDEX [--memory-cap BYTES]: the content of the dataset's one file names the behaviour. A
+# "wide" one spills 200 runs of a 64 fan-in at a 32 MiB cap and peaks at a 48 MiB one.
 name=$(ls "$2")
+what=$(cat "$2/$name")
 echo "start $$ $name $(date +%s.%N) ${5:-none}" >> "$FAKE_LOG"
 echo "group $$ $(ps -o pgid= -p $$ | tr -d ' ')" >> "$FAKE_LOG"
 echo "policy $$ $(chrt -p $$ | head -1 | awk '{print $NF}')" >> "$FAKE_LOG"
-case "$name" in
+case "$what" in
   stall*) exec sleep 60 ;;
   fail*) exit 1 ;;
 esac
 sleep "${FAKE_DELAY:-0}"
 runs=30 scratch=2
-case "$name:${5:-}" in
+case "$what:${5:-}" in
   wide*:33554432) runs=200 ;;
   wide*:50331648) scratch=9 ;;
 esac
@@ -240,17 +241,21 @@ class DeviceRunnerTest(unittest.TestCase):
         self.log = self.root / "log"
         self.log.touch()
 
-    def catalog(self, names):
+    def catalog(self, names, regions=("planet",), contents=None):
+        """A mode per name, in each region; a mode's file holds its name, or contents[(region, name)]: what its fake
+        build does."""
         out = self.root / "out"
-        axes = {"mode": names, "quality": ["exact"], "poi_tier": ["none"], "names": ["en"], "region": ["planet"]}
+        axes = {"mode": names, "quality": ["exact"], "poi_tier": ["none"], "names": ["en"], "region": list(regions)}
         cfg = {"axes": {a: {"values": dict.fromkeys(v, {})} for a, v in axes.items()},
                "components": {f"mode.{n}": {"files": [f"{{region}}/{n}/{n}.bin"]} for n in names},
                "constraints": [], "search_index": {"shipped": []}, "files": {}}
-        for n in names:
-            path = out / "planet" / n / f"{n}.bin"
-            path.parent.mkdir(parents=True)
-            path.write_bytes(n.encode())
-            cfg["files"][f"planet/{n}/{n}.bin"] = {"size_raw": len(n), "sha256": n}
+        for region in regions:
+            for n in names:
+                data = (contents or {}).get((region, n), n)
+                path = out / region / n / f"{n}.bin"
+                path.parent.mkdir(parents=True)
+                path.write_bytes(data.encode())
+                cfg["files"][f"{region}/{n}/{n}.bin"] = {"size_raw": len(data), "sha256": f"{region}/{n}/{data}"}
         return cfg, out
 
     def lines(self, kind):
@@ -348,6 +353,26 @@ class DeviceRunnerTest(unittest.TestCase):
         self.assertEqual(sorted(line[2] for line in started), ["fail.bin", "stall.bin", "stall.bin"])
         for _, pid, *_ in started:
             self.assertFalse(os.path.exists(f"/proc/{pid}"))
+
+    # A region never withholds the catalog: a selection whose build fails takes the projection from the planet's
+    # figure, in its rows alone, and the other builds run on. Only the planet's own builds have no fallback.
+    def test_a_failed_regional_build_falls_back_to_the_projection_for_its_row_alone(self):
+        import contextlib
+        import io
+        from unittest import mock
+        cfg, out = self.catalog(["ok1", "ok2"], regions=("planet", "europe"), contents={("europe", "ok2"): "fail"})
+        printed = io.StringIO()
+        with mock.patch.dict(os.environ, FAKE_LOG=str(self.log), FAKE_DELAY="0"), contextlib.redirect_stdout(printed):
+            table = sut.publish(cfg, out, "planet", str(self.binary), 1)
+        measured = {"search_bytes": 1, "search_scratch": 2}
+        projected = {field: sut.project(measured[field], {}, {}) for field in sut.FIELDS}
+        self.assertNotEqual(projected, measured)
+        self.assertEqual(table, {"planet/ok1/exact/none/en": measured, "planet/ok2/exact/none/en": measured,
+                                 "europe/ok1/exact/none/en": measured, "europe/ok2/exact/none/en": projected})
+        self.assertEqual(len(self.lines("start")), 8)
+        self.assertRegex(printed.getvalue(), r"Could not measure device search for europe/ok2/exact/none/en")
+        self.assertRegex(printed.getvalue(), r"europe/ok2/exact/none/en: .*project")
+        self.assertNotRegex(printed.getvalue(), r"europe/ok1/exact/none/en: .*project")
 
     def test_builds_whose_scratch_does_not_fit_together_run_one_after_the_other(self):
         from scratch_ledger import Ledger

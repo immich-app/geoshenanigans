@@ -4,7 +4,8 @@ Every region's selections are built as on a device, the aggregate extract's with
 outside either search engine's inputs. Format 3 writes places and POI outputs separately, but holds
 both sets of sort runs during the places merge. A core shares its entity, dictionary, postings and
 membership tables. Therefore measure the combination for Custom as well. Identical effective search
-files share one measurement.
+files share one measurement. A regional selection whose build fails keeps a projection from the
+aggregate's figure; the aggregate's own have none, so their failure fails the publication.
 """
 import argparse
 import hashlib
@@ -171,15 +172,17 @@ def search_files(cfg, out, jobs):
 
 
 class Task:
-    """One device build of a selection's flat input set, as on a device with `memory_cap` (None: no cap)."""
+    """One device build of a selection's flat input set, as on a device with `memory_cap` (None: no cap). A failed
+    build that is not `required` leaves its selection to a fallback; a required one fails the run."""
 
-    def __init__(self, key, label, paths, need_kib, limit, memory_cap=None):
+    def __init__(self, key, label, paths, need_kib, limit, memory_cap=None, required=True):
         self.key = key
         self.label = label if memory_cap is None else f"{label} under a {memory_cap >> 20} MiB cap"
         self.paths = paths
         self.need_kib = need_kib
         self.limit = limit
         self.memory_cap = memory_cap
+        self.required = required
 
 
 def usage(pid):
@@ -268,10 +271,18 @@ class Child:
         shutil.rmtree(self.directory, ignore_errors=True)
 
 
+def fall_back(task, error):
+    """Logs a failed build that is not required, whose selection keeps the projection; raises a required one's error."""
+    if task.required:
+        raise error
+    print(f"{error}; its rows keep the projection", flush=True)
+
+
 def measure_all(out, binary, tasks, slots, ledger, widest=None, poll=POLL_SECONDS):
     """Each task's measurement, keyed by task.key, and in `widest` the most runs a sort of it spilled as a multiple of
-    its fan-in. Up to `slots` builds run at once, each only while the ledger admits its scratch. The first failure
-    kills and reaps the running builds and leaves the queued ones unstarted."""
+    its fan-in. Up to `slots` builds run at once, each only while the ledger admits its scratch. A failed build that is
+    not required is logged and left out. The first failure of a required one kills and reaps the running builds and
+    leaves the queued ones unstarted."""
     widest = {} if widest is None else widest
     queued = list(tasks)
     running = []
@@ -282,8 +293,11 @@ def measure_all(out, binary, tasks, slots, ledger, widest=None, poll=POLL_SECOND
                 task = queued[0]
                 verdict = ledger.claim(task.need_kib)
                 if verdict is Admission.NEVER:
-                    raise ValueError(f"Could not measure device search for {task.label}: it needs {task.need_kib} KiB "
-                                     f"of scratch, more than the volume has free less a reserve of {ledger.reserve_kib} KiB")
+                    queued.pop(0)
+                    fall_back(task, ValueError(
+                        f"Could not measure device search for {task.label}: it needs {task.need_kib} KiB of scratch, "
+                        f"more than the volume has free less a reserve of {ledger.reserve_kib} KiB"))
+                    continue
                 if verdict is Admission.WAIT:
                     break
                 queued.pop(0)
@@ -293,7 +307,14 @@ def measure_all(out, binary, tasks, slots, ledger, widest=None, poll=POLL_SECOND
                     ledger.release(task.need_kib)
                     raise
             for child in list(running):
-                result = child.poll()
+                try:
+                    result = child.poll()
+                except ValueError as error:
+                    running.remove(child)
+                    child.close()
+                    ledger.release(child.task.need_kib)
+                    fall_back(child.task, error)
+                    continue
                 if result is None:
                     continue
                 running.remove(child)
@@ -338,7 +359,8 @@ def previous_budgets(path):
 
 
 def measure_catalog(cfg, out, aggregate, binary, jobs, ledger=None, previous=None):
-    """The measurement of each distinct selection of every region, keyed by its signature."""
+    """The measurement of each distinct selection of every region, keyed by its signature. A regional selection a
+    build of failed is left out; a failed build of the aggregate's raises ValueError."""
     files = cfg["files"]
     previous = previous or {}
     ledger = ledger or Ledger(None, LEDGER_HOLDER, tempfile.gettempdir())
@@ -347,6 +369,7 @@ def measure_catalog(cfg, out, aggregate, binary, jobs, ledger=None, previous=Non
     for region in regions:
         for sel, paths in selections(cfg, region, files):
             unique.setdefault(signature(paths, files), (sel, paths))
+    required = {signature(paths, files) for _, paths in selections(cfg, aggregate, files)}
 
     def uses_core(key):
         return any(os.path.basename(p) == CORE_CHAINS for p in unique[key][1])
@@ -355,8 +378,8 @@ def measure_catalog(cfg, out, aggregate, binary, jobs, ledger=None, previous=Non
         sel, paths = unique[key]
         label = "/".join(sel[a] for a in ("region",) + indexes.AXES)
         caps = (None,) if uses_core(key) else (None, LEAN_DEVICE_CAP_BYTES)
-        return [Task((key, cap), label, paths, previous_need_kib(previous, label), deadline_seconds(paths, files), cap)
-                for cap in caps]
+        return [Task((key, cap), label, paths, previous_need_kib(previous, label), deadline_seconds(paths, files), cap,
+                     key in required) for cap in caps]
 
     # Start long single-threaded cores first so they do not form a tail behind short format 3 builds.
     def build_cost(key):
@@ -372,12 +395,16 @@ def measure_catalog(cfg, out, aggregate, binary, jobs, ledger=None, previous=Non
     if wide:
         print(f"Measuring every budget of {len(wide)} selections whose runs exceed {WIDE_MERGE_RATIO}x the fan-in",
               flush=True)
-        measured.update(measure_all(out, binary, [Task((t.key[0], cap), t.label.split(" ")[0], t.paths, t.need_kib,
-                                                       t.limit, cap) for t in wide for cap in INTERMEDIATE_DEVICE_CAPS],
-                                    jobs, ledger))
-    # The figures cover every device: the largest of each field over the caps a selection was built under.
-    return {key: {field: max(budget[field] for (k, _), budget in measured.items() if k == key) for field in FIELDS}
-            for key in order}
+        wide = [Task((t.key[0], cap), t.label.split(" ")[0], t.paths, t.need_kib, t.limit, cap, t.required)
+                for t in wide for cap in INTERMEDIATE_DEVICE_CAPS]
+        measured.update(measure_all(out, binary, wide, jobs, ledger))
+    # The figures cover every device: the largest of each field over the caps a selection was built under. A
+    # selection with a build missing has none.
+    builds = {}
+    for task in queue + wide:
+        builds.setdefault(task.key[0], []).append(measured.get(task.key))
+    return {key: {field: max(budget[field] for budget in builds[key]) for field in FIELDS}
+            for key in order if None not in builds[key]}
 
 
 def publish(cfg, out, aggregate, binary, jobs, *, measured=None):
