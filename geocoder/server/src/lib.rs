@@ -4098,25 +4098,27 @@ impl Index {
         (areas, scan.pip.point.degrees(), country.map(|(_, code)| code.to_be_bytes()))
     }
 
-    /// An area inherits a computed postcode only when its polygons, `bounds`
-    /// round them, contain one postcode centroid in its own country
-    /// (get_nearest_postcode).
-    pub fn sole_area_postcode(&self, polys: &[AdminPolygon], bounds: [f64; 4], country: [u8; 2]) -> Option<Cow<'_, str>> {
+    /// An area inherits a computed postcode only when its polygons contain one
+    /// postcode centroid in its own country (get_nearest_postcode). Each
+    /// polygon is read in its own box: the box round an object's parts on both
+    /// sides of the antimeridian spans every longitude of their band.
+    pub fn sole_area_postcode(&self, polys: &[AdminPolygon], country: [u8; 2]) -> Option<Cow<'_, str>> {
         let pc = self.postcode_centroids.as_ref()?;
-        let [south, west, north, east] = bounds;
-        let rect = s2::rect::Rect::from_degrees(south, west, north, east);
+        let parts: Vec<_> = polys.iter().filter_map(|poly| Some((poly, self.admin_geometry.bounds(poly)?))).collect();
+        let rects = parts.iter().map(|&(_, [s, w, n, e])| s2::rect::Rect::from_degrees(s, w, n, e)).collect();
         let mut found = None;
         let cc = u16::from_be_bytes(country.map(|b| b.to_ascii_uppercase()));
-        for cell in cells_under_rects(vec![rect], self.admin_cell_level) {
+        for cell in cells_under_rects(rects, self.admin_cell_level) {
             let (start, end) = pc.cell_rows(cell);
             let mut multiple = false;
             pc.for_rows(start, end, |_, c| {
                 let (lat, lon) = (f64::from(c.lat), f64::from(c.lng));
-                if c.country_code == cc
-                    && (south..=north).contains(&lat)
-                    && (west..=east).contains(&lon)
-                    && polys.iter().any(|poly| self.admin_geometry.contains_once(poly, AdminPoint::new(lat, lon)))
-                {
+                let holds = |&(poly, [s, w, n, e]): &(&AdminPolygon, [f64; 4])| {
+                    (s..=n).contains(&lat)
+                        && (w..=e).contains(&lon)
+                        && self.admin_geometry.contains_once(poly, AdminPoint::new(lat, lon))
+                };
+                if c.country_code == cc && parts.iter().any(holds) {
                     multiple |= found.replace(c.postcode_id).is_some_and(|prev| prev != c.postcode_id);
                 }
             });

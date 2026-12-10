@@ -130,7 +130,7 @@ impl<'a> Codes<'a> {
                     }) {
                         return None;
                     }
-                    return Some(geo.sole_area_postcode(&parts, bounds(row.bbox?, 0.).0, country)?.into_owned());
+                    return Some(geo.sole_area_postcode(&parts, country)?.into_owned());
                 }
                 let way = target.way().and_then(|i| Some((i as usize, geo.streets.as_ref()?.row(i)?)));
                 let addr = entity
@@ -373,5 +373,47 @@ mod tests {
         };
         assert_eq!(price(one, "12345", (0.3, 0.7)), Some(0.));
         assert_eq!(price(two, "12346", (0.7, 0.3)), Some(MISMATCH_POSTCODE_PENALTY));
+    }
+
+    #[test]
+    fn an_area_across_the_antimeridian_reads_the_postcodes_of_its_parts_alone() {
+        // The island keeps its part west of the antimeridian; the builder flags the one east of
+        // it, so the box round its whole object spans every longitude of its band. Its postcode is
+        // read where its parts lie: the centroids of its country elsewhere in the band are not
+        // read, though none of them is in the island.
+        let tmp = TempDir::new("postcode-across-the-antimeridian");
+        let mut f = Geo::default();
+        let island = f.place_area("Atka", 1, [51.2, 179., 51.6, 179.8]);
+        let part = f.boundary_part(island, [51.2, -179.8, 51.6, -179.]);
+        f.secondary_part(part, island);
+        f.postcode_centroid("99547", *b"US", 51.4, 179.4);
+        f.postcode_centroid("99548", *b"US", 51.4, 0.);
+        let geo = f.load(&tmp.0);
+        let records = CoreRecords::open(&geo, &tmp.0).unwrap();
+        let req = SearchRequest::new("", Profile::Full);
+        let record = |point: (f64, f64), bbox| EntityRecord {
+            point,
+            bbox: Some(bbox),
+            category: Category { class: "place".into(), typ: "village".into() },
+            rank_search: 19,
+            rank_address: 19,
+            name: "99547".into(),
+            importance: 0.,
+            country_code: Some(*b"us"),
+            tags: None,
+            osm: None,
+        };
+        let code = (51.4, 179.4);
+        let centre = BBox { min_lat: code.0, min_lon: code.1, max_lat: code.0, max_lon: code.1 };
+        let codes = Codes(vec![(0, EntityRef::new(EntityKind::Postcode, 0).unwrap(), record(code, centre), 0.)]);
+        let whole = BBox { min_lat: 51.2, min_lon: -179.8, max_lat: 51.6, max_lon: 179.8 };
+        let data = SearchData { postcodes: Weighted(vec![("99547".into(), 0.)]), ..Default::default() };
+        let reading =
+            address::Reading { req: &req, data: &data, penalty: 0., expected: 0, context: false, country_found: false };
+        let target = Target::Entity(EntityRef::new(EntityKind::Area, island).unwrap());
+        let reads = || query_server::postcode_files::BLOCK_READS.with(std::cell::Cell::get);
+        let before = reads();
+        assert_eq!(codes.cost(&records, &record((51.4, 179.2), whole), target, reading), Some(0.));
+        assert_eq!(reads() - before, 1, "centroid blocks decoded");
     }
 }
