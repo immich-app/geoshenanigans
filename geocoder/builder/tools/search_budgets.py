@@ -50,6 +50,9 @@ PORTABLE_CORE_FIELDS = ("entities", "terms", "postings", "bytes", "dataset")
 # Background measurements take the CPU time the night's other work leaves (their builds and the hashing of their
 # inputs at idle priority on the job's CPUs), one build per DEVICE_JOB_DIVISOR CPUs of its budget at once.
 DEVICE_JOB_DIVISOR = 4
+# Per byte of REGIONAL_INPUTS a core takes about three times a format 3 build's CPU time: a median 319 against
+# 111 s/GB over every regional build of 2026-10-20.
+CORE_COST_FACTOR = 3
 # A build holds its staged index and its sort files until it ends. A selection without a figure in the
 # previous catalog is admitted at the largest planet build's, with headroom: planet Max measured
 # 1,544,153,827 index and 3,739,899,399 scratch bytes on 2026-10-19.
@@ -381,9 +384,10 @@ def measure_catalog(cfg, out, aggregate, binary, jobs, ledger=None, previous=Non
         return [Task((key, cap), label, paths, previous_need_kib(previous, label), deadline_seconds(paths, files), cap,
                      key in required) for cap in caps]
 
-    # Start long single-threaded cores first so they do not form a tail behind short format 3 builds.
+    # One queue for every region, the longest build first, so that no long single-threaded core forms a tail
+    # behind the short format 3 builds.
     def build_cost(key):
-        return uses_core(key), sum(weights(unique[key][1], files).values())
+        return sum(weights(unique[key][1], files).values()) * (CORE_COST_FACTOR if uses_core(key) else 1)
 
     order = sorted(unique, key=build_cost, reverse=True)
     queue = [t for key in order for t in tasks(key)]

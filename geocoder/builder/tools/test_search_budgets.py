@@ -105,6 +105,34 @@ class SearchBudgetsTest(unittest.TestCase):
             self.assertEqual(got[f"europe/{axis}/exact/major/all"], {"search_bytes": 156, "search_scratch": 64})
             self.assertEqual(got[f"europe/{axis}/exact/major/en"], {"search_bytes": 121, "search_scratch": 64})
 
+    # Long single-threaded cores go first, whatever their region, so that none forms a tail behind short builds.
+    def test_one_queue_for_every_region_starts_the_longest_build_first(self):
+        from unittest import mock
+        axes = {"mode": ["core", "plain"], "region": ["planet", "europe", "antarctica"], "quality": ["exact"],
+                "poi_tier": ["major"], "names": ["en"]}
+        cfg = {"axes": {a: {"values": dict.fromkeys(v, {})} for a, v in axes.items()},
+               "components": {"mode.core": {"files": ["{region}/core/place_nodes.bin", "{region}/core/search_chains.bin"]},
+                              "mode.plain": {"files": ["{region}/plain/place_nodes.bin"]}},
+               "constraints": [], "search_index": {"shipped": []}, "files": {}}
+        # Place rows a core and a format 3 build read: a core takes CORE_COST_FACTOR times as long per byte.
+        for region, core, plain in (("planet", 1000, 1000), ("europe", 500, 900), ("antarctica", 10, 5)):
+            cfg["files"][f"{region}/core/place_nodes.bin"] = {"size_raw": core, "sha256": region + "core"}
+            cfg["files"][f"{region}/core/search_chains.bin"] = {"size_raw": 1, "sha256": region + "chains"}
+            cfg["files"][f"{region}/plain/place_nodes.bin"] = {"size_raw": plain, "sha256": region + "plain"}
+        queued = []
+
+        def fake(out, binary, tasks, slots, ledger, widest=None):
+            queued.extend(t.label.split(" ")[0] for t in tasks)
+            return {t.key: {"search_bytes": 1, "search_scratch": 1} for t in tasks}
+        with mock.patch.object(sut, "measure_all", side_effect=fake):
+            sut.measure_catalog(cfg, ".", "planet", "place-search", 1)
+        self.assertEqual(sut.CORE_COST_FACTOR, 3)
+        self.assertEqual(queued, ["planet/core/exact/major/en", "europe/core/exact/major/en",
+                                  "planet/plain/exact/major/en", "planet/plain/exact/major/en",
+                                  "europe/plain/exact/major/en", "europe/plain/exact/major/en",
+                                  "antarctica/core/exact/major/en",
+                                  "antarctica/plain/exact/major/en", "antarctica/plain/exact/major/en"])
+
     def test_regional_measurements_leave_the_planet_rows_as_they_were(self):
         axes = {"mode": ["admin", "full"], "region": ["planet", "europe"], "quality": ["exact"], "poi_tier": ["major"],
                 "names": ["en"]}
