@@ -461,6 +461,38 @@ class DeviceRunnerTest(unittest.TestCase):
         self.assertIn("planet/ok2/exact/none/en", str(error))
         self.assertEqual(len(self.lines("start")), 2)
 
+    # A regional build that cannot start (no room for its links on a full volume, no process under a pids limit)
+    # keeps the projection and releases its claim; a planet build that cannot start still fails the run.
+    def test_a_regional_build_that_cannot_start_keeps_the_projection(self):
+        import contextlib
+        import errno
+        import io
+        from unittest import mock
+        from scratch_ledger import Ledger
+        cfg, out = self.catalog(["ok1"], regions=("planet", "europe"))
+        link_set = sut.indexes.link_set
+
+        def full_for(region):
+            def links(out, paths, optional, set_dir):
+                if paths[0].startswith(f"{region}/"):
+                    raise OSError(errno.ENOSPC, "No space left on device")
+                return link_set(out, paths, optional, set_dir)
+            return links
+        ledger = Ledger(None, "device", str(self.root), free=lambda _: 1 << 40)
+        printed = io.StringIO()
+        with mock.patch.dict(os.environ, FAKE_LOG=str(self.log), FAKE_DELAY="0"), contextlib.redirect_stdout(printed), \
+                mock.patch.object(sut.indexes, "link_set", side_effect=full_for("europe")):
+            measured = sut.measure_catalog(cfg, out, "planet", str(self.binary), 1, ledger=ledger)
+        self.assertEqual(set(measured), {sut.signature(["planet/ok1/ok1.bin"], cfg["files"])})
+        self.assertEqual(len(self.lines("start")), 2)
+        self.assertRegex(printed.getvalue(), r"Could not measure device search for europe/ok1/exact/none/en: .*No space "
+                                             r"left on device; its rows keep the projection")
+        self.assertEqual(ledger.held_kib, 0)
+        with mock.patch.dict(os.environ, FAKE_LOG=str(self.log), FAKE_DELAY="0"), contextlib.redirect_stdout(printed), \
+                mock.patch.object(sut.indexes, "link_set", side_effect=full_for("planet")), self.assertRaises(OSError):
+            sut.measure_catalog(cfg, out, "planet", str(self.binary), 1, ledger=ledger)
+        self.assertEqual(ledger.held_kib, 0)
+
     # A regional selection whose scratch the volume can never hold keeps the projection; the planet's builds run.
     def test_a_regional_build_with_no_room_for_its_scratch_keeps_the_projection(self):
         import contextlib

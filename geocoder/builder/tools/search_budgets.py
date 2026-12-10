@@ -304,8 +304,9 @@ def fall_back(task, error):
 def measure_all(out, binary, tasks, slots, ledger, widest=None, poll=POLL_SECONDS):
     """Each task's measurement, keyed by task.key, and in `widest` the most runs a sort of it spilled as a multiple of
     its fan-in. Up to `slots` builds run at once (a number, or a callable asked each time a build could start), each
-    only while the ledger admits its scratch. A failed build that is not required is logged and left out. The first
-    failure of a required one kills and reaps the running builds and leaves the queued ones unstarted."""
+    only while the ledger admits its scratch. A build that is not required and fails, cannot start or can never have
+    its scratch is logged and left out. The first failure of a required one kills and reaps the running builds and
+    leaves the queued ones unstarted."""
     widest = {} if widest is None else widest
     queued = list(tasks)
     running = []
@@ -326,9 +327,11 @@ def measure_all(out, binary, tasks, slots, ledger, widest=None, poll=POLL_SECOND
                 queued.pop(0)
                 try:
                     running.append(Child(out, binary, task))
-                except BaseException:
+                except BaseException as error:
                     ledger.release(task.need_kib)
-                    raise
+                    if task.required or not isinstance(error, OSError):
+                        raise
+                    fall_back(task, ValueError(f"Could not measure device search for {task.label}: {error}"))
             for child in list(running):
                 try:
                     result = child.poll()
