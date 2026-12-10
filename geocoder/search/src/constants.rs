@@ -771,6 +771,9 @@ pub const ADDR_TAG_RANK_BANDS: &[(u8, u8)] = &[(4, 4), (5, 9), (10, 12), (13, 16
 /// Nominatim's address areas hold a multipolygon as its parts where their area times this exceeds
 /// the area of the box round them, else whole (split_geometry).
 pub const SPLIT_PARTS_BOX_FACTOR: f64 = 10.;
+/// The area in square degrees from which Nominatim's address areas cut a geometry into the
+/// quarters of its box, again and again, each piece round its own share (quad_split_geometry).
+pub const QUAD_SPLIT_MIN_AREA: f64 = 0.25;
 pub const NAME_COUNT_EVENT: u32 = u32::MAX;
 pub const ADDRESS_COUNT_EVENT: u32 = u32::MAX - 1;
 pub const PARTIAL_NUMBER_PENALTY: f64 = 0.6;

@@ -11,9 +11,11 @@ pub(super) struct NameLookup {
     objects: HashMap<u32, Object>,
 }
 /// An area's parts, the kept part first, each with its own bounding box, and the boxes of the
-/// pieces Nominatim's address areas hold it as (split_geometry): its parts where they fill enough
-/// of the box round them (SPLIT_PARTS_BOX_FACTOR), else that box. A large piece's quad split is
-/// left out, as for an area of one part.
+/// pieces Nominatim's address areas hold it as (split_geometry): the one box round its parts where
+/// they fill little of it (SPLIT_PARTS_BOX_FACTOR) and cover too little to be quad split
+/// (QUAD_SPLIT_MIN_AREA), else its parts' own boxes, which stand for the quad split's pieces. Left
+/// out: a piece's box round several small parts in one quarter, and a large part's own quad split,
+/// as for an area of one part.
 struct Object {
     parts: Vec<(u32, Envelope)>,
     pieces: Vec<Envelope>,
@@ -27,7 +29,7 @@ impl Object {
             .reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])?;
         let area: f64 = parts.iter().filter_map(|&(s, _)| geo.admin_polygon(s)).map(|p| f64::from(p.area)).sum();
         let [s, w, n, e] = whole;
-        let split = area * SPLIT_PARTS_BOX_FACTOR > (n - s) * (e - w);
+        let split = area * SPLIT_PARTS_BOX_FACTOR > (n - s) * (e - w) || area >= QUAD_SPLIT_MIN_AREA;
         let pieces = if split { parts.iter().map(|&(_, b)| b).collect() } else { vec![Envelope(whole)] };
         Some(Self { parts, pieces })
     }

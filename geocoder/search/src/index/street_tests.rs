@@ -1607,7 +1607,8 @@ fn a_house_of_an_addr_place_in_a_left_out_part_is_filed_under_its_boundary_round
 
 /// The houses a full index finds for "Main Street 7, Bexley" and for "Main Street 7, Weston":
 /// Weston, which also goes by Bexley, keeps `kept` and the builder flags its part `part`; the house
-/// at `at`, on a street just south of it, gives addr:city Bexley.
+/// at `at`, on a street just south of it, gives addr:city Bexley. Australia spans 4 degrees each
+/// way from (0, 0), room for parts of a quarter square degree a box ten times their area apart.
 fn houses_of_a_bexley_address(name: &str, kept: [f32; 4], part: [f32; 4], (lat, lon): (f32, f32)) -> [usize; 2] {
     use crate::{
         profile::{MatchMode, Profile, SearchRequest},
@@ -1616,10 +1617,14 @@ fn houses_of_a_bexley_address(name: &str, kept: [f32; 4], part: [f32; 4], (lat, 
     };
     let tmp = TempDir::new(name);
     let mut f = Geo::default();
-    let australia = f.boundary("Australia", 2, [0., 0., 1., 1.]);
+    let australia = f.boundary("Australia", 2, [0., 0., 4., 4.]);
     f.country(australia, *b"AU");
     let weston = f.boundary("Weston", 8, kept);
     f.area_tags(weston, &[("name", "Weston"), ("alt_name", "Bexley")]);
+    // The fixture lists each polygon in the cells of its records: one at the centre of the part
+    // Weston keeps, its label, puts Weston in Australia.
+    const ISOLATED_DWELLING_NODE: u8 = 8;
+    f.place("Corner", ISOLATED_DWELLING_NODE, (kept[0] + kept[2]) / 2., (kept[1] + kept[3]) / 2.);
     let island = f.boundary_part(weston, part);
     f.secondary_part(island, weston);
     f.street("Main Street", &[(lat - 0.0001, lon - 0.01), (lat - 0.0001, lon + 0.01)]);
@@ -1656,9 +1661,9 @@ fn an_addr_city_near_a_left_out_part_takes_every_name_of_its_boundary() {
 
 #[test]
 fn an_addr_city_between_the_parts_of_a_sparse_boundary_takes_every_name_of_it() {
-    // Weston's parts fill no more than a tenth of the box round them, which Nominatim keeps whole
-    // among its address areas (split_geometry), so a house in that box within the tag's extent of
-    // it, far from either part, still takes Weston's address words.
+    // Weston's parts fill no more than a tenth of the box round them and cover less than a quarter
+    // square degree, so Nominatim keeps it whole among its address areas (split_geometry): a house
+    // in that box within the tag's extent of it, far from either part, still takes its words.
     let found = houses_of_a_bexley_address(
         "addr-city-between-sparse-parts",
         [0., 0., 0.1, 0.1],
@@ -1666,6 +1671,21 @@ fn an_addr_city_between_the_parts_of_a_sparse_boundary_takes_every_name_of_it() 
         (0.35, 0.35),
     );
     assert_eq!(found, [1, 1]);
+}
+
+#[test]
+fn an_addr_city_between_the_parts_of_a_large_sparse_boundary_keeps_its_own_words() {
+    // Weston's parts fill no more than a tenth of the box round them but cover a quarter square
+    // degree or more, so Nominatim's address areas hold it as the pieces it is cut into quarter by
+    // quarter of that box (quad_split_geometry), each round the parts in its quarter: a house
+    // between the parts, beyond the tag's extent of each, misses Weston and keeps the tag's words.
+    let found = houses_of_a_bexley_address(
+        "addr-city-between-large-sparse-parts",
+        [0., 0., 0.6, 0.6],
+        [2.9, 2.9, 3., 3.],
+        (1.5, 1.5),
+    );
+    assert_eq!(found, [1, 0]);
 }
 
 #[test]
