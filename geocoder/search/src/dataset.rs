@@ -796,7 +796,7 @@ impl PlaceSearch {
 
     pub(crate) fn describe_candidate(&self, candidate: SearchCandidate, stats: &mut QueryStats) -> Found<'_> {
         stats.reverse_lookups += 1;
-        let ctx = self.searcher.context_of(candidate.hit.entity, candidate.point);
+        let ctx = self.searcher.context_of(candidate.hit.entity, candidate.point, &candidate.name);
         candidate.with_context(Rc::new(ctx))
     }
 }

@@ -599,7 +599,7 @@ pub fn own_rank_world() -> Geo {
 }
 
 /// The results of `town_world` and their admin fields.
-pub const TOWN_CASES: [FieldCase; 8] = [
+pub const TOWN_CASES: [FieldCase; 10] = [
     ("Coxilha Rica", Kind::Place, "Santa Catarina", "Lages", "Brazil"),
     ("Queimados", Kind::Place, "Santa Catarina", "Alfredo Wagner", "Brazil"),
     ("Alfredo Wagner", Kind::Area, "Santa Catarina", "", "Brazil"),
@@ -608,17 +608,23 @@ pub const TOWN_CASES: [FieldCase; 8] = [
     ("Guarda-Mor", Kind::Place, "Santa Catarina", "Ponte Alta", "Brazil"),
     ("Tefe", Kind::Area, "Santa Catarina", "", "Brazil"),
     ("Porto Velho", Kind::Place, "Santa Catarina", "", "Brazil"),
+    ("Namdrik", Kind::Place, "Santa Catarina", "", "Brazil"),
+    ("Marakei", Kind::Place, "Santa Catarina", "Rawannawi", "Brazil"),
 ];
 
 /// Santa Catarina, a state of Brazil, and the places of TOWN_CASES in it, whose admin2name is the
 /// county round them, else the town: a hamlet in a county round a municipality, a hamlet in a
 /// municipality and the municipality, hamlets in a city round a town, in a town round a village
 /// and in a village (place areas of one rank, of which the address shows one), a town in nothing
-/// coarser, and a town node in its own place area. Each result's point is on the grid of the
-/// boxes round it (GRID).
+/// coarser, a town node in its own place area, a village node the builder promotes to 18 in a
+/// same-named relation of 16 it does not link, and a hamlet in a same-named municipality round a
+/// city: the town never repeats the result's name. Each result's point is on the grid of the boxes
+/// round it (GRID), and a node 25 km and more from a same-named area's point, which would hide it
+/// (SameName).
 pub fn town_world() -> Geo {
     // PlaceNode types (PLACE_NODE_FIELDS) and place area types (place_type_to_field).
     const TOWN_NODE: u8 = 1;
+    const VILLAGE_NODE: u8 = 2;
     const HAMLET_NODE: u8 = 4;
     const CITY_AREA: u8 = 1;
     const TOWN_AREA: u8 = 2;
@@ -643,6 +649,15 @@ pub fn town_world() -> Geo {
     f.boundary("Tefe", 8, [4., 0., 5., 1.]);
     f.place_area("Porto Velho", TOWN_AREA, [4., 2., 5., 3.]);
     f.place("Porto Velho", TOWN_NODE, 4.375, 2.375);
+    const CITY_RANK: u8 = 16;
+    const PROMOTED_RANK: u8 = 18;
+    let namdrik = f.boundary("Namdrik", 8, [6., 0., 7., 1.]);
+    f.area_rank(namdrik, CITY_RANK);
+    let village = f.place("Namdrik", VILLAGE_NODE, 6.875, 0.875);
+    f.place_rank(village, PROMOTED_RANK);
+    f.boundary("Marakei", 7, [6., 2., 7., 3.]);
+    f.place_area("Rawannawi", CITY_AREA, [6.5, 2.5, 7., 3.]);
+    f.place("Marakei", HAMLET_NODE, 6.875, 2.875);
     f
 }
 

@@ -124,8 +124,8 @@ pub struct Found<'g> {
 
 impl Found<'_> {
     /// The result as callers get it: the name that matched, the point, its admin fields (the
-    /// state as admin1name, the county, else the district, else the town round it as admin2name,
-    /// the country) and the type.
+    /// state as admin1name, the county, else the district, else the town round it not of its name
+    /// as admin2name, the country) and the type.
     pub fn to_json(&self) -> serde_json::Value {
         let c = &self.ctx;
         serde_json::json!({
@@ -456,7 +456,7 @@ impl Pool {
 
 /// Per-search caches: one reverse lookup per entity at most.
 struct State<'g> {
-    ctx: HashMap<u32, Rc<Ctx<'g>>>,
+    ctx: HashMap<(u32, String), Rc<Ctx<'g>>>,
     stats: QueryStats,
 }
 
@@ -481,31 +481,32 @@ impl<'a, 'g> Searcher<'a, 'g> {
         Searcher { idx, lev: [LevenshteinAutomatonBuilder::new(1, true), LevenshteinAutomatonBuilder::new(2, true)], limits: Limits::default() }
     }
 
-    /// Display context of the result `own` at a point: the geocoder's admin lookup there, its
-    /// country code and the admin fields it gives the result (admin_fields).
-    pub fn context_at(&self, lat: f32, lng: f32, own: Own) -> Ctx<'g> {
+    /// Display context of the result `own`, shown as `name`, at a point: the geocoder's admin
+    /// lookup there, its country code and the admin fields it gives the result (admin_fields).
+    pub fn context_at(&self, lat: f32, lng: f32, own: Own, name: &str) -> Ctx<'g> {
         let geo: &'g Index = self.idx.geo;
         let admin = geo.find_admin(lat as f64, lng as f64);
         let at = AdminAt { rows: &admin.rows, ranked: &admin.ranked, name: |p: &RankedPoly| geo.get_string(p.poly.name_id) };
         Ctx {
             cc: admin.country_code.map(|c| [c[0].to_ascii_uppercase(), c[1].to_ascii_uppercase()]).unwrap_or([0, 0]),
-            fields: at.fields(own),
+            fields: at.fields(own, name),
         }
     }
 
-    /// Display context of entity `e`, which is at (`lat`, `lng`).
-    pub fn context_of(&self, e: u32, (lat, lng): (f32, f32)) -> Ctx<'g> {
-        self.context_at(lat, lng, self.idx.ents.own(e))
+    /// Display context of entity `e`, shown as `name`, which is at (`lat`, `lng`).
+    pub fn context_of(&self, e: u32, (lat, lng): (f32, f32), name: &str) -> Ctx<'g> {
+        self.context_at(lat, lng, self.idx.ents.own(e), name)
     }
 
-    /// `context_of` entity `e`, once a search.
-    fn ctx_of(&self, st: &mut State<'g>, e: u32, point: (f32, f32)) -> Rc<Ctx<'g>> {
-        if let Some(c) = st.ctx.get(&e) {
+    /// `context_of` entity `e` shown as `name`, once a search.
+    fn ctx_of(&self, st: &mut State<'g>, e: u32, point: (f32, f32), name: &str) -> Rc<Ctx<'g>> {
+        let key = (e, name.to_string());
+        if let Some(c) = st.ctx.get(&key) {
             return c.clone();
         }
         st.stats.reverse_lookups += 1;
-        let c = Rc::new(self.context_of(e, point));
-        st.ctx.insert(e, c.clone());
+        let c = Rc::new(self.context_of(e, point, name));
+        st.ctx.insert(key, c.clone());
         c
     }
 
@@ -807,7 +808,7 @@ impl<'a, 'g> Searcher<'a, 'g> {
     }
 
     fn with_display_context(&self, st: &mut State<'g>, candidate: SearchCandidate) -> Found<'g> {
-        let ctx = self.ctx_of(st, candidate.hit.entity, candidate.point);
+        let ctx = self.ctx_of(st, candidate.hit.entity, candidate.point, &candidate.name);
         candidate.with_context(ctx)
     }
 

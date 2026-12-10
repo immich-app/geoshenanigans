@@ -318,7 +318,7 @@ fn cmd_ctxbench(args: &[String]) {
     let mut lat = Vec::with_capacity(pts.len());
     for &(a, b) in &pts {
         let t = Instant::now();
-        std::hint::black_box(s.context_at(a, b, Own::POI));
+        std::hint::black_box(s.context_at(a, b, Own::POI, ""));
         lat.push(t.elapsed().as_secs_f64() * 1e6);
     }
     let Some(mut summary) = latency_summary(&mut lat) else {

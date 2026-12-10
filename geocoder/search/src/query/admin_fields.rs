@@ -47,34 +47,38 @@ pub struct AdminFields<'a> {
 }
 
 impl<'a, N: Fn(&RankedPoly) -> Cow<'a, str>> AdminAt<'_, 'a, N> {
-    /// The fields of the result `own` at the point. An area's admin fields take only the polygons
-    /// coarser than it, as its Nominatim address does; a place node is no polygon at its point,
-    /// and a county of its rank holds it (a city node the builder promotes to 18 in a county it
-    /// ranks 18). Where no county-level polygon fills admin2name, the town round the result does,
-    /// one ranked above the result whatever the result is: a town-level polygon of its own rank is
-    /// its own place (a town node's place area), never one it lies in. The country field names a
-    /// country result's own country.
-    pub fn fields(&self, own: Own) -> AdminFields<'a> {
+    /// The fields of the result `own`, shown as `name`, at the point. An area's admin fields take
+    /// only the polygons coarser than it, as its Nominatim address does; a place node is no
+    /// polygon at its point, and a county of its rank holds it (a city node the builder promotes
+    /// to 18 in a county it ranks 18). Where no county-level polygon fills admin2name, the town
+    /// round the result does, one ranked above the result whatever the result is: a town-level
+    /// polygon of its own rank is its own place (a town node's place area), never one it lies in.
+    /// Nor is it a town of the result's name (a village the builder promotes to 18 in the
+    /// same-named relation of 16 it does not link): the next label's town is. The country field
+    /// names a country result's own country.
+    pub fn fields(&self, own: Own, name: &str) -> AdminFields<'a> {
         let admin = own.area.then_some(own.rank);
-        let county = self.field(&COUNTY_LABELS, admin);
+        let county = self.field(&COUNTY_LABELS, admin, None);
         AdminFields {
-            admin1name: self.field(&STATE_LABELS, admin),
-            admin2name: if county.is_empty() { self.field(&TOWN_LABELS, Some(own.rank)) } else { county },
-            country: self.field(&COUNTRY_LABELS, None),
+            admin1name: self.field(&STATE_LABELS, admin, None),
+            admin2name: if county.is_empty() { self.field(&TOWN_LABELS, Some(own.rank), Some(name)) } else { county },
+            country: self.field(&COUNTRY_LABELS, None, None),
         }
     }
 
-    /// The name of the first polygon labelled one of `labels`, in their order, and ranked below
-    /// `below` where given: an address row's, else that of any polygon at the point, as the
-    /// address shows one polygon of a rank and another of the rank there has its label too.
-    fn field(&self, labels: &[&str], below: Option<u8>) -> Cow<'a, str> {
+    /// The name of the first polygon labelled one of `labels`, in their order, ranked below
+    /// `below` and not named `unlike` where given: an address row's, else that of any polygon at
+    /// the point, as the address shows one polygon of a rank and another of the rank there has its
+    /// label too.
+    fn field(&self, labels: &[&str], below: Option<u8>, unlike: Option<&str>) -> Cow<'a, str> {
         let takes = |rank: u8| below.is_none_or(|b| rank < b);
+        let named = |name: &Cow<'a, str>| unlike != Some(name.as_ref());
         labels
             .iter()
             .find_map(|l| {
-                self.rows.iter().find(|row| row.label == Some(*l) && takes(row.rank)).map(|row| row.name.clone()).or_else(|| {
-                    self.ranked.iter().find(|p| takes(p.rank_address) && polygon_field(p) == Some(*l)).map(|p| (self.name)(p))
-                })
+                let rows = self.rows.iter().filter(|row| row.label == Some(*l) && takes(row.rank));
+                let polygons = self.ranked.iter().filter(|p| takes(p.rank_address) && polygon_field(p) == Some(*l));
+                rows.map(|row| row.name.clone()).chain(polygons.map(|p| (self.name)(p))).find(named)
             })
             .unwrap_or_default()
     }
