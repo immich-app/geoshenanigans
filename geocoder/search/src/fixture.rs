@@ -610,7 +610,7 @@ pub fn own_rank_world() -> Geo {
 }
 
 /// The results of `town_world` and their admin fields.
-pub const TOWN_CASES: [FieldCase; 10] = [
+pub const TOWN_CASES: [FieldCase; 12] = [
     ("Coxilha Rica", Kind::Place, "Santa Catarina", "Lages", "Brazil"),
     ("Queimados", Kind::Place, "Santa Catarina", "Alfredo Wagner", "Brazil"),
     ("Alfredo Wagner", Kind::Area, "Santa Catarina", "", "Brazil"),
@@ -621,6 +621,8 @@ pub const TOWN_CASES: [FieldCase; 10] = [
     ("Porto Velho", Kind::Place, "Santa Catarina", "", "Brazil"),
     ("Namdrik", Kind::Place, "Santa Catarina", "", "Brazil"),
     ("Marakei", Kind::Place, "Santa Catarina", "Rawannawi", "Brazil"),
+    ("Bom Retiro", Kind::Area, "Santa Catarina", "", "Brazil"),
+    ("Sao Bento", Kind::Place, "Santa Catarina", "", "Brazil"),
 ];
 
 /// Santa Catarina, a state of Brazil, and the places of TOWN_CASES in it, whose admin2name is the
@@ -629,7 +631,9 @@ pub const TOWN_CASES: [FieldCase; 10] = [
 /// and in a village (place areas of one rank, of which the address shows one), a town in nothing
 /// coarser, a town node in its own place area, a village node the builder promotes to 18 in a
 /// same-named relation of 16 it does not link, and a hamlet in a same-named municipality round a
-/// city: the town never repeats the result's name. Each result's point is on the grid of the boxes
+/// city: the town never repeats the result's name. Nor is it a town-level area of another name
+/// finer than the result or of its rank: a municipality round a village and a town node in a town
+/// area, each of another name. Each result's point is on the grid of the boxes
 /// round it (GRID), and a node 25 km and more from a same-named area's point, which would hide it
 /// (SameName).
 pub fn town_world() -> Geo {
@@ -669,6 +673,13 @@ pub fn town_world() -> Geo {
     f.boundary("Marakei", 7, [6., 2., 7., 3.]);
     f.place_area("Rawannawi", CITY_AREA, [6.5, 2.5, 7., 3.]);
     f.place("Marakei", HAMLET_NODE, 6.875, 2.875);
+    f.boundary("Bom Retiro", 7, [4., 4., 5., 5.]);
+    f.place_area("Barra Clara", VILLAGE_AREA, [4.25, 4.25, 4.75, 4.75]);
+    const TOWN_RANK: u8 = 18;
+    let town = f.place_area("Rio Negrinho", TOWN_AREA, [6., 4., 7., 5.]);
+    f.area_rank(town, TOWN_RANK);
+    let node = f.place("Sao Bento", TOWN_NODE, 6.375, 4.375);
+    f.place_rank(node, TOWN_RANK);
     f
 }
 
