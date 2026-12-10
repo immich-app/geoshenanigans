@@ -46,11 +46,16 @@ uint64_t relation_poi(int64_t relation, uint16_t ring) { return admin_ring_id(re
 
 }  // namespace
 
-TEST(object_parts_a_relation_of_three_parts_flags_all_but_the_largest) {
-    std::vector<AdminPolygon> polygons{part(2.0f), part(9.0f), part(1.0f)};
-    const std::vector<uint64_t> ids{admin_ring_id(100, 0), admin_ring_id(100, 1), admin_ring_id(100, 2)};
+TEST(object_parts_a_relation_of_three_parts_flags_all_but_the_largest_and_nothing_else) {
+    // Beside relation 100's parts: relation 200 of one part, of the same level
+    // and rank, and closed ways 100 and 300, of the same number as a relation
+    // and as each other's ring-cleared id. Each of those is an object of one
+    // part.
+    std::vector<AdminPolygon> polygons{part(2.0f), part(9.0f), part(1.0f), part(5.0f), part(3.0f), part(4.0f)};
+    const std::vector<uint64_t> ids{admin_ring_id(100, 0), admin_ring_id(100, 1), admin_ring_id(100, 2),
+                                    admin_ring_id(200, 3), way_boundary_id(100), way_boundary_id(300)};
     CHECK_EQ(flag_secondary_admin_parts(polygons, ids, {}, nowhere), 2u);
-    CHECK((flags_of(polygons) == std::vector<bool>{true, false, true}));
+    CHECK((flags_of(polygons) == std::vector<bool>{true, false, true, false, false, false}));
 }
 
 TEST(object_parts_the_label_node_in_a_part_not_the_largest_keeps_that_part) {
@@ -69,14 +74,6 @@ TEST(object_parts_a_label_node_outside_every_part_keeps_the_largest) {
     const std::vector<uint64_t> ids{admin_ring_id(100, 0), admin_ring_id(100, 1)};
     CHECK_EQ(flag_secondary_admin_parts(polygons, ids, {label_of(1)}, nowhere), 1u);
     CHECK((flags_of(polygons) == std::vector<bool>{true, false}));
-}
-
-TEST(object_parts_single_part_relations_and_closed_ways_are_not_flagged) {
-    // Relation 100 and way 100 share a number, not an object.
-    std::vector<AdminPolygon> polygons{part(1.0f), part(2.0f), part(3.0f)};
-    const std::vector<uint64_t> ids{admin_ring_id(100, 0), admin_ring_id(200, 3), way_boundary_id(100)};
-    CHECK_EQ(flag_secondary_admin_parts(polygons, ids, {}, nowhere), 0u);
-    CHECK((flags_of(polygons) == std::vector<bool>{false, false, false}));
 }
 
 TEST(object_parts_a_namesake_relation_keeps_a_part_of_its_own) {
