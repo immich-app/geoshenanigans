@@ -217,6 +217,17 @@ pub(crate) fn with_kept(geo: &Index, slot: u32) -> impl Iterator<Item = u32> {
     std::iter::once(slot).chain(geo.kept_part(slot))
 }
 
+/// The parts search leaves out of each object, ascending, by the part it keeps (Index::kept_part).
+pub(crate) fn left_out_parts(geo: &Index) -> std::collections::HashMap<u32, Vec<u32>> {
+    let mut parts: std::collections::HashMap<u32, Vec<u32>> = std::collections::HashMap::new();
+    for slot in 0..geo.admin_polygon_count() {
+        if let Some(kept) = geo.kept_part(slot) {
+            parts.entry(kept).or_default().push(slot);
+        }
+    }
+    parts
+}
+
 /// The part whose search result a hidden label node is: the part of its boundary the builder
 /// keeps. The node claims the largest part, which the builder keeps unless the node lies in
 /// another part by the exact rings; it then keeps that part and flags the claimed one.

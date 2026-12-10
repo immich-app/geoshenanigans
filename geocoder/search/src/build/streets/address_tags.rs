@@ -13,13 +13,10 @@ pub(super) struct NameLookup {
 }
 impl NameLookup {
     pub fn open(dir: &Path, n: u32, geo: &Index) -> io::Result<Self> {
-        let mut left_out: HashMap<u32, Vec<(u32, Envelope)>> = HashMap::new();
-        for slot in 0..geo.admin_polygon_count() {
-            let Some(kept) = geo.kept_part(slot) else { continue };
-            if let Some(bounds) = bounds(geo, slot) {
-                left_out.entry(kept).or_default().push((slot, bounds));
-            }
-        }
+        let left_out = super::super::sources::left_out_parts(geo)
+            .into_iter()
+            .map(|(kept, parts)| (kept, parts.into_iter().filter_map(|s| Some((s, bounds(geo, s)?))).collect()))
+            .collect();
         Ok(Self {
             terms: Dictionary::open(dir, n, crate::profile::Profile::Full)?,
             entities: EntityTable::open(dir)?,
