@@ -10,8 +10,9 @@ fn bounds(b: BBox, growth: f64) -> Envelope {
     Envelope([b.min_lat - dy, b.min_lon - dx, b.max_lat + dy, b.max_lon + dx])
 }
 
-// Postal geometries may intersect the query box even when their centroids lie outside.
-fn distance(geo: &Index, e: EntityRef, row: &EntityRecord, area: Envelope, max: f64) -> bool {
+// Postal geometries may intersect the query box even when their centroids lie outside. A postal
+// relation's geometry is every part of it (AddrRecords bounds it by them all).
+fn distance(records: &CoreRecords, e: EntityRef, row: &EntityRecord, area: Envelope, max: f64) -> bool {
     let Some(b) = row.bbox else {
         return false;
     };
@@ -21,27 +22,26 @@ fn distance(geo: &Index, e: EntityRef, row: &EntityRecord, area: Envelope, max: 
     if e.kind() != EntityKind::PostalArea {
         return true;
     }
-    let Some(p) = geo.admin_polygon(e.record()) else {
-        return false;
-    };
-    if geo.admin_geometry.contains_once(&p, query_server::AdminPoint::new(area.0[0], area.0[1])) {
-        return true;
-    }
-    geo.admin_geometry
-        .rings(&p)
-        .iter()
-        .any(|ring| ring.windows(2).any(|s| area.edge((s[0][1], s[0][0]), (s[1][1], s[1][0])) <= max))
+    let geo = records.geo;
+    records.object_parts(e.record()).filter_map(|slot| geo.admin_polygon(slot)).any(|p| {
+        geo.admin_geometry.contains_once(&p, query_server::AdminPoint::new(area.0[0], area.0[1]))
+            || geo
+                .admin_geometry
+                .rings(&p)
+                .iter()
+                .any(|ring| ring.windows(2).any(|s| area.edge((s[0][1], s[0][0]), (s[1][1], s[1][0])) <= max))
+    })
 }
 
 fn view_cost(v: &Vectors, req: &SearchRequest, e: EntityRef, row: &EntityRecord) -> Option<f64> {
-    let geo = v.engine.records.geo;
-    if v.plan.near.is_some_and(|n| !distance(geo, e, row, Envelope::point((n.lat, n.lon)), n.radius)) {
+    let records = &v.engine.records;
+    if v.plan.near.is_some_and(|n| !distance(records, e, row, Envelope::point((n.lat, n.lon)), n.radius)) {
         return None;
     }
     match req.viewbox {
-        Some(Viewbox::Bounded(b)) => distance(geo, e, row, bounds(b, 0.), 0.).then_some(0.),
-        Some(Viewbox::Preferred(b)) if !distance(geo, e, row, bounds(b, 0.), 0.) => {
-            Some(if distance(geo, e, row, bounds(b, VIEWBOX_EXTENSION), 0.) {
+        Some(Viewbox::Bounded(b)) => distance(records, e, row, bounds(b, 0.), 0.).then_some(0.),
+        Some(Viewbox::Preferred(b)) if !distance(records, e, row, bounds(b, 0.), 0.) => {
+            Some(if distance(records, e, row, bounds(b, VIEWBOX_EXTENSION), 0.) {
                 VIEWBOX_EXTENDED_PENALTY
             } else {
                 VIEWBOX_OUTSIDE_PENALTY
@@ -101,7 +101,7 @@ impl<'a> Codes<'a> {
             && !codes().any(|(_, e, pc, _)| {
                 pc.bbox.is_some_and(|b| inside(b, row.point, 0.))
                     && (e.kind() != EntityKind::PostalArea
-                        || geo.admin_polygon(e.record()).is_some_and(|p| {
+                        || records.object_parts(e.record()).filter_map(|slot| geo.admin_polygon(slot)).any(|p| {
                             geo.admin_geometry
                                 .contains_once(&p, query_server::AdminPoint::new(row.point.0, row.point.1))
                         }))
@@ -421,5 +421,60 @@ mod tests {
         let before = reads();
         assert_eq!(codes.cost(&records, &record((51.4, 179.2), whole), target, reading), Some(0.));
         assert_eq!(reads() - before, 1, "centroid blocks decoded");
+    }
+
+    #[test]
+    fn a_frequent_reading_s_code_holds_a_house_in_any_part_of_its_postal_relation() {
+        // 12345's relation keeps its southern part; the builder flags its northern one, which is no
+        // result of its own. Nominatim tests a frequent reading's houses against the relation's
+        // whole geometry, so a house in either part keeps the code, and one between them doesn't.
+        let tmp = TempDir::new("postcode-filter-parts");
+        let set = tmp.0.join("data");
+        let mut f = Geo::default();
+        let kept = f.boundary("12345", query_server::POSTCODE_AREA_LEVEL, [0., 0., 1., 1.]);
+        f.country(kept, *b"US");
+        let part = f.boundary_part(kept, [2., 0., 3., 1.]);
+        f.secondary_part(part, kept);
+        let full = crate::index::street_tests::filed_fixture(&tmp.0, f, &[], &[]);
+        let geo = query_server::Index::load(
+            set.to_str().unwrap(),
+            query_server::DEFAULT_STREET_CELL_LEVEL,
+            query_server::DEFAULT_ADMIN_CELL_LEVEL,
+            query_server::DEFAULT_SEARCH_DISTANCE,
+        )
+        .unwrap();
+        let records = CoreRecords::open(&geo, &set).unwrap();
+        let rows = crate::index::streets::AddrRecords::open(&geo, &set, &full.addr).unwrap();
+        let relation = EntityRef::new(EntityKind::PostalArea, kept).unwrap();
+        let codes = Codes(vec![(0, relation, rows.read(relation).unwrap(), 0.)]);
+        let data = SearchData {
+            postcodes: Weighted(vec![("12345".into(), 0.)]),
+            housenumbers: Weighted(vec![("1".into(), 0.)]),
+            ..Default::default()
+        };
+        let req = SearchRequest::new("", Profile::Full);
+        let reading = address::Reading {
+            req: &req,
+            data: &data,
+            penalty: 0.,
+            expected: POSTCODE_FILTER_THRESHOLD + 1,
+            context: true,
+            country_found: false,
+        };
+        let way = Target::Way { street: EntityRef::new(EntityKind::Street, 0).unwrap(), way: 0 };
+        let house = |point: (f64, f64)| EntityRecord {
+            point,
+            bbox: None,
+            category: Category { class: "place".into(), typ: "house".into() },
+            rank_search: POI_SEARCH_RANK,
+            rank_address: POI_SEARCH_RANK,
+            name: "1".into(),
+            importance: 0.,
+            country_code: Some(*b"us"),
+            tags: None,
+            osm: None,
+        };
+        let kept_codes = [(0.5, 0.5), (2.5, 0.5), (1.5, 0.5)].map(|at| codes.cost(&records, &house(at), way, reading).is_some());
+        assert_eq!(kept_codes, [true, true, false]);
     }
 }

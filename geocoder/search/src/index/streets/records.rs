@@ -21,6 +21,7 @@ pub struct AddrRecords<'a> {
     addresses: Option<crate::build::sources::OsmRows>,
     interpolations: Option<crate::build::sources::OsmRows>,
     areas: Option<crate::build::sources::OsmRows>,
+    parts: crate::build::sources::ObjectParts,
 }
 impl<'a> AddrRecords<'a> {
     pub fn open(geo: &'a query_server::Index, set: &Path, addr: &'a AddrIndex) -> io::Result<Self> {
@@ -43,6 +44,7 @@ impl<'a> AddrRecords<'a> {
                 geo.interps.as_ref().map_or(0, |ways| ways.count()),
             )?,
             areas: OsmRows::open(&set.join("admin_polygons.osm_ids"), geo.admin_polygon_count())?,
+            parts: Default::default(),
         })
     }
     /// The original OSM way shared by all of its split interpolation sections.
@@ -201,11 +203,15 @@ impl<'a> AddrRecords<'a> {
             let p = self.geo.area_centre(&a)?;
             let cc = query_server::country_code_bytes(a.country_code)
                 .or_else(|| self.geo.find_admin(p.0, p.1).country_code)?;
+            // Nominatim's box of a postal relation is its whole geometry's, every part of it.
             let mut b = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
-            self.geo.admin_geometry.for_each_vertex(&a, |v| {
-                let (lat, lon) = v.degrees();
-                b = [b[0].min(lat), b[1].min(lon), b[2].max(lat), b[3].max(lon)];
-            })?;
+            for part in self.parts.of(self.geo, e.record()) {
+                let part = self.geo.admin_polygon(part)?;
+                self.geo.admin_geometry.for_each_vertex(&part, |v| {
+                    let (lat, lon) = v.degrees();
+                    b = [b[0].min(lat), b[1].min(lon), b[2].max(lat), b[3].max(lon)];
+                })?;
+            }
             (p, self.geo.get_string(a.name_id), cc, from_bounds(b))
         };
         let rank = postcode_rank(cc, &name);
