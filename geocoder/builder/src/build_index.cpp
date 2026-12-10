@@ -1632,7 +1632,8 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
         const StageCosts costs =
             stage_costs(record_bytes(d), d.water.cells.size(), multi_output ? water::previous_slots(region_prev) : 0,
                         water_arc_slots_past(water::previous_arc_slots(region_prev), water::arc_counts(d.water),
-                                             multi_output));
+                                             multi_output),
+                        cities_landmark_rows(d));
         struct Stage {
             const char* name;
             std::function<void()> write;
@@ -1769,8 +1770,11 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
     };
     const uint64_t planet_water_slots = water_slots_before("planet");
     const uint64_t planet_water_arc_slots = water_arc_slots_before("planet", water::arc_counts(data.water));
-    const uint64_t planet_stages =
-        stage_costs(record_bytes(data), data.water.cells.size(), planet_water_slots, planet_water_arc_slots).total();
+    // A continent holds some of the planet's landmark rows at most.
+    const uint64_t planet_landmark_rows = cities_landmark_rows(data);
+    const uint64_t planet_stages = stage_costs(record_bytes(data), data.water.cells.size(), planet_water_slots,
+                                               planet_water_arc_slots, planet_landmark_rows)
+                                       .total();
 
     // The planet's own write and each continent's split read the planet
     // records; the last of them to finish frees them beside the work left,
@@ -1786,7 +1790,8 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
     auto write_planet = [&](uint64_t beside) {
         const RunOrder order = planet_stages + beside <= budget.capacity() ? RunOrder::Concurrent : RunOrder::Serial;
         const KindValues bytes = record_bytes(data);
-        const StageCosts costs = stage_costs(bytes, data.water.cells.size(), planet_water_slots, planet_water_arc_slots);
+        const StageCosts costs =
+            stage_costs(bytes, data.water.cells.size(), planet_water_slots, planet_water_arc_slots, planet_landmark_rows);
         std::cerr << "Planet: stages " << (order == RunOrder::Serial ? "one at a time" : "at once") << " (admins "
                   << (at(bytes, RecordKind::Admins) >> 20) << " MiB, pois " << (at(bytes, RecordKind::Pois) >> 20)
                   << " MiB, waters " << (at(bytes, RecordKind::Waters) >> 20)
@@ -1952,7 +1957,8 @@ static void write_all_index_files(ParsedData& data, const BuildConfig& cfg, bool
                                                  water_slots_before(kContinents[c].name),
                                                  water_arc_slots_before(kContinents[c].name,
                                                                         c < water_share_arcs.size() ? water_share_arcs[c]
-                                                                                                    : water::ArcCounts{}))});
+                                                                                                    : water::ArcCounts{}),
+                                                 planet_landmark_rows)});
         }
         // A continent past the budget even with its steps one after another
         // goes last, once nothing else reads the planet records: its split
