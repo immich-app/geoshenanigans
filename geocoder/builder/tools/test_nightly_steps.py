@@ -857,6 +857,9 @@ class PostBuildTest(unittest.TestCase):
         os.chmod(os.path.join(tools, "place_search_indexes.sh"), 0o755)
         env = {"PATH": os.path.dirname(sys.executable) + ":" + os.environ["PATH"], "WORKDIR": work, "RUNNER_TEMP": root,
                "GITHUB_WORKSPACE": os.path.join(root, "ws")}
+        # An earlier attempt's word that compression had ended.
+        waiting = os.path.join(work, "device-budgets.waiting")
+        open(waiting, "w").close()
         start = time.time()
         try:
             done = subprocess.run(["bash", "-e", "-c", step_script("Build place search indexes")], env=env,
@@ -899,7 +902,10 @@ class PostBuildTest(unittest.TestCase):
         self.assertEqual(options, {"--device-budgets": os.path.join(work, "device-budgets.json"),
                                    "--scratch-ledger": os.path.join(work, "scratch.claims"),
                                    "--scratch-reserve-kib": str(16 << 20),
-                                   "--previous-catalog": os.path.join(work, "prev-state", "configurations.json")})
+                                   "--previous-catalog": os.path.join(work, "prev-state", "configurations.json"),
+                                   "--wide-after": waiting})
+        # A build per CPU once compression has ended (compress_index.py --late-budgets writes it), not before.
+        self.assertFalse(os.path.exists(waiting))
         # Neither job starts at idle priority: the measurements put their own builds there (search_budgets.py), not
         # the process that takes the scratch ledger's lock beside the patch scheduler. Both run on the budget's CPUs,
         # as does the step's own shell and so every step that starts while the measurements run.

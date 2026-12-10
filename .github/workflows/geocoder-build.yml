@@ -1286,22 +1286,37 @@ jobs:
       # time the rest leaves; the process that schedules them does not, as it
       # takes the scratch ledger's lock the patch jobs wait for. Their scratch
       # leaves compression's and the place search's (scratch_reserve.sh) and
-      # shares the rest with the patch jobs (scratch_ledger.py).
+      # shares the rest with the patch jobs (scratch_ledger.py). They build
+      # every region's selections in one queue, longest first: a build per
+      # four CPUs at once, then one per CPU once compression has ended
+      # (compress_index.py writes device-budgets.waiting then). On the
+      # 2026-10-20 planet that is 576 builds, 15,000 to 19,000 CPU seconds
+      # (16 or 64 at once), each under 28 MiB of private memory: the patch
+      # step's reserve of 512 MiB per four CPUs holds them. Counting CPU time
+      # alone (the 2026-12-08 night's CPU use under the runner's 64-CPU
+      # quota), they end 2 to 4 minutes after compression, at most 1.5
+      # minutes later than the planet's alone, well inside the hour
+      # compression waits; with a build per four CPUs throughout they would
+      # end 6 to 13 minutes after it. Disk is not in that estimate: the
+      # regions' builds write about as much again as the planet's (index
+      # plus peak scratch, at most 78 GB against 76), and their buffered
+      # writes reach the disk at no lower priority than the patch jobs'.
       - name: Build place search indexes
         env:
           WORKDIR: ${{ steps.setup.outputs.workdir }}
           RUNNER_TEMP: ${{ runner.temp }}
         run: |
           TOOLS="$GITHUB_WORKSPACE/geocoder/builder/tools"
-          rm -f "$WORKDIR"/device-budgets.{json,json.part,status,failed,pid}
+          rm -f "$WORKDIR"/device-budgets.{json,json.part,status,failed,pid,waiting}
           CPUS=$("$TOOLS/cpu_budget.sh" --cpus)
           echo "$CPUS" > "$WORKDIR/budget.cpus"
           taskset -pc "$CPUS" $$ > /dev/null
           # Each job has its own session, timeout, scratch and exit status. The
           # measurements have no time limit of their own: each build's deadline
-          # leaves out its waits for a CPU, and compression stops waiting for
-          # the job (Compress index files then ends it) a while after the rest
-          # of its work is done.
+          # leaves out its waits for a CPU, the regional builds stop half an
+          # hour after compression has ended (their rows keep the projection),
+          # and compression stops waiting for the job (Compress index files
+          # then ends it) an hour after the rest of its work is done.
           # shellcheck disable=SC2016
           setsid nohup bash -c '"$@"; echo $? > "$0"' "$WORKDIR/device-budgets.status" \
             "$TOOLS/place_search_indexes.sh" "$WORKDIR/output" \
@@ -1310,6 +1325,7 @@ jobs:
             --scratch-reserve-kib "$("$TOOLS/scratch_reserve.sh" --place-search "$WORKDIR/place-search.status" \
               --compression "$WORKDIR/output")" \
             --previous-catalog "$WORKDIR/prev-state/configurations.json" \
+            --wide-after "$WORKDIR/device-budgets.waiting" \
             > "$WORKDIR/device-budgets.log" 2>&1 < /dev/null &
           echo "$!" > "$WORKDIR/device-budgets.pid"
           # The inner script expands its own arguments ($0 is the status file).

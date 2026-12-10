@@ -1,9 +1,12 @@
 """Device search footprints in logical bytes, keyed by region/mode/quality/poi_tier/names.
 
-Only the aggregate extract gets extra index builds. Water lives outside either search engine's
-inputs. Format 3 writes places and POI outputs separately, but holds both sets of sort runs during
-the places merge. A core shares its entity, dictionary, postings and membership tables. Therefore
-measure the combination for Custom as well. Identical effective search files share one measurement.
+Every region's selections are built as on a device, the aggregate extract's with the rest. Water lives
+outside either search engine's inputs. Format 3 writes places and POI outputs separately, but holds
+both sets of sort runs during the places merge. A core shares its entity, dictionary, postings and
+membership tables. Therefore measure the combination for Custom as well. Identical effective search
+files share one measurement. A regional selection whose build fails, or has not ended a while after
+compression (REGIONAL_SECONDS_AFTER_COMPRESSION), keeps a projection from the aggregate's figure; the
+aggregate's own have none, so their failure fails the publication.
 """
 import argparse
 import hashlib
@@ -46,8 +49,17 @@ REGIONAL_MARGIN_DENOMINATOR = 4
 PORTABLE_CORE_FIELDS = ("entities", "terms", "postings", "bytes", "dataset")
 
 # Background measurements take the CPU time the night's other work leaves (their builds and the hashing of their
-# inputs at idle priority on the job's CPUs), one build per DEVICE_JOB_DIVISOR CPUs of its budget at once.
+# inputs at idle priority on the job's CPUs), one build per DEVICE_JOB_DIVISOR CPUs of its budget at once while
+# compression runs, then one per CPU. Fewer at once while the night's foreground holds the CPUs keeps the long
+# cores ahead of the many short builds that would otherwise share the CPU time it leaves.
 DEVICE_JOB_DIVISOR = 4
+# Once compression has ended it waits for the measurements up to its --late-search-timeout (3600 s in the nightly),
+# then writes the catalog without any. The regional builds stop half that after it ended, their rows keeping the
+# projection, so that however many of them hang, the aggregate's builds and the publication end inside the wait.
+REGIONAL_SECONDS_AFTER_COMPRESSION = 1800
+# Per byte of REGIONAL_INPUTS a core takes about three times a format 3 build's CPU time: a median 319 against
+# 111 s/GB over every regional build of 2026-10-20.
+CORE_COST_FACTOR = 3
 # A build holds its staged index and its sort files until it ends. A selection without a figure in the
 # previous catalog is admitted at the largest planet build's, with headroom: planet Max measured
 # 1,544,153,827 index and 3,739,899,399 scratch bytes on 2026-10-19.
@@ -59,6 +71,9 @@ POLL_SECONDS = 0.2
 CLOCK_TICKS = os.sysconf("SC_CLK_TCK")
 IDLE_PRIORITY = os.sched_param(0)
 LEDGER_HOLDER = "device"
+# The kernel's highest oom_score_adj (OOM_SCORE_ADJ_MAX, linux/oom.h): a process that has it is the first the kernel
+# ends when memory runs out. Any process may raise its own.
+OOM_SCORE_ADJ_MAX = 1000
 # Format 3 sizes its sort runs by the device's memory cap: a quarter of a cap of 64 MiB or less, down to
 # place-search's LEAN_MIN_RUN_BUDGET_MB (8 MiB) at 32 MiB. Smaller runs can cross the merge's fan-in and add a
 # merge pass while their inputs are still on disk. Its scratch is measured with no cap and at 32 MiB; a core
@@ -154,10 +169,21 @@ def idle():
     os.sched_setscheduler(0, os.SCHED_IDLE, IDLE_PRIORITY)
 
 
-def aggregate_files(cfg, out, aggregate, jobs):
-    # Only immutable aggregate inputs enter the background read; shipped cores are still being written.
-    paths = {str(Path(p).relative_to(out)) for p in index_files(Path(out) / aggregate, search=False)}
-    needed = sorted({p for _, selected in selections(cfg, aggregate, paths) for p in selected})
+def build_process():
+    """Readies a device build before it starts: idle priority, and the first process the kernel ends should memory
+    run out. A build whose memory runs away then fails as any other (a regional one keeps the projection), rather than
+    a patch job beside it, which would hold far more."""
+    idle()
+    with open("/proc/self/oom_score_adj", "w") as f:
+        f.write(str(OOM_SCORE_ADJ_MAX))
+
+
+def search_files(cfg, out, jobs):
+    """The size and SHA-256 of every file a region's selection reads."""
+    # Only immutable inputs enter the background read; shipped cores are still being written.
+    paths = {str(Path(p).relative_to(out)) for p in index_files(Path(out), search=False)}
+    needed = sorted({p for region in cfg["axes"]["region"]["values"]
+                     for _, selected in selections(cfg, region, paths) for p in selected})
 
     def describe(path):
         src = Path(out) / path
@@ -168,15 +194,47 @@ def aggregate_files(cfg, out, aggregate, jobs):
 
 
 class Task:
-    """One device build of a selection's flat input set, as on a device with `memory_cap` (None: no cap)."""
+    """One device build of a selection's flat input set, as on a device with `memory_cap` (None: no cap). A failed
+    build that is not `required` leaves its selection to a fallback; a required one fails the run."""
 
-    def __init__(self, key, label, paths, need_kib, limit, memory_cap=None):
+    def __init__(self, key, label, paths, need_kib, limit, memory_cap=None, required=True):
         self.key = key
         self.label = label if memory_cap is None else f"{label} under a {memory_cap >> 20} MiB cap"
         self.paths = paths
         self.need_kib = need_kib
         self.limit = limit
         self.memory_cap = memory_cap
+        self.required = required
+
+
+class Slots:
+    """How many builds may run at once: `narrow`, or `wide` once the file `wide_after` exists."""
+
+    def __init__(self, narrow, wide, wide_after):
+        self.narrow = narrow
+        self.wide = wide
+        self.wide_after = wide_after
+
+    def __call__(self):
+        return self.wide if self.wide_after and os.path.exists(self.wide_after) else self.narrow
+
+
+def device_slots(cpus, wide_after):
+    """A build per DEVICE_JOB_DIVISOR CPUs of the budget, and one per CPU once `wide_after` exists: compression has
+    ended (compress_index.py --late-budgets)."""
+    return Slots(max(1, cpus // DEVICE_JOB_DIVISOR), cpus, wide_after)
+
+
+def regional_deadline(marker, seconds=None):
+    """Whether the builds that are not required are out of time: `seconds` (REGIONAL_SECONDS_AFTER_COMPRESSION) have
+    passed since compression wrote the file `marker` as it ended (compress_index.py --late-budgets)."""
+    def passed():
+        try:
+            written = os.stat(marker).st_mtime
+        except OSError:
+            return False
+        return time.time() - written >= (REGIONAL_SECONDS_AFTER_COMPRESSION if seconds is None else seconds)
+    return passed
 
 
 def usage(pid):
@@ -209,7 +267,7 @@ class Child:
             cmd = [binary, "measure-device", self.directory / "dataset", self.directory / "index"]
             if task.memory_cap is not None:
                 cmd += ["--memory-cap", str(task.memory_cap)]
-            self.proc = subprocess.Popen(cmd, stdout=self.stdout, stderr=self.stderr, preexec_fn=idle)
+            self.proc = subprocess.Popen(cmd, stdout=self.stdout, stderr=self.stderr, preexec_fn=build_process)
         except BaseException:
             self.close()
             raise
@@ -265,32 +323,65 @@ class Child:
         shutil.rmtree(self.directory, ignore_errors=True)
 
 
-def measure_all(out, binary, tasks, slots, ledger, widest=None, poll=POLL_SECONDS):
+def fall_back(task, error):
+    """Logs a failed build that is not required, whose selection keeps the projection; raises a required one's error."""
+    if task.required:
+        raise error
+    print(f"{error}; its rows keep the projection", flush=True)
+
+
+def measure_all(out, binary, tasks, slots, ledger, widest=None, poll=POLL_SECONDS, out_of_time=None):
     """Each task's measurement, keyed by task.key, and in `widest` the most runs a sort of it spilled as a multiple of
-    its fan-in. Up to `slots` builds run at once, each only while the ledger admits its scratch. The first failure
-    kills and reaps the running builds and leaves the queued ones unstarted."""
+    its fan-in. Up to `slots` builds run at once (a number, or a callable asked each time a build could start), each
+    only while the ledger admits its scratch. A build that is not required and fails, cannot start or can never have
+    its scratch is logged and left out, as is every one still running or queued once `out_of_time` (a callable) says
+    so: those running are killed and reaped. The first failure of a required one kills and reaps the running builds
+    and leaves the queued ones unstarted."""
     widest = {} if widest is None else widest
     queued = list(tasks)
     running = []
     results = {}
     try:
         while queued or running:
-            while queued and len(running) < slots:
+            if out_of_time is not None and out_of_time():
+                for task in [t for t in queued if not t.required]:
+                    queued.remove(task)
+                    fall_back(task, ValueError(f"Could not measure device search for {task.label}: out of time, "
+                                               "not started"))
+                for child in [c for c in running if not c.task.required]:
+                    running.remove(child)
+                    child.kill()
+                    child.close()
+                    ledger.release(child.task.need_kib)
+                    fall_back(child.task, child.fail("out of time, killed"))
+            while queued and len(running) < (slots() if callable(slots) else slots):
                 task = queued[0]
                 verdict = ledger.claim(task.need_kib)
                 if verdict is Admission.NEVER:
-                    raise ValueError(f"Could not measure device search for {task.label}: it needs {task.need_kib} KiB "
-                                     f"of scratch, more than the volume has free less a reserve of {ledger.reserve_kib} KiB")
+                    queued.pop(0)
+                    fall_back(task, ValueError(
+                        f"Could not measure device search for {task.label}: it needs {task.need_kib} KiB of scratch, "
+                        f"more than the volume has free less a reserve of {ledger.reserve_kib} KiB"))
+                    continue
                 if verdict is Admission.WAIT:
                     break
                 queued.pop(0)
                 try:
                     running.append(Child(out, binary, task))
-                except BaseException:
+                except BaseException as error:
                     ledger.release(task.need_kib)
-                    raise
+                    if task.required or not isinstance(error, OSError):
+                        raise
+                    fall_back(task, ValueError(f"Could not measure device search for {task.label}: {error}"))
             for child in list(running):
-                result = child.poll()
+                try:
+                    result = child.poll()
+                except ValueError as error:
+                    running.remove(child)
+                    child.close()
+                    ledger.release(child.task.need_kib)
+                    fall_back(child.task, error)
+                    continue
                 if result is None:
                     continue
                 running.remove(child)
@@ -334,11 +425,19 @@ def previous_budgets(path):
         return {}
 
 
-def measure_aggregate(cfg, out, aggregate, binary, jobs, ledger=None, previous=None):
+def measure_catalog(cfg, out, aggregate, binary, slots, ledger=None, previous=None, out_of_time=None):
+    """The measurement of each distinct selection of every region, keyed by its signature. A regional selection a
+    build of failed, or had not ended once `out_of_time` (regional_deadline's) said so, is left out; a failed build of
+    the aggregate's raises ValueError."""
     files = cfg["files"]
     previous = previous or {}
     ledger = ledger or Ledger(None, LEDGER_HOLDER, tempfile.gettempdir())
-    unique = {signature(paths, files): (sel, paths) for sel, paths in selections(cfg, aggregate, files)}
+    regions = [aggregate] + [r for r in cfg["axes"]["region"]["values"] if r != aggregate]
+    unique = {}
+    for region in regions:
+        for sel, paths in selections(cfg, region, files):
+            unique.setdefault(signature(paths, files), (sel, paths))
+    required = {signature(paths, files) for _, paths in selections(cfg, aggregate, files)}
 
     def uses_core(key):
         return any(os.path.basename(p) == CORE_CHAINS for p in unique[key][1])
@@ -347,62 +446,73 @@ def measure_aggregate(cfg, out, aggregate, binary, jobs, ledger=None, previous=N
         sel, paths = unique[key]
         label = "/".join(sel[a] for a in ("region",) + indexes.AXES)
         caps = (None,) if uses_core(key) else (None, LEAN_DEVICE_CAP_BYTES)
-        return [Task((key, cap), label, paths, previous_need_kib(previous, label), deadline_seconds(paths, files), cap)
-                for cap in caps]
+        return [Task((key, cap), label, paths, previous_need_kib(previous, label), deadline_seconds(paths, files), cap,
+                     key in required) for cap in caps]
 
-    # Start long single-threaded cores first so they do not form a tail behind short format 3 builds.
+    # One queue for every region, the longest build first, so that no long single-threaded core forms a tail
+    # behind the short format 3 builds.
     def build_cost(key):
-        return uses_core(key), sum(weights(unique[key][1], files).values())
+        return sum(weights(unique[key][1], files).values()) * (CORE_COST_FACTOR if uses_core(key) else 1)
 
     order = sorted(unique, key=build_cost, reverse=True)
     queue = [t for key in order for t in tasks(key)]
-    print(f"Measuring {len(unique)} device search indexes for {aggregate} in {len(queue)} builds", flush=True)
+    print(f"Measuring {len(unique)} device search indexes for {len({sel['region'] for sel, _ in unique.values()})} "
+          f"regions in {len(queue)} builds", flush=True)
     widest = {}
-    measured = measure_all(out, binary, queue, jobs, ledger, widest)
+    measured = measure_all(out, binary, queue, slots, ledger, widest, out_of_time=out_of_time)
     wide = [t for t in queue if t.memory_cap == LEAN_DEVICE_CAP_BYTES and widest.get(t.key, 0) > WIDE_MERGE_RATIO]
     if wide:
         print(f"Measuring every budget of {len(wide)} selections whose runs exceed {WIDE_MERGE_RATIO}x the fan-in",
               flush=True)
-        measured.update(measure_all(out, binary, [Task((t.key[0], cap), t.label.split(" ")[0], t.paths, t.need_kib,
-                                                       t.limit, cap) for t in wide for cap in INTERMEDIATE_DEVICE_CAPS],
-                                    jobs, ledger))
-    # The figures cover every device: the largest of each field over the caps a selection was built under.
-    return {key: {field: max(budget[field] for (k, _), budget in measured.items() if k == key) for field in FIELDS}
-            for key in order}
+        wide = [Task((t.key[0], cap), t.label.split(" ")[0], t.paths, t.need_kib, t.limit, cap, t.required)
+                for t in wide for cap in INTERMEDIATE_DEVICE_CAPS]
+        measured.update(measure_all(out, binary, wide, slots, ledger, out_of_time=out_of_time))
+    # The figures cover every device: the largest of each field over the caps a selection was built under. A
+    # selection with a build missing has none.
+    builds = {}
+    for task in queue + wide:
+        builds.setdefault(task.key[0], []).append(measured.get(task.key))
+    return {key: {field: max(budget[field] for budget in builds[key]) for field in FIELDS}
+            for key in order if None not in builds[key]}
 
 
 def publish(cfg, out, aggregate, binary, jobs, *, measured=None):
+    """Every region's search_budgets rows from `measured` (measure_catalog's), measured here when None. A regional
+    row without a measurement is projected from the aggregate's figure, and logged. A shipped regional core gives
+    its exact installed bytes."""
     start = time.monotonic()
     files = cfg["files"]
-    aggregate_rows = list(selections(cfg, aggregate, files))
+    rows = {region: list(selections(cfg, region, files)) for region in cfg["axes"]["region"]["values"]}
     if measured is None:
-        measured = measure_aggregate(cfg, out, aggregate, binary, jobs)
-    expected = {signature(paths, files) for _, paths in aggregate_rows}
-    if not isinstance(measured, dict) or measured.keys() != expected:
-        raise ValueError("Device measurements do not match the complete aggregate input")
+        measured = measure_catalog(cfg, out, aggregate, binary, jobs)
+    required = {signature(paths, files) for _, paths in rows[aggregate]}
+    known = {signature(paths, files) for region_rows in rows.values() for _, paths in region_rows}
+    if not isinstance(measured, dict) or not required <= measured.keys() <= known:
+        raise ValueError("Device measurements do not match the complete aggregate input and this build's regions")
     for budget in measured.values():
         checked(budget)
     sources = {}
     table = {}
-    for sel, paths in aggregate_rows:
+    for sel, paths in rows[aggregate]:
         key = "/".join(sel[a] for a in indexes.AXES)
         budget = measured[signature(paths, files)]
         sources[key] = (budget, weights(paths, files))
         table[f"{aggregate}/{key}"] = budget
 
     search = cfg["search_index"]
-    for region in cfg["axes"]["region"]["values"]:
+    projected = []
+    for region, region_rows in rows.items():
         if region == aggregate:
             continue
-        for sel, paths in selections(cfg, region, files):
+        for sel, paths in region_rows:
             key = "/".join(sel[a] for a in indexes.AXES)
-            exact = measured.get(signature(paths, files))
-            if exact is not None:
-                table[f"{region}/{key}"] = exact
-                continue
-            base, inputs = sources[key]
-            regional = weights(paths, files)
-            budget = {field: project(base[field], inputs, regional) for field in FIELDS}
+            budget = measured.get(signature(paths, files))
+            if budget is None:
+                base, inputs = sources[key]
+                budget = {field: project(base[field], inputs, weights(paths, files)) for field in FIELDS}
+                projected.append(f"{region}/{key}")
+            else:
+                budget = dict(budget)
             if any(all(sel[k] == v for k, v in spec.items()) for spec in search["shipped"]):
                 directory = indexes.substitute(search["dir"], sel)
                 if all(f"{directory}/{name}" in files for name in search["files"]):
@@ -412,7 +522,10 @@ def publish(cfg, out, aggregate, binary, jobs, *, measured=None):
                     if shipped is not None:
                         budget["search_bytes"] = shipped
             table[f"{region}/{key}"] = checked(budget)
-    print(f"Published {len(table)} device search budgets in {time.monotonic() - start:.1f}s", flush=True)
+    for row in projected:
+        print(f"{row}: no device measurement; its figures are a projection from {aggregate}'s", flush=True)
+    print(f"Published {len(table)} device search budgets, {len(projected)} of them projected, in "
+          f"{time.monotonic() - start:.1f}s", flush=True)
     return dict(sorted(table.items()))
 
 
@@ -425,14 +538,16 @@ if __name__ == "__main__":
     parser.add_argument("--scratch-ledger", default="", help="claims shared with the patch scheduler")
     parser.add_argument("--scratch-reserve-kib", type=int, default=0, help="room other writers may still take")
     parser.add_argument("--previous-catalog", default="", help="the previous night's configurations.json")
+    parser.add_argument("--wide-after", default="", help="a build per CPU at once from when this file exists, and "
+                        f"no regional build {REGIONAL_SECONDS_AFTER_COMPRESSION}s after it was written")
     args = parser.parse_args()
     cfg = json.loads((args.out / "configurations.json").read_bytes())
     cpus = indexes.cpu_budget()
-    cfg["files"] = aggregate_files(cfg, args.out, args.aggregate_region, cpus)
+    cfg["files"] = search_files(cfg, args.out, cpus)
     ledger = Ledger(args.scratch_ledger, LEDGER_HOLDER, tempfile.gettempdir(), args.scratch_reserve_kib)
     try:
-        result = measure_aggregate(cfg, args.out, args.aggregate_region, args.binary,
-                                   max(1, cpus // DEVICE_JOB_DIVISOR), ledger, previous_budgets(args.previous_catalog))
+        result = measure_catalog(cfg, args.out, args.aggregate_region, args.binary, device_slots(cpus, args.wide_after),
+                                 ledger, previous_budgets(args.previous_catalog), regional_deadline(args.wide_after))
     finally:
         ledger.close()
     partial = Path(str(args.result) + ".part")

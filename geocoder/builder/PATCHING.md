@@ -740,36 +740,47 @@ files become the installed index and count toward `search_bytes` only.
 Filesystem allocation units and directory overhead depend on the device.
 
 On a fresh or patch night, the device job starts at raw build exit beside the
-shipped search job. It atomically writes a private result keyed by the SHA-256
-signature of each distinct aggregate input. The compressor reads the result
-after the job reports success and checks its complete key set against the raw
-file hashes it is publishing. It then projects the regional figures using the
-shipped files it actually took. After a failed or timed-out device job the
-compressor writes the catalog without `search_budgets` and exits 4: the
-nightly uploads the dated build whole, so the next night patches from it, but
-holds it as the admin boundary gate does (`latest.json` keeps the build
-before, the cleanup keeps every build) and fails the run at its end, which the
-watchdog retries. Standalone compression can measure synchronously.
+shipped search job. It measures every region's selections and atomically writes
+a private result keyed by the SHA-256 signature of each distinct input. The
+compressor reads the result after the job reports success and checks it against
+the raw file hashes it is publishing: every aggregate input measured, no key
+outside the build's selections. Each row takes its measurement; a regional row
+without one keeps a projection (below), logged. After a failed or timed-out
+device job the compressor writes the catalog without `search_budgets` and
+exits 4: the nightly uploads the dated build whole, so the next night patches
+from it, but holds it as the admin boundary gate does (`latest.json` keeps the
+build before, the cleanup keeps every build) and fails the run at its end,
+which the watchdog retries. Standalone compression can measure synchronously.
 
 The device job runs on the budget's CPUs (`cpu_budget.sh --cpus`: the first in
 the job's affinity, as many as its CPU quota allows), one build per four of
-them at once. Each step that starts while it runs is pinned to the same CPUs.
-Its builds and the hashing of their inputs run at idle priority (`SCHED_IDLE`).
-With no more CPUs than its quota the job is never throttled, so the device
-builds take only the CPU time that compression, the place search and the
-patches leave, and add none of theirs to it. The process that schedules the
-builds keeps its priority: it takes the scratch ledger's lock (below), which
-the patch scheduler waits for, and at idle priority it could hold the lock
-while the CPUs serve everything else first.
+them at once until compression has ended (the compressor writes
+`device-budgets.waiting`), then one per CPU. One queue holds every region's
+builds, the longest first: a core takes about three times a format 3 build's
+CPU time per input byte. Each step that starts while it runs is pinned to the
+same CPUs. Its builds and the hashing of their inputs run at idle priority
+(`SCHED_IDLE`). Each build is the first process the kernel ends should memory
+run out (`oom_score_adj` 1000): a runaway build fails, not a patch job. With no more CPUs than its quota the job is never throttled,
+so the device builds take only the CPU time that compression, the place search
+and the patches leave, and add none of theirs to it. The process that schedules
+the builds keeps its priority: it takes the scratch ledger's lock (below),
+which the patch scheduler waits for, and at idle priority it could hold the
+lock while the CPUs serve everything else first.
 
 Each build has a deadline: the compressor's child deadline for the bytes the
 search reads, counted in the time the build ran or was blocked, never the time
 it waited for a CPU (sampled from `/proc` as it runs). A build past it is
-killed and reaped. The first failure kills and reaps the running builds and
+killed and reaped. A regional build that fails, cannot start or cannot get its
+scratch is logged and its selection keeps the projection; the others run on.
+The first failure of an aggregate build kills and reaps the running builds and
 leaves the queued ones unstarted, so the job's status comes at once. The job
 itself has no time limit: the compressor waits for it at most
-`--late-search-timeout` seconds once everything else is compressed, and the
-compress step then ends its session. A build is admitted by its
+`--late-search-timeout` seconds (an hour) once everything else is compressed,
+and the compress step then ends its session. So that hung regional builds,
+however many, never use up that wait, the regional builds stop half an hour
+after compression has ended (the mtime of `device-budgets.waiting`): those
+still running are killed and reaped, those queued never start, and each is
+logged and keeps the projection. The aggregate's builds run on. A build is admitted by its
 installed index plus peak scratch: the previous night's published figure for
 its selection with a quarter added, or 6 GiB without one (planet Max measured
 5.28 GB). The device builds share the scratch volume with the patch jobs
@@ -783,7 +794,7 @@ waits for them; one that cannot fit even then fails.
 The publisher runs `place-search measure-device SET NEW_INDEX` on Linux. It
 opens a fresh index through the binding's regional engine choice with portable
 metadata, one thread and the default 16 MiB sort. It measures every distinct
-search input in the aggregate region, comparing file names and SHA-256 hashes
+search input in every region, comparing file names and SHA-256 hashes
 for the complete flat dataset of a core. Its string-directory footprint affects
 the available sort memory even for an address tier whose strings are never
 searched. Format 3 can omit reverse-only street and address data from this
@@ -811,23 +822,22 @@ inputs installed the same bytes at every budget from 8 to 16 MiB and peaked at
 The notable selections with all names spilled 64 places runs at 8 MiB, exactly
 the fan-in.
 
-For regions with distinct inputs, the publisher scales each aggregate figure
-by the largest regional share of the place rows, hidden place rows, admin
-polygons, polygon names
-retained alongside their English labels, POI rows, primary-name pools and
-localized name bundles. For a regional input of length
+A regional selection whose builds failed or timed out keeps a projection: the
+publisher scales the aggregate's figure for it by the largest regional share of
+the place rows, hidden place rows, admin polygons, polygon names retained
+alongside their English labels, POI rows, primary-name pools and localized
+name bundles. For a regional input of length
 `r` and its aggregate length `p`, the contribution is
 `ceil(aggregate_bytes * 5 * r / (4 * (p + 256 KiB)))`. It takes the largest
 contribution and adds 1 MiB. The denominator offset keeps a shared empty
 dictionary from assigning a whole-planet budget to every region. The margin
 and fixed allowance cover the measured differences in name density, fixed
-tables and sort runs. This is an empirical regional bound. Recheck it against
-fresh device builds across all regions when changing the formats or datasets.
-Where inputs match an aggregate measurement, use it directly. A shipped
+tables and sort runs. This is an empirical regional bound: on 2026-10-20 it
+was never below a device build, a median 1.98 times one. A shipped
 regional core provides its exact installed size from the payload files and the
 portable form of `search_meta.json`, when the dataset fingerprint there matches
-the selection's files; a core built from other files keeps the projection. Its
-scratch still uses the device rule.
+the selection's files; a core built from other files keeps the row's own
+figure. Its scratch is the row's own figure, measured as any other's.
 
 On planet-b, the eleven format 14 files for Addresses (full mode, all
 POIs) total 680.20 MiB to download with zstd 1.5.7 at level 18 and
