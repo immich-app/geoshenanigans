@@ -72,9 +72,11 @@ are.
 --late-budgets takes PREFIX.json only after PREFIX.status reports success. Those
 measurements run at idle priority, beside this run and the place search, so the
 wait for them, --late-search-timeout seconds, starts once everything else is
-compressed. On failure, timeout, a malformed result or a mismatch
-with the compressed inputs the catalog is written without search_budgets and the
-status is 4 (ahead of 3): the nightly then publishes the build but holds it.
+compressed. PREFIX.waiting is written then: from it the measurements take a
+build per CPU (search_budgets.py --wide-after). On failure, timeout, a
+malformed result or a mismatch with the compressed inputs the catalog is
+written without search_budgets and the status is 4 (ahead of 3): the nightly
+then publishes the build but holds it.
 
 --late-search: the place search indexes (every file under a region's
 search/ dir) are still being built beside this run. Everything else is
@@ -709,6 +711,8 @@ def main():
                         status_path = pending_budgets + ".status"
                         if budgets_deadline is None and not running and not late:
                             budgets_deadline = time.monotonic() + opts.late_search_timeout
+                            # The measurements may take every CPU now (search_budgets.py --wide-after).
+                            open(pending_budgets + ".waiting", "w").close()
                         if os.path.isfile(status_path) and os.path.getsize(status_path):
                             with open(status_path) as f:
                                 device_status = f.read().strip()

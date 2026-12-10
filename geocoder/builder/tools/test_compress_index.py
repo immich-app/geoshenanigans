@@ -805,6 +805,29 @@ sut.compress = compress
         self.assertEqual(code, 0)
         self.assertIn("planet/full/geo_cells.bin", cfg["files"])
 
+    # Once only the measurements are left, it says so (PREFIX.waiting): they then take a build per CPU
+    # (search_budgets.py --wide-after). Not before: the place search's files are still to come.
+    def test_says_when_it_waits_for_the_measurements_alone(self):
+        search, prefix = (os.path.join(self.tmp.name, name) for name in ("place-search.status", "device-budgets"))
+        child = self.start_late_run("--late-budgets", prefix, "--late-search", search, "--late-search-timeout", "30")
+        deadline = time.monotonic() + 15
+        while not os.path.exists(self.path("planet/full/geo_cells.bin.zst")) and child.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        time.sleep(1)
+        self.assertIsNone(child.poll())
+        self.assertFalse(os.path.exists(prefix + ".waiting"))
+        write(search, b"0")
+        deadline = time.monotonic() + 15
+        while not os.path.exists(prefix + ".waiting") and child.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(os.path.exists(prefix + ".waiting"))
+        self.assertIsNone(child.poll())
+        write(prefix + ".json", b"{}")
+        write(prefix + ".status", b"0")
+        code, cfg, _ = self.late_run_result(child)
+        self.assertEqual(code, 0)
+        self.assertIn("planet/full/geo_cells.bin", cfg["files"])
+
     # The nightly holds such a build but uploads it whole, tomorrow's patch base: its catalog is written, with no
     # search budget the measurements did not give.
     def test_missing_failed_or_unreadable_budget_results_write_the_catalog_without_budgets(self):

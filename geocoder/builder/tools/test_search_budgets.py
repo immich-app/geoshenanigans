@@ -402,6 +402,27 @@ class DeviceRunnerTest(unittest.TestCase):
         self.assertRegex(printed.getvalue(), r"europe/ok2/exact/none/en: .*project")
         self.assertNotRegex(printed.getvalue(), r"europe/ok1/exact/none/en: .*project")
 
+    # While compression runs, the builds take a quarter of the budget's CPUs; once only they are left (compress_index.py
+    # writes --wide-after's file), one per CPU.
+    def test_builds_widen_to_one_per_cpu_once_compression_has_ended(self):
+        import threading
+        marker = self.root / "device-budgets.waiting"
+        slots = sut.device_slots(8, str(marker))
+        self.assertEqual(slots(), 2)
+        timer = threading.Timer(1.2, marker.touch)
+        start = time.time()
+        timer.start()
+        self.addCleanup(timer.cancel)
+        self.assertIsNone(self.publish(["ok1", "ok2", "ok3", "ok4", "ok5"], jobs=slots, delay="0.5"))
+        self.assertEqual(slots(), 8)
+        ended = {pid: float(at) for _, pid, _, at in self.lines("end")}
+        spans = [(float(at), ended[pid]) for _, pid, _, at, _ in self.lines("start")]
+
+        def most_at_once(after, before):
+            return max(sum(a <= t < b for a, b in spans) for t, _ in spans if after <= t < before)
+        self.assertLessEqual(most_at_once(start, start + 1.2), 2)
+        self.assertGreater(most_at_once(start + 1.2, float("inf")), 2)
+
     def test_builds_whose_scratch_does_not_fit_together_run_one_after_the_other(self):
         from scratch_ledger import Ledger
         previous = {f"planet/{n}/exact/none/en": {"search_bytes": 4 << 20, "search_scratch": 0} for n in ("ok1", "ok2")}

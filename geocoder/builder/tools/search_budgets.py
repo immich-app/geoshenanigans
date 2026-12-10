@@ -48,7 +48,9 @@ REGIONAL_MARGIN_DENOMINATOR = 4
 PORTABLE_CORE_FIELDS = ("entities", "terms", "postings", "bytes", "dataset")
 
 # Background measurements take the CPU time the night's other work leaves (their builds and the hashing of their
-# inputs at idle priority on the job's CPUs), one build per DEVICE_JOB_DIVISOR CPUs of its budget at once.
+# inputs at idle priority on the job's CPUs), one build per DEVICE_JOB_DIVISOR CPUs of its budget at once while
+# compression runs, then one per CPU. Fewer at once while the night's foreground holds the CPUs keeps the long
+# cores ahead of the many short builds that would otherwise share the CPU time it leaves.
 DEVICE_JOB_DIVISOR = 4
 # Per byte of REGIONAL_INPUTS a core takes about three times a format 3 build's CPU time: a median 319 against
 # 111 s/GB over every regional build of 2026-10-20.
@@ -188,6 +190,24 @@ class Task:
         self.required = required
 
 
+class Slots:
+    """How many builds may run at once: `narrow`, or `wide` once the file `wide_after` exists."""
+
+    def __init__(self, narrow, wide, wide_after):
+        self.narrow = narrow
+        self.wide = wide
+        self.wide_after = wide_after
+
+    def __call__(self):
+        return self.wide if self.wide_after and os.path.exists(self.wide_after) else self.narrow
+
+
+def device_slots(cpus, wide_after):
+    """A build per DEVICE_JOB_DIVISOR CPUs of the budget, and one per CPU once `wide_after` exists: compression has
+    ended (compress_index.py --late-budgets)."""
+    return Slots(max(1, cpus // DEVICE_JOB_DIVISOR), cpus, wide_after)
+
+
 def usage(pid):
     """Process `pid`'s CPU seconds, its ended threads' included, and whether a thread of it is runnable: running or
     waiting for a CPU."""
@@ -283,16 +303,16 @@ def fall_back(task, error):
 
 def measure_all(out, binary, tasks, slots, ledger, widest=None, poll=POLL_SECONDS):
     """Each task's measurement, keyed by task.key, and in `widest` the most runs a sort of it spilled as a multiple of
-    its fan-in. Up to `slots` builds run at once, each only while the ledger admits its scratch. A failed build that is
-    not required is logged and left out. The first failure of a required one kills and reaps the running builds and
-    leaves the queued ones unstarted."""
+    its fan-in. Up to `slots` builds run at once (a number, or a callable asked each time a build could start), each
+    only while the ledger admits its scratch. A failed build that is not required is logged and left out. The first
+    failure of a required one kills and reaps the running builds and leaves the queued ones unstarted."""
     widest = {} if widest is None else widest
     queued = list(tasks)
     running = []
     results = {}
     try:
         while queued or running:
-            while queued and len(running) < slots:
+            while queued and len(running) < (slots() if callable(slots) else slots):
                 task = queued[0]
                 verdict = ledger.claim(task.need_kib)
                 if verdict is Admission.NEVER:
@@ -361,7 +381,7 @@ def previous_budgets(path):
         return {}
 
 
-def measure_catalog(cfg, out, aggregate, binary, jobs, ledger=None, previous=None):
+def measure_catalog(cfg, out, aggregate, binary, slots, ledger=None, previous=None):
     """The measurement of each distinct selection of every region, keyed by its signature. A regional selection a
     build of failed is left out; a failed build of the aggregate's raises ValueError."""
     files = cfg["files"]
@@ -394,14 +414,14 @@ def measure_catalog(cfg, out, aggregate, binary, jobs, ledger=None, previous=Non
     print(f"Measuring {len(unique)} device search indexes for {len({sel['region'] for sel, _ in unique.values()})} "
           f"regions in {len(queue)} builds", flush=True)
     widest = {}
-    measured = measure_all(out, binary, queue, jobs, ledger, widest)
+    measured = measure_all(out, binary, queue, slots, ledger, widest)
     wide = [t for t in queue if t.memory_cap == LEAN_DEVICE_CAP_BYTES and widest.get(t.key, 0) > WIDE_MERGE_RATIO]
     if wide:
         print(f"Measuring every budget of {len(wide)} selections whose runs exceed {WIDE_MERGE_RATIO}x the fan-in",
               flush=True)
         wide = [Task((t.key[0], cap), t.label.split(" ")[0], t.paths, t.need_kib, t.limit, cap, t.required)
                 for t in wide for cap in INTERMEDIATE_DEVICE_CAPS]
-        measured.update(measure_all(out, binary, wide, jobs, ledger))
+        measured.update(measure_all(out, binary, wide, slots, ledger))
     # The figures cover every device: the largest of each field over the caps a selection was built under. A
     # selection with a build missing has none.
     builds = {}
@@ -473,13 +493,14 @@ if __name__ == "__main__":
     parser.add_argument("--scratch-ledger", default="", help="claims shared with the patch scheduler")
     parser.add_argument("--scratch-reserve-kib", type=int, default=0, help="room other writers may still take")
     parser.add_argument("--previous-catalog", default="", help="the previous night's configurations.json")
+    parser.add_argument("--wide-after", default="", help="a build per CPU at once from when this file exists")
     args = parser.parse_args()
     cfg = json.loads((args.out / "configurations.json").read_bytes())
     cpus = indexes.cpu_budget()
     cfg["files"] = search_files(cfg, args.out, cpus)
     ledger = Ledger(args.scratch_ledger, LEDGER_HOLDER, tempfile.gettempdir(), args.scratch_reserve_kib)
     try:
-        result = measure_catalog(cfg, args.out, args.aggregate_region, args.binary, max(1, cpus // DEVICE_JOB_DIVISOR),
+        result = measure_catalog(cfg, args.out, args.aggregate_region, args.binary, device_slots(cpus, args.wide_after),
                                  ledger, previous_budgets(args.previous_catalog))
     finally:
         ledger.close()

@@ -1286,14 +1286,24 @@ jobs:
       # time the rest leaves; the process that schedules them does not, as it
       # takes the scratch ledger's lock the patch jobs wait for. Their scratch
       # leaves compression's and the place search's (scratch_reserve.sh) and
-      # shares the rest with the patch jobs (scratch_ledger.py).
+      # shares the rest with the patch jobs (scratch_ledger.py). They build
+      # every region's selections in one queue, longest first: a build per
+      # four CPUs at once, then one per CPU once compression has ended
+      # (compress_index.py writes device-budgets.waiting then). On the
+      # 2026-10-20 planet that is 576 builds, about 15,000 CPU seconds, each
+      # under 28 MiB of private memory: the patch step's reserve of 512 MiB
+      # per four CPUs holds them. On the runner (the 2026-12-08 night's CPU
+      # use under its 64-CPU quota) they end 2 to 4 minutes after compression,
+      # at most 1.5 minutes later than the planet's alone, well inside the
+      # hour compression waits; with a build per four CPUs throughout they
+      # would end 6 to 13 minutes after it.
       - name: Build place search indexes
         env:
           WORKDIR: ${{ steps.setup.outputs.workdir }}
           RUNNER_TEMP: ${{ runner.temp }}
         run: |
           TOOLS="$GITHUB_WORKSPACE/geocoder/builder/tools"
-          rm -f "$WORKDIR"/device-budgets.{json,json.part,status,failed,pid}
+          rm -f "$WORKDIR"/device-budgets.{json,json.part,status,failed,pid,waiting}
           CPUS=$("$TOOLS/cpu_budget.sh" --cpus)
           echo "$CPUS" > "$WORKDIR/budget.cpus"
           taskset -pc "$CPUS" $$ > /dev/null
@@ -1310,6 +1320,7 @@ jobs:
             --scratch-reserve-kib "$("$TOOLS/scratch_reserve.sh" --place-search "$WORKDIR/place-search.status" \
               --compression "$WORKDIR/output")" \
             --previous-catalog "$WORKDIR/prev-state/configurations.json" \
+            --wide-after "$WORKDIR/device-budgets.waiting" \
             > "$WORKDIR/device-budgets.log" 2>&1 < /dev/null &
           echo "$!" > "$WORKDIR/device-budgets.pid"
           # The inner script expands its own arguments ($0 is the status file).
