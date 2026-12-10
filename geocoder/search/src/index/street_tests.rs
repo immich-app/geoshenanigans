@@ -1645,6 +1645,46 @@ fn an_addr_city_near_a_left_out_part_takes_every_name_of_its_boundary() {
 }
 
 #[test]
+fn a_postcode_in_a_left_out_part_is_under_its_boundary() {
+    use crate::{
+        profile::{MatchMode, Profile, SearchRequest},
+        query::exec::CoreSearch,
+        result::ResultKind,
+    };
+    // Weston keeps a part far off; the builder flags the part postcode 2611 lies in. Nominatim's
+    // parent of a postcode is the finest area round it, every part of an area's object counting
+    // (getNearFeatures on location_area_large), so "2611 Weston" finds the code.
+    let tmp = TempDir::new("postcode-in-a-left-out-part");
+    let mut f = Geo::default();
+    let australia = f.boundary("Australia", 2, [0., 0., 1., 1.]);
+    f.country(australia, *b"AU");
+    let weston = f.boundary("Weston", 8, [0., 0., 0.1, 0.1]);
+    let island = f.boundary_part(weston, [0.6, 0.6, 0.7, 0.7]);
+    f.secondary_part(island, weston);
+    f.postcode_centroid("2611", *b"AU", 0.65, 0.65);
+    let full = filed_fixture(&tmp.0, f, &[], &[]);
+    let set = tmp.0.join("data");
+    let geo = query_server::Index::load(
+        set.to_str().unwrap(),
+        query_server::DEFAULT_STREET_CELL_LEVEL,
+        query_server::DEFAULT_ADMIN_CELL_LEVEL,
+        query_server::DEFAULT_SEARCH_DISTANCE,
+    )
+    .unwrap();
+    let engine = CoreSearch::full(&full, &geo, &set).unwrap();
+    let req = SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new("2611 Weston", Profile::Full) };
+    let codes: Vec<_> = engine
+        .search(&req)
+        .unwrap()
+        .results
+        .iter()
+        .filter(|h| h.result.kind == ResultKind::Postcode)
+        .map(|h| h.result.name.to_string())
+        .collect();
+    assert_eq!(codes, ["2611"]);
+}
+
+#[test]
 fn a_house_shows_an_addr_place_that_names_no_place_it_was_filed_under() {
     use crate::{
         profile::{MatchMode, Profile, SearchRequest},

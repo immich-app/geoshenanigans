@@ -470,6 +470,9 @@ pub(super) fn build(
         let parent = areas
             .iter()
             .filter_map(|&slot| {
+                // A part search leaves out is no entity: Nominatim's parent is the whole object, which
+                // the part search keeps stands for.
+                let slot = geo.kept_part(slot).unwrap_or(slot);
                 let id = core_ids[K::Area as usize][slot as usize];
                 let poly = geo.admin_polygon(slot)?;
                 let centre = names.labels.label(slot)?;
