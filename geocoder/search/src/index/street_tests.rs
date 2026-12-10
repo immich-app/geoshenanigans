@@ -1703,6 +1703,20 @@ fn an_addr_city_between_the_parts_of_a_dense_boundary_keeps_its_own_words() {
 }
 
 #[test]
+fn an_addr_city_near_a_left_out_part_of_a_dense_boundary_takes_every_name_of_it() {
+    // Weston's parts fill more than a tenth of the box round them, so Nominatim's address areas
+    // hold each part as its own piece (split_geometry): a house within the tag's extent of the
+    // part the builder flags, far from the part it keeps, finds Weston by that part's piece.
+    let found = houses_of_a_bexley_address(
+        "addr-city-near-a-dense-left-out-part",
+        [0., 0., 0.5, 0.5],
+        [0.6, 0.6, 1., 1.],
+        (1.05, 1.05),
+    );
+    assert_eq!(found, [1, 1]);
+}
+
+#[test]
 fn a_postcode_in_a_left_out_part_is_under_its_boundary() {
     use crate::{
         profile::{MatchMode, Profile, SearchRequest},
