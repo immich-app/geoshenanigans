@@ -399,7 +399,10 @@ class DeviceRunnerTest(unittest.TestCase):
                                  "europe/ok1/exact/none/en": measured, "europe/ok2/exact/none/en": projected})
         self.assertEqual(len(self.lines("start")), 8)
         self.assertRegex(printed.getvalue(), r"Could not measure device search for europe/ok2/exact/none/en")
-        self.assertRegex(printed.getvalue(), r"europe/ok2/exact/none/en: .*project")
+        # The build's failure names one region of those that share its selection; the publication names each row.
+        self.assertRegex(printed.getvalue(), r"(?m)^europe/ok2/exact/none/en: no device measurement; its figures are a "
+                                             r"projection from planet's$")
+        self.assertRegex(printed.getvalue(), r"(?m)^Published 4 device search budgets, 1 of them projected, in ")
         self.assertNotRegex(printed.getvalue(), r"europe/ok1/exact/none/en: .*project")
 
     # While compression runs, the builds take a quarter of the budget's CPUs; once only they are left (compress_index.py
