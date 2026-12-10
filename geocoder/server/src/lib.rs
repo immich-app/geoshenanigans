@@ -4098,9 +4098,10 @@ impl Index {
         (areas, scan.pip.point.degrees(), country.map(|(_, code)| code.to_be_bytes()))
     }
 
-    /// A polygon inherits a computed postcode only when it contains one
-    /// postcode centroid in its own country (get_nearest_postcode).
-    pub fn sole_area_postcode(&self, poly: &AdminPolygon, bounds: [f64; 4], country: [u8; 2]) -> Option<Cow<'_, str>> {
+    /// An area inherits a computed postcode only when its polygons, `bounds`
+    /// round them, contain one postcode centroid in its own country
+    /// (get_nearest_postcode).
+    pub fn sole_area_postcode(&self, polys: &[AdminPolygon], bounds: [f64; 4], country: [u8; 2]) -> Option<Cow<'_, str>> {
         let pc = self.postcode_centroids.as_ref()?;
         let [south, west, north, east] = bounds;
         let rect = s2::rect::Rect::from_degrees(south, west, north, east);
@@ -4114,7 +4115,7 @@ impl Index {
                 if c.country_code == cc
                     && (south..=north).contains(&lat)
                     && (west..=east).contains(&lon)
-                    && self.admin_geometry.contains_once(poly, AdminPoint::new(lat, lon))
+                    && polys.iter().any(|poly| self.admin_geometry.contains_once(poly, AdminPoint::new(lat, lon)))
                 {
                     multiple |= found.replace(c.postcode_id).is_some_and(|prev| prev != c.postcode_id);
                 }

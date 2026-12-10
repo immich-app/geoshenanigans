@@ -121,16 +121,16 @@ impl<'a> Codes<'a> {
             .or_else(|| {
                 let country = row.country_code?.map(|b| b.to_ascii_uppercase());
                 if let Some(e) = entity.filter(|e| e.kind() == EntityKind::Area) {
-                    let p = geo.admin_polygon(e.record())?;
+                    // Nominatim reads an area's whole geometry, every part of its object.
+                    let parts: Vec<_> = records.object_parts(e.record()).filter_map(|s| geo.admin_polygon(s)).collect();
                     if !codes().any(|(_, _, pc, _)| {
+                        let at = query_server::AdminPoint::new(pc.point.0, pc.point.1);
                         pc.country_code == row.country_code
-                            && geo
-                                .admin_geometry
-                                .contains_once(&p, query_server::AdminPoint::new(pc.point.0, pc.point.1))
+                            && parts.iter().any(|p| geo.admin_geometry.contains_once(p, at))
                     }) {
                         return None;
                     }
-                    return Some(geo.sole_area_postcode(&p, bounds(row.bbox?, 0.).0, country)?.into_owned());
+                    return Some(geo.sole_area_postcode(&parts, bounds(row.bbox?, 0.).0, country)?.into_owned());
                 }
                 let way = target.way().and_then(|i| Some((i as usize, geo.streets.as_ref()?.row(i)?)));
                 let addr = entity
@@ -321,5 +321,57 @@ mod tests {
         assert_eq!(cost(&row, 0, false, false), None);
         row.rank_address = 10;
         assert_eq!(cost(&row, 0, false, false), Some(0.));
+    }
+
+    #[test]
+    fn an_area_takes_the_one_code_of_its_whole_object() {
+        // Each village keeps its western part; the builder flags its eastern one. Nominatim gives
+        // an area the one postcode inside its whole geometry, every part of its object
+        // (get_nearest_postcode), and none where its parts hold two.
+        let tmp = TempDir::new("postcode-object-parts");
+        let mut f = Geo::default();
+        let one = f.place_area("One Village", 1, [0.2, 0.2, 0.4, 0.4]);
+        let part = f.boundary_part(one, [0.2, 0.6, 0.4, 0.8]);
+        f.secondary_part(part, one);
+        f.postcode_centroid("12345", *b"US", 0.3, 0.7);
+        let two = f.place_area("Two Village", 1, [0.6, 0.2, 0.8, 0.4]);
+        let part = f.boundary_part(two, [0.6, 0.6, 0.8, 0.8]);
+        f.secondary_part(part, two);
+        f.postcode_centroid("12346", *b"US", 0.7, 0.3);
+        f.postcode_centroid("12347", *b"US", 0.7, 0.7);
+        let geo = f.load(&tmp.0);
+        let records = CoreRecords::open(&geo, &tmp.0).unwrap();
+        let req = SearchRequest::new("", Profile::Full);
+        let price = |village: u32, code: &str, at: (f64, f64)| {
+            let record = |point: (f64, f64), bbox| EntityRecord {
+                point,
+                bbox: Some(bbox),
+                category: Category { class: "place".into(), typ: "village".into() },
+                rank_search: 19,
+                rank_address: 19,
+                name: code.to_owned().into(),
+                importance: 0.,
+                country_code: Some(*b"us"),
+                tags: None,
+                osm: None,
+            };
+            let centre = BBox { min_lat: at.0, min_lon: at.1, max_lat: at.0, max_lon: at.1 };
+            let codes = Codes(vec![(0, EntityRef::new(EntityKind::Postcode, 0).unwrap(), record(at, centre), 0.)]);
+            let (south, north) = if village == one { (0.2, 0.4) } else { (0.6, 0.8) };
+            let whole = BBox { min_lat: south, min_lon: 0.2, max_lat: north, max_lon: 0.8 };
+            let data = SearchData { postcodes: Weighted(vec![(code.to_owned(), 0.)]), ..Default::default() };
+            let reading = address::Reading {
+                req: &req,
+                data: &data,
+                penalty: 0.,
+                expected: 0,
+                context: false,
+                country_found: false,
+            };
+            let target = Target::Entity(EntityRef::new(EntityKind::Area, village).unwrap());
+            codes.cost(&records, &record((south + 0.1, 0.3), whole), target, reading)
+        };
+        assert_eq!(price(one, "12345", (0.3, 0.7)), Some(0.));
+        assert_eq!(price(two, "12346", (0.7, 0.3)), Some(MISMATCH_POSTCODE_PENALTY));
     }
 }
