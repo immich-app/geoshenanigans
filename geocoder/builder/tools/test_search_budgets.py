@@ -458,6 +458,30 @@ class DeviceRunnerTest(unittest.TestCase):
         self.assertIn("planet/ok2/exact/none/en", str(error))
         self.assertEqual(len(self.lines("start")), 2)
 
+    # A regional selection whose scratch the volume can never hold keeps the projection; the planet's builds run.
+    def test_a_regional_build_with_no_room_for_its_scratch_keeps_the_projection(self):
+        import contextlib
+        import io
+        from unittest import mock
+        from scratch_ledger import Ledger
+        cfg, out = self.catalog(["ok1"], regions=("planet", "europe"))
+        # Europe has no previous figure: it is admitted at the planet bound, more than the volume has free.
+        previous = {"planet/ok1/exact/none/en": {"search_bytes": 4 << 20, "search_scratch": 0}}
+        free = sut.DEVICE_BUILD_BOUND_KIB - 1
+        self.assertLess(sut.previous_need_kib(previous, "planet/ok1/exact/none/en"), free)
+        ledger = Ledger(None, "device", str(self.root), free=lambda _: free)
+        printed = io.StringIO()
+        with mock.patch.dict(os.environ, FAKE_LOG=str(self.log), FAKE_DELAY="0"), contextlib.redirect_stdout(printed):
+            measured = sut.measure_catalog(cfg, out, "planet", str(self.binary), 1, ledger=ledger, previous=previous)
+            table = sut.publish(cfg, out, "planet", None, 1, measured=measured)
+        built = {"search_bytes": 1, "search_scratch": 2}
+        self.assertEqual(table, {"planet/ok1/exact/none/en": built,
+                                 "europe/ok1/exact/none/en": {f: sut.project(built[f], {}, {}) for f in sut.FIELDS}})
+        self.assertEqual([line[2] for line in self.lines("start")], ["ok1.bin", "ok1.bin"])
+        self.assertRegex(printed.getvalue(), r"europe/ok1/exact/none/en: it needs \d+ KiB of scratch, more than the "
+                                             r"volume has free.*; its rows keep the projection")
+        self.assertEqual(ledger.held_kib, 0)
+
     def test_runs_past_twice_the_fan_in_at_the_least_budget_measure_every_budget(self):
         from unittest import mock
         cfg, out = self.catalog(["wide", "narrow"])
