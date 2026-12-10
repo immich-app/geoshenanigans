@@ -273,7 +273,7 @@ pub(super) fn build(
             keys: HashMap::new(),
         })
     };
-    let lookup = address_tags::NameLookup::open(out, core_n)?;
+    let lookup = address_tags::NameLookup::open(out, core_n, geo)?;
     let links = interp::build(geo, set, out, tmp, opts, &roads, || {
         Ok((open_names()?, address_tags::AreaMatches::new(&lookup)))
     })?;

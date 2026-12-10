@@ -1568,6 +1568,44 @@ fn a_house_of_an_addr_place_in_a_left_out_part_is_filed_under_its_boundary() {
 }
 
 #[test]
+fn a_house_of_an_addr_place_in_a_left_out_part_is_filed_under_its_boundary_round_a_finer_area() {
+    use crate::{
+        profile::{MatchMode, Profile, SearchRequest},
+        query::exec::CoreSearch,
+        result::ResultKind,
+    };
+    // Weststadt keeps a part far off; the builder flags the part the house of addr:place Weststadt
+    // lies in, inside the hamlet area Hof there. Nominatim measures an addr:place to the named
+    // place's whole geometry, every part of it (search_name's geometry column), so the house is
+    // filed under Weststadt, not under the finest area round it.
+    const HAMLET: u8 = 13;
+    let tmp = TempDir::new("filed-in-a-left-out-part-round-an-area");
+    let mut f = Geo::default();
+    let de = f.boundary("Germany", 2, [0., 0., 1., 1.]);
+    f.country(de, *b"DE");
+    let weststadt = f.boundary("Weststadt", 8, [0., 0., 0.3, 0.3]);
+    let part = f.boundary_part(weststadt, [0.6, 0.6, 0.8, 0.8]);
+    f.secondary_part(part, weststadt);
+    f.place_area("Hof", HAMLET, [0.65, 0.65, 0.75, 0.75]);
+    f.address("7", 0.7, 0.7, None, None);
+    let full = filed_fixture(&tmp.0, f, &[], &[&[("addr:place", "Weststadt")]]);
+    let set = tmp.0.join("data");
+    let geo = query_server::Index::load(
+        set.to_str().unwrap(),
+        query_server::DEFAULT_STREET_CELL_LEVEL,
+        query_server::DEFAULT_ADMIN_CELL_LEVEL,
+        query_server::DEFAULT_SEARCH_DISTANCE,
+    )
+    .unwrap();
+    let engine = CoreSearch::full(&full, &geo, &set).unwrap();
+    let found = engine
+        .search(&SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new("Weststadt 7", Profile::Full) })
+        .unwrap();
+    let house = &found.results[0];
+    assert_eq!((house.result.kind, house.full.display_name.as_str()), (ResultKind::House, "7, Weststadt, Germany"));
+}
+
+#[test]
 fn a_house_shows_an_addr_place_that_names_no_place_it_was_filed_under() {
     use crate::{
         profile::{MatchMode, Profile, SearchRequest},

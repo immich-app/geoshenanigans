@@ -7,10 +7,30 @@ use crate::index::{entities::EntityTable, terms::TermSource, Dictionary};
 pub(super) struct NameLookup {
     terms: Dictionary,
     entities: EntityTable,
+    /// The parts search leaves out of each object with their bounding boxes, by the part it keeps
+    /// (Index::kept_part).
+    left_out: HashMap<u32, Vec<(u32, Envelope)>>,
 }
 impl NameLookup {
-    pub fn open(dir: &Path, n: u32) -> io::Result<Self> {
-        Ok(Self { terms: Dictionary::open(dir, n, crate::profile::Profile::Full)?, entities: EntityTable::open(dir)? })
+    pub fn open(dir: &Path, n: u32, geo: &Index) -> io::Result<Self> {
+        let mut left_out: HashMap<u32, Vec<(u32, Envelope)>> = HashMap::new();
+        for slot in 0..geo.admin_polygon_count() {
+            let Some(kept) = geo.kept_part(slot) else { continue };
+            if let Some(bounds) = bounds(geo, slot) {
+                left_out.entry(kept).or_default().push((slot, bounds));
+            }
+        }
+        Ok(Self {
+            terms: Dictionary::open(dir, n, crate::profile::Profile::Full)?,
+            entities: EntityTable::open(dir)?,
+            left_out,
+        })
+    }
+
+    /// Area polygon `slot` with its bounding box `bounds`, then the parts search leaves out of its
+    /// object with theirs.
+    fn object(&self, slot: u32, bounds: Envelope) -> impl Iterator<Item = (u32, Envelope)> + '_ {
+        std::iter::once((slot, bounds)).chain(self.left_out.get(&slot).into_iter().flatten().copied())
     }
 }
 struct Candidate {
@@ -55,15 +75,21 @@ impl<'a> AreaMatches<'a> {
         let lookup = self.lookup;
         let found = self.analysis(value);
         let matches = found.candidates.get_or_insert_with(|| lookup.candidates(names, &found.keys));
+        let geo = names.records.geo;
         matches
             .iter()
             .filter(|c| c.country == cc && (PLACE_LINK_MIN_RANK..=MAX_ADDRESS_RANK).contains(&c.rank))
-            .filter(|c| envelope.gap(c.footprint) <= STREET_LINK_REACH_DEG)
             .map(|c| {
                 let d = if c.entity.kind() == K::Place {
                     envelope.distance(c.centre)
                 } else {
-                    polygon_distance(names.records.geo, c.entity, envelope, STREET_LINK_REACH_DEG)
+                    // Nominatim measures to an area's whole geometry, every part of its object
+                    // (search_name's geometry column).
+                    lookup
+                        .object(c.entity.record(), c.footprint)
+                        .filter(|&(_, b)| envelope.gap(b) <= STREET_LINK_REACH_DEG)
+                        .map(|(slot, _)| polygon_distance(geo, slot, envelope, STREET_LINK_REACH_DEG))
+                        .fold(f64::INFINITY, f64::min)
                 };
                 (d, c.entity)
             })
@@ -163,11 +189,22 @@ fn intersects(geo: &Index, candidate: &Candidate, feature: Envelope) -> bool {
     if candidate.entity.kind() == K::Place {
         return true;
     }
-    polygon_distance(geo, candidate.entity, feature, 0.) == 0.
+    polygon_distance(geo, candidate.entity.record(), feature, 0.) == 0.
 }
 
-fn polygon_distance(geo: &Index, entity: E, feature: Envelope, reach: f64) -> f64 {
-    let Some(poly) = geo.admin_polygon(entity.record()) else { return f64::INFINITY };
+/// The bounding box of polygon `slot`'s vertices; None for a polygon without rings.
+fn bounds(geo: &Index, slot: u32) -> Option<Envelope> {
+    let poly = geo.admin_polygon(slot)?;
+    let mut b = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+    geo.admin_geometry.for_each_vertex(&poly, |v| {
+        let (lat, lon) = v.degrees();
+        b = [b[0].min(lat), b[1].min(lon), b[2].max(lat), b[3].max(lon)];
+    })?;
+    (b[0] <= b[2]).then_some(Envelope(b))
+}
+
+fn polygon_distance(geo: &Index, slot: u32, feature: Envelope, reach: f64) -> f64 {
+    let Some(poly) = geo.admin_polygon(slot) else { return f64::INFINITY };
     let (lat, lon) = feature.centre();
     let p = query_server::AdminPoint::new(lat, lon);
     if geo.admin_geometry.contains_once(&poly, p) {
