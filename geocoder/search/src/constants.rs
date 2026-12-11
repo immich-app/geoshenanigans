@@ -3,6 +3,9 @@
 // ---- importance of places: W_TYPE x type base (derived from the records) + the optional
 // shipped byte (population, sitelinks, capital: the part the records cannot derive)
 pub const W_TYPE: f32 = 0.40;
+/// Type base of a small place node (model::is_small_place), below every settlement's: a city
+/// one edit off (TYPO1_TEXT) outranks one spelled exactly, a town one edit off does not.
+pub const SMALL_PLACE_TYPE_BASE: f32 = 0.05;
 /// The shipped importance byte's 255 means this much importance.
 pub const EXTRA_IMPORTANCE_MAX: f32 = 0.75;
 /// Without the shipped byte: a boundary's own area stands in for its population
@@ -714,8 +717,13 @@ pub const POINT_EXTENTS: &[(&str, &str, f64)] = &[
     ("railway", "station", 0.005),
 ];
 
-/// City through quarter are searchable by the Immich profile.
-pub const IMMICH_PLACE_TYPES: u8 = 7;
+/// City through farm are searchable by the Immich profile: the settlements and their parts, and
+/// the small places a photo outside any settlement is taken at (SMALL_PLACE_TYPES).
+pub const IMMICH_PLACE_TYPES: u8 = 10;
+/// The PlaceNode type (PLACE_NODE_FIELDS) of a locality, the first of the small places.
+pub const LOCALITY_NODE_TYPE: u8 = 7;
+/// The PlaceNode types of the localities, isolated dwellings and farms.
+pub const SMALL_PLACE_TYPES: std::ops::Range<u8> = LOCALITY_NODE_TYPE..IMMICH_PLACE_TYPES;
 
 pub const STREET_LINK_REACH_DEG: f64 = 0.1;
 pub const NEAREST_ROAD_REACH_DEG: f64 = 0.06;

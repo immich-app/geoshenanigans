@@ -184,7 +184,7 @@ impl<T: RankedSearch> MultiSearch<T> {
         use crate::query::output::{compare_matches, dedupe_and_limit};
 
         let mut regions = self.regions.iter().filter(|(boundary, _)| matches_region(*boundary, req.viewbox));
-        let empty = Answer { results: Vec::new(), plan: Default::default(), rounds: 0, searches: 0 };
+        let empty = Answer { results: Vec::new(), plan: Default::default(), rounds: 0, searches: 0, settled: false };
         let Some((_, first)) = regions.next() else { return Ok(empty) };
         let Some(second) = regions.next() else { return first.answer(req) };
 

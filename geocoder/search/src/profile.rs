@@ -139,6 +139,11 @@ pub struct Policy {
     pub kinds: &'static [ResultKind],
     pub default_mode: MatchMode,
     pub lenience: Lenience,
+    /// Whether a locality, isolated dwelling or farm a search finds by its name alone ends the
+    /// searches past it, as any other result does, the photon mode's typo reading among them.
+    /// Where it does not, it ranks among what those searches find, so a well-known place a query
+    /// misspells or completes keeps the top.
+    pub small_places_end_searches: bool,
     /// Whether importance takes the secondary-importance raster (host data).
     pub raster_importance: bool,
     pub membership: Membership,
@@ -159,6 +164,7 @@ pub const PROFILES: [Policy; 2] = [
         kinds: &[ResultKind::Place, ResultKind::Area, ResultKind::Poi],
         default_mode: MatchMode::Photon,
         lenience: Lenience::StrayWords,
+        small_places_end_searches: false,
         raster_importance: false,
         membership: Membership::Point,
         default_limit: IMMICH_DEFAULT_LIMIT,
@@ -175,6 +181,7 @@ pub const PROFILES: [Policy; 2] = [
         kinds: &ResultKind::ALL,
         default_mode: MatchMode::Photon,
         lenience: Lenience::NonPlaceWords,
+        small_places_end_searches: true,
         raster_importance: true,
         membership: Membership::Vertices,
         default_limit: FULL_DEFAULT_LIMIT,

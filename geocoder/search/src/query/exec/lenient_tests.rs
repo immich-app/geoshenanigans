@@ -190,7 +190,7 @@ fn a_result_the_frame_leaves_out_ends_its_round_as_one_it_keeps() {
         let req = SearchRequest::new("Cafe, Austin Texas", profile);
         let plan = read_with_phrases(&req, engine.terms(), Pass::Typo, &mut Default::default()).unwrap();
         let run = |keep: bool| {
-            let (results, rounds, _) = engine.execute_where(&req, std::slice::from_ref(&plan), 0, |_| keep);
+            let (results, rounds, ..) = engine.execute_where(&req, std::slice::from_ref(&plan), 0, |_| keep);
             (results.iter().map(|r| r.result.name.to_string()).collect::<Vec<_>>(), rounds)
         };
         (run(false), run(true), plan.searches.len())
