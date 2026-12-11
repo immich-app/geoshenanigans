@@ -139,13 +139,19 @@ constexpr uint64_t kAdminMinimalAdminDivisor = 3;
 constexpr uint64_t kPoiTierPoiTenths = 4;
 
 // Admin-minimal's landmarks (admin-minimal/poi/, cities_landmarks.h), each
-// with its row, record, radius, cell list and pairs, tag bundles and name,
-// and its share of the bitmap over the POI strings: under 1 KiB each, for at
-// most the floating cut's kCitiesLandmarksStay and at most one a POI record.
+// row with its record, radius, cell list and pairs, tag bundles and name,
+// and its share of the bitmap over the POI strings: under 1 KiB a row, for
+// the rows the planet's pick took and at most one a POI record. The pick
+// counts landmarks, a relation with all its outer rings, a row each, so no
+// cut bounds the rows: they are counted once it has run.
 constexpr uint64_t kCitiesLandmarkBytes = 1024;
 
-inline uint64_t cities_landmarks_cost(uint64_t poi_bytes) {
-    return std::min<uint64_t>(kCitiesLandmarksStay, poi_bytes / sizeof(PoiRecord)) * kCitiesLandmarkBytes;
+inline uint64_t cities_landmark_rows(const ParsedData& d) {
+    return static_cast<uint64_t>(std::count_if(d.poi_cities.begin(), d.poi_cities.end(), [](uint8_t c) { return c != 0; }));
+}
+
+inline uint64_t cities_landmarks_cost(uint64_t poi_bytes, uint64_t landmark_rows) {
+    return std::min<uint64_t>(landmark_rows, poi_bytes / sizeof(PoiRecord)) * kCitiesLandmarkBytes;
 }
 
 // The water stage's working set against the layer it reads: the records in
@@ -293,16 +299,17 @@ struct StageCosts {
 // build's slots of the water dirs (water::previous_slots), each of which
 // the slot allocation loads and the write keeps; `water_arc_slots` the
 // previous build's arc slots past today's arcs (water_arc_slots_past),
-// which the slot allocations load.
+// which the slot allocations load; `landmark_rows` the rows of Cities'
+// landmarks it holds (cities_landmark_rows), or more.
 inline StageCosts stage_costs(const KindValues& bytes, uint64_t water_pairs = 0, uint64_t water_slots = 0,
-                              uint64_t water_arc_slots = 0) {
+                              uint64_t water_arc_slots = 0, uint64_t landmark_rows = 0) {
     StageCosts c;
     const uint64_t admins = at(bytes, RecordKind::Admins), places = at(bytes, RecordKind::Places);
     c.modes = 3 * kModeBytes;
     c.admin_tiers = admins / kAdminTierAdminDivisor;
     c.places = places * kPlaceWriterTimes;
     c.admin_minimal = admins / kAdminMinimalAdminDivisor + places * (1 + kPlaceWriterTimes) +
-                      cities_landmarks_cost(at(bytes, RecordKind::Pois));
+                      cities_landmarks_cost(at(bytes, RecordKind::Pois), landmark_rows);
     c.poi_tiers = at(bytes, RecordKind::Pois) * kPoiTierPoiTenths / 10;
     const uint64_t waters = at(bytes, RecordKind::Waters);
     const uint64_t cells = std::min<uint64_t>(waters, water_pairs * sizeof(CellItemPair));
@@ -320,8 +327,8 @@ struct RegionCost {
 
 inline uint64_t region_peak(const KindValues& bytes, const KindValues& counts, uint64_t filter_bytes,
                             RunOrder order, uint64_t water_pairs = 0, uint64_t water_slots = 0,
-                            uint64_t water_arc_slots = 0) {
-    const StageCosts stages = stage_costs(bytes, water_pairs, water_slots, water_arc_slots);
+                            uint64_t water_arc_slots = 0, uint64_t landmark_rows = 0) {
+    const StageCosts stages = stage_costs(bytes, water_pairs, water_slots, water_arc_slots, landmark_rows);
     const uint64_t steps = order == RunOrder::Serial ? stages.largest() : stages.total();
     return sum(bytes) + std::max({filter_bytes, strategy2_cost(counts, order), steps});
 }
@@ -331,12 +338,13 @@ inline uint64_t region_peak(const KindValues& bytes, const KindValues& counts, u
 // leases of its own.
 inline RegionCost continent_cost(const KindValues& bytes, const KindValues& counts, uint64_t filter_bytes,
                                  uint64_t capacity, uint64_t water_pairs = 0, uint64_t water_slots = 0,
-                                 uint64_t water_arc_slots = 0) {
-    const uint64_t at_once =
-        region_peak(bytes, counts, filter_bytes, RunOrder::Concurrent, water_pairs, water_slots, water_arc_slots);
+                                 uint64_t water_arc_slots = 0, uint64_t landmark_rows = 0) {
+    const uint64_t at_once = region_peak(bytes, counts, filter_bytes, RunOrder::Concurrent, water_pairs, water_slots,
+                                         water_arc_slots, landmark_rows);
     if (at_once <= capacity) return {at_once, RunOrder::Concurrent};
 
-    return {region_peak(bytes, counts, filter_bytes, RunOrder::Serial, water_pairs, water_slots, water_arc_slots),
+    return {region_peak(bytes, counts, filter_bytes, RunOrder::Serial, water_pairs, water_slots, water_arc_slots,
+                        landmark_rows),
             RunOrder::Serial};
 }
 
