@@ -351,10 +351,12 @@ impl<'a> Entities<'a> {
     }
 
     /// A settlement: a visible place node of a settlement type (city, town, village, hamlet) or a
-    /// boundary a place node labels, of no area type; not a suburb-like node and not a POI. By
-    /// the kind and type of an entity.
+    /// boundary a place node labels, of no area type; not a suburb-like node, not a small place
+    /// and not a POI. By the kind and type of an entity.
     pub fn is_settlement(k: Kind, t: &str) -> bool {
-        matches!(k, Kind::Place | Kind::Linked) && !crate::constants::AREA_TYPES.contains(&t)
+        matches!(k, Kind::Place | Kind::Linked)
+            && !crate::constants::AREA_TYPES.contains(&t)
+            && !crate::model::is_small_place(k, t)
     }
 }
 

@@ -95,11 +95,17 @@ pub struct CoreSearch<'a> {
     geography: geography::Cache,
 }
 
+/// What `execute` gives: the results, the rounds and searches it ran, and whether a result
+/// ended the searches past it (`ends_searches`).
+type Executed<'a> = (Vec<PlaceMatch<'a>>, usize, usize, bool);
+
 pub struct Answer<'a> {
     pub results: Vec<PlaceMatch<'a>>,
     pub plan: SearchPlan,
     pub rounds: usize,
     pub searches: usize,
+    /// Whether a result of it ended the searches past it (`ends_searches`).
+    pub settled: bool,
 }
 
 impl<'a> CoreSearch<'a> {
@@ -203,7 +209,7 @@ impl<'a> CoreSearch<'a> {
         }
         let mut phrases = PhraseLookups::default();
         let mut answer = self.pass(req, Pass::First, 0, &mut phrases)?;
-        if req.mode == MatchMode::Photon && answer.results.is_empty() && answer.rounds < SEARCHES_MAX {
+        if req.mode == MatchMode::Photon && !answer.settled && answer.rounds < SEARCHES_MAX {
             let mut retry = self.pass(req, Pass::Typo, answer.rounds, &mut phrases)?;
             retry.rounds += answer.rounds;
             retry.searches += answer.searches;
@@ -215,6 +221,23 @@ impl<'a> CoreSearch<'a> {
         Ok(answer)
     }
 
+    /// Whether `r`, which `search` found, ends the searches past it: any result but a small place
+    /// (SMALL_PLACE_TYPES) found by its name alone, which ends none where the request's profile
+    /// ranks it among what they find. Named with its area, a small place ends them as any result.
+    fn ends_searches(&self, req: &SearchRequest, search: &Search, r: &SearchResult) -> bool {
+        req.policy().small_places_end_searches
+            || matches!(
+                search,
+                Search::Place { has_address_terms: true, .. } | Search::Address { has_address_terms: true, .. }
+            )
+            || !r
+                .target
+                .entity()
+                .filter(|e| e.kind() == EntityKind::Place)
+                .and_then(|e| self.records.geo.place_node_record(e.record()))
+                .is_some_and(|p| SMALL_PLACE_TYPES.contains(&p.place_type))
+    }
+
     fn pass(
         &self,
         req: &SearchRequest,
@@ -223,11 +246,11 @@ impl<'a> CoreSearch<'a> {
         phrases: &mut PhraseLookups,
     ) -> Result<Answer<'_>, String> {
         let plan = plan::read_with_phrases(req, self.terms(), pass, phrases).map_err(|e| e.to_string())?;
-        let (results, rounds, searches) = self.execute(req, std::slice::from_ref(&plan), spent);
-        Ok(Answer { results, plan, rounds, searches })
+        let (results, rounds, searches, settled) = self.execute(req, std::slice::from_ref(&plan), spent);
+        Ok(Answer { results, plan, rounds, searches, settled })
     }
 
-    fn execute(&self, req: &SearchRequest, plans: &[SearchPlan], spent: usize) -> (Vec<PlaceMatch<'_>>, usize, usize) {
+    fn execute(&self, req: &SearchRequest, plans: &[SearchPlan], spent: usize) -> Executed<'_> {
         self.execute_where(req, plans, spent, |_| true)
     }
 
@@ -239,7 +262,7 @@ impl<'a> CoreSearch<'a> {
         plans: &[SearchPlan],
         spent: usize,
         keep: impl Fn(&SearchResult) -> bool,
-    ) -> (Vec<PlaceMatch<'_>>, usize, usize) {
+    ) -> Executed<'_> {
         let vectors: Vec<_> = plans.iter().map(|_| std::cell::OnceCell::new()).collect();
         let addresses: Vec<_> = plans.iter().map(|_| std::cell::OnceCell::new()).collect();
         let address = |i: usize| addresses[i].get_or_init(|| Vectors::for_sub(self, &plans[i], Sub::Addr));
@@ -251,18 +274,20 @@ impl<'a> CoreSearch<'a> {
         let mut rounds = Rounds::after(searches.first().map_or(0., |(_, s)| s.penalty()), spent);
         let count = searches.len();
         if let Some(plan) = plans.first().filter(|p| p.reverse) {
-            let results = Vectors::new(self, plan)
+            let results: Vec<_> = Vectors::new(self, plan)
                 .reverse(req)
                 .filter(|r| keep(r))
                 .map(|r| self.describe(req, r, None))
                 .into_iter()
                 .collect();
-            return (results, 0, 0);
+            let settled = !results.is_empty();
+            return (results, 0, 0, settled);
         }
         let mut merged = Vec::<SearchResult>::new();
         let mut positions = HashMap::<_, usize>::new();
         let mut core_rows = HashMap::new();
         let mut country_found = false;
+        let mut settled = false;
         for (i, search) in searches {
             if !rounds.start(search.penalty()) {
                 break;
@@ -309,10 +334,14 @@ impl<'a> CoreSearch<'a> {
                 Search::Near { .. } | Search::Address { .. } | Search::Postcode { .. } => Vec::new(),
             };
             for r in found {
-                rounds.found(r.accuracy);
+                let ends = self.ends_searches(req, search, &r);
+                if ends {
+                    rounds.found(r.accuracy);
+                }
                 if !keep(&r) {
                     continue;
                 }
+                settled |= ends;
                 let key = (r.target.place_id(), r.housenumber.clone(), r.country_code);
                 if let Some(&i) = positions.get(&key) {
                     let prev = &mut merged[i];
@@ -336,7 +365,7 @@ impl<'a> CoreSearch<'a> {
             })
             .collect();
         output::finish(req, &mut results);
-        (results, rounds.count, count)
+        (results, rounds.count, count, settled)
     }
 }
 
@@ -1638,7 +1667,7 @@ mod tests {
         let id = p.terms.iter().position(|t| t.kind == TermKind::Partial && t.token == "maple").unwrap();
         let req = SearchRequest::new("Maple", profile);
         VECTOR_BUILDS.with(|n| n.set(0));
-        let (hits, rounds, count) = s.execute(&req, std::slice::from_ref(&p), SEARCHES_MAX);
+        let (hits, rounds, count, _) = s.execute(&req, std::slice::from_ref(&p), SEARCHES_MAX);
         assert!(hits.is_empty() && rounds == 0 && count > 0);
         assert_eq!(VECTOR_BUILDS.with(|n| n.get()), 0);
         let v = Vectors::new(&s, &p);

@@ -1765,16 +1765,38 @@ fn another_modes_place_rows_take_the_chain_set_of_the_boundaries_with_their_own_
 const SMALL_PLACES: [(u8, &str, &str); 3] =
     [(7, "locality", "Meadow"), (8, "isolated_dwelling", "Cottage"), (9, "farm", "Hillside Farm")];
 
-#[test]
-fn both_immich_engines_answer_a_locality_a_dwelling_and_a_farm_by_name() {
-    let tmp = TempDir::new("small-places");
+/// Wikipedia importance (in IMP_UNITs) of the place nodes and of the POIs of a name.
+#[derive(Default)]
+struct WellKnown<'a> {
+    places: &'a [(&'a str, u32)],
+    pois: &'a [(&'a str, u32)],
+}
+
+/// Each engine's top answer (name, type) to each query.
+type Tops = Vec<(&'static str, String, Option<(String, String)>)>;
+
+/// The top answer (name, type) to each of `queries` of each immich engine over `world`, whose
+/// place nodes and POIs `well_known` names have that importance: the core and the format 3
+/// index a device builds, which takes no importance file.
+fn immich_tops(
+    tag: &str,
+    world: Geo,
+    well_known: WellKnown,
+    queries: &[&str],
+) -> Tops {
+    let tmp = TempDir::new(tag);
     let set = tmp.0.join("set");
-    let mut f = Geo::default();
-    f.place("Town", 1, 50., 14.);
-    for (lat, (typ, _, name)) in (1..).map(|k| 50. + 0.1 * k as f32).zip(SMALL_PLACES) {
-        f.place(name, typ, lat, 14.);
-    }
-    let geo = f.load(&set);
+    let geo = world.load(&set);
+    let wiki = |known: &[(&str, u32)], name_id: u32| {
+        let name = geo.get_string(name_id);
+        known.iter().find(|(known, _)| *known == name).map_or(0, |&(_, units)| units)
+    };
+    let places: Vec<_> = (0..geo.place_node_count())
+        .map(|id| wiki(well_known.places, geo.place_node_record(id).unwrap().name_id))
+        .collect();
+    fs::write(set.join("place_imp.bin"), query_server::side_blocks::encode(&places)).unwrap();
+    let pois: Vec<_> = (0..).map_while(|id| geo.poi_record(id)).map(|p| wiki(well_known.pois, p.name_id)).collect();
+    fs::write(set.join("poi_imp.bin"), query_server::side_blocks::encode(&pois)).unwrap();
     let core = tmp.0.join("core");
     let stamps = crate::dataset::core_stamps(&set).unwrap();
     build_core(&geo, &stamps, &set, &core, Profile::Immich, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
@@ -1784,17 +1806,133 @@ fn both_immich_engines_answer_a_locality_a_dwelling_and_a_farm_by_name() {
     crate::fixture::build_search(&geo, &v2, None);
     let v2 = crate::reader::SearchIndex::open(&geo, &v2, None, None).unwrap();
     let v2 = crate::query::Searcher::new(&v2);
-    let mut found = Vec::new();
-    let mut expected = Vec::new();
-    for (_, typ, name) in SMALL_PLACES {
-        let answer = core.search(&crate::profile::SearchRequest::new(name, Profile::Immich)).unwrap();
+    let mut tops = Vec::new();
+    for &q in queries {
+        let answer = core.search(&crate::profile::SearchRequest::new(q, Profile::Immich)).unwrap();
         let top = answer.results.first().map(|r| (r.result.name.to_string(), r.result.category.typ.to_string()));
-        found.push(("core", name, top));
-        let top = v2.search(name, 5).0.into_iter().next().map(|r| (r.name, r.typ));
-        found.push(("format 3", name, top));
-        for engine in ["core", "format 3"] {
-            expected.push((engine, name, Some((name.to_string(), typ.to_string()))));
+        tops.push(("core", q.to_string(), top));
+        tops.push(("format 3", q.to_string(), v2.search(q, 5).0.into_iter().next().map(|r| (r.name, r.typ))));
+    }
+    tops
+}
+
+/// Each query's top answer in each engine, in immich_tops' order: a name and its type in the
+/// core and in format 3.
+fn in_both_immich_engines(queries: &[(&str, &str, [&str; 2])]) -> Tops {
+    let mut tops = Vec::new();
+    for &(q, name, types) in queries {
+        for (engine, typ) in ["core", "format 3"].into_iter().zip(types) {
+            tops.push((engine, q.to_string(), Some((name.to_string(), typ.to_string()))));
         }
+    }
+    tops
+}
+
+#[test]
+fn both_immich_engines_answer_a_locality_a_dwelling_and_a_farm_by_name() {
+    let mut f = Geo::default();
+    f.place("Town", 1, 50., 14.);
+    for (lat, (typ, _, name)) in (1..).map(|k| 50. + 0.1 * k as f32).zip(SMALL_PLACES) {
+        f.place(name, typ, lat, 14.);
+    }
+    let types: Vec<_> = SMALL_PLACES.iter().map(|&(typ, field, _)| (typ, field)).collect();
+    let fields = crate::constants::SMALL_PLACE_TYPES.map(|t| (t, crate::model::PLACE_NODE_TYPES[t as usize]));
+    assert_eq!(fields.collect::<Vec<_>>(), types);
+    let names: Vec<_> = SMALL_PLACES.iter().map(|&(_, _, name)| name).collect();
+    let expected: Vec<_> = SMALL_PLACES.iter().map(|&(_, typ, name)| (name, name, [typ; 2])).collect();
+    let found = immich_tops("small-places", f, WellKnown::default(), &names);
+    assert_eq!(found, in_both_immich_engines(&expected));
+}
+
+#[test]
+fn a_small_place_never_takes_the_top_from_a_well_known_place_a_query_misspells_or_completes() {
+    // Las Vegas, as important as a city known the world over, and in Teruel, Spain, a small place
+    // spelled as the city misspelled and another named as the city's last word.
+    const WELL_KNOWN_UNITS: u32 = 450_000_000;
+    let queries = ["Las Vagas", "Vegas", "Las Vagas, Spain", "Las Vagas, Teruel", "Vegas, Teruel"];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (typ, field, _) in SMALL_PLACES {
+        let mut f = Geo::default();
+        let us = f.boundary("United States", 2, [30., -120., 40., -100.]);
+        f.country(us, *b"US");
+        f.place("Las Vegas", 0, 36.17, -115.15);
+        let spain = f.boundary("Spain", 2, [36., -10., 44., 4.]);
+        f.country(spain, *b"ES");
+        f.boundary("Teruel", 6, [40., -2., 41., 0.]);
+        f.place("Las Vagas", typ, 40.82, -0.96);
+        f.place("Vegas", typ, 40.52, -0.46);
+        let well_known = WellKnown { places: &[("Las Vegas", WELL_KNOWN_UNITS)], ..WellKnown::default() };
+        found.push((field, immich_tops(&format!("small-place-rank-{typ}"), f, well_known, &queries)));
+        let tops = in_both_immich_engines(&[
+            (queries[0], "Las Vegas", ["city"; 2]),
+            (queries[1], "Las Vegas", ["city"; 2]),
+            (queries[2], "Las Vagas", [field; 2]),
+            (queries[3], "Las Vagas", [field; 2]),
+            (queries[4], "Vegas", [field; 2]),
+        ]);
+        expected.push((field, tops));
+    }
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn the_core_answers_a_small_place_named_with_its_area_where_a_well_known_place_of_a_near_name_lies() {
+    // Las Vegas, as important as a city known the world over, and a small place in its county
+    // spelled as the city misspelled. Format 3 weighs a misspelling against importance in one
+    // score, so there the city leads whatever area the query names.
+    const WELL_KNOWN_UNITS: u32 = 450_000_000;
+    let queries = ["Las Vagas, Clark County", "Las Vagas"];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (typ, field, _) in SMALL_PLACES {
+        let mut f = Geo::default();
+        let us = f.boundary("United States", 2, [30., -120., 40., -100.]);
+        f.country(us, *b"US");
+        f.boundary("Clark County", 6, [35., -116., 37., -114.]);
+        f.place("Las Vegas", 0, 36.17, -115.15);
+        f.place("Las Vagas", typ, 35.5, -114.5);
+        let well_known = WellKnown { places: &[("Las Vegas", WELL_KNOWN_UNITS)], ..WellKnown::default() };
+        let tops = immich_tops(&format!("small-place-in-the-area-{typ}"), f, well_known, &queries);
+        found.push((field, tops.into_iter().filter(|(engine, ..)| *engine == "core").collect::<Vec<_>>()));
+        let tops =
+            in_both_immich_engines(&[(queries[0], "Las Vagas", [field; 2]), (queries[1], "Las Vegas", ["city"; 2])]);
+        expected.push((field, tops.into_iter().filter(|(engine, ..)| *engine == "core").collect()));
+    }
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn a_small_place_never_takes_the_top_from_a_landmark_an_area_or_a_settlement_of_its_name() {
+    // A landmark of the fame Nominatim gives Machu Picchu (format 3: the builder's highest POI
+    // importance), a county and a hamlet in a state, and a small place of each one's name, beside
+    // the landmark, inside the county and in the hamlet's state.
+    const LANDMARK_UNITS: u32 = 400_000_000;
+    const HAMLET_NODE: u8 = 4;
+    let queries = ["Machu Picchu", "Teruel", "La Libertad, Tamaulipas"];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (typ, field, _) in SMALL_PLACES {
+        let mut f = Geo::default();
+        let peru = f.boundary("Peru", 2, [-14., -73., -13., -72.]);
+        f.country(peru, *b"PE");
+        f.place("Machu Picchu", typ, -13.17, -72.53);
+        f.poi("Machu Picchu", -13.16, -72.55, u8::MAX);
+        let spain = f.boundary("Spain", 2, [36., -10., 44., 4.]);
+        f.country(spain, *b"ES");
+        f.boundary("Teruel", 6, [40., -2., 41., 0.]);
+        f.place("Teruel", typ, 40.5, -1.);
+        let mexico = f.boundary("Mexico", 2, [20., -100., 26., -97.]);
+        f.country(mexico, *b"MX");
+        f.boundary("Tamaulipas", 4, [22., -100., 26., -97.]);
+        f.place("La Libertad", typ, 24.14, -98.26);
+        f.place("La Libertad", HAMLET_NODE, 23.14, -99.15);
+        let tag = format!("small-place-namesakes-{typ}");
+        let well_known = WellKnown { pois: &[("Machu Picchu", LANDMARK_UNITS)], ..WellKnown::default() };
+        found.push((field, immich_tops(&tag, f, well_known, &queries)));
+        let tops = in_both_immich_engines(&[
+            (queries[0], "Machu Picchu", ["unknown"; 2]),
+            (queries[1], "Teruel", ["administrative", "admin6"]),
+            (queries[2], "La Libertad", ["hamlet"; 2]),
+        ]);
+        expected.push((field, tops));
     }
     assert_eq!(found, expected);
 }

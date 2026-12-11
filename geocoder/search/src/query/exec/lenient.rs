@@ -131,7 +131,7 @@ impl<'g> CoreSearch<'g> {
             if plans.is_empty() {
                 continue;
             }
-            let (mut results, rounds, searches) = self.execute_where(req, &plans, answer.rounds, in_frame);
+            let (mut results, rounds, searches, _) = self.execute_where(req, &plans, answer.rounds, in_frame);
             answer.rounds += rounds;
             answer.searches += searches;
             if !results.is_empty() {
@@ -178,7 +178,8 @@ impl<'g> CoreSearch<'g> {
             categories: Default::default(),
             ..req.clone()
         };
-        let Answer { results, plan, rounds, searches } = self.pass(&search, plan::Pass::First, answer.rounds, lookups)?;
+        let Answer { results, plan, rounds, searches, .. } =
+            self.pass(&search, plan::Pass::First, answer.rounds, lookups)?;
         answer.rounds += rounds;
         answer.searches += searches;
         let mut areas: Vec<_> = results.into_iter().filter(|r| r.result.kind == ResultKind::Area).collect();

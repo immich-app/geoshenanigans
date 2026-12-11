@@ -1005,7 +1005,8 @@ impl<'a, 'g> Searcher<'a, 'g> {
     /// "Tokyo" the city before "Tokyo" the station or an island of that name: a POI drops just
     /// below the first settlement or area after it that has its name, as a place's rank outweighs
     /// a same-named POI's importance in Nominatim's order (a POI's importance holds its sitelinks,
-    /// a place's built on a device does not). The same-name dedupe then keeps the place. A place
+    /// a place's built on a device does not). A small place's rank does not: Machu Picchu stays
+    /// above a farm of its name. The same-name dedupe then keeps the place. A place
     /// has the POI's name when it matches as the POI does (`match_alike`), or when both are
     /// labelled alike and the place matches the POI's split at least as well; it misses no
     /// context word the POI meets. With `ready`, as `place_before_its_area`.
@@ -1043,7 +1044,8 @@ impl<'a, 'g> Searcher<'a, 'g> {
                 if !Self::match_alike(poi, h) && (h.text < poi.text || !same_label(hits, i, j)) {
                     continue;
                 }
-                if ents.kind_and_type(h.entity).0 != Kind::Minor {
+                let (k, t) = ents.kind_and_type(h.entity);
+                if k != Kind::Minor && !crate::model::is_small_place(k, &t) {
                     found = Some(j);
                     break;
                 }

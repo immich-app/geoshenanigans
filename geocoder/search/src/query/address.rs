@@ -1408,7 +1408,7 @@ mod tests {
             ..Default::default()
         };
         ROW_LOOKUPS.with(|n| n.set(0));
-        let (rows, rounds, searches) = engine.execute(&SearchRequest::new("Mill", Profile::Full), &[plan], 0);
+        let (rows, rounds, searches, _) = engine.execute(&SearchRequest::new("Mill", Profile::Full), &[plan], 0);
         assert!(rows.is_empty());
         assert_eq!((rounds, searches), (2, 2));
         assert_eq!(ROW_LOOKUPS.with(|n| n.get()), 0);

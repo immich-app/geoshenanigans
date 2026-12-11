@@ -42,6 +42,11 @@ pub fn place_node_kind(pt: u8) -> Kind {
     }
 }
 
+/// A locality, isolated dwelling or farm node (SMALL_PLACE_TYPES), by its kind and type.
+pub fn is_small_place(kind: Kind, typ: &str) -> bool {
+    kind == Kind::Place && SMALL_PLACE_TYPES.map(usize::from).any(|t| PLACE_NODE_TYPES[t] == typ)
+}
+
 pub(crate) fn is_populated_place_type(typ: &str) -> bool {
     matches!(typ, "city" | "town" | "municipality" | "village" | "hamlet")
 }
@@ -61,6 +66,9 @@ pub fn type_base(kind: Kind, typ: &str, level: u8) -> f32 {
             7 => 0.35,
             _ => 0.25,
         };
+    }
+    if is_small_place(kind, typ) {
+        return SMALL_PLACE_TYPE_BASE;
     }
     match typ {
         "country" => 0.90,
