@@ -285,12 +285,14 @@ fn an_immich_reading_drops_a_word_that_names_only_places_outside_the_querys_othe
         let engine = CoreSearch::new(&index, &geo, &set).unwrap();
         let strict = engine.search(&SearchRequest::new("Gerlafingen, Switzerland", profile)).unwrap();
         assert_eq!(strict.results.first().map(|r| r.result.name.as_ref()), Some("Gerlafingen"));
-        let expected = (profile == Profile::Immich).then_some("Gerlafingen");
-        for q in [
-            "Gerlafingen, Switzerland holiday",
-            "Gerlafingen Switzerland holiday",
-            "holiday Gerlafingen, Switzerland",
+        for (q, full) in [
+            ("Gerlafingen, Switzerland holiday", None),
+            ("Gerlafingen Switzerland holiday", None),
+            // The full profile's retry finds nothing in Switzerland, the area the words after the
+            // first phrase name, which answers instead.
+            ("holiday Gerlafingen, Switzerland", Some("Switzerland")),
         ] {
+            let expected = if profile == Profile::Immich { Some("Gerlafingen") } else { full };
             let answer = engine.search(&SearchRequest::new(q, profile)).unwrap();
             assert_eq!(answer.results.first().map(|r| r.result.name.as_ref()), expected, "{profile:?} {q}");
         }
@@ -312,12 +314,14 @@ fn an_immich_reading_keeps_every_place_word_that_nests_with_the_querys_first_pla
     build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
     let index = CoreIndex::open(&tmp.0).unwrap();
     let engine = CoreSearch::new(&index, &geo, &set).unwrap();
+    // Where the retry finds no bakery, the area the words after the first phrase name answers:
+    // Austin in Texas, Holiday in Texas.
     for (q, name) in [
         ("Paris, Texas holiday", Some("Paris")),
         ("Paris Texas holiday", Some("Paris")),
-        ("Bakery, Texas Austin", None),
-        ("Bakery, Austin Texas", None),
-        ("Bakery, Texas holiday", None),
+        ("Bakery, Texas Austin", Some("Austin")),
+        ("Bakery, Austin Texas", Some("Austin")),
+        ("Bakery, Texas holiday", Some("Holiday")),
     ] {
         let answer = engine.search(&SearchRequest::new(q, profile)).unwrap();
         assert_eq!(answer.results.first().map(|r| r.result.name.as_ref()), name, "{q}");
@@ -1116,12 +1120,14 @@ fn a_lenient_retry_protects_complete_geographic_names_and_bounds_subset_reads() 
     build_core(&geo, &core_stamps(&set).unwrap(), &set, &tmp.0, profile, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
     let core = CoreIndex::open(&tmp.0).unwrap();
     let search = CoreSearch::new(&core, &geo, &set).unwrap();
+    // A retry that finds nothing in the area the words after the first phrase name answers that
+    // area.
     for (q, name) in [
         ("Bakery, Austin holiday", Some("Bakery")),
         ("Bakery, Austin summer2024", Some("Bakery")),
-        ("Futo holiday, Austin", None),
+        ("Futo holiday, Austin", Some("Austin")),
         ("Futo, Holiday Lakes trip", Some("Futo")),
-        ("Bakery, Holiday Lakes", None),
+        ("Bakery, Holiday Lakes", Some("Holiday Lakes")),
     ] {
         let answer = search.search(&SearchRequest::new(q, profile)).unwrap();
         assert_eq!(answer.results.first().map(|h| h.immich.name.as_str()), name, "{q}");
