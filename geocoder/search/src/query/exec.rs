@@ -1234,6 +1234,13 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
         if let Some(found) = answer.feature.and_then(|f| self.reverse_object(req, f)) {
             return Some(found);
         }
+        // The landmark is a POI record round the point (an outline holding it, else a point within
+        // 25 m), a ring search leaves out of its object too: that record answers, as the landmark
+        // it is, where a lookup of its name finds the nearest namesake (another POI, or the
+        // object's kept ring elsewhere).
+        if let Some(found) = answer.landmark_poi.and_then(|poi| self.reverse_landmark(req, poi.record)) {
+            return Some(found);
+        }
         let address = answer.address;
         let landmark = address.landmark.as_deref();
         if landmark.is_none() && (address.road.is_some() || address.house_number.is_some()) {
@@ -1283,6 +1290,17 @@ impl<'a, 'g, 'p> Vectors<'a, 'g, 'p> {
             }
         }
         best
+    }
+
+    /// POI record `poi`, the landmark reverse geocoding names round the point, as the answer; None
+    /// where the request filters it out.
+    fn reverse_landmark(&self, req: &SearchRequest, poi: u32) -> Option<SearchResult<'a>> {
+        let records = &self.engine.records;
+        let row = records.landmark_candidate(poi)?;
+        self.filter(req, &row)?;
+        let tags = !req.langs.is_empty() || req.policy().default_name != crate::profile::DefaultName::Stored;
+        let record = records.read_candidate(&row, tags)?;
+        Some(self.resolved(req, record, Target::Entity(row.entity), ResultKind::Poi, 0.))
     }
 
     /// The object the reverse lookup answers the point with (server_glue.py:316-325): the POI, a

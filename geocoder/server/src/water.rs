@@ -289,11 +289,13 @@ pub(crate) struct LocationLine<'s> {
 
 /// The POI an answer's landmark names: its category (builder/src/types.h) and its polygon's
 /// area, in square degrees as a water record's: a circle's that stands for its outline
-/// (poi_radius.bin), and 0 for a point named within 25 m, which no water is smaller than.
+/// (poi_radius.bin), and 0 for a point named within 25 m, which no water is smaller than; and
+/// its record in poi_records.bin, which may be a ring place search leaves out of its object.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LandmarkPoi {
     pub category: u8,
     pub area: f64,
+    pub record: u32,
 }
 
 /// A name as the line compares names: its compatibility decomposition (NFKD) without its
@@ -1251,7 +1253,7 @@ mod tests {
 
     /// A line whose landmark is a POI of `category` and polygon area `area`.
     fn under(name: &str, category: u8, area: f64) -> LocationLine<'_> {
-        LocationLine { landmark: Some((name, Some(LandmarkPoi { category, area }))), ..LocationLine::default() }
+        LocationLine { landmark: Some((name, Some(LandmarkPoi { category, area, record: NO_DATA }))), ..LocationLine::default() }
     }
 
     #[test]

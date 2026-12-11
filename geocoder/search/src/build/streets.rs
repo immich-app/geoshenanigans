@@ -515,8 +515,12 @@ pub(super) fn build(
         });
         result?;
     }
+    // One result per postal relation, as Nominatim's one row of its whole geometry: the parts the
+    // builder leaves out are no entities, and the part it keeps stands for them (AddrRecords).
     for i in 0..geo.admin_polygon_count() {
-        if let Some(a) = geo.admin_polygon(i).filter(|a| a.admin_level == query_server::POSTCODE_AREA_LEVEL) {
+        if let Some(a) =
+            geo.admin_polygon(i).filter(|a| a.admin_level == query_server::POSTCODE_AREA_LEVEL && !a.secondary_part)
+        {
             if let Some(p) = geo.area_centre(&a) {
                 let cc = query_server::country_code_bytes(a.country_code)
                     .or_else(|| geo.find_admin(p.0, p.1).country_code)

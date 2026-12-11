@@ -2437,6 +2437,50 @@ fn a_postal_boundary_supplies_the_geometry_for_its_country_and_code() {
 }
 
 #[test]
+fn a_postal_relation_of_three_parts_answers_once_and_a_box_round_any_part_finds_it() {
+    use crate::{
+        profile::{MatchMode, Profile, SearchRequest, Viewbox},
+        query::exec::CoreSearch,
+    };
+    // 12345's relation has three parts: the builder keeps one and flags the other two, which are
+    // no results of their own. Nominatim holds the relation as one row of its whole geometry, so
+    // it answers once, and a box round any of its parts meets it.
+    let tmp = TempDir::new("postal-parts");
+    let set = tmp.0.join("data");
+    let mut f = Geo::default();
+    let us = f.boundary("United States", 2, [0., 0., 2., 2.]);
+    f.country(us, *b"US");
+    let kept = f.boundary("12345", query_server::POSTCODE_AREA_LEVEL, [1., 1., 1.5, 1.5]);
+    f.country(kept, *b"US");
+    let left_out = [[0.2, 0.2, 0.3, 0.3], [1.7, 0.2, 1.8, 0.3]];
+    for rect in left_out {
+        let part = f.boundary_part(kept, rect);
+        f.secondary_part(part, kept);
+    }
+    let full = filed_fixture(&tmp.0, f, &[], &[]);
+    let geo = query_server::Index::load(
+        set.to_str().unwrap(),
+        query_server::DEFAULT_STREET_CELL_LEVEL,
+        query_server::DEFAULT_ADMIN_CELL_LEVEL,
+        query_server::DEFAULT_SEARCH_DISTANCE,
+    )
+    .unwrap();
+    let engine = CoreSearch::full(&full, &geo, &set).unwrap();
+    let req = SearchRequest { mode: MatchMode::Nominatim, ..SearchRequest::new("12345", Profile::Full) };
+    let found = |req: &SearchRequest| {
+        let answer = engine.search(req).unwrap();
+        answer.results.iter().map(|m| m.result.target.entity().map(|e| (e.kind(), e.record()))).collect::<Vec<_>>()
+    };
+    let relation = [Some((EntityKind::PostalArea, kept))];
+    assert_eq!(found(&req), relation);
+    for [s, w, _, _] in left_out.map(|rect| rect.map(f64::from)) {
+        let inside = super::entities::BBox { min_lat: s + 0.01, max_lat: s + 0.02, min_lon: w + 0.01, max_lon: w + 0.02 };
+        let bounded = SearchRequest { viewbox: Some(Viewbox::Bounded(inside)), ..req.clone() };
+        assert_eq!(found(&bounded), relation, "{inside:?}");
+    }
+}
+
+#[test]
 fn a_lower_rank_poi_does_not_pick_up_a_nearby_road_as_a_search_term() {
     let tmp = TempDir::new("ranked-poi-filing");
     let set = tmp.0.join("data");

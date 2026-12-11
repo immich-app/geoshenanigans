@@ -222,6 +222,24 @@ fn a_landmark_outline_round_the_point_beats_a_nearer_landmark_point() {
 }
 
 #[test]
+fn the_landmark_names_the_record_of_the_ring_or_point_it_is() {
+    // A museum of two rings, records 0 and 1 of one name, and a monument: the landmark carries the
+    // record of the ring round the point, or of the point within 25 m of it, so a reader can show
+    // that very POI rather than the nearest of its name.
+    let pois = [
+        outline("Town Museum", MUSEUM, (-50.0, -50.0, 50.0, 50.0)),
+        outline("Town Museum", MUSEUM, (950.0, -50.0, 1050.0, 50.0)),
+        point("Market Cross", MONUMENT, NOTABLE, (2000.0, 0.0)),
+    ];
+    let index = Fixture::new(&pois).index();
+    let record = |north: f64| {
+        let (lat, lng) = query_point(north, 0.0);
+        index.query(lat, lng).landmark_poi.map(|poi| poi.record)
+    };
+    assert_eq!([record(0.0), record(1000.0), record(2010.0)], [Some(0), Some(1), Some(2)]);
+}
+
+#[test]
 fn a_landmark_outline_behind_five_smaller_outlines_still_beats_a_landmark_point() {
     // Five smaller bays, of no landmark class and each of its own name, hold the point inside a
     // museum's outline, with a monument on the point: the museum names the landmark, though the

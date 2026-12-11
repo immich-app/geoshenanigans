@@ -228,6 +228,19 @@ pub(crate) fn left_out_parts(geo: &Index) -> std::collections::HashMap<u32, Vec<
     parts
 }
 
+/// left_out_parts, read on first use.
+#[derive(Default)]
+pub(crate) struct ObjectParts(std::sync::OnceLock<std::collections::HashMap<u32, Vec<u32>>>);
+
+impl ObjectParts {
+    /// Polygon `slot`, then, where it is the part search keeps of its object, the parts search
+    /// leaves out of that object.
+    pub(crate) fn of<'s>(&'s self, geo: &Index, slot: u32) -> impl Iterator<Item = u32> + 's {
+        let left_out = self.0.get_or_init(|| left_out_parts(geo));
+        std::iter::once(slot).chain(left_out.get(&slot).into_iter().flatten().copied())
+    }
+}
+
 /// The part whose search result a hidden label node is: the part of its boundary the builder
 /// keeps. The node claims the largest part, which the builder keeps unless the node lies in
 /// another part by the exact rings; it then keeps that part and flags the claimed one.
@@ -294,7 +307,7 @@ pub struct CoreRecords<'a> {
     members: Option<&'a (crate::index::BlobTable, SideBlocks)>,
     osm: [Option<OsmRows>; 3],
     object_rows: [std::sync::OnceLock<std::collections::HashMap<u64, Box<[u32]>>>; 3],
-    left_out: std::sync::OnceLock<std::collections::HashMap<u32, Vec<u32>>>,
+    left_out: ObjectParts,
     raster: [Option<SideBlocks>; 3],
     classes: Option<(SideBlocks, Box<[Box<str>]>)>,
     poi_addresses: Option<crate::tags::TagBlob>,
@@ -435,10 +448,9 @@ impl<'a> CoreRecords<'a> {
             .map_or(&[], |slots| slots.as_ref())
     }
     /// Polygon `slot`, then, where it is the part search keeps of its object, the parts search leaves
-    /// out of that object (left_out_parts).
+    /// out of that object (ObjectParts).
     pub(crate) fn object_parts(&self, slot: u32) -> impl Iterator<Item = u32> + '_ {
-        let left_out = self.left_out.get_or_init(|| left_out_parts(self.geo));
-        std::iter::once(slot).chain(left_out.get(&slot).into_iter().flatten().copied())
+        self.left_out.of(self.geo, slot)
     }
     pub(super) fn row(&self, e: EntityRef) -> Option<SourceRow> {
         #[cfg(test)]
@@ -617,7 +629,17 @@ impl<'a> CoreRecords<'a> {
     }
 
     pub(crate) fn candidate(&self, e: EntityRef, outer: Option<u32>) -> Option<Candidate> {
-        let row = self.row(e)?;
+        self.candidate_of(e, self.row(e)?, outer)
+    }
+
+    /// POI record `poi` as reverse geocoding names it the landmark round a point, beside the
+    /// entities SourceRow::read gives: a ring search leaves out of its object too, which is no
+    /// entity of its own but is the outline the point lies in.
+    pub(crate) fn landmark_candidate(&self, poi: u32) -> Option<Candidate> {
+        self.candidate_of(EntityRef::new(EntityKind::Poi, poi)?, SourceRow::Poi(self.geo.poi_record(poi)?), None)
+    }
+
+    fn candidate_of(&self, e: EntityRef, row: SourceRow, outer: Option<u32>) -> Option<Candidate> {
         if row.name_id() == NO_DATA
             && !(row.is_unnamed_poi() && self.areas.is_some_and(|a| a.profile == crate::profile::Profile::Full))
         {
