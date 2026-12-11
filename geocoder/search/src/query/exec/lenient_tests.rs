@@ -4,10 +4,11 @@ use crate::{
     dataset::core_stamps,
     fixture::{Geo, TempDir},
     index::{
+        entities::Category,
         street_tests::{filed_fixture, osm, string_blob},
         CoreIndex,
     },
-    profile::{Profile, SearchRequest},
+    profile::{Layer, Profile, SearchRequest},
     query::{
         exec::CoreSearch,
         plan::{read_with_phrases, Pass},
@@ -194,5 +195,35 @@ fn a_result_the_frame_leaves_out_ends_its_round_as_one_it_keeps() {
     for (profile, (left_out, kept, searches)) in found {
         assert_eq!(left_out, kept, "{profile:?}");
         assert!(kept < searches, "{profile:?}: {kept} rounds of {searches} searches");
+    }
+}
+
+#[test]
+fn a_request_for_pois_alone_is_framed_by_the_area_and_never_answered_with_it() {
+    // A request for POIs alone, by layer or by the cafe's category, finds no area itself, yet its
+    // retry is framed by Austin all the same: the cafe in Austen stays out, and Austin, which the
+    // request leaves out, does not answer in its place. The cafe in Austin answers as the request
+    // answers "Cafe" alone.
+    for (tag, at) in [("lenient-pois-outside", (2.5, 2.5)), ("lenient-pois-inside", (0.5, 0.5))] {
+        let found = in_both_engines(tag, (&[("Cafe", at.0, at.1)], &[]), |profile, engine| {
+            let rows = |req: &SearchRequest| {
+                let answer = engine.search(req).unwrap();
+                answer.results.iter().map(|r| (r.result.name.to_string(), r.result.point)).collect::<Vec<_>>()
+            };
+            let cafe = engine.search(&SearchRequest::new("Cafe", profile)).unwrap();
+            let c = &cafe.results.first().expect("the cafe").result.category;
+            let category = Category { class: c.class.to_string().into(), typ: c.typ.to_string().into() };
+            let q = SearchRequest::new("Cafe holiday, Austin", profile);
+            let requests =
+                [SearchRequest { layers: Some([Layer::Poi].into()), ..q.clone() }, SearchRequest { categories: [category].into(), ..q }];
+            requests.map(|req| (rows(&SearchRequest { q: "Cafe".into(), ..req.clone() }), rows(&req)))
+        });
+        for (profile, [by_layer, by_category]) in found {
+            assert!(!by_layer.0.is_empty(), "{tag} {profile:?}: the layer admits the cafe");
+            for (alone, framed) in [by_layer, by_category] {
+                let want = if at == (0.5, 0.5) { alone } else { Vec::new() };
+                assert_eq!(framed, want, "{tag} {profile:?}");
+            }
+        }
     }
 }

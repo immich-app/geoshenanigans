@@ -1,6 +1,6 @@
 //! Photon's retry with words left out (SearchQueryBuilder.java:99-101), over the words the
 //! profile's lenience allows.
-use super::{plan, Answer, CoreSearch, PhraseLookups};
+use super::{plan, Answer, CoreSearch, PhraseLookups, Vectors};
 use crate::{
     constants::*,
     index::{
@@ -56,11 +56,11 @@ impl Places {
 }
 
 /// Where a "place, area" query's lenient retry may answer (CoreSearch::area_frame): the admin
-/// polygon slots of its areas, sorted, and the best ranked area its area words find, which
-/// answers when the retry finds nothing inside them.
+/// polygon slots of its areas, sorted, and the best ranked area its area words find that the
+/// request's filters admit, which answers when the retry finds nothing inside them.
 struct AreaFrame<'s> {
     slots: Vec<u32>,
-    area: PlaceMatch<'s>,
+    area: Option<PlaceMatch<'s>>,
 }
 
 /// Whether an area of `slots` (sorted) holds `point`, as the core's memberships hold an entity's
@@ -143,7 +143,7 @@ impl<'g> CoreSearch<'g> {
                 break;
             }
         }
-        if let Some(AreaFrame { mut area, .. }) = frame.filter(|_| answer.results.is_empty()) {
+        if let Some(mut area) = frame.and_then(|f| f.area).filter(|_| answer.results.is_empty()) {
             area.result.accuracy += LENIENT_PENALTY;
             area.result.ranking += LENIENT_PENALTY;
             answer.results.push(area);
@@ -169,11 +169,19 @@ impl<'g> CoreSearch<'g> {
         if named.is_empty() {
             return Ok(None);
         }
-        let search = SearchRequest { q: named.join(", "), dedupe: false, ..req.clone() };
-        let found = self.pass(&search, plan::Pass::First, answer.rounds, lookups)?;
-        answer.rounds += found.rounds;
-        answer.searches += found.searches;
-        let areas: Vec<_> = found.results.into_iter().filter(|r| r.result.kind == ResultKind::Area).collect();
+        // The areas frame the retry whatever results the request asks for: one for POIs alone, by
+        // layer or category, would find none of them itself.
+        let search = SearchRequest {
+            q: named.join(", "),
+            dedupe: false,
+            layers: None,
+            categories: Default::default(),
+            ..req.clone()
+        };
+        let Answer { results, plan, rounds, searches } = self.pass(&search, plan::Pass::First, answer.rounds, lookups)?;
+        answer.rounds += rounds;
+        answer.searches += searches;
+        let mut areas: Vec<_> = results.into_iter().filter(|r| r.result.kind == ResultKind::Area).collect();
         if areas.is_empty() {
             return Ok(None);
         }
@@ -182,7 +190,13 @@ impl<'g> CoreSearch<'g> {
         let mut slots: Vec<_> = found.chain(named).collect();
         slots.sort_unstable();
         slots.dedup();
-        Ok(areas.into_iter().next().map(|area| AreaFrame { slots, area }))
+        let vectors = Vectors::new(self, &plan);
+        let admitted = |r: &PlaceMatch| {
+            let row = r.result.target.entity().and_then(|e| self.records.candidate(e, None));
+            row.is_some_and(|row| vectors.filter_attributes(req, &row).is_some())
+        };
+        let area = areas.iter().position(admitted).map(|i| areas.swap_remove(i));
+        Ok(Some(AreaFrame { slots, area }))
     }
 
     /// The query's n-grams that name a place or area, and the words they cover.
