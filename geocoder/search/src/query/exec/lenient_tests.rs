@@ -189,10 +189,14 @@ fn a_result_the_frame_leaves_out_ends_its_round_as_one_it_keeps() {
     let found = in_both_engines("lenient-rounds", (&[("Cafe", 0.5, 0.5)], &[]), |profile, engine| {
         let req = SearchRequest::new("Cafe, Austin Texas", profile);
         let plan = read_with_phrases(&req, engine.terms(), Pass::Typo, &mut Default::default()).unwrap();
-        let rounds = |keep: bool| engine.execute_where(&req, std::slice::from_ref(&plan), 0, |_| keep).1;
-        (rounds(false), rounds(true), plan.searches.len())
+        let run = |keep: bool| {
+            let (results, rounds, _) = engine.execute_where(&req, std::slice::from_ref(&plan), 0, |_| keep);
+            (results.iter().map(|r| r.result.name.to_string()).collect::<Vec<_>>(), rounds)
+        };
+        (run(false), run(true), plan.searches.len())
     });
-    for (profile, (left_out, kept, searches)) in found {
+    for (profile, ((none, left_out), (cafe, kept), searches)) in found {
+        assert_eq!((none, cafe), (Vec::new(), vec!["Cafe".to_string()]), "{profile:?}");
         assert_eq!(left_out, kept, "{profile:?}");
         assert!(kept < searches, "{profile:?}: {kept} rounds of {searches} searches");
     }
