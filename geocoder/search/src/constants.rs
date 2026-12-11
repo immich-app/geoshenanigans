@@ -714,8 +714,9 @@ pub const POINT_EXTENTS: &[(&str, &str, f64)] = &[
     ("railway", "station", 0.005),
 ];
 
-/// City through quarter are searchable by the Immich profile.
-pub const IMMICH_PLACE_TYPES: u8 = 7;
+/// City through farm are searchable by the Immich profile: the settlements and their parts, and
+/// the localities, isolated dwellings and farms a photo outside any settlement is taken at.
+pub const IMMICH_PLACE_TYPES: u8 = 10;
 
 pub const STREET_LINK_REACH_DEG: f64 = 0.1;
 pub const NEAREST_ROAD_REACH_DEG: f64 = 0.06;

@@ -1760,8 +1760,47 @@ fn another_modes_place_rows_take_the_chain_set_of_the_boundaries_with_their_own_
     assert_eq!(build("shipped"), computed);
 }
 
+/// PlaceNode types (PLACE_NODE_FIELDS) of the places a photo can be taken at outside any
+/// settlement, with a name of each.
+const SMALL_PLACES: [(u8, &str, &str); 3] =
+    [(7, "locality", "Meadow"), (8, "isolated_dwelling", "Cottage"), (9, "farm", "Hillside Farm")];
+
 #[test]
-fn only_full_search_indexes_localities_dwellings_farms_squares_and_boroughs() {
+fn both_immich_engines_answer_a_locality_a_dwelling_and_a_farm_by_name() {
+    let tmp = TempDir::new("small-places");
+    let set = tmp.0.join("set");
+    let mut f = Geo::default();
+    f.place("Town", 1, 50., 14.);
+    for (lat, (typ, _, name)) in (1..).map(|k| 50. + 0.1 * k as f32).zip(SMALL_PLACES) {
+        f.place(name, typ, lat, 14.);
+    }
+    let geo = f.load(&set);
+    let core = tmp.0.join("core");
+    let stamps = crate::dataset::core_stamps(&set).unwrap();
+    build_core(&geo, &stamps, &set, &core, Profile::Immich, &BuildOpts::new(tmp.0.join("runs"))).unwrap();
+    let core = CoreIndex::open(&core).unwrap();
+    let core = crate::query::exec::CoreSearch::new(&core, &geo, &set).unwrap();
+    let v2 = tmp.0.join("v2");
+    crate::fixture::build_search(&geo, &v2, None);
+    let v2 = crate::reader::SearchIndex::open(&geo, &v2, None, None).unwrap();
+    let v2 = crate::query::Searcher::new(&v2);
+    let mut found = Vec::new();
+    let mut expected = Vec::new();
+    for (_, typ, name) in SMALL_PLACES {
+        let answer = core.search(&crate::profile::SearchRequest::new(name, Profile::Immich)).unwrap();
+        let top = answer.results.first().map(|r| (r.result.name.to_string(), r.result.category.typ.to_string()));
+        found.push(("core", name, top));
+        let top = v2.search(name, 5).0.into_iter().next().map(|r| (r.name, r.typ));
+        found.push(("format 3", name, top));
+        for engine in ["core", "format 3"] {
+            expected.push((engine, name, Some((name.to_string(), typ.to_string()))));
+        }
+    }
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn only_full_search_indexes_squares_and_boroughs() {
     let tmp = TempDir::new("place-types");
     let set = tmp.0.join("set");
     let mut f = Geo::default();
@@ -1771,7 +1810,7 @@ fn only_full_search_indexes_localities_dwellings_farms_squares_and_boroughs() {
     }
     let geo = f.load(&set);
     let stamps = crate::dataset::core_stamps(&set).unwrap();
-    for (profile, expected) in [(Profile::Full, 6), (Profile::Immich, 1)] {
+    for (profile, expected) in [(Profile::Full, 6), (Profile::Immich, 4)] {
         let mut first = None;
         for threads in [1, 4, 16] {
             let out = tmp.0.join(format!("{expected}-{threads}"));
@@ -1790,7 +1829,7 @@ fn only_full_search_indexes_localities_dwellings_farms_squares_and_boroughs() {
     crate::fixture::build_search(&geo, &out, None);
     let index = crate::reader::SearchIndex::open(&geo, &out, None, None).unwrap();
     let search = crate::query::Searcher::new(&index);
-    for name in ["Meadow", "Cottage", "Farm", "Square", "Borough"] {
+    for name in ["Square", "Borough"] {
         assert!(search.search(name, 5).0.is_empty(), "{name}");
     }
 }
