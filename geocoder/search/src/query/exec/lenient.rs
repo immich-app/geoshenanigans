@@ -1,6 +1,6 @@
 //! Photon's retry with words left out (SearchQueryBuilder.java:99-101), over the words the
 //! profile's lenience allows.
-use super::{plan, Answer, CoreSearch, PhraseLookups};
+use super::{plan, Answer, CoreSearch, PhraseLookups, Vectors};
 use crate::{
     constants::*,
     index::{
@@ -9,8 +9,11 @@ use crate::{
         terms::{TermKind, TermSource},
     },
     profile::{Lenience, SearchRequest},
+    query::output::PlaceMatch,
+    result::{ResultKind, SearchResult},
     text::normalize::{normalized, transliterated},
 };
+use query_server::{cell_id_at_level, AdminPoint, Index, ID_MASK, INTERIOR_FLAG};
 use std::{cmp::Reverse, collections::HashMap, ops::Range};
 
 /// A word of the query: its phrase and its position in it.
@@ -34,6 +37,8 @@ impl PlaceName {
 struct Places {
     ids: Vec<u32>,
     ranges: Vec<Range<u32>>,
+    /// The admin polygon slots of the areas among them, sorted.
+    areas: Vec<u32>,
     addr_count: u64,
 }
 
@@ -48,6 +53,29 @@ impl Places {
         self.ids.iter().any(|&id| other.holds(id) || other.ids.binary_search(&id).is_ok())
             || other.ids.iter().any(|&id| self.holds(id))
     }
+}
+
+/// Where a "place, area" query's lenient retry may answer (CoreSearch::area_frame): the admin
+/// polygon slots of its areas, sorted, and the best ranked area its area words find that the
+/// request's filters admit, which answers when the retry finds nothing inside them.
+struct AreaFrame<'s> {
+    slots: Vec<u32>,
+    area: Option<PlaceMatch<'s>>,
+}
+
+/// Whether an area of `slots` (sorted) holds `point`, as the core's memberships hold an entity's
+/// point (build/members.rs): an entry its cell flags interior, else one whose rings hold the
+/// point. A part the builder leaves out of search holds it for its object's kept part
+/// (Index::kept_part), the slot the area's entity has.
+fn inside(geo: &Index, (lat, lon): (f64, f64), slots: &[u32]) -> bool {
+    let point = AdminPoint::new(lat, lon);
+    let (lat, lon) = point.degrees();
+    geo.admin_index.with_ids(cell_id_at_level(lat, lon, geo.admin_cell_level), |ids| {
+        ids.iter().map(|&id| (id & ID_MASK, id & INTERIOR_FLAG != 0)).any(|(slot, interior)| {
+            slots.binary_search(&geo.kept_part(slot).unwrap_or(slot)).is_ok()
+                && (interior || geo.admin_polygon(slot).is_some_and(|p| geo.admin_geometry.contains_once(&p, point)))
+        })
+    })
 }
 
 struct Words<'q> {
@@ -65,7 +93,9 @@ struct Budget {
 impl<'g> CoreSearch<'g> {
     /// Retries a search that found nothing with one optional word left out (two from
     /// LENIENT_TWO_WORDS words on): first a word in no place or area name, then where the profile
-    /// allows and that found nothing one place word outside the query's frame.
+    /// allows and that found nothing one place word outside the query's frame. Where the words
+    /// after the first phrase name an area (`AreaFrame`), a retry answer counts only inside it,
+    /// and with none there the area answers, as Photon answers a place it lacks with its area.
     pub(super) fn lenient<'s>(
         &'s self,
         req: &SearchRequest,
@@ -80,6 +110,9 @@ impl<'g> CoreSearch<'g> {
         let words = self.words(&phrases);
         let lenience = req.policy().lenience;
         let mut budget = Budget::default();
+        let frame = self.area_frame(req, &words, lookups, answer)?;
+        let geo = self.records.geo;
+        let in_frame = |r: &SearchResult| frame.as_ref().is_none_or(|f| inside(geo, r.point, &f.slots));
         for group in 0.. {
             let (optional, pairs) = match (lenience, group) {
                 (_, 0) => (words.outside(&words.places), true),
@@ -98,7 +131,7 @@ impl<'g> CoreSearch<'g> {
             if plans.is_empty() {
                 continue;
             }
-            let (mut results, rounds, searches) = self.execute(req, &plans, answer.rounds);
+            let (mut results, rounds, searches) = self.execute_where(req, &plans, answer.rounds, in_frame);
             answer.rounds += rounds;
             answer.searches += searches;
             if !results.is_empty() {
@@ -110,7 +143,60 @@ impl<'g> CoreSearch<'g> {
                 break;
             }
         }
+        if let Some(mut area) = frame.and_then(|f| f.area).filter(|_| answer.results.is_empty()) {
+            area.result.accuracy += LENIENT_PENALTY;
+            area.result.ranking += LENIENT_PENALTY;
+            answer.results.push(area);
+        }
         Ok(())
+    }
+
+    /// The frame of a query of several phrases: the areas a search of every phrase but the first
+    /// finds, on a first reading (no near spellings, which could take the words for another
+    /// area), and every area a name in those phrases names. A search reads some words as context
+    /// and may answer other areas than the one a name holds: "Alba County", where no area has
+    /// that name, finds villages named Alba in a county, not the county named Alba; a word naming
+    /// an area round another ("Texas holiday", Holiday in Texas) names Texas. None where the
+    /// search finds no area.
+    fn area_frame<'s>(
+        &'s self,
+        req: &SearchRequest,
+        words: &Words,
+        lookups: &mut PhraseLookups,
+        answer: &mut Answer<'s>,
+    ) -> Result<Option<AreaFrame<'s>>, String> {
+        let named: Vec<_> = words.phrases.iter().skip(1).filter(|p| !p.is_empty()).map(|p| p.join(" ")).collect();
+        if named.is_empty() {
+            return Ok(None);
+        }
+        // The areas frame the retry whatever results the request asks for: one for POIs alone, by
+        // layer or category, would find none of them itself.
+        let search = SearchRequest {
+            q: named.join(", "),
+            dedupe: false,
+            layers: None,
+            categories: Default::default(),
+            ..req.clone()
+        };
+        let Answer { results, plan, rounds, searches } = self.pass(&search, plan::Pass::First, answer.rounds, lookups)?;
+        answer.rounds += rounds;
+        answer.searches += searches;
+        let mut areas: Vec<_> = results.into_iter().filter(|r| r.result.kind == ResultKind::Area).collect();
+        if areas.is_empty() {
+            return Ok(None);
+        }
+        let named = words.names.iter().filter(|n| n.phrase > 0).flat_map(|n| self.places(&n.term).areas);
+        let found = areas.iter().filter_map(|r| r.result.target.entity()).map(|e| e.record());
+        let mut slots: Vec<_> = found.chain(named).collect();
+        slots.sort_unstable();
+        slots.dedup();
+        let vectors = Vectors::new(self, &plan);
+        let admitted = |r: &PlaceMatch| {
+            let row = r.result.target.entity().and_then(|e| self.records.candidate(e, None));
+            row.is_some_and(|row| vectors.filter_attributes(req, &row).is_some())
+        };
+        let area = areas.iter().position(admitted).map(|i| areas.swap_remove(i));
+        Ok(Some(AreaFrame { slots, area }))
     }
 
     /// The query's n-grams that name a place or area, and the words they cover.
@@ -197,7 +283,7 @@ impl<'g> CoreSearch<'g> {
     }
 
     fn places(&self, term: &str) -> Places {
-        let (mut ids, mut ranges, mut addr_count) = (Vec::new(), Vec::new(), 0);
+        let (mut ids, mut ranges, mut areas, mut addr_count) = (Vec::new(), Vec::new(), Vec::new(), 0);
         for kind in [TermKind::Word, TermKind::Country] {
             let lists = self.core.terms.exact(kind, term).into_iter().flat_map(|t| t.postings);
             for list in lists.filter_map(|p| self.core.terms.posting(p)) {
@@ -209,6 +295,7 @@ impl<'g> CoreSearch<'g> {
                     ids.push(id);
                     if e.kind() == EntityKind::Area {
                         ranges.extend(self.core.areas.ranges(e.record()));
+                        areas.push(e.record());
                     }
                 }
             }
@@ -216,7 +303,9 @@ impl<'g> CoreSearch<'g> {
         ids.sort_unstable();
         ids.dedup();
         merge_ranges(&mut ranges);
-        Places { ids, ranges, addr_count }
+        areas.sort_unstable();
+        areas.dedup();
+        Places { ids, ranges, areas, addr_count }
     }
 
     /// The readings of the query with one optional word left out, then (from LENIENT_TWO_WORDS
@@ -286,3 +375,7 @@ impl Words<'_> {
             .collect()
     }
 }
+
+#[cfg(test)]
+#[path = "lenient_tests.rs"]
+mod tests;

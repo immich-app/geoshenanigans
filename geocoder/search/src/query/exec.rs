@@ -228,6 +228,18 @@ impl<'a> CoreSearch<'a> {
     }
 
     fn execute(&self, req: &SearchRequest, plans: &[SearchPlan], spent: usize) -> (Vec<PlaceMatch<'_>>, usize, usize) {
+        self.execute_where(req, plans, spent, |_| true)
+    }
+
+    /// `execute` of the results `keep` takes: one it leaves out is no answer, but ends its round as
+    /// any result does, so that no costlier search runs past it.
+    fn execute_where(
+        &self,
+        req: &SearchRequest,
+        plans: &[SearchPlan],
+        spent: usize,
+        keep: impl Fn(&SearchResult) -> bool,
+    ) -> (Vec<PlaceMatch<'_>>, usize, usize) {
         let vectors: Vec<_> = plans.iter().map(|_| std::cell::OnceCell::new()).collect();
         let addresses: Vec<_> = plans.iter().map(|_| std::cell::OnceCell::new()).collect();
         let address = |i: usize| addresses[i].get_or_init(|| Vectors::for_sub(self, &plans[i], Sub::Addr));
@@ -239,7 +251,12 @@ impl<'a> CoreSearch<'a> {
         let mut rounds = Rounds::after(searches.first().map_or(0., |(_, s)| s.penalty()), spent);
         let count = searches.len();
         if let Some(plan) = plans.first().filter(|p| p.reverse) {
-            let results = Vectors::new(self, plan).reverse(req).map(|r| self.describe(req, r, None)).into_iter().collect();
+            let results = Vectors::new(self, plan)
+                .reverse(req)
+                .filter(|r| keep(r))
+                .map(|r| self.describe(req, r, None))
+                .into_iter()
+                .collect();
             return (results, 0, 0);
         }
         let mut merged = Vec::<SearchResult>::new();
@@ -293,6 +310,9 @@ impl<'a> CoreSearch<'a> {
             };
             for r in found {
                 rounds.found(r.accuracy);
+                if !keep(&r) {
+                    continue;
+                }
                 let key = (r.target.place_id(), r.housenumber.clone(), r.country_code);
                 if let Some(&i) = positions.get(&key) {
                     let prev = &mut merged[i];
