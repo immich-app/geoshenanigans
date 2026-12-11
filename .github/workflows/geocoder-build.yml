@@ -1689,6 +1689,17 @@ jobs:
           ZST_COUNT=$(find "$WORKDIR/output" -name "*.bin.zst" | wc -l)
           UNIT_COUNT=$(find "$WORKDIR/output" -name "*.tt.zst" | wc -l)
           echo "$ZST_COUNT .bin.zst files and $UNIT_COUNT transport units produced"
+          # A regional search build that fails or runs out of time keeps the
+          # projection from the planet's figures. The measurements log the
+          # build (search_budgets.py fall_back) and compression each row it
+          # projects (publish), in background logs that go up only in the
+          # week-long artifact: as warnings on the run's page, a region that
+          # falls back every night shows. A reason of several lines shows by
+          # its first, which names the build.
+          grep -h '^Could not measure device search for ' "$WORKDIR/device-budgets.log" 2> /dev/null \
+            | sed 's/%/%25/g; s/^/::warning::/' || true
+          grep -h ': no device measurement; its figures are a projection from ' "$WORKDIR/compress.log" 2> /dev/null \
+            | sed 's/%/%25/g; s/^/::warning::/' || true
 
       # ── Finalize upload + configurations.json ──────────────────────
       # ── Admin boundary gate ───────────────────────────────────────
