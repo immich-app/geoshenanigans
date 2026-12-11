@@ -982,6 +982,47 @@ class PostBuildTest(unittest.TestCase):
         self.assertFalse(os.path.exists(scratch))
         self.assertEqual(written(env_file), "DEVICE_BUDGET_FAILED=1\n")
 
+    # A regional search build that fails or runs out of time keeps the projection from the planet's figures: the
+    # measurements log the build (search_budgets.py fall_back), compression each row it projects (publish), both in
+    # background logs that go up only in the week-long artifact. The compress step, which follows both, puts each on
+    # the run's page as a warning (a multi-line reason by its first line, which names the build), and nothing else.
+    def test_regional_search_projections_are_warnings_on_the_runs_page(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        work = os.path.join(root, "work")
+        os.makedirs(os.path.join(work, "output"))
+        for name, text in (("compress.done", ""), ("place-search.taken", "0\n")):
+            with open(os.path.join(work, name), "w") as f:
+                f.write(text)
+        env = {"PATH": os.environ["PATH"], "WORKDIR": work, "RUNNER_TEMP": root, "TMPDIR": root,
+               "GITHUB_ENV": os.path.join(root, "github_env")}
+
+        def warnings():
+            done = subprocess.run(["bash", "-e", "-c", step_script("Compress index files")], env=env,
+                                  capture_output=True, text=True, timeout=30)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            return [line for line in done.stdout.splitlines() if line.startswith("::warning::")]
+
+        self.assertEqual(warnings(), [])
+        logs = {
+            "device-budgets.log": "planet/full/exact/all/all: built in 812 s\n"
+                                  "Could not measure device search for europe/full/exact/all/all: out of time, killed; "
+                                  "its rows keep the projection\n"
+                                  "Could not measure device search for asia/full/exact/all/all: exit status 1: 100% of\n"
+                                  "the scratch taken; its rows keep the projection\n",
+            "compress.log": "europe/full/exact/all/all: no device measurement; its figures are a projection from "
+                            "planet's\nPublished 90 device search budgets, 1 of them projected, in 2.0s\n",
+        }
+        for name, text in logs.items():
+            with open(os.path.join(work, name), "w") as f:
+                f.write(text)
+        self.assertEqual(warnings(), [
+            "::warning::Could not measure device search for europe/full/exact/all/all: out of time, killed; its rows "
+            "keep the projection",
+            "::warning::Could not measure device search for asia/full/exact/all/all: exit status 1: 100%25 of",
+            "::warning::europe/full/exact/all/all: no device measurement; its figures are a projection from planet's",
+        ])
+
     def wait_for(self, script, status, env=None):
         """Runs `script` with a sleep that returns at once, and writes `status` (a file under the run's dir) "0" at
         its first call. Returns how many times it was called and what the script printed."""
