@@ -7,7 +7,7 @@ terraform {
   required_providers {
     cloudflare = {
       source  = "cloudflare/cloudflare"
-      version = "4.52.10"
+      version = "5.30.0"
     }
     tigris = {
       source  = "tigrisdata/tigris"
