@@ -52,9 +52,9 @@ jobs:
       # one caches, and zizmor's cache-poisoning audit flags a cache in a
       # workflow that publishes.
       - name: Set up mise
-        uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
+        uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
         with:
-          version: 2026.11.10
+          version: 2026.12.8
           install_args: --locked jq yq kustomize kubeconform
           cache: false
 
@@ -79,9 +79,9 @@ jobs:
           persist-credentials: false
 
       - name: Set up mise
-        uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
+        uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
         with:
-          version: 2026.11.10
+          version: 2026.12.8
           install_args: --locked jq yq kustomize kubeconform flux2 github:sigstore/cosign
           cache: false
 
