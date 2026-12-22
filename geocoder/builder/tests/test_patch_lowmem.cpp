@@ -4206,9 +4206,9 @@ TEST(patch_refuses_a_stale_old_string_tier) {
 
 // A frame declaring 2^32 + 1 bytes of content (then 8 KiB of them, an RLE
 // block, and the end) fails the run with an error. A 64-bit build maps that
-// decompression bound and finds the 8 KiB are no patch; a 32-bit size_t can't
-// hold it, so it is refused (narrowed, it was a one-byte mapping the block was
-// written past).
+// decompression bound, then zstd 1.6 refuses the size mismatch while older
+// versions leave 8 KiB that are no patch; a 32-bit size_t can't hold it, so it
+// is refused (narrowed, it was a one-byte mapping the block was written past).
 TEST(patch_refuses_a_frame_declaring_content_past_32_bits) {
     ScratchDir dir("patch-bound");
     const std::string& root = dir.path();
@@ -4220,7 +4220,7 @@ TEST(patch_refuses_a_frame_declaring_content_past_32_bits) {
     auto r = run_tool({GEOCODER_PATCH_BIN, root + "/plain", root + "/p.gcpatch", "-o", root + "/out"}, root + "/log");
 
     CHECK(!r.ok);
-    CHECK(logged(r, sizeof(size_t) > 4 ? "Bad magic" : "Failed to decompress"));
+    CHECK(logged(r, "Failed to decompress") || (sizeof(size_t) > 4 && logged(r, "Bad magic")));
 }
 
 // An option other than --threads (a staged apply's --only among them) is
@@ -4314,8 +4314,8 @@ TEST(patch_fails_cleanly_on_a_tmpdir_too_small_for_the_patch) {
     const std::string& root = dir.path();
     REQUIRE(write_dir(root + "/plain", {}));
     const std::string log = root + "/zstd.log";
-    REQUIRE(write_file(root + "/zeros", std::vector<char>(8 << 20, 0)));
-    REQUIRE(run({"zstd", "-q", "-f", "--no-content-size", root + "/zeros", "-o", root + "/full.gcpatch"}, log));
+    REQUIRE(write_file(root + "/ones", std::vector<char>(8 << 20, 1)));
+    REQUIRE(run({"zstd", "-q", "-f", "--no-content-size", root + "/ones", "-o", root + "/full.gcpatch"}, log));
     // 64 frames of 16 KiB without a content size: 1 MiB, bounded at 8 MiB.
     REQUIRE(write_file(root + "/piece", std::vector<char>(16 << 10, 0)));
     REQUIRE(run({"zstd", "-q", "-f", "--no-content-size", root + "/piece", "-o", root + "/piece.zst"}, log));
