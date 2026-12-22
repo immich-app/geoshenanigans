@@ -177,11 +177,6 @@ jobs:
         with:
           github_token: ${{ steps.token.outputs.token }}
 
-      - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: './tiles/.nvmrc'
-
       - name: Install tiles dependencies
         working-directory: ./tiles
         run: npm ci
@@ -274,11 +269,6 @@ jobs:
         uses: immich-app/devtools/actions/use-mise@caac7f7e4298458a14238959504f411fc6cc7f06 # use-mise-action-v3.2.3
         with:
           github_token: ${{ steps.token.outputs.token }}
-
-      - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: './tiles/.nvmrc'
 
       - name: Build tiles worker
         working-directory: ./tiles
