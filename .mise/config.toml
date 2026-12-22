@@ -1,5 +1,5 @@
 [tools]
-node = "26.13.1"
+node = "26.15.1"
 "1password-cli" = "2.42.0"
 opentofu = "1.13.9"
 rclone = "1.76.0"
