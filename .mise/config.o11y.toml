@@ -17,7 +17,7 @@ kubeconform = "0.8.0"
 # It is the generator workflow flux's release.yaml calls; a release built with
 # another generator version fails mise lock until the identity is updated.
 [tools.flux2]
-version = "2.10.1"
+version = "2.10.2"
 slsa_signer_identity = "https://github.com/slsa-framework/slsa-github-generator/.github/workflows/generator_generic_slsa3.yml@refs/tags/v2.1.0"
 slsa_signer_issuer = "https://token.actions.githubusercontent.com"
 
