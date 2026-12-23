@@ -22,7 +22,7 @@ FROM ghcr.io/immich-app/immich-server:release@sha256:fc880c1bf665b4aab1e74c15e56
 RUN printf 'version=%s\ncommit=%s\n' "$IMMICH_SOURCE_REF" "$IMMICH_SOURCE_COMMIT" > /immich-release.txt
 
 # Runtime
-FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
