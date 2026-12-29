@@ -1,6 +1,6 @@
 # Build the test portal's server, query-portal (includes the test page's
 # HTML), which fetches and decodes the build itself
-FROM rust:trixie@sha256:e84068000361bf3d4a5ba2b7647f62893528b1eb9f847d7a23b493f5ce8ea254 AS builder
+FROM rust:trixie@sha256:6b610a3d7898d4531aee71ec90b7ac072f128c323e5719af8ff8a97fd1fbe663 AS builder
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     cmake \
