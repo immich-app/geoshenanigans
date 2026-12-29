@@ -31,7 +31,7 @@ memmap2 = "0.9"
 libc = "0.2"
 # The --domain mode's certificates. Its acceptor for axum-server is src/acme.rs, as
 # rustls-acme's own (its feature axum) is for axum-server 0.8.
-rustls-acme = "0.15"
+rustls-acme = "0.16"
 axum-server = "0.9"
 tokio-util = { version = "0.7", features = ["compat"] }
 bcrypt = "0.19"
